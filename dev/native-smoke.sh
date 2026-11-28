@@ -33,7 +33,23 @@ pids=""
 cleanup() {
   for p in ${pids}; do kill "${p}" 2>/dev/null || true; done
   wait 2>/dev/null || true
-  if [ -n "${TIK_SMOKE_KEEP:-}" ]; then echo "kept ${work}"; else rm -rf "${work}"; fi
+  if [ -n "${TIK_SMOKE_KEEP:-}" ]; then echo "kept ${work}"; else remove_work; fi
+}
+# wait covers only this shell's children. A backend's own children (its
+# pipelines and IMAP watch) can still write into the work directory for a
+# moment after the backend stops, so the removal is retried for up to ten
+# seconds. The last attempt reports its error, so a process that outlives
+# its backend fails the smoke instead of leaking.
+remove_work() {
+  i=0
+  until rm -rf "${work}" 2>/dev/null; do
+    i=$((i + 1))
+    if [ "${i}" -ge 20 ]; then
+      rm -rf "${work}"
+      return
+    fi
+    sleep 0.5
+  done
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
