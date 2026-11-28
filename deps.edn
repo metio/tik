@@ -7,7 +7,7 @@
         ;; HTTP requests with deadlines and body limits (briko.http); it
         ;; brings babashka.fs and babashka.process for the JVM, which bb
         ;; carries itself
-        io.github.metio/briko {:git/sha "bd41fc529215975a2c8a5277bfb66ec596e0238d"}
+        io.github.metio/briko {:git/sha "e1fb8e8495db1a33d805e42f5f7a071eceee037d"}
         ;; bb ships cheshire built-in; the JVM needs it declared. The
         ;; OIDC bridge and MCP server reach it via requiring-resolve so
         ;; the kernel never loads JSON machinery.
@@ -33,7 +33,11 @@
   :build {:extra-paths ["."]
           :deps {io.github.clojure/tools.build {:mvn/version "0.10.6"}}
           :ns-default build}
+  ;; native access lets briko.process create its named pipes through
+  ;; mkfifo(3) in process, so the suite runs that path on the JVM while
+  ;; babashka and the native image use the mkfifo program
   :test {:extra-paths ["test"]
+         :jvm-opts ["--enable-native-access=ALL-UNNAMED"]
          :extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}
                       org.clojure/test.check {:mvn/version "1.1.3"}
                       ;; an in-process real IMAP/POP3/SMTP server for the mail
