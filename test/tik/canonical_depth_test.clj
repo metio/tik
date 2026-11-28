@@ -235,17 +235,27 @@
   ;; level the scan misses into a stack overflow, so whatever passes the
   ;; scan must read or be refused by the reader, never overflow it. The
   ;; read runs without parse's StackOverflowError backstop, which would
-  ;; hide a miss.
+  ;; hide a miss. Text refused as malformed never reaches the reader (an
+  ;; unknown tag is refused by name before its depth is measured), and the
+  ;; backstop answers too-deep, never malformed, so such a refusal cannot
+  ;; hide a miss either.
   (holds? 200
           (prop/for-all [frag fragment
                          tail fragment
                          n (gen/choose 20000 60000)]
             (let [text (str (rep n frag) tail)]
-              (case (scan text)
-                :read (not= "java.lang.StackOverflowError"
-                            (outcome #(edn/read-string {:readers {'t identity}} text)))
+              (case (outcome #(c/parse text scan-readers))
                 :canonical/too-deep true
-                false)))))
+                :edn/malformed true
+                (not= "java.lang.StackOverflowError"
+                      (outcome #(edn/read-string {:readers {'t identity}} text))))))))
+
+(deftest an_unknown_tag_chain_is_refused_by_name_before_the_reader
+  (let [text (str (rep 20000 "#a[") "[")]
+    (is (= :edn/malformed (outcome #(c/parse text scan-readers))))
+    (testing "the raw reader overflows on it, so only the refusal keeps it away"
+      (is (= "java.lang.StackOverflowError"
+             (outcome #(edn/read-string {:readers {'t identity}} text)))))))
 
 (deftest random_text_reads_or_is_refused
   (holds? 1000
