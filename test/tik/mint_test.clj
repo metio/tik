@@ -40,7 +40,7 @@
   "A fresh ed25519 key name in dir: its private key file and public key."
   [dir name]
   (let [k (io/file dir name)]
-    (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" name "-f" (str k))
+    (h/keygen! k {:comment name})
     {:name name :key k :pub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str k))))}))
 
 (defn- actors!

@@ -16,7 +16,9 @@
             [tik.store.protocol]
             [tik.storeops]))
 
-(defn- uuid-in [s]
+(defn- uuid-in
+  "The first UUID in the text `s`."
+  [s]
   (first (re-seq #"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
                  (str s))))
 
@@ -72,7 +74,7 @@
   ;; authorship of anything (verify would only note "unsigned").
   (let [{:keys [root]} (h/temp-store!)
         keyf (io/file root "id_ed25519")
-        _ (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-f" (str keyf))
+        _ (h/keygen! keyf)
         pub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str keyf))))]
     (spit (io/file root "actors") (str "seb namespaces=\"tik-*\" " pub "\n"))
     (h/with-cli-root root
@@ -118,7 +120,7 @@
   ;; carry the sidecars losslessly (both directions), verify still green.
   (let [{:keys [root]} (h/temp-store!)
         keyf (io/file root "id_ed25519")
-        _ (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-f" (str keyf))
+        _ (h/keygen! keyf)
         pub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str keyf))))]
     (spit (io/file root "actors") (str "seb namespaces=\"tik-*\" " pub "\n"))
     (h/with-cli-root root
@@ -146,7 +148,9 @@
               (is (zero? (:exit r)) (:err r))
               (is (re-find #"signed by seb" (:out r))))))))))
 
-(defn- blob-files [dir]
+(defn- blob-files
+  "The names of the blob files in `dir`, sorted."
+  [dir]
   (sort (map #(.getName ^java.io.File %)
              (filter #(.isFile ^java.io.File %) (file-seq (io/file dir))))))
 

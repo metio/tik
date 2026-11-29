@@ -33,7 +33,7 @@
   []
   (let [{:keys [root]} (h/temp-store!)
         keyf (io/file root "id_ed25519")]
-    (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-f" (str keyf))
+    (h/keygen! keyf)
     (spit (io/file root "actors")
           (str "seb namespaces=\"tik-*\" "
                (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str keyf)))) "\n"))

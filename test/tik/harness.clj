@@ -7,7 +7,8 @@
   stack-trace regex — and each had drifted apart across files; one home
   keeps the contract (and especially the forbidden-output token list)
   from skewing between suites."
-  (:require [clojure.java.io :as io]
+  (:require [briko.ssh-sign :as ssh-sign]
+            [clojure.java.io :as io]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
             [tik.event :as event]
@@ -99,6 +100,19 @@
   "A fresh empty temp file as a File, below this run's temp root."
   ^File [prefix suffix]
   (File/createTempFile prefix suffix (temp-root!)))
+
+(defn keygen!
+  "Make an unencrypted key pair at `key-file`, its public half beside it
+  as <key-file>.pub, through briko.ssh-sign/generate-key!, and return the
+  public key line. `type` is :ed25519 (the default), :ecdsa or :rsa, and
+  `comment` ends the public key line (empty when not given)."
+  ([key-file] (keygen! key-file nil))
+  ([key-file {:keys [type comment]}]
+   (let [f (io/file key-file)]
+     (:pubkey (ssh-sign/generate-key! (.getParentFile (.getAbsoluteFile f))
+                                      {:name (.getName f)
+                                       :type (or type :ed25519)
+                                       :comment (or comment "")})))))
 
 (defn temp-store!
   "A fresh file store in a temp dir: {:root File :store EventStore}."

@@ -28,12 +28,14 @@
   signatures."
   "{:require #{:ssh-ed25519 :ml-dsa-65} :from #inst \"2000-01-01T00:00:00Z\"}")
 
-(defn- store []
+(defn- store
+  "A store with seb's SSH key in actors, an ML-DSA key file and the support-request process."
+  []
   (let [root (h/temp-dir! "tik-sigpolicy")
         key (io/file root "id_test")
         pq (io/file root "pq.pem")
         pq-key (keys/jdk-key)]
-    (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "k" "-f" (str key))
+    (h/keygen! key {:comment "k"})
     (spit pq (:pem pq-key))
     (io/copy (io/file repo "processes/support-request.edn")
              (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
@@ -42,27 +44,41 @@
           (str "seb namespaces=\"tik-*\" ml-dsa-65 " (:public-key-b64 pq-key) "\n"))
     {:root root :env {"TIK_KEY" (str key) "TIK_PQ_KEY" (str pq)}}))
 
-(defn- tik [{:keys [root env]} & args]
+(defn- tik
+  "The result of tik run with `args` against the store as seb, with stdout and stderr joined as :all."
+  [{:keys [root env]} & args]
   (let [r (apply h/run-tik! {:root root :actor "seb" :env env} args)]
     (assoc r :all (str (:out r) (:err r)))))
 
-(defn- new-ticket [st]
+(defn- new-ticket
+  "The id of a new support-request ticket."
+  [st]
   (str/trim (:out (tik st "new" "support-request" "--title" "policy"))))
 
-(defn- policy! [{:keys [root]} text] (spit (io/file root "signatures.edn") text))
+(defn- policy!
+  "Write `text` as the store's signatures.edn."
+  [{:keys [root]} text] (spit (io/file root "signatures.edn") text))
 
-(defn- verify [st id] (:all (tik st "verify" id)))
+(defn- verify
+  "stdout and stderr of tik verify of ticket `id`."
+  [st id] (:all (tik st "verify" id)))
 
-(defn- bundle! [st id]
+(defn- bundle!
+  "Bundle ticket `id` and unpack it into a fresh directory, which is returned."
+  [st id]
   (let [out (io/file (:root st) (str "ev-" (System/nanoTime) ".tgz"))
         dest (h/temp-dir! "tik-sigpolicy-dest")]
     (tik st "bundle" id "--out" (str out))
     (sh/sh "tar" "xzf" (str out) "-C" (str dest))
     dest))
 
-(defn- verify-sh [dest] (:out (sh/sh "sh" "./verify.sh" :dir (str dest))))
+(defn- verify-sh
+  "The stdout of the bundle's own verify.sh run in `dest`."
+  [dest] (:out (sh/sh "sh" "./verify.sh" :dir (str dest))))
 
-(defn- rederive [st dest] (:all (tik st "rederive" (str dest))))
+(defn- rederive
+  "stdout and stderr of tik rederive over the unpacked bundle at `dest`."
+  [st dest] (:all (tik st "rederive" (str dest))))
 
 (defn- passes?
   "Whether all three verifiers pass the ticket. verify.sh is asked only
@@ -80,9 +96,13 @@
                   (str/includes? sh-out "bundle: FAIL"))
      :out (str v "\n---\n" rd "\n---\n" sh-out)}))
 
-(defn- all-pass? [r] (and (:verify r) (:rederive r) (:verify-sh r)))
+(defn- all-pass?
+  "Whether verify, rederive and verify.sh all passed."
+  [r] (and (:verify r) (:rederive r) (:verify-sh r)))
 
-(defn- all-fail? [r]
+(defn- all-fail?
+  "Whether verify and rederive refused, and verify.sh too where openssl knows ML-DSA-65."
+  [r]
   (and (not (:verify r)) (not (:rederive r))
        (if keys/openssl-has-ml-dsa? (not (:verify-sh r)) true)))
 
@@ -177,7 +197,9 @@
                                    "sh" text)))]
     (when-not (str/blank? out) (parse-long out))))
 
-(defn- policy-epoch-ms [text]
+(defn- policy-epoch-ms
+  "The :from of a policy dated `text`, as epoch milliseconds."
+  [text]
   (some-> (sigpolicy/parse (str "{:require #{:ssh-ed25519} :from #inst \"" text "\"}"))
           ^java.time.Instant (:from)
           (.toEpochMilli)))

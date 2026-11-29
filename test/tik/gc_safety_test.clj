@@ -31,7 +31,9 @@
        " :process/stages [{:stage/id :a :guards []}"
        "                  {:stage/id :b :after [:a] :guards [[:fact [:x]]]}]}"))
 
-(defn- tik [store & args]
+(defn- tik
+  "Run tik with `args` against `store` as seb, without colour."
+  [store & args]
   (apply h/run-tik! {:root store :dir store :actor "seb"
                      :env {"NO_COLOR" "1"}}
          args))
@@ -45,7 +47,7 @@
     (spit (io/file procs "gct.edn") v1)
     ;; v1 is published, so collecting it must take its signature along
     (let [key (io/file store "publisher")]
-      (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "seb" "-f" (str key))
+      (h/keygen! key {:comment "seb"})
       (spit (io/file store "actors")
             (str "seb namespaces=\"tik-*\" "
                  (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str key))))
@@ -100,7 +102,7 @@
                        "process" "sign" "gct" "--key" key)
         names #(sort (map (fn [^java.io.File f] (.getName f)) (.listFiles by-hash)))]
     (.mkdirs (io/file store "tickets"))
-    (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "seb" "-f" (str key))
+    (h/keygen! key {:comment "seb"})
     (spit (io/file store "actors")
           (str "seb namespaces=\"tik-*\" "
                (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str key))))

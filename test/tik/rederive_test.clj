@@ -34,7 +34,7 @@
   [process definition sets]
   (let [root (h/temp-dir! "tik-rederive")
         key (io/file root "id_test")
-        _ (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "k" "-f" (str key))
+        _ (h/keygen! key {:comment "k"})
         env {"TIK_KEY" (str key)}
         run (fn [& args] (apply h/tik! {:root root :actor "seb" :env env} args))
         _ (spit (io/file (doto (io/file root "processes") (.mkdirs))

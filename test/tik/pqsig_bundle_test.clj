@@ -21,8 +21,12 @@
   (str/includes? (str/lower-case (:out (sh/sh "sh" "-c" "openssl list -signature-algorithms 2>/dev/null")))
                  "ml-dsa-65"))
 
-(defn- keypair [] (.generateKeyPair (KeyPairGenerator/getInstance "ML-DSA-65")))
-(defn- der ^bytes [kp] (.getEncoded (.getPublic ^java.security.KeyPair kp)))
+(defn- keypair
+  "A fresh ML-DSA-65 key pair."
+  [] (.generateKeyPair (KeyPairGenerator/getInstance "ML-DSA-65")))
+(defn- der
+  "The DER encoding of the public key of the key pair `kp`."
+  ^bytes [kp] (.getEncoded (.getPublic ^java.security.KeyPair kp)))
 
 (defn- bundled
   "A one-ticket store whose events carry SSHSIG and ML-DSA-65 sidecars,
@@ -30,7 +34,7 @@
   []
   (let [root (h/temp-dir! "tik-pqsig-bundle")
         key (io/file root "id_test")
-        _ (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "k" "-f" (str key))
+        _ (h/keygen! key {:comment "k"})
         env {"TIK_KEY" (str key)}
         run (fn [& args] (:out (apply h/tik! {:root root :actor "seb" :env env} args)))
         _ (io/copy (io/file repo "processes/support-request.edn")
@@ -57,13 +61,19 @@
       (sh/sh "tar" "xzf" (str out) "-C" (str dest))
       {:root root :id id :dest dest})))
 
-(defn- verify-sh [dest] (:out (sh/sh "sh" "./verify.sh" :dir (str dest))))
+(defn- verify-sh
+  "The stdout of the bundle's own verify.sh run in `dest`."
+  [dest] (:out (sh/sh "sh" "./verify.sh" :dir (str dest))))
 
-(defn- rederive [root dest]
+(defn- rederive
+  "stdout and stderr of tik rederive over the unpacked bundle at `dest`."
+  [root dest]
   (let [r (h/run-tik! {:root root :actor "seb"} "rederive" (str dest))]
     (str (:out r) (:err r))))
 
-(defn- tamper-one-pqsig! [dest]
+(defn- tamper-one-pqsig!
+  "Flip one bit of the first post-quantum sidecar in the unpacked bundle at `dest`."
+  [dest]
   (let [^java.io.File f (first (filter #(str/includes? (.getName ^java.io.File %) ".pqsig.")
                                        (file-seq (io/file dest "tickets"))))
         b (java.nio.file.Files/readAllBytes (.toPath f))]
@@ -113,7 +123,9 @@
       (when openssl-has-ml-dsa?
         (is (re-find #"(?m)^FAIL.*does not allow to sign events" (verify-sh dest)))))))
 
-(defn- with-patterns! [dest patterns]
+(defn- with-patterns!
+  "Replace the namespace patterns of every pq-signers line in `dest` with `patterns`."
+  [dest patterns]
   (let [reg (io/file dest "pq-signers")]
     (spit reg (str/replace (slurp reg) #"namespaces=\"[^\"]*\""
                            (str "namespaces=\"" patterns "\"")))))
