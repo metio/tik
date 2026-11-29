@@ -18,14 +18,20 @@
 (def ^:private golden
   (canonical/parse (slurp (io/resource "tik/signing_golden.edn"))))
 
-(defn- utf8 ^bytes [^String s] (.getBytes s "UTF-8"))
+(defn- utf8
+  "The UTF-8 bytes of `s`."
+  ^bytes [^String s] (.getBytes s "UTF-8"))
 
-(defn- registry! ^File [dir text]
+(defn- registry!
+  "An actors file holding `text` in `dir`."
+  ^File [dir text]
   (let [f (io/file dir "actors")]
     (spit f text)
     f))
 
-(defn- golden-line []
+(defn- golden-line
+  "The allowed-signers line of the golden key."
+  []
   (sign/allowed-signers-line "golden" (:public-key golden)))
 
 (deftest the-fingerprint-of-a-known-key-is-pinned
@@ -52,9 +58,11 @@
           (is (false? (sign/verify-bytes actors msg sig "" ns*)))
           (is (false? (sign/verify-text (golden-line) msg sig nil ns*))))))))
 
-(defn- gen-key! ^File [dir name type]
+(defn- gen-key!
+  "A fresh key pair of ssh-keygen type `type` named `name` in `dir`; returns the private key file."
+  ^File [dir name type]
   (let [f (io/file dir name)]
-    (sh/sh "ssh-keygen" "-q" "-t" type "-N" "" "-C" name "-f" (str f))
+    (h/keygen! f {:type (keyword type) :comment name})
     f))
 
 (defn- ssh-keygen-signature

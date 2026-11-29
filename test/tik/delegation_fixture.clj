@@ -5,7 +5,6 @@
   review, plus helpers that write a delegation and a delegated verdict
   the way `tik review --batch` does (ADR 0037)."
   (:require [clojure.java.io :as io]
-            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.dag :as dag]
@@ -20,18 +19,25 @@
 
 (def ^:private repo (System/getProperty "user.dir"))
 
-(defn now ^Instant [] (.truncatedTo (Instant/now) ChronoUnit/MILLIS))
+(defn now
+  "The current instant at millisecond precision, as events carry it."
+  ^Instant [] (.truncatedTo (Instant/now) ChronoUnit/MILLIS))
 
 (defn keygen!
+  "A fresh key pair named `name` in `root`, of ssh-keygen type `key-type` (ed25519 unless given); returns the private key file."
   ([root name] (keygen! root name "ed25519"))
   ([root name key-type]
    (let [k (io/file root name)]
-     (sh/sh "ssh-keygen" "-q" "-t" key-type "-N" "" "-C" name "-f" (str k))
+     (h/keygen! k {:type (keyword key-type) :comment name})
      k)))
 
-(defn bytes-of ^bytes [e] (.getBytes (canonical/emit (dissoc e :event/id)) "UTF-8"))
+(defn bytes-of
+  "The canonical bytes of event `e` that its signature covers."
+  ^bytes [e] (.getBytes (canonical/emit (dissoc e :event/id)) "UTF-8"))
 
-(defn append-signed! [s e key]
+(defn append-signed!
+  "Append `e` to store `s` with a detached signature by `key`, unsigned when key is nil."
+  [s e key]
   (store/append! s e)
   (when key
     (store/put-sidecar! s (:event/ticket e)
@@ -61,8 +67,10 @@
         :registry-head (first (dag/heads (store/events s registry)))
         :head (first (dag/heads (store/events s ticket)))}))))
 
-(defn delegate! [{:keys [s registry registry-head ticket head throwaway]} key
-                 & {:keys [at not-after scope facts]}]
+(defn delegate!
+  "Append seb's delegation to the throwaway key on the registry, signed with `key`, scoped to the ticket's head unless `scope` and `facts` say otherwise."
+  [{:keys [s registry registry-head ticket head throwaway]} key
+   & {:keys [at not-after scope facts]}]
   (let [at (or at (now))
         e (event/add-attestation
            {:ticket registry :actor "seb" :at at :parents [registry-head]
@@ -74,13 +82,17 @@
     (append-signed! s e key)
     e))
 
-(defn verdict! [{:keys [s ticket head throwaway]} & {:keys [at path actor]}]
+(defn verdict!
+  "Append a review verdict on the ticket's head signed with the throwaway key."
+  [{:keys [s ticket head throwaway]} & {:keys [at path actor]}]
   (append-signed! s (event/assert-fact {:ticket ticket :actor (or actor "seb")
                                         :at (or at (now)) :parents [head]
                                         :path (or path [:review :verdict]) :value :approved})
                   throwaway))
 
-(defn delegate-with-security-key! [f signer flags]
+(defn delegate-with-security-key!
+  "Register seb's security key `signer` in actors and append a delegation it signs with the authenticator `flags`."
+  [f signer flags]
   (spit (io/file (:root f) "actors")
         (str (sign/allowed-signers-line "seb" (sk/public-line signer)) "\n")
         :append true)

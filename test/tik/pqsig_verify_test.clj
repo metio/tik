@@ -5,7 +5,6 @@
   `pq-signers` (ADR 0036): a valid one is reported, and a tampered one, an
   unregistered key or a key registered for somebody else fails the audit."
   (:require [clojure.java.io :as io]
-            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.harness :as h]
@@ -15,35 +14,49 @@
 
 (def ^:private repo (System/getProperty "user.dir"))
 
-(defn- keypair []
+(defn- keypair
+  "A fresh ML-DSA-65 key pair."
+  []
   (.generateKeyPair (KeyPairGenerator/getInstance "ML-DSA-65")))
 
-(defn- der ^bytes [kp] (.getEncoded (.getPublic ^java.security.KeyPair kp)))
+(defn- der
+  "The DER encoding of the public key of the key pair `kp`."
+  ^bytes [kp] (.getEncoded (.getPublic ^java.security.KeyPair kp)))
 
-(defn- sign ^bytes [kp ^bytes msg]
+(defn- sign
+  "The ML-DSA signature of `msg` with the private key of `kp`."
+  ^bytes [kp ^bytes msg]
   (.sign (doto (Signature/getInstance "ML-DSA")
            (.initSign (.getPrivate ^java.security.KeyPair kp))
            (.update msg))))
 
-(defn- registry-line [actor kp]
+(defn- registry-line
+  "The pq-signers line granting `actor` the public key of `kp`."
+  [actor kp]
   (str actor " namespaces=\"tik-*\" ml-dsa-65 "
        (.encodeToString (Base64/getEncoder) (der kp)) "\n"))
 
-(defn- event-files [root id]
+(defn- event-files
+  "The event files of ticket `id` in the store at `root`, sorted."
+  [root id]
   (sort (filter #(re-find #"^sha256-[0-9a-f]{64}\.edn$" (.getName ^java.io.File %))
                 (.listFiles (h/events-dir root id)))))
 
-(defn- pq-sign-all! [root id kp]
+(defn- pq-sign-all!
+  "Give every event of ticket `id` a post-quantum sidecar signed with `kp`."
+  [root id kp]
   (doseq [^java.io.File f (event-files root id)
           :let [stem (str/replace (.getName f) #"\.edn$" "")
                 bytes (java.nio.file.Files/readAllBytes (.toPath f))]]
     (io/copy (sign kp (pqsig/event-message bytes))
              (io/file (.getParentFile f) (str stem ".pqsig." (pqsig/fingerprint (der kp)))))))
 
-(defn- signed-store []
+(defn- signed-store
+  "A store with seb's SSH key in actors and one signed support-request ticket: {:root :id}."
+  []
   (let [root (h/temp-dir! "tik-pqsig-verify")
         key (io/file root "id_test")
-        _ (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "k" "-f" (str key))
+        _ (h/keygen! key {:comment "k"})
         env {"TIK_KEY" (str key)}
         _ (io/copy (io/file repo "processes/support-request.edn")
                    (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
@@ -52,7 +65,9 @@
                                    "new" "support-request" "--title" "pq")))]
     {:root root :id id}))
 
-(defn- verify [root id]
+(defn- verify
+  "stdout and stderr of tik verify of ticket `id` in the store at `root`."
+  [root id]
   (let [r (h/run-tik! {:root root :actor "seb"} "verify" id)]
     (str (:out r) (:err r))))
 

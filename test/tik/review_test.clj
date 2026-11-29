@@ -6,10 +6,12 @@
   recorded fact or a fact the reviewer passes, and the dry run lands the
   stage without losing one. The end-to-end cases run the command against
   a store with a real key."
-  (:require [clojure.java.io :as io]
+  (:require [briko.process.fake :as pfake]
+            [clojure.java.io :as io]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [tik.cli :as cli]
             [tik.delegation :as d]
             [tik.event :as event]
             [tik.harness :as h]
@@ -103,13 +105,15 @@
     (spit (io/file root "processes" "change.edn")
           (pr-str (assoc change :lint {:runbooks :off}
                          :process/purpose "one change, merged and reviewed")))
-    (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "seb" "-f" (str key))
+    (h/keygen! key {:comment "seb"})
     (spit (io/file root "actors")
           (str "seb namespaces=\"tik-*\" "
                (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str key)))) "\n"))
     [root key]))
 
-(defn- run [root who & args]
+(defn- run
+  "Run tik with `args` against the store at `root` as `who`, without colour or a signing key."
+  [root who & args]
   (apply h/run-tik! {:root root :dir root :actor who :env {"NO_COLOR" "1" "TIK_KEY" ""}} args))
 
 (deftest review_lists_signs_and_then_finds_nothing
@@ -189,7 +193,9 @@
   (str/trim (:out (h/tik! {:root root :dir root :actor "seb" :env {"TIK_KEY" (str key)}}
                           "new" "identity-registry" "--title" "registry"))))
 
-(defn- two-merged-changes! [root]
+(defn- two-merged-changes!
+  "Mint two change tickets as claude, each with a merge commit; returns their ids."
+  [root]
   (vec (for [title ["one" "two"]]
          (let [id (str/trim (first (str/split-lines
                                     (:out (run root "claude" "new" "change" "--title" title)))))]
@@ -219,13 +225,33 @@
       (is (empty? (filter #(str/includes? (.getName ^java.io.File %) "tik-batch")
                           (file-seq (h/temp-root!))))))))
 
+(deftest a_throwaway_key_that_cannot_be_made_signs_nothing
+  (let [[root key] (store-with-key!)
+        registry (with-registry! root key)
+        _ (two-merged-changes! root)
+        _ (run root "seb" "review" "--yes" "--key" key "change")
+        runner (pfake/runner [[#(and (= "ssh-keygen" (first %)) (some #{"-t"} %))
+                               {:exit 1 :err "PRNG is not seeded"}]])
+        before (count (store/events (fstore/file-store (str root)) (java.util.UUID/fromString registry)))
+        r (h/with-cli-root root
+            #(cli/run-argv ["review" "review.verdict=approved" "--yes" "--batch" "--actor" "seb"
+                            "--registry" registry "--key" (str key)]
+                           {:runner runner}))]
+    (is (= 1 (:exit r)))
+    (is (re-find #"could not make the throwaway key: .*PRNG is not seeded" (:err r)) (:err r))
+    (is (= [["-C" "tik-batch"]] (keep #(seq (take 2 (drop-while (fn [a] (not= "-C" a)) (:argv %))))
+                                      (pfake/calls runner)))
+        "the throwaway key is named for the batch")
+    (is (= before (count (store/events (fstore/file-store (str root)) (java.util.UUID/fromString registry))))
+        "no delegation was written")))
+
 (deftest batch_review_meets_a_post_quantum_signature_policy
   ;; under signatures.edn every verdict also carries an ML-DSA-65
   ;; signature by the reviewer's own key, so the post-quantum half needs
   ;; no delegation and a forged throwaway Ed25519 key alone cannot pass
   (let [[root seb-key] (store-with-key!)
         claude-key (io/file root "claude_key")
-        _ (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "claude" "-f" (str claude-key))
+        _ (h/keygen! claude-key {:comment "claude"})
         _ (spit (io/file root "actors")
                 (str "claude namespaces=\"tik-*\" "
                      (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str claude-key)))) "\n")

@@ -21,7 +21,7 @@
   "A keypair and the allowed-signers line naming it."
   [dir who]
   (let [key (io/file dir (str who "-key"))]
-    (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" who "-f" (str key))
+    (h/keygen! key {:comment who})
     {:key key
      :line (sign/allowed-signers-line
             who (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str key)))))}))

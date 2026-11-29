@@ -21,9 +21,11 @@
 
 ;; ------------------------------------------------------------ fixtures
 
-(defn- key! [dir n]
+(defn- key!
+  "A fresh key pair named `n` in `dir`: {:key path :pub public key line}."
+  [dir n]
   (let [k (io/file dir n)]
-    (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" n "-f" (str k))
+    (h/keygen! k {:comment n})
     {:key (str k) :pub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str k))))}))
 
 (defn- store!
@@ -49,14 +51,20 @@
                                     ["github" (ks "github-metio")]])]
     {:base base :ks ks :metio metio :infra infra}))
 
-(defn- cfg [{:keys [ks metio infra]} & pipelines]
+(defn- cfg
+  "A backend config serving the metio and infra.run stores of the estate with `pipelines`."
+  [{:keys [ks metio infra]} & pipelines]
   {:stores {:metio {:root metio :org "metio" :actor "claude" :key (:key (ks "metio-claude"))}
             :infra {:root infra :org "infra.run" :actor "claude" :key (:key (ks "infra-claude"))}}
    :pipelines (vec pipelines)})
 
-(defn- open [c] (stores/open-stores! c {}))
+(defn- open
+  "Open the stores of config `c`."
+  [c] (stores/open-stores! c {}))
 
-(defn- problems [c] (str/join "\n" (:problems (open c))))
+(defn- problems
+  "The problems opening config `c` reports, one per line."
+  [c] (str/join "\n" (:problems (open c))))
 
 ;; ------------------------------------------------------------ config checks
 
@@ -64,7 +72,9 @@
   {:stores {:metio {:root "/m" :org "metio" :actor "claude" :key "/k"}}
    :pipelines [{:id :github-metio :store :metio :every "PT10M" :run ["bridge" "github"]}]})
 
-(defn- check-with [& kvs]
+(defn- check-with
+  "The problems the config check finds in the base config with each path and value of `kvs` set."
+  [& kvs]
   (str/join "\n" (stores/check (apply assoc-in base-cfg kvs))))
 
 (deftest a_bridge_pipeline_config_is_accepted
@@ -153,7 +163,9 @@
 
 ;; ------------------------------------------------------------ mailbox pipelines
 
-(defn- mail-cfg [root m]
+(defn- mail-cfg
+  "Write `m` as the imap.edn of the store at `root`."
+  [root m]
   (spit (io/file root "imap.edn") (pr-str m)))
 
 (def ^:private mailbox
@@ -163,7 +175,9 @@
                 :imap {:host "imap.example.org" :user "support@metio.wtf"
                        :password {:command ["pasejo" "secret" "show" "email/metio.wtf/support"]}}}]})
 
-(defn- mail-pipeline [ks]
+(defn- mail-pipeline
+  "A watching IMAP pipeline on the metio store, signed with the mail key of `ks`."
+  [ks]
   {:id :mail-metio :store :metio :watch true :as "mail" :key (:key (ks "mail"))
    :run ["bridge" "imap" "--watch"]})
 

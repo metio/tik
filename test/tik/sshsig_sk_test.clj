@@ -17,9 +17,12 @@
 
 (def ^:private msg (.getBytes "the bytes that were endorsed" "UTF-8"))
 
-(defn- line [signer] (str "alice " (sk/public-line signer)))
+(defn- line
+  "The allowed-signers line granting alice the security key `signer`."
+  [signer] (str "alice " (sk/public-line signer)))
 
 (defn- ssh-keygen-accepts?
+  "Whether ssh-keygen verifies `armor` over `message` as alice under the allowed-signers line `allowed`."
   [allowed armor ^bytes message]
   (let [dir (h/temp-dir! "sk-oracle")
         a (io/file dir "allowed") s (io/file dir "sig") m (io/file dir "msg")]
@@ -80,7 +83,9 @@
                          :blob (:blob (sk/signer "ssh:other")))]
         (is (false? (sshsig/verify (line moved) msg armor "alice" "tik-event")))))))
 
-(defn- signers-file [text]
+(defn- signers-file
+  "An allowed-signers file holding `text`."
+  [text]
   (doto (io/file (h/temp-dir! "sk-signers") "allowed") (spit (str text "\n"))))
 
 (defn- every-reader
@@ -124,7 +129,9 @@
         end (str/index-of sh-text "\n}\n" start)]
     (subs sh-text start (+ end 2))))
 
-(defn- untouched-by-script? [armor]
+(defn- untouched-by-script?
+  "Whether the bundle script's sk_untouched accepts the signature `armor`."
+  [armor]
   (let [f (io/file (h/temp-dir! "sk-script") "sig")]
     (spit f armor)
     (zero? (:exit (sh/sh "sh" "-c" (str (shell-fn) "\nsk_untouched \"$1\"") "sh" (str f))))))
@@ -142,7 +149,7 @@
       (let [dir (h/temp-dir! "sk-plain")
             key (io/file dir "k")
             m (io/file dir "m")]
-        (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-f" (str key))
+        (h/keygen! key)
         (spit m "x")
         (sh/sh "ssh-keygen" "-Y" "sign" "-f" (str key) "-n" "tik-event" (str m))
         (is (not (untouched-by-script? (slurp (str m ".sig")))))))))

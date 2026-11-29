@@ -6,7 +6,6 @@
   tampering with either bytes or claimed authorship fails."
   (:require [tik.harness :as h]
             [clojure.java.io :as io]
-            [clojure.java.shell :as sh]
             [clojure.test :refer [deftest is testing]]
             [tik.canonical :as canonical]
             [tik.event :as event]
@@ -14,13 +13,16 @@
   (:import
    (java.time Instant)))
 
-(defn- tmp-dir []
+(defn- tmp-dir
+  "A fresh temporary directory."
+  []
   (h/temp-dir! "tik-sign"))
 
-(defn- gen-key! [dir name]
+(defn- gen-key!
+  "A fresh Ed25519 key pair named `name` in `dir`; returns the private key file."
+  [dir name]
   (let [f (io/file dir name)]
-    (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" name
-           "-f" (str f))
+    (h/keygen! f {:comment name})
     f))
 
 (deftest sign-and-verify-roundtrip

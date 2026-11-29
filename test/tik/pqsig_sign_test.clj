@@ -5,7 +5,6 @@
   SSHSIG one (ADR 0036 point 5), and a key pq-signers does not grant the
   actor refuses the write before anything is stored."
   (:require [clojure.java.io :as io]
-            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.harness :as h]
@@ -14,12 +13,14 @@
 
 (def ^:private repo (System/getProperty "user.dir"))
 
-(defn- store []
+(defn- store
+  "A store with seb's SSH key in actors, an ML-DSA key file and the support-request process."
+  []
   (let [root (h/temp-dir! "tik-pqsig-sign")
         key (io/file root "id_test")
         pq (io/file root "pq.pem")
         pq-key (keys/jdk-key)]
-    (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "k" "-f" (str key))
+    (h/keygen! key {:comment "k"})
     (spit pq (:pem pq-key))
     (io/copy (io/file repo "processes/support-request.edn")
              (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
@@ -27,11 +28,15 @@
             "actor" "add" "seb" (str key ".pub"))
     {:root root :pq-key pq-key :env {"TIK_KEY" (str key) "TIK_PQ_KEY" (str pq)}}))
 
-(defn- registry! [{:keys [root pq-key]} actor]
+(defn- registry!
+  "Register the store's post-quantum key for `actor` in pq-signers."
+  [{:keys [root pq-key]} actor]
   (spit (io/file root "pq-signers")
         (str actor " namespaces=\"tik-*\" ml-dsa-65 " (:public-key-b64 pq-key) "\n")))
 
-(defn- files [root id suffix]
+(defn- files
+  "The files of ticket `id` in the store at `root` whose name holds `suffix`."
+  [root id suffix]
   (filter #(str/includes? (.getName ^java.io.File %) suffix)
           (.listFiles (h/events-dir root id))))
 

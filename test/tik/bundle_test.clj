@@ -14,10 +14,14 @@
 
 (def ^:private repo (System/getProperty "user.dir"))
 
-(defn- tmpdir [prefix]
+(defn- tmpdir
+  "A fresh temporary directory named after `prefix`."
+  [prefix]
   (h/temp-dir! prefix))
 
-(defn- tik! [root env & args]
+(defn- tik!
+  "The stdout of tik run with `args` against the store at `root` as seb, with environment `env`."
+  [root env & args]
   (:out (apply h/tik! {:root root :actor "seb" :env env} args)))
 
 (deftest a_bundle_re_earns_a_rung_two_key_rather_than_asserting_it
@@ -27,7 +31,7 @@
   ;; and verify.sh checks the issuer's signature itself.
   (let [root (tmpdir "tik-bundle-rung2")
         key (io/file root "id_test")
-        _ (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "k" "-f" (str key))
+        _ (h/keygen! key {:comment "k"})
         env {"TIK_KEY" (str key)}
         _ (io/copy (io/file repo "processes/identity-registry.edn")
                    (io/file (doto (io/file root "processes") (.mkdirs))
@@ -50,8 +54,7 @@
 (deftest bundle_verifies_without_tik_and_catches_tampering
   (let [root (tmpdir "tik-bundle-store")
         key (io/file root "id_test")
-        _ (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "test key"
-                 "-f" (str key))
+        _ (h/keygen! key {:comment "test key"})
         env {"TIK_KEY" (str key)}
         _ (io/copy (io/file repo "processes/support-request.edn")
                    (io/file (doto (io/file root "processes") (.mkdirs))
@@ -100,7 +103,7 @@
       ;; the event's own :event/actor, matching in-process L1.
       (sh/sh "tar" "xzf" (str out) "-C" (str dest))   ; honest bytes + actors
       (let [mkey (io/file dest "id_mallory")
-            _ (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-f" (str mkey))
+            _ (h/keygen! mkey)
             mpub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str mkey))))
             _ (spit (io/file dest "actors")
                     (str "mallory namespaces=\"tik-*\" " mpub "\n") :append true)

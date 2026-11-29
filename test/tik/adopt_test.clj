@@ -26,8 +26,7 @@
   []
   (let [root (h/temp-dir! "tik-library")
         key (io/file root "publisher")
-        _ (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "pub"
-                 "-f" (str key))
+        _ (h/keygen! key {:comment "pub"})
         src (io/file repo "processes/track.edn")
         proc (args/read-edn-file src)
         hash (process/process-hash proc)
