@@ -23,7 +23,8 @@
   Delivery never touches the log (ADR 0019): the cursor that keeps a
   restart from repeating old hints is disposable state under
   $XDG_STATE_HOME, and losing it costs one silent baseline."
-  (:require [briko.fs :as bfs]
+  (:require [briko.edn :as edn]
+            [briko.fs :as bfs]
             [briko.paths :as paths]
             [briko.process :as proc]
             [briko.json :as json]
@@ -176,7 +177,7 @@
   leaves the old cursor or the new one, never half of either."
   [^File f cursors]
   (.mkdirs (.getParentFile f))
-  (bfs/atomic-write! (str f) (pr-str (n/cursor->edn cursors))))
+  (bfs/atomic-write! (str f) (edn/write-string (n/cursor->edn cursors))))
 
 ;; ------------------------------------------------------------ sinks
 

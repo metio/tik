@@ -411,23 +411,18 @@
 
 ;; ------------------------------------------------------------ over HTTP
 
-(defn- own-origin?
-  "Whether `origin` is this server's own on `port`."
-  [port origin]
-  (contains? #{(str "http://127.0.0.1:" port) (str "http://localhost:" port)} origin))
-
 (defn guard
   "The guard of /mcp: a request carrying an Origin other than the
-  server's own is refused with 403, so a web page cannot drive the
-  server through DNS rebinding, and one without the bearer `token` with
-  401. The calls write as TIK_ACTOR, so the token is what stands between
-  anything that can reach the port and that actor's signature."
+  server's own (http://127.0.0.1:<port> or http://localhost:<port>) is
+  refused with 403, so a web page cannot drive the server through DNS
+  rebinding, and one without the bearer `token` with 401. The calls
+  write as TIK_ACTOR, so the token is what stands between anything that
+  can reach the port and that actor's signature."
   [token port]
-  (fn [{:keys [headers] :as request}]
-    (let [origin (get headers "origin")]
-      (if (and origin (not (own-origin? port origin)))
-        (:origin loopback/refusals)
-        (loopback/bearer-refusal token request)))))
+  (let [cfg (loopback/config {:host "127.0.0.1" :port port})]
+    (fn [request]
+      (or (loopback/origin-refusal cfg request)
+          (loopback/bearer-refusal token request)))))
 
 (defn whole-responder
   "A briko.mcp.http/Responder that answers in one piece, for a ring

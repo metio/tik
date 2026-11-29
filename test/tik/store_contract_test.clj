@@ -5,7 +5,8 @@
   idempotent by id, unordered reads, exact canonical bytes preserved
   (hash(stored bytes) = id, checked against RAW storage, not this
   code's parsing), and identical derivation from either backend."
-  (:require [tik.harness :as h]
+  (:require [briko.fs.fake :as fsfake]
+            [tik.harness :as h]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -18,10 +19,14 @@
             [tik.store.protocol :as store]
             [tik.store.sqlite :as sqlite]))
 
-(defn- tmp [name]
+(defn- tmp
+  "A fresh temporary directory named after `name`."
+  [name]
   (str (h/temp-dir! name)))
 
-(defn- backends []
+(defn- backends
+  "Each backend under test: its name, a fresh store and how to read its raw records."
+  []
   [{:name "file"
     :store (fstore/file-store (tmp "tik-file"))
     :raw (fn [s tid]
@@ -157,9 +162,9 @@
           before (loose)]
       (is (pos? before))
       (testing "a failing install leaves every loose event in place"
-        (with-redefs [tik.store.file/pack-installed!
-                      (fn [& _] (throw (java.io.IOException. "no space left")))]
-          (is (thrown? java.io.IOException (fstore/pack! root tid))))
+        (is (= :briko.fs/failed
+               (try (fstore/pack! root tid {:ops (fsfake/failing :move 1)})
+                    (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
         (is (= before (loose)) "loose events survive a failed pack")
         (is (= (count events) (count (store/events store tid)))
             "and the ticket still reads back in full"))
@@ -192,9 +197,9 @@
         e (last events)
         dir (io/file root "tickets" (str tid) "events")]
     (store/append! store (first events))
-    (with-redefs [tik.store.file/installed!
-                  (fn [& _] (throw (java.io.IOException. "killed mid-write")))]
-      (is (thrown? java.io.IOException (store/append! store e))))
+    (is (= :briko.fs/failed
+           (try (store/append! (fstore/file-store root {:ops (fsfake/failing :move 1)}) e)
+                (catch clojure.lang.ExceptionInfo x (:type (ex-data x))))))
     (is (not (.exists (io/file dir (str (:event/id e) ".edn"))))
         "a failed write never leaves a file under the event's name")
     (is (= 1 (count (store/events store tid))) "the ticket still reads back")))
@@ -214,9 +219,12 @@
     (fstore/pack! root tid)
     (doseq [e small] (store/append! store e))
     (testing "a re-pack that dies before its index is installed"
-      (with-redefs [tik.store.file/index-installed!
-                    (fn [& _] (throw (java.io.IOException. "killed")))]
-        (is (thrown? java.io.IOException (fstore/pack! root tid))))
+      (let [ops (fsfake/failing :move 2)]
+        (is (= :briko.fs/failed
+               (try (fstore/pack! root tid {:ops ops})
+                    (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
+        (is (= [:move :move] (mapv first (filter #(= :move (first %)) (fsfake/steps ops))))
+            "the pack was installed and the index was not"))
       (is (= original (read-back)) "every event reads back with its own bytes"))
     (testing "and the next pack completes from that state"
       (is (= (count events) (:packed (fstore/pack! root tid))))
@@ -237,3 +245,16 @@
       (spit idx (pr-str (assoc index :entries [(assoc a :id (:id b)) (assoc b :id (:id a))])))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"does not hash to"
                             (doall (store/events store tid)))))))
+
+(deftest a-file-a-killed-write-staged-is-no-sidecar
+  (let [root (tmp "tik-staged")
+        store (fstore/file-store root)
+        e (first (ge/ops->events [[:assert "seb" [:category] :technical 60]]))
+        tid (:event/ticket e)
+        sidecar (str (:event/id e) ".sig.0123456789abcdef")]
+    (store/append! store e)
+    (store/put-sidecar! store tid sidecar (.getBytes "sig" "UTF-8"))
+    (spit (io/file root "tickets" (str tid) "events"
+                   (str "." sidecar ".briko-" (str/join (repeat 32 "a")) ".tmp"))
+          "torn")
+    (is (= [sidecar] (store/sidecar-names store tid)))))

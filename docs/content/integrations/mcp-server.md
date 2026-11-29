@@ -28,8 +28,10 @@ with one event stream carrying those messages and then the response. A
 request needs the token as `Authorization: Bearer …`, and one whose
 `Origin` is not the server's own is refused, which keeps a web page from
 driving the server through DNS rebinding. The token must be an RFC 6750
-token (letters, digits and `-._~+/`) of at least 32 characters;
-`openssl rand -hex 32` makes one.
+token (letters, digits and `-._~+/`) of at least 32 characters on the
+first line of a file only its owner may access;
+`(umask 077; openssl rand -hex 32 > ~/.local/state/tik/mcp-token)` makes
+one. A token file its group or others can read is refused at start-up.
 
 A client of the `initialize` handshake gets a session: the answer to
 `initialize` carries `Mcp-Session-Id`, and every later request must name

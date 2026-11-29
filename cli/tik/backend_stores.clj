@@ -37,7 +37,7 @@
             [briko.secret :as secret]
             [tik.sign :as sign])
   (:import (java.io File)
-           (java.nio.file Files LinkOption)
+           (java.nio.file Files)
            (java.nio.file.attribute FileAttribute PosixFilePermissions)))
 
 (def store-name-pattern #"[a-z0-9][a-z0-9._-]{0,62}")
@@ -354,22 +354,22 @@
     (catch Exception _ false)))
 
 (defn- token-of
-  "The MCP token in `f`, or a problem string."
+  "The MCP token in the first line of `f`, read by
+  briko.loopback/read-token-file, or a problem string: a file that is
+  missing, that its group or others may access, or that holds no RFC 6750
+  bearer token of at least 32 characters."
   [sname f]
   (let [file (io/file (expand-home f))
         p (str "store " (name sname) ": :mcp-token-file " f)]
     (if-not (.isFile file)
       {:problem (str p " does not exist")}
-      (let [perms (PosixFilePermissions/toString
-                   (Files/getPosixFilePermissions (.toPath file) (make-array LinkOption 0)))
-            token (str/trim (slurp file))]
-        (cond
-          (not= "---" (subs perms 3 6) (subs perms 6 9))
-          {:problem (str p " is readable by others (" perms "); chmod 600 it")}
-          :else (try {:token (loopback/token token)}
-                     (catch clojure.lang.ExceptionInfo _
-                       {:problem (str p " must hold an RFC 6750 bearer token (letters, digits and -._~+/)"
-                                      " of at least 32 characters")})))))))
+      (try {:token (loopback/read-token-file (str file))}
+           (catch clojure.lang.ExceptionInfo e
+             {:problem (case (:type (ex-data e))
+                         ::loopback/insecure-token-file (str p " is readable by others; chmod 600 it")
+                         ::loopback/invalid-token (str p " must hold an RFC 6750 bearer token"
+                                                       " (letters, digits and -._~+/) of at least 32 characters")
+                         (str p ": " (ex-message e)))})))))
 
 (defn- open-store
   "Open one store: its root, its resolved key and what it is checked

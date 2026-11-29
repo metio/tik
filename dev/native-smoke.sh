@@ -332,6 +332,7 @@ fi
 
 port=$(free_port)
 openssl rand -hex 32 > "${work}/mcp-token"
+chmod 600 "${work}/mcp-token"
 TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" "${bin}" serve --host 127.0.0.1 --port "${port}" \
   --mcp-token-file "${work}/mcp-token" --surfaces http,mcp > "${work}/serve.out" 2>&1 &
 serve_pid=$!
