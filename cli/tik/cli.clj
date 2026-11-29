@@ -452,7 +452,9 @@
                     " — nothing ran")))
     (exit! 1)))
 
-(defn- dispatch [cmd parsed]
+(defn- dispatch
+  "Run the command `cmd` with the `parsed` arguments: --help prints the usage, unknown flags are refused, and an unknown verb says so."
+  [cmd parsed]
   ;; --help asks to be TOLD, never to act; on a verb whose empty
   ;; positional means "the whole store", running anyway is a write
   (when (:help (:opts parsed))
@@ -572,10 +574,16 @@
   throw in-process is re-thrown untouched, never reworded as a command
   error. Argument parsing runs INSIDE the guard, so a hostile argv
   (a non-string element from an embedder) fails well like any other
-  input, on both entry points. TIK_DEBUG=1 rethrows for developers."
-  [argv]
+  input, on both entry points. TIK_DEBUG=1 rethrows for developers.
+
+  `io` holds the implementations a command reaches the outside world
+  through, merged into the parsed arguments: :runner, the
+  briko.process Runner every program a command starts runs through (nil
+  for the local runner)."
+  [argv io]
   (letfn [(run [] (let [[cmd & more] argv]
-                    (dispatch cmd (parse-args (vec more)))))]
+                    (dispatch cmd (merge (parse-args (vec more))
+                                         (select-keys io [:runner])))))]
     (if (System/getenv "TIK_DEBUG")
       (run)
       (try
@@ -601,7 +609,7 @@
   "The binary entry point: dispatch with the shared escape handling,
   every exit! terminating the process (the default *exit-fn*)."
   [& args]
-  (dispatch-guarded (vec args)))
+  (dispatch-guarded (vec args) {}))
 
 (defn run-argv-to
   "Run one CLI invocation in process with its stdout and stderr going to
@@ -611,8 +619,12 @@
 
   argv must be a sequence of strings; a non-string element is a caller
   error answered as a clean exit-1 result, never a raw NPE from the
-  parser (the fail-well contract reaches the embedding seam too)."
-  [argv out err]
+  parser (the fail-well contract reaches the embedding seam too).
+
+  `io` is dispatch-guarded's: {:runner r} runs every program the command
+  starts through the briko.process Runner r."
+  ([argv out err] (run-argv-to argv out err {}))
+  ([argv out err io]
   (let [code (volatile! 0)]
     (binding [*out* out
               *err* err
@@ -624,14 +636,14 @@
             (binding [*out* *err*]
               (println "tik: run-argv requires a sequence of string arguments")))
         (try
-          (dispatch-guarded argv)
+          (dispatch-guarded argv io)
           (catch clojure.lang.ExceptionInfo e
             ;; the only ex-info that reaches here is the exit signal —
             ;; dispatch-guarded handles every real command escape and
             ;; re-throws this one; @code already carries the exit value
             (when-not (contains? (ex-data e) ::exit)
               (vreset! code 1))))))
-    @code))
+    @code)))
 
 (defn run-argv
   "The IN-PROCESS entry point beside -main: run one CLI invocation with
@@ -639,12 +651,14 @@
   captured and every exit! — a command's own die/refuse, or the escape
   handler's — is trapped into an exit CODE instead of terminating.
   Returns {:exit int :out string :err string}. The MCP server (and any
-  embedder) reuse the whole CLI through this, no subprocess."
-  [argv]
-  (let [out (java.io.StringWriter.)
-        err (java.io.StringWriter.)
-        code (run-argv-to argv out err)]
-    {:exit code :out (str out) :err (str err)}))
+  embedder) reuse the whole CLI through this, no subprocess. `io` is
+  run-argv-to's."
+  ([argv] (run-argv argv {}))
+  ([argv io]
+   (let [out (java.io.StringWriter.)
+         err (java.io.StringWriter.)
+         code (run-argv-to argv out err io)]
+     {:exit code :out (str out) :err (str err)})))
 
 
 

@@ -49,10 +49,12 @@
   --password (visible to other users in the process list, so it earns a
   warning). Returns nil when none is given — the caller then falls back to
   the device flow. Only the RETRIEVAL command rides in argv, never the
-  secret itself."
-  [opts]
+  secret itself. The command runs through the briko.process Runner
+  `runner` (the local one when nil)."
+  ([opts] (resolve-oidc-password opts nil))
+  ([opts runner]
   (cond
-    (:password-command opts) (secret/resolve1 "password" {:command (:password-command opts)})
+    (:password-command opts) (secret/resolve1 "password" {:command (:password-command opts)} {:runner runner})
     (:password-file opts)    (secret/resolve1 "password" {:file (:password-file opts)})
     (System/getenv "TIK_OIDC_PASSWORD") (System/getenv "TIK_OIDC_PASSWORD")
     (:password opts) (do (binding [*out* *err*]
@@ -61,7 +63,7 @@
                                          " --password-command, --password-file,"
                                          " or TIK_OIDC_PASSWORD")))
                          (:password opts))
-    :else nil))
+    :else nil)))
 
 (defn cmd-bridge-oidc
   "bridge oidc: identity rung 2 (PLAN §9). Login against the config's
@@ -70,8 +72,10 @@
   password via --password-command <pass show …>, --password-file, or
   TIK_OIDC_PASSWORD rather than a literal --password) — and append the
   signed key-binding attestation to the registry ticket. Verification of
-  the binding never calls the IdP."
-  [opts]
+  the binding never calls the IdP. A --password-command runs through
+  the briko.process Runner `runner` (the local one when nil)."
+  ([opts] (cmd-bridge-oidc opts nil))
+  ([opts runner]
   (let [cfg-file (or (:config opts) (str (io/file (root) "oidc.edn")))
         cfg (if (.exists (io/file cfg-file))
               (read-edn-file (io/file cfg-file)) {})
@@ -90,7 +94,7 @@
         s (the-store)
         registry-id (resolve-id s registry-ref)
         endpoints (oidc/discover oidc/http-get issuer)
-        password (resolve-oidc-password opts)
+        password (resolve-oidc-password opts runner)
         response (if (and (:user opts) password)
                    (oidc/password-flow oidc/http-post endpoints client-id
                                        (:user opts) password
@@ -120,7 +124,7 @@
                   (:identity/subject claim) " (" (:identity/username claim)
                   ") to actor '" who "' — attestation " (shash (:event/id e))
                   "… on " registry-id))
-    (exit! 0)))
+    (exit! 0))))
 
 (defn- stage-reached-at
   "The instant the upstream ticket first reached `stage`, from its own
@@ -550,7 +554,9 @@
   [msgid]
   (java.util.UUID/nameUUIDFromBytes (.getBytes (str "tik/mail " msgid) "UTF-8")))
 
-(defn- resolve-or-nil [s ref]
+(defn- resolve-or-nil
+  "The ticket id `ref` names in store `s`, or nil when it names none or several."
+  [s ref]
   (try (resolve-id s ref) (catch Exception _ nil)))
 
 (defn- mail-artifact
@@ -616,8 +622,11 @@
   kept under ::reporter-key, and the receiving process checked to declare
   the reporter fact with a schema a pseudonym satisfies. `key-cache` is an atom
   of resolved keys by spec, so mailboxes sharing a key resolve it once.
-  Throws ex-info on anything that would let the bridge start unsound."
-  [cfg store-root key-cache]
+  Throws ex-info on anything that would let the bridge start unsound. A
+  {:command} key runs through the briko.process Runner `runner` (the
+  local one when nil)."
+  ([cfg store-root key-cache] (prepare-reporter cfg store-root key-cache nil))
+  ([cfg store-root key-cache runner]
   (let [{:keys [reporter block]} cfg
         p (str "mailbox " (pr-str (or (:id cfg) "default")))]
     (when-let [problems (seq (reporter/config-problems p cfg))]
@@ -626,7 +635,7 @@
       cfg
       (let [spec (:key reporter)
             k (or (get @key-cache spec)
-                  (let [k (reporter/resolve-key spec)] (swap! key-cache assoc spec k) k))
+                  (let [k (reporter/resolve-key spec runner)] (swap! key-cache assoc spec k) k))
             table (reporter/table-of reporter)
             fact (reporter/fact-of reporter)
             canon #(.getCanonicalPath (io/file %))
@@ -650,7 +659,7 @@
                                  (pr-str schema) ", which a pseudonym (" reporter/pseudonym-prefix
                                  "<64 hex>) does not satisfy")
                             {:reason :reporter/fact-schema}))))
-        (assoc cfg ::reporter-key k)))))
+        (assoc cfg ::reporter-key k))))))
 
 (defn- reporter-key
   "The resolved key of a config that needs one, or nil when it needs none.
@@ -819,7 +828,9 @@
         (binding [*out* *err*] (println (str pfx "error uid " uid ": " (ex-message e))))
         false))))
 
-(defn- report! [tally]
+(defn- report!
+  "Flush the derivation cache, print the ingest tally and exit 0."
+  [tally]
   (cache-flush!)
   (println (str "ingest complete: " (into (sorted-map) @tally)))
   (exit! 0))
@@ -827,10 +838,11 @@
 (defn- resolve-mailbox
   "A mailbox's IMAP settings with its secrets resolved, retried with
   backoff while the secret source fails (a locked password manager) when
-  `retry?`, else thrown at once."
-  [mb retry?]
+  `retry?`, else thrown at once. A {:command} secret runs through the
+  briko.process Runner `runner` (the local one when nil)."
+  [mb retry? runner]
   (loop [backoff 1000]
-    (let [r (try {:ok (secret/resolve-secrets (:imap mb))}
+    (let [r (try {:ok (secret/resolve-secrets nil (:imap mb) {:runner runner})}
                  (catch clojure.lang.ExceptionInfo e
                    (if retry? {:retry (ex-message e)} (throw e))))]
       (or (:ok r)
@@ -842,8 +854,9 @@
 (defn- watch-mailboxes!
   "Watch every mailbox at once, one thread each, ingesting through
   `handle`. Returns the mailboxes whose watch ended with an error; with
-  production settings a watch only ends that way."
-  [mbs handle]
+  production settings a watch only ends that way. Secrets are resolved
+  through the briko.process Runner `runner` (the local one when nil)."
+  [mbs handle runner]
   (let [failed (atom [])
         threads (mapv (fn [mb]
                         ;; bound-fn: the thread sees this one's output streams
@@ -851,7 +864,7 @@
                         (let [^Runnable f
                               (bound-fn []
                                 (try
-                                  (let [conn (resolve-mailbox mb true)]
+                                  (let [conn (resolve-mailbox mb true runner)]
                                     (println (str (:id mb) ": watching " (:user conn) " on " (:host conn)
                                                   " over IMAP IDLE"))
                                     (imap/watch conn #(handle mb %1 %2)))
@@ -894,8 +907,11 @@
   With --watch it does NOT return: it holds one connection per mailbox
   open and uses IMAP IDLE (RFC 2177) to ingest mail the instant it
   arrives, reconnecting with backoff on any drop — the long-running mode
-  for a backend pipeline or a service unit."
-  [{:keys [opts]}]
+  for a backend pipeline or a service unit.
+
+  Every {:command} secret runs through the briko.process Runner `runner`
+  (the local one when nil)."
+  [{:keys [opts runner]}]
   (let [cfg-file (or (:config opts) (str (io/file (root) "imap.edn")))
         _ (when-not (.exists (io/file cfg-file))
             (die (str "no imap config at " cfg-file
@@ -908,7 +924,7 @@
         mbs (or (mailbox/select (mailbox/mailboxes cfg) (:mailbox opts))
                 (die (str "no mailbox " (pr-str (:mailbox opts)) " in " cfg-file)))
         rkeys (atom {})
-        mbs (mapv #(prepare-reporter % (root) rkeys) mbs)
+        mbs (mapv #(prepare-reporter % (root) rkeys runner) mbs)
         s (the-store)
         tally (atom {})
         lock (Object.)
@@ -918,14 +934,14 @@
                      (cache-flush!)
                      r)))]
     (if (:watch opts)
-      (let [failed (watch-mailboxes! mbs handle)]
+      (let [failed (watch-mailboxes! mbs handle runner)]
         (cache-flush!)
         (println (str "ingest complete: " (into (sorted-map) @tally)))
         (exit! (if (seq failed) 1 0)))
       (let [failed (doall
                     (for [mb mbs
                           :let [ok? (try
-                                      (doseq [{:keys [uid raw]} (imap/fetch-messages (resolve-mailbox mb false))]
+                                      (doseq [{:keys [uid raw]} (imap/fetch-messages (resolve-mailbox mb false runner))]
                                         (handle mb uid raw))
                                       true
                                       (catch clojure.lang.ExceptionInfo e
@@ -954,16 +970,19 @@
   server and re-fetched each poll — harmless because content addressing
   dedups them. Set :delete true for a busy mailbox: a message is removed
   only AFTER it was ingested cleanly, so nothing is lost to a mid-poll
-  crash (the next poll re-fetches and dedups, then deletes)."
-  [{:keys [opts]}]
+  crash (the next poll re-fetches and dedups, then deletes).
+
+  Every {:command} secret runs through the briko.process Runner `runner`
+  (the local one when nil)."
+  [{:keys [opts runner]}]
   (let [cfg-file (or (:config opts) (str (io/file (root) "pop3.edn")))
         _ (when-not (.exists (io/file cfg-file))
             (die (str "no pop3 config at " cfg-file
                       " (need {:pop3 {:host … :user … :password …} :process … :default-actor …})")))
-        cfg (prepare-reporter (read-edn-file (io/file cfg-file)) (root) (atom {}))
+        cfg (prepare-reporter (read-edn-file (io/file cfg-file)) (root) (atom {}) runner)
         s (the-store)
         tally (atom {})]
-    (pop3/process-mailbox (secret/resolve-secrets (:pop3 cfg))
+    (pop3/process-mailbox (secret/resolve-secrets nil (:pop3 cfg) {:runner runner})
                           (fn [uidl raw] (ingest-one! s cfg opts uidl raw tally)))
     (report! tally)))
 
@@ -977,23 +996,26 @@
   opens a new ticket under :process with the body as first comment.
   Loop-safe and idempotent — our own mail and auto-replies never cascade,
   and re-feeding a message is a no-op (see ingest-message!). Set TIK_KEY
-  so the bridge's claims are signed like anyone else's."
-  [{:keys [pos opts]}]
-  (when (= "oidc" (first pos)) (cmd-bridge-oidc opts))
+  so the bridge's claims are signed like anyone else's.
+
+  Every program a subcommand starts for a {:command} secret runs through
+  the briko.process Runner `runner` (the local one when nil)."
+  [{:keys [pos opts runner]}]
+  (when (= "oidc" (first pos)) (cmd-bridge-oidc opts runner))
   (when (= "jwks" (first pos)) (cmd-bridge-jwks opts))
   (when (= "gate" (first pos)) (cmd-bridge-gate opts))
   (when (= "intoto" (first pos)) (cmd-bridge-intoto {:pos (rest pos) :opts opts}))
   (when (= "workload" (first pos)) (cmd-bridge-workload opts))
   (when (= "oid4vci" (first pos)) (cmd-bridge-oid4vci opts))
-  (when (= "imap" (first pos)) (cmd-bridge-imap {:opts opts}))
-  (when (= "pop3" (first pos)) (cmd-bridge-pop3 {:opts opts}))
-  (when (= "github" (first pos)) (sync/cmd-bridge-github opts))
-  (when (= "gitlab" (first pos)) (sync/cmd-bridge-gitlab opts))
-  (when (= "redmine" (first pos)) (sync/cmd-bridge-redmine opts))
+  (when (= "imap" (first pos)) (cmd-bridge-imap {:opts opts :runner runner}))
+  (when (= "pop3" (first pos)) (cmd-bridge-pop3 {:opts opts :runner runner}))
+  (when (= "github" (first pos)) (sync/cmd-bridge-github opts runner))
+  (when (= "gitlab" (first pos)) (sync/cmd-bridge-gitlab opts runner))
+  (when (= "redmine" (first pos)) (sync/cmd-bridge-redmine opts runner))
   (when (= "odoo" (first pos))
     (if (= "describe" (second pos))
-      (sync/cmd-bridge-odoo-describe opts)
-      (sync/cmd-bridge-odoo opts)))
+      (sync/cmd-bridge-odoo-describe opts runner)
+      (sync/cmd-bridge-odoo opts runner)))
   (when-not (= "email" (first pos))
     (die (str "usage: tik bridge email [--config bridge.edn] < message\n"
               "       tik bridge imap [--config imap.edn]\n"
@@ -1012,7 +1034,7 @@
         cfg (prepare-reporter (if (.exists (io/file cfg-file))
                                 (read-edn-file (io/file cfg-file))
                                 {})
-                              (root) (atom {}))
+                              (root) (atom {}) runner)
         {:keys [outcome id msgid facts actor]} (ingest-message! (the-store) cfg (slurp *in*) opts)]
     (cache-flush!)
     (println (case outcome

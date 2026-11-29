@@ -48,6 +48,7 @@
   32)
 
 (defn pseudonym?
+  "Whether `x` is a reporter pseudonym."
   [x]
   (boolean (and (string? x) (re-matches pseudonym-pattern x))))
 
@@ -74,7 +75,9 @@
 
 ;; ---------------------------------------------------------------- config
 
-(defn expand-home ^String [s]
+(defn expand-home
+  "`s` with a leading ~ expanded to the home directory."
+  ^String [s]
   (paths/expand-home (str s)))
 
 (defn key-problem
@@ -88,16 +91,22 @@
     (not (secret/spec? spec)) ":reporter :key must be {:command …}, {:credential …} or {:file …}"
     (contains? spec :env) ":reporter :key {:env …} is refused; every child process inherits the environment"))
 
-(defn- fact-path? [x]
+(defn- fact-path?
+  "Whether `x` is a fact path: a non-empty vector of keywords."
+  [x]
   (and (vector? x) (seq x) (every? keyword? x)))
 
 (def ^:private domain-pattern #"[a-z0-9-]+(\.[a-z0-9-]+)*")
 
-(defn- address-shaped? [x]
+(defn- address-shaped?
+  "Whether `x` normalises to something shaped like a mail address."
+  [x]
   (boolean (and (string? x) (re-matches #"[^@\s<>]+@[a-z0-9-]+(\.[a-z0-9-]+)*"
                                          (normalise-address x)))))
 
-(defn- block-problems [p block reporter]
+(defn- block-problems
+  "Why the `:block` map of the config named `p` is refused, as a vector of messages."
+  [p block reporter]
   (if-not (map? block)
     [(str p ": :block must be a map of :addresses, :domains and :pseudonyms")]
     (let [unknown (remove #{:addresses :domains :pseudonyms} (keys block))
@@ -172,17 +181,19 @@
 (defn resolve-key
   "The key bytes of a sound `:key` spec, resolved now. Refuses a key
   shorter than `min-key-bytes` (counted as UTF-8 bytes of the resolved
-  line); never puts the key in an error."
-  ^bytes [spec]
+  line); never puts the key in an error. A {:command} spec runs through
+  the briko.process Runner `runner` (the local one when nil)."
+  (^bytes [spec] (resolve-key spec nil))
+  (^bytes [spec runner]
   (when-let [p (key-problem spec)]
     (throw (ex-info p {:reason :reporter/bad-key})))
-  (let [k (secret/resolve1 ":reporter :key" spec)
+  (let [k (secret/resolve1 ":reporter :key" spec {:runner runner})
         b (.getBytes ^String (str k) "UTF-8")]
     (when (< (count b) min-key-bytes)
       (throw (ex-info (str ":reporter :key is " (count b) " bytes; it needs at least "
                            min-key-bytes " (for example 64 hex digits from `openssl rand -hex 32`)")
                       {:reason :reporter/short-key})))
-    b))
+    b)))
 
 ;; ---------------------------------------------------------------- blocking
 
@@ -227,18 +238,24 @@
 ;; same address and the later rename wins. No lock is needed, and
 ;; forgetting a row is deleting its file.
 
-(defn- path ^Path [f] (.toPath (io/file f)))
+(defn- path
+  "The java.nio Path of `f`."
+  ^Path [f] (.toPath (io/file f)))
 
 (def ^:private no-follow (make-array LinkOption 0))
 
-(defn- perms [^Path p]
+(defn- perms
+  "The POSIX permissions of `p`, the link itself when it is one."
+  [^Path p]
   (Files/getPosixFilePermissions p no-follow))
 
 (def ^:private foreign-bits
   #{PosixFilePermission/GROUP_READ PosixFilePermission/GROUP_WRITE PosixFilePermission/GROUP_EXECUTE
     PosixFilePermission/OTHERS_READ PosixFilePermission/OTHERS_WRITE PosixFilePermission/OTHERS_EXECUTE})
 
-(defn- attrs ^"[Ljava.nio.file.attribute.FileAttribute;" [mode]
+(defn- attrs
+  "The file attribute setting POSIX permissions `mode`, such as \"rw-------\"."
+  ^"[Ljava.nio.file.attribute.FileAttribute;" [mode]
   (into-array FileAttribute [(PosixFilePermissions/asFileAttribute (PosixFilePermissions/fromString mode))]))
 
 (defn- check-private!
@@ -272,10 +289,14 @@
       (check-private! dir "directory")
       dir)))
 
-(defn- row-name ^String [pseudonym]
+(defn- row-name
+  "The file name of the reporter table row of `pseudonym`."
+  ^String [pseudonym]
   (str (subs pseudonym (count pseudonym-prefix)) ".edn"))
 
-(defn- read-row [^Path f]
+(defn- read-row
+  "The reporter table row at `f`, refused when it is not private or not a map with :address."
+  [^Path f]
   (check-private! f "row")
   (let [m (try (canonical/parse (slurp (.toFile f))) (catch Exception _ nil))]
     (when-not (and (map? m) (string? (:address m)))

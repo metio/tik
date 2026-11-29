@@ -23,7 +23,9 @@
            (java.time Instant)))
 
 (def ^:private ^Instant t0 (Instant/parse "2026-11-27T10:00:00Z"))
-(defn- at [ms] (.plusMillis t0 (long ms)))
+(defn- at
+  "The instant `ms` milliseconds after t0."
+  [ms] (.plusMillis t0 (long ms)))
 (def ^:private cfg {:window-ms 1000 :rate {:per-ms 1000 :burst 10}})
 
 (defn- signed-store!
@@ -37,16 +39,22 @@
                (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str keyf)))) "\n"))
     {:root root :key (str keyf)}))
 
-(defn- tik! [{:keys [root key]} & args]
+(defn- tik!
+  "Run the CLI in process against `root` as seb, signing with `key` when given; returns stdout and asserts exit 0."
+  [{:keys [root key]} & args]
   (binding [core/*root* (str root)]
     (let [r (tik.cli/run-argv (cond-> (into (vec args) ["--actor" "seb"]) key (into ["--key" key])))]
       (assert (zero? (:exit r)) (str args " failed: " (:err r)))
       (:out r))))
 
-(defn- new-ticket! [store title]
+(defn- new-ticket!
+  "The id of a new track ticket titled `title` in `store`."
+  [store title]
   (str/trim (first (str/split-lines (tik! store "new" "track" "--title" title)))))
 
-(defn- fake-sink []
+(defn- fake-sink
+  "[received sink]: a sink collecting every hint into the atom received."
+  []
   (let [got (atom [])]
     [got (reify notifier/Sink (deliver! [_ hint] (swap! got conj hint) true))]))
 
@@ -61,7 +69,9 @@
       (swap! st #(-> % (assoc :registry reg) (assoc-in [:sinks id] sink)))))
   st)
 
-(defn- quiet-tick! [st c t]
+(defn- quiet-tick!
+  "Run one notifier tick and return what it printed to stderr."
+  [st c t]
   (let [err (java.io.StringWriter.)]
     (binding [*err* err] (notifier/tick! st c t))
     (str err)))
@@ -194,7 +204,7 @@
 (deftest a_command_sink_runs_without_a_shell
   (let [dir (h/temp-dir! "notify-cmd")
         out (io/file dir "out")
-        sink (notifier/->CommandSink ["sh" "-c" "printf '%s' \"$1\" > \"$2\"" "sh" "{title}" (str out)])]
+        sink (notifier/->CommandSink ["sh" "-c" "printf '%s' \"$1\" > \"$2\"" "sh" "{title}" (str out)] nil)]
     (is (true? (notifier/deliver! sink {:store "s" :ticket "t" :title "$(touch pwned)" :from []
                                         :to ["open"] :actor "seb"})))
     (is (= "$(touch pwned)" (slurp out)))
@@ -202,7 +212,9 @@
 
 ;; ------------------------------------------------------------ the socket
 
-(defn- no-exit [f]
+(defn- no-exit
+  "Run `f` with exits thrown; nil when it returns, else its exit data and stderr."
+  [f]
   (binding [core/*exit-fn* (fn [code] (throw (ex-info "exit" {:code code})))]
     (let [err (java.io.StringWriter.)]
       (binding [*err* err]
@@ -238,13 +250,17 @@
         (is (= 1 (:code (no-exit #(notifier/open-socket! (str (io/file dir (str/join (repeat 120 "x"))))))))))
       (finally (h/delete-tree! dir)))))
 
-(defn- client [path]
+(defn- client
+  "A connection to the notifier socket at `path`: the channel, a writer stream and a line reader."
+  [path]
   (let [ch (SocketChannel/open (UnixDomainSocketAddress/of ^String (str path)))]
     {:ch ch
      :out (Channels/newOutputStream ch)
      :in (BufferedReader. (InputStreamReader. (Channels/newInputStream ch) "UTF-8"))}))
 
-(defn- send! [{:keys [^java.io.OutputStream out]} m]
+(defn- send!
+  "Write `m` as one JSON line to the client."
+  [{:keys [^java.io.OutputStream out]} m]
   (.write out (.getBytes (str (json/generate-string m) "\n") "UTF-8"))
   (.flush out))
 
@@ -371,7 +387,9 @@
 
 (def ^:private mib (* 1024 1024))
 
-(defn- too-large? [answer]
+(defn- too-large?
+  "Whether `answer` is the parse error for a line over the limit."
+  [answer]
   (and (= -32700 (get-in answer ["error" "code"]))
        (nil? (get answer "id"))
        (contains? answer "id")
