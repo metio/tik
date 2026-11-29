@@ -108,10 +108,22 @@ its version, method and resource or tool name in the
 `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers, and is
 refused with `400` when they differ from the body.
 
-Requests run one after another, each to its end, over stdio and HTTP
-alike; `notifications/cancelled` cancels nothing. A script that pipes
-its requests into `tik mcp` and closes stdin reads every answer. The
-server offers logging: after `logging/setLevel`, or with the log level
+Over stdio, each request runs on a thread of its own and answers
+arrive in the order the requests finish, so match an answer to its
+request by `id`. Tool calls still run the CLI one at a time.
+`notifications/cancelled` naming a request that waits for its turn stops
+it: it runs nothing and is answered nothing. A request whose CLI run has
+begun is never interrupted, so a write either lands whole or never
+starts; once you have cancelled a write, check with `tik_explain`
+whether it landed, since no answer will say so. A script that pipes its
+requests into `tik mcp` and closes stdin reads every answer: the server
+waits for every request it accepted, each bounded by a five-minute
+deadline, before it exits.
+
+Over HTTP, requests run to their end and `notifications/cancelled`
+cancels nothing: a 2026-07-28 request carries no session, so the server
+could not tell one client's request 1 from another's. The server offers
+logging: after `logging/setLevel`, or with the log level
 in a 2026-07-28 request's `_meta`, a refused tool call is sent as a
 `warning` and what a successful call printed on stderr as a `notice`.
 

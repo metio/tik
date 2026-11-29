@@ -32,7 +32,9 @@
   version and capabilities in `_meta`), logging, and the legacy sessions,
   which over HTTP are minted on initialize and named in Mcp-Session-Id. A tool
   call's refusal, and the warnings a successful call printed, also reach
-  the client as log messages.
+  the client as log messages. Over stdio, `notifications/cancelled`
+  cancels a request that has not begun its CLI run (see `run-cli`); /mcp
+  cancels nothing (see `http-endpoint`).
 
   Run: TIK_ROOT=… TIK_ACTOR=agent-x TIK_KEY=… tik mcp
   (or `bb mcp` from the dev shell — the same loop on either runtime), or
@@ -43,6 +45,7 @@
             [briko.mcp :as mcp]
             [briko.mcp.completion :as completion]
             [briko.mcp.http :as http]
+            [briko.mcp.inflight :as inflight]
             [briko.mcp.logging :as logging]
             [briko.mcp.prompts :as prompts]
             [briko.mcp.session :as session]
@@ -53,7 +56,9 @@
             [tik.cli-core :as core]
             [tik.context :as context]
             [tik.skills :as skills])
-  (:import (java.nio.file Files LinkOption Path Paths)))
+  (:import (java.nio.file Files LinkOption Path Paths)
+           (java.util.concurrent TimeUnit)
+           (java.util.concurrent.locks ReentrantLock)))
 
 ;; A message is read within 1 MiB: every tool call writes at most one
 ;; event, and tik.api refuses to read an event over 1 MiB. briko.mcp reads
@@ -71,18 +76,50 @@
 
 ;; ------------------------------------------------------------ the CLI
 
-(def ^:private cli-lock
+(def ^:private ^ReentrantLock cli-lock
   "Held around every in-process CLI run: the CLI was written for one
-  invocation per process, so two runs never overlap."
-  (Object.))
+  invocation per process, so two runs never overlap. Fair, so waiting
+  requests take it in the order they began to wait."
+  (ReentrantLock. true))
+
+(def ^:private lock-poll-ms
+  "How long a waiting run blocks on the lock before it checks again
+  whether its request was cancelled."
+  50)
+
+(defn run-locked
+  "Runs `argv` with `cli` (argv -> {:exit :out :err}) while holding
+  `lock`, a java.util.concurrent.locks.Lock. Returns what `cli`
+  returned, or :cancelled when `cancelled?` (a function of no arguments)
+  held at one of the two safe points before the run began: while the
+  run waited for the lock, checked every lock-poll-ms, and once it held
+  the lock, just before `cli` starts.
+
+  A run that has begun is never interrupted, so a write either lands
+  whole or never starts: the CLI checks the frontier and appends its
+  event as one step, which a cancellation inside it would cut in two.
+  The second check runs under the lock, so no other run can begin
+  between it and the start of this one."
+  [^java.util.concurrent.locks.Lock lock cli argv cancelled?]
+  (loop []
+    (cond
+      (cancelled?) :cancelled
+      (.tryLock lock lock-poll-ms TimeUnit/MILLISECONDS)
+      (try
+        (if (cancelled?) :cancelled (cli argv))
+        (finally (.unlock lock)))
+      :else (recur))))
 
 (defn run-cli
-  "Runs a tik CLI invocation IN-PROCESS (cli/run-argv), one at a time:
-  the same dispatch the binary uses, output captured, exit trapped — no
-  subprocess, so an MCP tool call costs a function call, not a fresh
-  babashka startup. Returns {:exit :out :err}."
-  [argv]
-  (locking cli-lock (cli/run-argv (mapv str argv))))
+  "Runs a tik CLI invocation IN-PROCESS (cli/run-argv), one at a time
+  under cli-lock: the same dispatch the binary uses, output captured,
+  exit trapped — no subprocess, so an MCP tool call costs a function
+  call, not a fresh babashka startup. Returns {:exit :out :err}, or
+  :cancelled when `cancelled?` (never true unless given) held before
+  the run began (see `run-locked`)."
+  ([argv] (run-cli argv (constantly false)))
+  ([argv cancelled?]
+   (run-locked cli-lock #(cli/run-argv (mapv str %)) argv cancelled?)))
 
 (defn- in-store
   "`f` called inside the store context `ctx`, or as it is without one. A
@@ -90,6 +127,13 @@
   store's server names its store explicitly."
   [ctx f]
   (if ctx (context/with-store ctx (f)) (f)))
+
+(defn- run-for
+  "Runs `argv` with the runner `run` for the briko.mcp request
+  `request`, inside the store context `ctx`: :cancelled once the request
+  is cancelled before the run began (see `run-cli`)."
+  [run ctx request argv]
+  (in-store ctx #(run argv (fn [] (mcp/cancelled? request)))))
 
 ;; ------------------------------------------------------------ the tools
 
@@ -179,19 +223,24 @@
   "The briko.mcp :call of the tool `tool-name`: the CLI's output as
   text, a refusal or a failed run as a tool error. A refusal is also
   logged at warning, and what a successful run printed on stderr at
-  notice."
+  notice. A request cancelled before its run began runs nothing and
+  returns a tool error, which briko drops: a cancelled request is
+  answered nothing."
   [tool-name {:keys [run ctx]}]
   (fn [args request]
     (let [argv (in-store ctx #(tool-argv tool-name args (actor)))
-          {:keys [exit out err]} (if (map? argv)
-                                   {:exit 1 :out "" :err (:refused argv)}
-                                   (in-store ctx #(run argv)))
-          failed? (not (zero? exit))
-          text (if failed? (str out err) out)]
-      (cond
-        failed? (logging/log! request "warning" {:tool tool-name :refused text} {:logger "tik"})
-        (not (str/blank? err)) (logging/log! request "notice" {:tool tool-name :stderr err} {:logger "tik"}))
-      {:text text :error? failed?})))
+          result (if (map? argv)
+                   {:exit 1 :out "" :err (:refused argv)}
+                   (run-for run ctx request argv))]
+      (if (= :cancelled result)
+        {:text "cancelled before it ran" :error? true}
+        (let [{:keys [exit out err]} result
+              failed? (not (zero? exit))
+              text (if failed? (str out err) out)]
+          (cond
+            failed? (logging/log! request "warning" {:tool tool-name :refused text} {:logger "tik"})
+            (not (str/blank? err)) (logging/log! request "notice" {:tool tool-name :stderr err} {:logger "tik"}))
+          {:text text :error? failed?})))))
 
 ;; ------------------------------------------------------------ the prompt
 
@@ -209,12 +258,16 @@
     (catch clojure.lang.ExceptionInfo _ nil)))
 
 (defn- cli-json
-  "The JSON value a successful CLI run printed, or the -32602 refusal
-  naming what the CLI said."
-  [{:keys [exit out err]} what]
-  (if (zero? exit)
-    (json/parse-string out)
-    (mcp/rpc-error! mcp/invalid-params (str what ": " (str/trim (str out err))))))
+  "The JSON value a successful CLI run `result` printed, the -32602
+  refusal naming what the CLI said, or a -32603 error for a run
+  cancelled before it began, which briko drops unanswered."
+  [result what]
+  (when (= :cancelled result)
+    (mcp/rpc-error! mcp/internal-error (str what ": cancelled before it ran")))
+  (let [{:keys [exit out err]} result]
+    (if (zero? exit)
+      (json/parse-string out)
+      (mcp/rpc-error! mcp/invalid-params (str what ": " (str/trim (str out err)))))))
 
 (defn work-ticket-text
   "The work-ticket prompt for ticket `id`: its frontier as tik explain
@@ -241,9 +294,9 @@
    :title "Work a tik ticket"
    :description "The evidence a ticket still misses for each stage it can reach next, and the runbook of the first of them."
    :arguments [{:name "ticket" :description "The ticket id, or a prefix naming one ticket" :required true}]
-   :get (fn [{:strs [ticket]} _]
+   :get (fn [{:strs [ticket]} request]
           (when (str/blank? ticket) (mcp/rpc-error! mcp/invalid-params "work-ticket needs a ticket"))
-          (let [frontier (cli-json (in-store ctx #(run ["explain" "--format=json" "--" ticket])) "tik explain")
+          (let [frontier (cli-json (run-for run ctx request ["explain" "--format=json" "--" ticket]) "tik explain")
                 root (in-store ctx core/root)]
             {:description (str "Work tik ticket " ticket)
              :messages [{:role "user"
@@ -252,12 +305,13 @@
 
 (defn- open-ticket-ids
   "A completer of the work-ticket argument: the ids of the open tickets
-  that start with what the user typed, in board order."
+  that start with what the user typed, in board order; none when the
+  board cannot be read or the request was cancelled before the run."
   [{:keys [run ctx]}]
-  (fn [value _ _]
-    (let [{:keys [exit out]} (in-store ctx #(run ["ls" "--format=json"]))]
-      (if (zero? exit)
-        (vec (for [{:strs [id] settled "settled?"} (json/parse-string out)
+  (fn [value _ request]
+    (let [result (run-for run ctx request ["ls" "--format=json"])]
+      (if (and (map? result) (zero? (:exit result)))
+        (vec (for [{:strs [id] settled "settled?"} (json/parse-string (:out result))
                    :when (and (string? id) (not settled) (str/starts-with? id (str value)))]
                id))
         []))))
@@ -286,16 +340,16 @@
   "The options of `server` and the transports, the real implementation
   of each: the in-process CLI, the store's manifest signer, runbooks
   read from disk, the skill catalog of this build, a fresh session
-  registry and a log limiter. `ctx` is the store context a multi-store
-  backend serves, nil otherwise.
+  registry, a log limiter and a fresh in-flight registry. `ctx` is the
+  store context a multi-store backend serves, nil otherwise.
 
-  There is no in-flight registry, so requests run one after another and
-  none can be cancelled. Every CLI run holds one lock, so running
-  requests side by side would gain nothing. And briko.mcp.inflight frees
-  a request before its answer is written, so briko.mcp.stdio/serve,
-  which waits for the registry to empty once its input ends, can return
-  before the last answer is out: a client that pipes its requests and
-  closes stdin loses it."
+  With the in-flight registry each stdio request runs on a thread of
+  its own, so `notifications/cancelled` reaches it while it waits for
+  the CLI lock (see `run-cli`). `serve-stdio` waits for every request
+  it started, each bounded by the registry's deadline, before it
+  returns, so a client that pipes its requests and closes stdin still
+  reads every answer.
+  `http-endpoint` leaves the registry out (see there)."
   [ctx]
   {:ctx ctx
    :run run-cli
@@ -303,36 +357,57 @@
    :runbook read-runbook
    :catalog skills/catalog
    :sessions (session/registry)
-   :limiter (logging/limiter)})
+   :limiter (logging/limiter)
+   :inflight (inflight/registry)})
 
 (defn server
   "The briko.mcp server of one store: the tools, the work-ticket prompt
-  and its completion, the skill catalog and logging.
-  `opts` (see `options`): :run, argv -> {:exit :out :err}; :sign, a
-  manifest entry -> its _meta value; :runbook, (root hint) -> text or
-  nil; :catalog, a briko.skill-catalog catalog; :ctx, the store context
-  or nil; :sessions and :limiter, the session registry and the log
-  limiter, each optional."
-  [{:keys [catalog sign sessions limiter] :as opts}]
+  and its completion, the skill catalog, logging and, with an in-flight
+  registry, cancellation.
+  `opts` (see `options`): :run, (argv cancelled?) -> {:exit :out :err}
+  or :cancelled (see `run-cli`); :sign, a manifest entry -> its _meta
+  value; :runbook, (root hint) -> text or nil; :catalog, a
+  briko.skill-catalog catalog; :ctx, the store context or nil;
+  :sessions, :limiter and :inflight, the session registry, the log
+  limiter and the in-flight registry, each optional."
+  [{:keys [catalog sign sessions limiter inflight] :as opts}]
   (mcp/server
    {:server-info server-info
     :instructions instructions
     :cache cache-hints
-    :features [(mcp/tools (mapv #(assoc % :call (tool-call (:name %) opts)) tool-defs))
+    :features (cond-> [(mcp/tools (mapv #(assoc % :call (tool-call (:name %) opts)) tool-defs))
                        (prompts/feature [(work-ticket opts)])
                        (completion/feature {:prompts {"work-ticket" {"ticket" (open-ticket-ids opts)}}})
                        (catalog/feature catalog {:sign sign})
-               (logging/feature (cond-> {} sessions (assoc :sessions sessions) limiter (assoc :limiter limiter)))]}))
+                       (logging/feature (cond-> {} sessions (assoc :sessions sessions) limiter (assoc :limiter limiter)))]
+                inflight (conj (inflight/feature inflight)))}))
+
+(def ^:private stdio-shutdown-ms
+  "How long serve-stdio lets requests still running finish once its
+  input ended: as long as the in-flight registry lets any request run,
+  so a client that pipes many requests and closes stdin reads every
+  answer, however long the queue behind the CLI lock."
+  (:deadline-ms inflight/defaults))
 
 (defn serve-stdio
   "Answers one JSON-RPC message per line of the port's input until it
   ends (see briko.mcp.stdio/serve), and the connection is one legacy
   session. `opts` as `options` returns them, plus :port, the stdio port
-  (the process's stdin and stdout unless given). Requests run one after
-  another, in the order they arrived (see `options`)."
-  [{:keys [sessions port] :as opts}]
+  (the process's stdin and stdout unless given), and :shutdown-ms, how
+  long requests may still run once the input ended (stdio-shutdown-ms
+  unless given).
+
+  With :inflight every request runs on a thread of its own, which
+  inherits no dynamic binding (a store is named through :ctx), answers
+  arrive in the order requests finish, and `notifications/cancelled`
+  cancels a request that has not begun its CLI run; serve returns once
+  every answer is written. Without it, requests run one after another
+  on this thread."
+  [{:keys [sessions port inflight shutdown-ms] :as opts}]
   (stdio/serve (server opts) (cond-> {:max-message-bytes max-message-bytes :sessions sessions}
-                               port (assoc :port port))))
+                               port (assoc :port port)
+                               inflight (assoc :inflight inflight
+                                               :shutdown-ms (or shutdown-ms stdio-shutdown-ms)))))
 
 ;; ------------------------------------------------------------ over HTTP
 
@@ -375,11 +450,19 @@
   `token` is the bearer token, refused unless
   it is an RFC 6750 token of at least 32 characters, `port` the port
   served, and `ctx` the store context of a multi-store backend, nil
-  otherwise. `overrides` replaces any of `options`, for tests."
+  otherwise. `overrides` replaces any of `options`, for tests.
+
+  /mcp runs without an in-flight registry, so its requests cannot be
+  cancelled. briko keys a running request by its legacy session and
+  JSON-RPC id, and a 2026-07-28 request carries no session: every
+  modern client's request 1 would share the key [nil 1], so a second
+  client's request would be refused as a duplicate while the first
+  runs, and one client's `notifications/cancelled` could cancel
+  another's request."
   ([cfg] (http-endpoint cfg nil))
   ([{:keys [token port ctx]} overrides]
    (let [token (loopback/token token)
-         {:keys [sessions] :as opts} (merge (options ctx) overrides)
+         {:keys [sessions] :as opts} (dissoc (merge (options ctx) overrides) :inflight)
          srv (server opts)
          serve-opts {:guard (guard token port)
                      :max-message-bytes max-message-bytes

@@ -408,9 +408,13 @@ which admits exactly the actions its actor may take on a ticket right now.
   and is never answered, so a `tools/call` needs an `id` to act. A
   missing, mistyped or unknown argument is a tool error naming the
   parameter (`tik_new needs the parameter title; it takes process, repo,
-  title`), as is a blank one (`missing required argument(s): …`). Requests
-  run one after another and cannot be cancelled, so a client that pipes
-  its requests and closes stdin reads every answer.
+  title`), as is a blank one (`missing required argument(s): …`). Over
+  stdio, answers arrive in the order requests finish (match them by `id`),
+  and `notifications/cancelled` stops a call still waiting for its turn at
+  the CLI: it runs nothing and is answered nothing. A call whose CLI run
+  has begun completes whole, so after cancelling a write, check with
+  `tik_explain` whether it landed. A client that pipes its requests and
+  closes stdin still reads every answer. Over HTTP nothing is cancelled.
   A refused call is also sent as a `warning` log message, and what a
   successful call printed on stderr (a similar-ticket note, say) as a
   `notice`, once the client has set a log level.
