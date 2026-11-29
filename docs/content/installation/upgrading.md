@@ -7,7 +7,7 @@ tags: [upgrade, operations]
 Releases that need nothing from you have no entry here; the release notes
 list every change.
 
-## 2026.11.30
+## 2026.11.29
 
 `tik serve --mcp-token-file F` refuses to start when the token file can be
 read, written or executed by its group or by others, and it reads the token
