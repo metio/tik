@@ -393,7 +393,7 @@
                    :host (gl/host-of (:url cfg)))
         token (secret/resolve1 "token" (or (:token cfg) {:env "GITLAB_TOKEN"}) {:runner runner})
         api (or (:api cfg) (str (str/replace (:url cfg) #"/+$" "") "/api/v4"))
-        tally (forge/with-tunnel (:tunnel cfg) api
+        tally (forge/with-tunnel (:tunnel cfg) api runner
                 (fn [base] (gitlab-poll! s (gl/json-getter base token) cfg ctx opts)))]
     (finish! "gitlab" tally))))
 

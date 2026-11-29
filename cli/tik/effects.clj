@@ -7,7 +7,8 @@
   program; secrets in any sink field resolve through briko.secret at send
   time. Delivery state is disposable — the ledger makes it at-least-once,
   and truth is never touched."
-  (:require [briko.process :as proc]
+  (:require [briko.http :as http]
+            [briko.process :as proc]
             [briko.secret :as secret]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -140,29 +141,50 @@
               (when (pos? (.getPort u)) (str ":" (.getPort u)))))
        (catch Exception _ "the sink URL")))
 
+(def ^:private post-options
+  "How a webhook POST is sent through briko.http: within one minute, a
+  response body of at most 16 MiB, up to five redirects (credentials
+  dropped across origins), and plain http allowed, since a self-hosted
+  endpoint on the local network often has no certificate."
+  {:as :bytes
+   :timeout-ms 60000
+   :max-redirects 5
+   :allow-insecure-http? true})
+
 (defn post!
-  "POST JSON; babashka's built-in http client, resolved lazily so the
-  namespace loads on the JVM too. Extra headers come from the sink's
-  :headers — enough for every token-authenticated service (opsgenie's
-  GenieKey, gotify's X-Gotify-Key, bearer tokens) without tik ever
-  storing credentials anywhere but the operator's own config or, via
-  {:env \"NAME\"} values, the process environment."
+  "POST the JSON `body` to `url` through briko.http, carried by the
+  briko.http Transport `transport` (the JDK client when nil). Extra
+  headers come from the sink's :headers — enough for every
+  token-authenticated service (opsgenie's GenieKey, gotify's
+  X-Gotify-Key, bearer tokens) without tik ever storing credentials
+  anywhere but the operator's own config or, via {:env \"NAME\"} values,
+  the process environment.
+
+  A non-2xx answer (429/400/5xx) is a DELIVERY FAILURE: it throws, so the
+  caller counts it failed and leaves the ledger unmarked (retry next run)
+  instead of ledgering it as sent (at-least-once, ADR 0019). So does a
+  briko.http refusal (unreachable, timed out, too large). Every message
+  carries only the redacted endpoint, because the full URL can hold a
+  webhook secret and the message is printed to stderr."
   ;; `headers` arrive already secret-resolved (the whole sink is resolved
   ;; before dispatch), so this only merges the content type.
-  [url body headers]
-  (let [post (requiring-resolve 'babashka.http-client/post)
-        r (post url {:headers (merge {"Content-Type" "application/json"} headers)
-                     :body body
-                     :throw false})]
-    ;; a non-2xx (429/400/5xx) is a DELIVERY FAILURE — throw so the caller
-    ;; counts it failed and leaves the ledger unmarked (retry next run),
-    ;; not silently ledger it as sent (at-least-once, ADR 0019). The
-    ;; message carries only the redacted endpoint — the full URL can hold
-    ;; a webhook secret and this message is printed to stderr on failure.
-    (when-not (<= 200 (long (or (:status r) 0)) 299)
-      (throw (ex-info (str "POST " (redact-url url) " → HTTP " (:status r))
-                      {:status (:status r) :host (redact-url url)})))
-    r))
+  ([url body headers] (post! url body headers nil))
+  ([url body headers transport]
+   (let [r (try (http/request :post (str url)
+                              (assoc post-options
+                                     :headers (merge {"Content-Type" "application/json"} headers)
+                                     :body body
+                                     :transport transport))
+                (catch clojure.lang.ExceptionInfo e
+                  (if (http/refusal? e)
+                    (throw (ex-info (str "POST " (redact-url url) " failed ("
+                                         (name (:type (ex-data e))) ")")
+                                    {:host (redact-url url) :type (:type (ex-data e))}))
+                    (throw e))))]
+     (when-not (<= 200 (long (:status r)) 299)
+       (throw (ex-info (str "POST " (redact-url url) " → HTTP " (:status r))
+                       {:status (:status r) :host (redact-url url)})))
+     r)))
 
 (def sink-timeout-ms
   "How long an :email or :command sink's program may run before it and its
@@ -195,8 +217,10 @@
   admits as its one coordination exception.
 
   Every program a sink or a {:command} secret names runs through the
-  briko.process Runner `runner` (the local one when nil)."
-  [{:keys [pos opts runner]}]
+  briko.process Runner `runner` (the local one when nil), and every
+  webhook goes through the briko.http Transport `transport` (the JDK
+  client when nil)."
+  [{:keys [pos opts runner transport]}]
   (when-not (= "run" (first pos))
     (die "usage: tik effects run [--config effects.edn] [--dry-run]"))
   (let [cfg-file (or (:config opts) (str (io/file (root) "effects.edn")))
@@ -272,7 +296,7 @@
                   (throw (ex-info (str "command sink failed: " problem)
                                   {:sink :command}))))
               (post! (:url sink) (json-str (effect-payload sink tr))
-                     (:headers sink))))
+                     (:headers sink) transport)))
               (spit ledger-file (str key "\n") :append true)
               (swap! fired inc)
               (println "sent" (safe-name (:type sink)) "<-"
