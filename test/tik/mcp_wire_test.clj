@@ -46,11 +46,15 @@
   "The JSON text of the message m."
   [m] (json/generate-string m))
 
+(defn- request-map
+  "A request to `method` with `params` and `id`, as a map."
+  [method params id]
+  (cond-> {"jsonrpc" "2.0" "id" id "method" method} (some? params) (assoc "params" params)))
+
 (defn- request
   "A request to method with params, as JSON text."
   [method params & [id]]
-  (msg (cond-> {"jsonrpc" "2.0" "id" (or id 1) "method" method}
-         (some? params) (assoc "params" params))))
+  (msg (request-map method params (or id 1))))
 
 (defn- with-store
   "f run with the CLI's store root in a fresh temporary directory."
@@ -60,7 +64,7 @@
   "A CLI runner that answers every run with `answer` and counts the runs
   in the atom `calls`."
   [calls answer]
-  (fn [_] (swap! calls inc) answer))
+  (fn [_ _] (swap! calls inc) answer))
 
 ;; --------------------------------------------- behaviour that stays
 
@@ -166,6 +170,22 @@
     (mcp/serve-stdio (assoc (test-options overrides) :port port))
     (mapv json/parse-string (stdio-fake/written port))))
 
+(defn- stdio-dialogue
+  "What the stdio server writes, parsed, when a client sends each of the
+  message maps `msgs` in turn and waits for the answer of each request
+  before it sends the next, as a client does whose next request depends
+  on the last answer. `overrides` go over the test options."
+  [msgs overrides]
+  (let [port (stdio-fake/pipe)
+        done (future (mcp/serve-stdio (assoc (test-options overrides) :port port)))]
+    (doseq [m msgs]
+      (stdio-fake/feed! port (msg m))
+      (when (contains? m "id")
+        (stdio-fake/await-written port (fn [w] (some #(= (get m "id") (get (json/parse-string %) "id")) w)) 5000)))
+    (stdio-fake/end! port)
+    (deref done 5000 ::timeout)
+    (mapv json/parse-string (stdio-fake/written port))))
+
 (deftest stdio-answers-one-line-per-request-and-survives-garbage
   (with-store
     (fn []
@@ -190,10 +210,10 @@
 
 (deftest a-refusal-reaches-the-client-as-a-log-message-at-the-level-it-set
   (let [run (constantly {:exit 1 :out "" :err "refused: not admitted"})
-        lines (stdio-lines (str (request "initialize" {"protocolVersion" "2025-11-25"} 1) "\n"
-                                (request "logging/setLevel" {"level" "warning"} 2) "\n"
-                                (request "tools/call" {"name" "tik_actions" "arguments" {"ticket" "t"}} 3) "\n")
-                           {:run run})
+        lines (stdio-dialogue [(request-map "initialize" {"protocolVersion" "2025-11-25"} 1)
+                               (request-map "logging/setLevel" {"level" "warning"} 2)
+                               (request-map "tools/call" {"name" "tik_actions" "arguments" {"ticket" "t"}} 3)]
+                              {:run run})
         logged (filter #(= "notifications/message" (get % "method")) lines)]
     (is (= [{"level" "warning" "logger" "tik" "data" {"tool" "tik_actions" "refused" "refused: not admitted"}}]
            (mapv #(get % "params") logged)))
@@ -201,10 +221,10 @@
 
 (deftest what-a-successful-call-printed-on-stderr-is-logged-at-notice
   (let [run (constantly {:exit 0 :out "[]" :err "note: looks like another ticket"})
-        lines (stdio-lines (str (request "initialize" {"protocolVersion" "2025-11-25"} 1) "\n"
-                                (request "logging/setLevel" {"level" "debug"} 2) "\n"
-                                (request "tools/call" {"name" "tik_board" "arguments" {}} 3) "\n")
-                           {:run run})]
+        lines (stdio-dialogue [(request-map "initialize" {"protocolVersion" "2025-11-25"} 1)
+                               (request-map "logging/setLevel" {"level" "debug"} 2)
+                               (request-map "tools/call" {"name" "tik_board" "arguments" {}} 3)]
+                              {:run run})]
     (is (= ["notice"] (keep #(get-in % ["params" "level"]) (filter #(= "notifications/message" (get % "method")) lines))))
     (is (= "[]" (get-in (last lines) ["result" "content" 0 "text"])))))
 
@@ -312,7 +332,7 @@
   "A CLI runner answering `tik explain` with `explained` and `tik ls`
   with `listed`, recording each argv in the atom `seen`."
   [seen explained listed]
-  (fn [argv]
+  (fn [argv _]
     (swap! seen conj (vec argv))
     (case (first argv)
       "explain" explained
