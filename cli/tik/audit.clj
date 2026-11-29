@@ -254,8 +254,10 @@
   of tickets; a witness countersignature over the root timestamps
   everything at once. Only the SIDECAR is kept (roots/): the root
   document is derived and regenerates byte-identically, so verification
-  re-derives it and checks the signature against fresh bytes."
-  [{:keys [opts]}]
+  re-derives it and checks the signature against fresh bytes. --anchor
+  runs `ots` through the briko.process Runner `runner` (the local one
+  when nil)."
+  [{:keys [opts runner]}]
   (let [s (the-store)
         doc (store-root-doc s)
         bytes (canonical/emit doc)
@@ -282,7 +284,7 @@
       ;; its surfaces, and works identically without this flag; the
       ;; .ots sidecar is just one more detached endorsement for those
       ;; who want third-party timestamping (PLAN §10).
-      (when-not (zero? (long (:exit (proc/run ["sh" "-c" "command -v ots"]))))
+      (when-not (zero? (long (:exit (proc/run ["sh" "-c" "command -v ots"] {:runner runner}))))
         (die (str "--anchor needs the external `ots` tool"
                   " (opentimestamps-client) — entirely optional;"
                   " everything else works without it")))
@@ -293,7 +295,7 @@
         (spit f bytes)
         ;; ots asks public calendar servers; five minutes covers a slow
         ;; one without letting an unreachable one hold the witness run
-        (let [r (proc/run ["ots" "stamp" (str f)] {:timeout-ms 300000})]
+        (let [r (proc/run ["ots" "stamp" (str f)] {:timeout-ms 300000 :runner runner})]
           (if (and (zero? (long (:exit r)))
                    (.exists (io/file (str f ".ots"))))
             (do (.renameTo (io/file (str f ".ots")) ots-target)
@@ -893,7 +895,9 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
 ")
 
 
-(defn bundle-readme [id title process-hash]
+(defn bundle-readme
+  "The README.md of a bundle of ticket `id` titled `title`: what the files are and how to verify them."
+  [id title process-hash]
   (str "<!--\nSPDX-FileCopyrightText: The tik Authors\n"
        "SPDX-License-Identifier: 0BSD\n-->\n\n"
        "# Evidence bundle: " title "\n\n"
@@ -945,8 +949,10 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
        "same evidence, which is the point.\n"))
 
 (defn- write-bundle!
-  "Assemble ticket `id`'s bundle in the directory `work` and pack it to `out`."
-  [s id state phash ^File out ^File work]
+  "Assemble ticket `id`'s bundle in the directory `work` and pack it to
+  `out` with tar, run through the briko.process Runner `runner` (the
+  local one when nil)."
+  [s id state phash ^File out runner ^File work]
   (let [bdir (io/file work "bundle")
         copy! (fn [^File src ^File dst]
                 (when (.exists src)
@@ -1070,7 +1076,7 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
     ;; tar packs a local directory: no deadline, since a slow disk must
     ;; not turn a complete bundle into a refused one
     (let [r (proc/run ["tar" "czf" (str (.getAbsoluteFile out)) "-C" (str bdir) "."]
-                      {:timeout-ms :none})]
+                      {:timeout-ms :none :runner runner})]
       (when-not (zero? (long (:exit r))) (die (str "tar failed: " (:err r)))))
     (println (str "wrote " out))
     (println (str "verify anywhere with: tar xzf, then ./verify.sh"
@@ -1080,13 +1086,13 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
   "The evidence bundle (PLAN §10): one ticket as a portable artifact a
   third party verifies with coreutils + ssh-keygen (and openssl, for a
   bundle carrying identity bindings) — no tik, no trust in us. This is H5's deliverable and the thing H8 sells."
-  [{:keys [pos opts]}]
+  [{:keys [pos opts runner]}]
   (let [ticket (or (first pos) (die "usage: tik bundle <id> [--out file.tgz]"))
         s (the-store)
         {:keys [id state]} (load-ticket s ticket)
         phash (:process-hash state)
         out (io/file (or (:out opts) (str "tik-bundle-" (sid id) ".tgz")))]
-    (call-with-temp-dir "tik-bundle" #(write-bundle! s id state phash out %))))
+    (call-with-temp-dir "tik-bundle" #(write-bundle! s id state phash out runner %))))
 
 (defn verify-definitions
   "Audit processes/by-hash/: every archived definition's bytes hash to

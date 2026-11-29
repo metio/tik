@@ -50,14 +50,22 @@
 ;; subscription request is already capped at tik.notify/max-request-bytes
 ;; before it is parsed. Lines on the channel's stdin are capped at
 ;; max-channel-line-bytes (see cmd-channel).
-(defn- json-parse [s] (json/parse-string s))
-(defn- json-emit [x] (json/write-string x))
+(defn- json-parse
+  "The JSON text `s` parsed through briko.json."
+  [s] (json/parse-string s))
+(defn- json-emit
+  "`x` written as JSON through briko.json."
+  [x] (json/write-string x))
 
-(defn- log [& parts]
+(defn- log
+  "Print the `parts` to stderr as one tik notify line."
+  [& parts]
   (binding [*out* *err*]
     (println (str/join " " (cons "tik notify:" parts)))))
 
-(defn- path-of ^Path [f] (.toPath (io/file (str f))))
+(defn- path-of
+  "The java.nio Path of `f`."
+  ^Path [f] (.toPath (io/file (str f))))
 (def ^:private no-follow (make-array LinkOption 0))
 
 (def ^:private process-owner
@@ -75,7 +83,9 @@
 
 ;; ------------------------------------------------------------ observing
 
-(defn- file-digest [^File f]
+(defn- file-digest
+  "The SHA-256 of the file `f`, or \"absent\" when it is no file."
+  [^File f]
   (if (.isFile f)
     (canonical/sha256-hex-bytes (Files/readAllBytes (.toPath f)))
     "absent"))
@@ -151,7 +161,9 @@
 
 ;; ------------------------------------------------------------ cursor
 
-(defn- read-cursor [^File f]
+(defn- read-cursor
+  "The cursors kept in `f`, or none when it is missing or unreadable."
+  [^File f]
   (if (.isFile f)
     (try (n/edn->cursor (read-edn-file f))
          (catch Exception e
@@ -171,20 +183,22 @@
 (defprotocol Sink
   (deliver! [sink hint] "Hand one hint over; true when it left, false when the sink is gone."))
 
-(defrecord CommandSink [argv]
+(defrecord CommandSink [argv runner]
   Sink
   (deliver! [_ hint]
     ;; stdin closed, output read and dropped, the whole process tree
     ;; killed at the deadline
     (let [cmd (n/render-argv argv hint)
-          r (proc/run cmd {:timeout-ms 10000 :max-out-bytes 0 :max-err-bytes 0})]
+          r (proc/run cmd {:timeout-ms 10000 :max-out-bytes 0 :max-err-bytes 0 :runner runner})]
       (cond
         (:timed-out? r) (log "command sink" (first cmd) "timed out after 10 s")
         (not (:launched? r)) (log "command sink" (first cmd) "could not start:" (:err r))
         (not (zero? (long (:exit r)))) (log "command sink" (first cmd) "exited" (:exit r)))
       true)))
 
-(defn- write-line! [^OutputStream out m]
+(defn- write-line!
+  "Write `m` as one JSON line to `out` and flush it, one writer at a time."
+  [^OutputStream out m]
   (locking out
     (.write out (.getBytes (str (json-emit m) "\n") "UTF-8"))
     (.flush out)))
@@ -208,7 +222,9 @@
   (atom {:cursors cursors :co {} :registry {} :sinks {} :buckets {} :rows {}
          :compiled {}}))
 
-(defn- compiled [st selector]
+(defn- compiled
+  "The compiled predicate of `selector`, compiled once and kept in the state `st`."
+  [st selector]
   (or (get-in @st [:compiled selector])
       (let [p (select/compile selector)]
         (swap! st assoc-in [:compiled selector] p)
@@ -295,10 +311,14 @@
 
 ;; ------------------------------------------------------------ the socket
 
-(defn- perms-string [^Path p]
+(defn- perms-string
+  "The POSIX permissions of `p` as rwx text, the link itself when it is one."
+  [^Path p]
   (PosixFilePermissions/toString (Files/getPosixFilePermissions p no-follow)))
 
-(defn- owner-name [^Path p] (.getName (Files/getOwner p no-follow)))
+(defn- owner-name
+  "The owner of `p`, the link itself when it is one."
+  [^Path p] (.getName (Files/getOwner p no-follow)))
 
 (defn ensure-socket-dir!
   "Make the socket's directory rwx------ when it is missing, and refuse one
@@ -315,7 +335,9 @@
                                           :perms (perms-string p)})]
       (die (str "refusing socket directory " dir ": " why)))))
 
-(defn- connect ^SocketChannel [path]
+(defn- connect
+  "A channel connected to the Unix socket at `path`."
+  ^SocketChannel [path]
   (SocketChannel/open (UnixDomainSocketAddress/of ^String (str path))))
 
 (defn open-socket!
@@ -430,21 +452,29 @@
 
 ;; ------------------------------------------------------------ config
 
-(defn default-socket []
+(defn default-socket
+  "The notifier's socket path: tik/notify.sock under the runtime directory, or under a per-user directory in the temp directory."
+  []
   (str (io/file (or (paths/runtime-dir)
                     (str (System/getProperty "java.io.tmpdir") "/tik-" (me)))
                 "tik" "notify.sock")))
 
-(defn- default-state-dir []
+(defn- default-state-dir
+  "The directory the notifier keeps its cursor in."
+  []
   (str (io/file (paths/state-home) "tik" "notify")))
 
-(defn- millis [x default]
+(defn- millis
+  "The ISO-8601 duration `x` in milliseconds, `default` when nil; dies on anything else."
+  [x default]
   (cond (nil? x) default
         (string? x) (try (.toMillis (Duration/parse x))
                          (catch Exception _ (die (str "not an ISO-8601 duration: " x))))
         :else (die (str "not an ISO-8601 duration: " (pr-str x)))))
 
-(defn- store-name-of [root]
+(defn- store-name-of
+  "The name a store at `root` is known by: its directory, or the holder's for a hidden .tik store."
+  [root]
   (let [f (.getAbsoluteFile (io/file (str root)))]
     (if (= ".tik" (.getName f)) (.getName (.getParentFile f)) (.getName f))))
 
@@ -476,8 +506,10 @@
      :verbose? (boolean (:verbose opts))}))
 
 (defn add-configured-sinks!
-  "Register every configured command sink as a permanent subscriber."
-  [st {:keys [stores sinks]}]
+  "Register every configured command sink as a permanent subscriber. Each
+  sink's program runs through the briko.process Runner under :runner (the
+  local one when nil)."
+  [st {:keys [stores sinks runner]}]
   (doseq [[i {:keys [store where command]}] (map-indexed vector sinks)
           :let [id (str "sink-" i)]]
     (when-not (and (vector? command) (seq command) (every? string? command))
@@ -489,7 +521,7 @@
                                       (set (keys stores)) 0)]
       (when why (die (str "sink " i ": " why)))
       (swap! st (fn [m] (-> m (assoc :registry registry)
-                            (assoc-in [:sinks id] (->CommandSink command))))))))
+                            (assoc-in [:sinks id] (->CommandSink command runner))))))))
 
 ;; ------------------------------------------------------------ subscribers
 
@@ -521,7 +553,9 @@
          "expired" nil
          (hint-lines r))))))
 
-(defn- subscriber-args [opts]
+(defn- subscriber-args
+  "[socket store selector ttl-seconds] for a subscriber, from `opts` and the defaults."
+  [opts]
   (let [ttl (when-let [x (:ttl opts)]
               (quot (millis x 0) 1000))]
     [(or (:socket opts) (default-socket))
@@ -681,13 +715,18 @@
       (Thread/sleep (long (:poll-ms cfg)))
       (recur))))
 
-(defn cmd-run [opts] (notify-forever! (config opts)))
+(defn cmd-run
+  "notify run: notify for the configured stores until the process ends,
+  every command sink running through the briko.process Runner `runner`
+  (the local one when nil)."
+  [opts runner]
+  (notify-forever! (assoc (config opts) :runner runner)))
 
 (defn cmd-notify
   "notify [run] | notify watch | notify channel"
-  [{:keys [pos opts]}]
+  [{:keys [pos opts runner]}]
   (case (first pos)
-    (nil "run") (cmd-run opts)
+    (nil "run") (cmd-run opts runner)
     "watch" (cmd-watch opts)
     "channel" (cmd-channel opts)
     (die "usage: tik notify [run|watch|channel] [--config notify.edn] [--socket P] [--store NAME] [--where SELECTOR] [--ttl PT1H]")))

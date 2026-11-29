@@ -171,11 +171,13 @@
   `subject` or `subject<TAB>dir`; blank lines are skipped. The command
   runs with cwd at the holder. A failing command dies: an unanswered
   question about who belongs must never read as an empty population,
-  which --retire would act on."
-  [pop-name command ^File holder]
+  which --retire would act on. The command runs through the
+  briko.process Runner `runner` (the local one when nil)."
+  [pop-name command ^File holder runner]
   (let [r (proc/run ["sh" "-c" command] {:dir (str holder)
                                           :timeout-ms script-timeout-ms
-                                          :max-out-bytes population-max-bytes})]
+                                          :max-out-bytes population-max-bytes
+                                          :runner runner})]
     (when-let [problem (script-problem r)]
       (die (str "population " (name pop-name) ": command " problem)))
     (vec (for [[n line] (map-indexed vector (str/split-lines (:out r)))
@@ -212,8 +214,10 @@
   the holder. Returns {:members [...] :errors [[subject msg] ...]}: a
   member whose directory is unusable is an error for that member alone.
   A missing file, an undeclared name, a malformed declaration and a
-  subject listed twice with different directories die."
-  [^File holder pop-name]
+  subject listed twice with different directories die. A :command runs
+  through the briko.process Runner `runner` (the local one when nil)."
+  ([holder pop-name] (population-members holder pop-name nil))
+  ([^File holder pop-name runner]
   (let [f (io/file (root) "populations.edn")
         decls (or (read-edn-file f)
                   (die (str "no populations.edn in " (root)
@@ -234,7 +238,7 @@
                       ": :command must be a shell command string")))
         entries (if (contains? spec :list)
                   (list-entries pop-name (:list spec))
-                  (command-entries pop-name (:command spec) holder))
+                  (command-entries pop-name (:command spec) holder runner))
         resolved (for [{:keys [subject dir]} entries
                        :let [subject (str/trim subject)]]
                    (do (when (or (str/blank? subject) (re-find #"[\r\n]" subject))
@@ -250,7 +254,7 @@
     {:members (vec (for [[_ [m]] (sort-by key by-subject) :when (not (:error m))]
                      (select-keys m [:subject :repo])))
      :errors (vec (for [[subject [m]] (sort-by key by-subject) :when (:error m)]
-                    [subject (:error m)]))}))
+                    [subject (:error m)]))})))
 
 (defn- scope-verdict
   "Whether a member belongs to a rollout's population: run `scope` — a
@@ -259,8 +263,10 @@
   set, and TIK_REPO set when the member has a repository. Exit 0 is :in
   and exit 1 is :out, the convention `test` and `grep -q` follow. Any
   other exit is an unanswered question, returned as {:error msg}, so a
-  broken scope script never reads as an empty population."
-  [scope ^File holder {:keys [subject repo]}]
+  broken scope script never reads as an empty population. The script
+  runs through the briko.process Runner `runner` (the local one when
+  nil)."
+  [scope ^File holder {:keys [subject repo]} runner]
   (let [^File f (resolve-file scope)
         argv (if (.exists f) ["sh" (str f)] ["sh" "-c" scope])
         r (proc/run argv
@@ -268,7 +274,8 @@
                             (cond-> {"TIK_SUBJECT" subject}
                               repo (assoc "TIK_REPO" repo)))
                            {:dir (str (if repo (io/file holder repo) holder))
-                            :timeout-ms script-timeout-ms}))]
+                            :timeout-ms script-timeout-ms
+                            :runner runner}))]
     (cond
       (:timed-out? r) {:error (str "scope " (script-problem r))}
       (zero? (long (:exit r))) :in
@@ -315,7 +322,7 @@
   stage settles such tickets, so the inbox and probe sweeps drop them.
   Retiring is opt-in because a partial checkout looks exactly like
   deleted repositories."
-  [{:keys [pos opts]}]
+  [{:keys [pos opts runner]}]
   (let [proc-name (or (first pos)
                       (die "usage: tik rollout <process> [--population P] [--parent <id>] [--parent-title T] [--scope C]"))
         proc (load-process proc-name)
@@ -327,7 +334,7 @@
         {path :path path-error :error} (subject-path proc (some? pop-name))
         _ (when path-error (die (str "process " proc-name " " path-error)))
         {:keys [members errors]} (if pop-name
-                                   (population-members holder pop-name)
+                                   (population-members holder pop-name runner)
                                    {:members (git-members holder) :errors []})
         _ (when (and (nil? pop-name) (empty? members))
             (die (str "no git repositories directly under " holder)))
@@ -343,7 +350,7 @@
             (die (str "rollout scope must be a script path or shell command, got "
                       (pr-str scope))))
         verdicts (into {} (for [m members]
-                            [(:subject m) (if scope (scope-verdict scope holder m) :in)]))
+                            [(:subject m) (if scope (scope-verdict scope holder m runner) :in)]))
         errors (into errors (for [[subject v] verdicts :when (map? v)] [subject (:error v)]))
         _ (doseq [[subject error] errors]
             (binding [*out* *err*]
@@ -699,7 +706,7 @@
   present fact as TIK_FACT_<PATH> (see `fact-env`) — the facts are the
   ergonomic path, the id the escape hatch for a probe that needs more
   than them (`tik status \"$TIK_TICKET\" --format json`)."
-  [{:keys [pos opts]}]
+  [{:keys [pos opts runner]}]
   (let [s (the-store)
         t (now)
         holder (store-holder)
@@ -774,7 +781,8 @@
                                     subject (assoc "TIK_SUBJECT" subject)))
                                  {:dir (str (or dir holder))
                                   :timeout-ms script-timeout-ms
-                                  :max-out-bytes probe-max-bytes}))
+                                  :max-out-bytes probe-max-bytes
+                                  :runner runner}))
               before (stage/effective-reached process events t roles)]
           (swap! ran inc)
           (if-let [problem (script-problem r)]
@@ -862,7 +870,7 @@
   definition. The store is a git repo, so a removed definition is
   recoverable from history. Value is tidiness, not disk — definitions are
   a few KB."
-  [{:keys [opts]}]
+  [{:keys [opts runner]}]
   (let [s (the-store)
         ;; live = every process-hash a ticket currently pins, and the
         ;; current version of every named definition: a published
@@ -903,7 +911,7 @@
                           (when (seq sigs)
                             (str " and " (count sigs) " signature(s)"))
                           "."
-                          (if (git-tracked? (root))
+                          (if (git-tracked? (root) runner)
                             " Recoverable from git history if needed."
                             (str " This store is NOT version-controlled —"
                                  " back up first (or `git init` the store)"

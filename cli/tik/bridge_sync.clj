@@ -70,16 +70,22 @@
      :process-hash (archive-process! proc)
      :clamp #(claimed-at % (now))}))
 
-(defn- read-config [opts file hint]
+(defn- read-config
+  "The EDN config at --config or `file` in the store root; dies naming `hint` when it is missing."
+  [opts file hint]
   (let [f (io/file (or (:config opts) (str (io/file (root) file))))]
     (when-not (.exists f)
       (die (str "no config at " f " (" hint ")")))
     (read-edn-file f)))
 
-(defn- since [block]
+(defn- since
+  "The instant a sweep looks back to: now minus the block's :lookback, 14 days by default."
+  [block]
   (.minus ^Instant (now) (Duration/parse (or (:lookback block) "P14D"))))
 
-(defn- tallying []
+(defn- tallying
+  "A fresh outcome tally: the atom, a :bump function per outcome and a :report function counting and printing an error."
+  []
   (let [tally (atom {})]
     {:tally tally
      :bump #(swap! tally update % (fnil inc 0))
@@ -88,12 +94,16 @@
                (binding [*out* *err*]
                  (println (str "error " what ": " (ex-message e)))))}))
 
-(defn- finish! [label tally]
+(defn- finish!
+  "Flush the derivation cache, print the sweep's tally under `label` and exit 1 when it counted an error."
+  [label tally]
   (cache-flush!)
   (println (str label " sweep complete: " (into (sorted-map) tally)))
   (exit! (if (:error tally) 1 0)))
 
-(defn- outcome-line [{:keys [outcome id events repo branch workflow-id oldest]}]
+(defn- outcome-line
+  "The line printed for one streak-sync outcome."
+  [{:keys [outcome id events repo branch workflow-id oldest]}]
   (case outcome
     :ticket (str "new ticket " (sid id) " (" events " event(s))")
     :update (str "+" events " event(s) -> " (sid id))
@@ -142,7 +152,9 @@
            :when r]
        r))))
 
-(defn- ci-defaults [block]
+(defn- ci-defaults
+  "The bridge settings a CI source block implies: its :process, ci-failure by default."
+  [block]
   {:process (or (:process block) :ci-failure)})
 
 ;; ---------------------------------------------------------------- github
@@ -151,7 +163,9 @@
   "The config blocks that enable a GitHub source."
   [:actions])
 
-(defn- github-cfg [acfg]
+(defn- github-cfg
+  "The run conclusions counting as failing and green for a GitHub Actions block, defaults overridden by the block."
+  [acfg]
   (merge gh/conclusions (select-keys acfg [:failing :green])))
 
 (defn sync-github-workflow!
@@ -164,10 +178,14 @@
                                         (or (:max-pages acfg) 5))
                    since opts)))
 
-(defn github-ctx [acfg cfg opts]
+(defn github-ctx
+  "The bridge context of a GitHub Actions block: its process and the config's actor, github by default."
+  [acfg cfg opts]
   (bridge-ctx (assoc (ci-defaults acfg) :actor (or (:actor cfg) "github")) opts))
 
-(defn- github-config [opts]
+(defn- github-config
+  "The GitHub bridge config; dies when it enables no source."
+  [opts]
   (let [cfg (read-config opts "github.edn"
                          (str "need {:repos [\"owner/name\" …] or :orgs [\"owner\"]"
                               " and a source block such as :actions {}}"))]
@@ -180,12 +198,13 @@
   for the owner, else :token, else $GITHUB_TOKEN. A fine-grained GitHub
   token is scoped to one resource owner, hence one per owner. Each token
   resolves once, on first use, so a command for an owner the sweep never
-  touches never runs."
-  [cfg]
+  touches never runs, and one that runs goes through the briko.process
+  Runner `runner` (the local one when nil)."
+  [cfg runner]
   (let [api (or (:api cfg) "https://api.github.com")
         getter (memoize
                 (fn [spec]
-                  (gh/json-getter api (secret/resolve1 "token" spec))))]
+                  (gh/json-getter api (secret/resolve1 "token" spec {:runner runner}))))]
     (fn [owner]
       (getter (or (get-in cfg [:tokens owner]) (:token cfg) {:env "GITHUB_TOKEN"})))))
 
@@ -288,17 +307,22 @@
   With --webhook it serves GitHub `workflow_run` deliveries, authenticated
   by the X-Hub-Signature-256 HMAC, and syncs the delivered workflow. Both
   drivers are idempotent, so running them side by side, or on several
-  replicas, is safe."
-  [opts]
+  replicas, is safe.
+
+  A {:command} secret runs through the briko.process Runner `runner`
+  (the local one when nil)."
+  ([opts] (cmd-bridge-github opts nil))
+  ([opts runner]
   (let [cfg (github-config opts)
         s (the-store)
-        get-json-for (github-getter cfg)
+        get-json-for (github-getter cfg runner)
         ctxs (cond-> {}
                (:actions cfg) (assoc :actions (github-ctx (:actions cfg) cfg opts)))]
     (if (:webhook opts)
       (let [secret (secret/resolve1 "webhook secret"
                                     (or (get-in cfg [:webhook :secret])
-                                        {:env "GITHUB_WEBHOOK_SECRET"}))
+                                        {:env "GITHUB_WEBHOOK_SECRET"})
+                                    {:runner runner})
             _ (when (str/blank? secret)
                 (die "bridge github --webhook needs a secret (:webhook {:secret …} or GITHUB_WEBHOOK_SECRET)"))
             port (or (some-> (:port opts) str parse-long)
@@ -308,11 +332,13 @@
         (run-server (github-webhook-handler s get-json-for cfg ctxs opts secret) {:port port})
         (println (str "github webhook listening on :" port " (ctrl-c stops)"))
         @(promise))
-      (finish! "github" (github-poll! s get-json-for cfg ctxs opts)))))
+      (finish! "github" (github-poll! s get-json-for cfg ctxs opts))))))
 
 ;; ---------------------------------------------------------------- gitlab
 
-(defn- gitlab-cfg [pcfg]
+(defn- gitlab-cfg
+  "The pipeline statuses counting as failing and green for a GitLab pipelines block, defaults overridden by the block."
+  [pcfg]
   (merge gl/conclusions (select-keys pcfg [:failing :green])))
 
 (defn sync-gitlab-source!
@@ -349,8 +375,12 @@
   Failed GitLab pipelines become ci-failure tickets, one per failure
   streak. Polls once and exits. A :tunnel {:ssh dest :target host:port}
   holds an SSH port forward open for the sweep, for an API that only
-  listens on its own host."
-  [opts]
+  listens on its own host.
+
+  A {:command} secret runs through the briko.process Runner `runner`
+  (the local one when nil)."
+  ([opts] (cmd-bridge-gitlab opts nil))
+  ([opts runner]
   (let [cfg (read-config opts "gitlab.edn"
                          (str "need {:url \"https://gitlab.example\" :membership true"
                               " or :groups […] or :projects […], and :pipelines {}}"))
@@ -361,11 +391,11 @@
                                       :actor (or (:actor cfg) "gitlab"))
                                opts)
                    :host (gl/host-of (:url cfg)))
-        token (secret/resolve1 "token" (or (:token cfg) {:env "GITLAB_TOKEN"}))
+        token (secret/resolve1 "token" (or (:token cfg) {:env "GITLAB_TOKEN"}) {:runner runner})
         api (or (:api cfg) (str (str/replace (:url cfg) #"/+$" "") "/api/v4"))
         tally (forge/with-tunnel (:tunnel cfg) api
                 (fn [base] (gitlab-poll! s (gl/json-getter base token) cfg ctx opts)))]
-    (finish! "gitlab" tally)))
+    (finish! "gitlab" tally))))
 
 ;; ---------------------------------------------------------------- redmine
 
@@ -426,8 +456,12 @@
   "bridge redmine [--config redmine.edn]
   Redmine issues become redmine-issue tickets mirroring the issue's
   status, assignee, priority, tracker, project, subject and due date, with
-  description and notes as artifacts. Polls once and exits."
-  [opts]
+  description and notes as artifacts. Polls once and exits.
+
+  A {:command} secret runs through the briko.process Runner `runner`
+  (the local one when nil)."
+  ([opts] (cmd-bridge-redmine opts nil))
+  ([opts runner]
   (let [cfg (read-config opts "redmine.edn"
                          "need {:url \"https://redmine.example\" :key <secret spec>}")
         _ (when-not (:url cfg) (die "the redmine config needs :url"))
@@ -437,8 +471,8 @@
                                opts)
                    :host (rm/host-of (:url cfg))
                    :url (:url cfg))
-        key (secret/resolve1 "API key" (or (:key cfg) {:env "REDMINE_API_KEY"}))]
-    (finish! "redmine" (redmine-poll! s (rm/json-getter (:url cfg) key) cfg ctx opts))))
+        key (secret/resolve1 "API key" (or (:key cfg) {:env "REDMINE_API_KEY"}) {:runner runner})]
+    (finish! "redmine" (redmine-poll! s (rm/json-getter (:url cfg) key) cfg ctx opts)))))
 
 ;; ---------------------------------------------------------------- odoo
 
@@ -505,8 +539,12 @@
   Odoo records become tickets through the profile the config names, by
   default project tasks as odoo-task tickets mirroring the task's title,
   stage, assignee and project, with its conversation as artifacts. Polls
-  once and exits."
-  [opts]
+  once and exits.
+
+  A {:command} secret runs through the briko.process Runner `runner`
+  (the local one when nil)."
+  ([opts] (cmd-bridge-odoo opts nil))
+  ([opts runner]
   (let [cfg (read-config opts "odoo.edn"
                          (str "need {:url \"https://odoo.example\" :db \"…\" :user \"…\""
                               " :password <secret spec> :closed-stages [\"Done\" …]}"))
@@ -514,8 +552,8 @@
                                           (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
         s (the-store)
         call (forge/json-rpc-caller "Odoo API" (str (str/replace (:url cfg) #"/+$" "") "/jsonrpc"))
-        user (secret/resolve1 "user" (:user cfg))
-        password (secret/resolve1 "password" (or (:password cfg) {:env "ODOO_PASSWORD"}))
+        user (secret/resolve1 "user" (:user cfg) {:runner runner})
+        password (secret/resolve1 "password" (or (:password cfg) {:env "ODOO_PASSWORD"}) {:runner runner})
         uid (or (od/login call (:db cfg) user password)
                 (die (str "Odoo refused the login of " user " to database " (:db cfg))))
         x (od/executor call (:db cfg) uid password)
@@ -532,7 +570,7 @@
                                          :let [n (get names id)]
                                          :when n]
                                      [n actor])))]
-    (finish! "odoo" (odoo-poll! s x cfg ctx opts))))
+    (finish! "odoo" (odoo-poll! s x cfg ctx opts)))))
 
 (defn odoo-describe-settings
   "The connection settings `tik bridge odoo describe` reads from an
@@ -555,8 +593,12 @@
   read-only fields_get: type, label, selection values, relation and the
   tracked flag, and how the registered profile of that model fits them.
   Every call goes through `odd/read-only-call`, so no write is reachable,
-  and nothing printed carries the password."
-  [opts]
+  and nothing printed carries the password.
+
+  A {:command} secret runs through the briko.process Runner `runner`
+  (the local one when nil)."
+  ([opts] (cmd-bridge-odoo-describe opts nil))
+  ([opts runner]
   (let [model (:model opts)
         _ (when-not (odd/model-name? model)
             (die "usage: tik bridge odoo describe --model <model> [--config odoo.edn] [--edn | --format json]"))
@@ -566,8 +608,8 @@
                               " :password <secret spec>}"))
         settings (try (odoo-describe-settings cfg)
                       (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
-        user (secret/resolve1 "user" (:user settings))
-        password (secret/resolve1 "password" (:password settings))
+        user (secret/resolve1 "user" (:user settings) {:runner runner})
+        password (secret/resolve1 "password" (:password settings) {:runner runner})
         call (forge/json-rpc-caller "Odoo API" (str (str/replace (:url settings) #"/+$" "") "/jsonrpc"))
         described (try (odd/fetch call {:db (:db settings) :user user :password password
                                         :model model :host (od/host-of (:url settings))})
@@ -578,4 +620,4 @@
                  profile (assoc :coverage (odd/profile-coverage
                                            profile described (odd/config-stage-sets profile cfg))))]
     (println (odd/redact password (odd/render-result fmt result)))
-    (exit! 0)))
+    (exit! 0))))

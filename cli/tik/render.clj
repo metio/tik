@@ -9,17 +9,31 @@
   produces EDN; the format is one axis over it, not a branch each command
   re-implements: `(when-not (emit-data opts data) <human>)`."
   (:require [briko.json :as json]
+            [briko.terminal :as terminal]
+            [briko.text :as text]
             [clojure.string :as str]
             [tik.text :refer [safe-name]]))
 
 ;; ---------------------------------------------------------------- color
 
-(def ^:private use-color?
-  (delay (and (nil? (System/getenv "NO_COLOR"))
-              (some? (System/console)))))
+(defn use-color?
+  "Whether output to stdout is painted, as `terminal` (a briko.terminal
+  Terminal, the real one by default) answers it: FORCE_COLOR set and
+  non-empty paints, then NO_COLOR set and non-empty or TERM=dumb does
+  not, and otherwise stdout must be a terminal."
+  ([] (use-color? terminal/system))
+  ([terminal] (terminal/color? :stdout {:terminal terminal})))
 
-(defn tint [code s]
-  (if @use-color? (str "\u001b[" code "m" s "\u001b[0m") s))
+(def ^:private colour?
+  "The colour decision for this process, asked of the real terminal once,
+  so one run never paints some lines and not others."
+  (delay (use-color? terminal/system)))
+
+(defn tint
+  "`s` painted with the SGR `code` (such as \"31\" for red) when this
+  process paints, else `s` unchanged."
+  [code s]
+  (if @colour? (text/paint s code) s))
 
 ;; java.time.Instant has no print-method, so pr-str renders it as
 ;; #object[…<identity-hash>…] — gibberish for humans and UNREADABLE as
@@ -115,7 +129,9 @@
     :json (do (println (json-encode data)) true)
     false))
 
-(defn paint-stage [stage-str settled? parked?]
+(defn paint-stage
+  "`stage-str` coloured by what the stage means: green when settled, yellow when parked, cyan otherwise."
+  [stage-str settled? parked?]
   (cond
     settled? (tint "32" stage-str)                 ; green: finished
     parked? (tint "33" stage-str)                  ; yellow: waiting on a decision

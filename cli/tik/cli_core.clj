@@ -172,9 +172,13 @@
   call (exit! code); only process-exit! calls System/exit."
   process-exit!)
 
-(defn exit! [code] (*exit-fn* code))
+(defn exit!
+  "End the command with `code` through *exit-fn*, which the binary and the in-process runner bind differently."
+  [code] (*exit-fn* code))
 
-(defn die [& msg]
+(defn die
+  "Print `msg` to stderr and exit 1."
+  [& msg]
   (binding [*out* *err*] (apply println msg))
   (exit! 1))
 
@@ -218,15 +222,21 @@
   ^File [name]
   (io/file (str (root) File/separator "processes" File/separator name ".edn")))
 
-(defn by-hash-file ^File [hash] (io/file (root) "processes" "by-hash" (str hash ".edn")))
+(defn by-hash-file
+  "The archive file of the definition whose content hash is `hash`."
+  ^File [hash] (io/file (root) "processes" "by-hash" (str hash ".edn")))
 
 (defn git-tracked?
   "Is `dir` inside a git work tree? Governs whether a destructive op can
-  honestly promise git recovery."
-  [dir]
-  (try
-    (zero? (long (:exit (proc/run ["git" "-C" (str dir) "rev-parse" "--is-inside-work-tree"]))))
-    (catch Exception _ false)))
+  honestly promise git recovery. git runs through the briko.process
+  Runner `runner`, the local one when nil; a git that cannot be asked
+  answers false."
+  ([dir] (git-tracked? dir nil))
+  ([dir runner]
+   (try
+     (zero? (long (:exit (proc/run ["git" "-C" (str dir) "rev-parse" "--is-inside-work-tree"]
+                                   {:runner runner}))))
+     (catch Exception _ false))))
 
 (defn archive-process!
   "Store the definition content-addressed (processes/by-hash/<hash>.edn,
@@ -241,7 +251,9 @@
       (spit f (canonical/emit proc)))
     hash))
 
-(defn available-processes []
+(defn available-processes
+  "The names of the process definitions in the store's processes directory, test files left out, sorted."
+  []
   (sort (keep #(second (re-matches #"(.+)\.edn" (.getName ^File %)))
               (filter #(not (str/ends-with? (.getName ^File %) ".tests.edn"))
                       (.listFiles (io/file (root) "processes"))))))
@@ -263,7 +275,9 @@
                       {:reason :process/missing :process name})))
     (read-edn-file f)))
 
-(defn load-process [name]
+(defn load-process
+  "The definition named `name`; dies with the available names when none is given or it cannot be read."
+  [name]
   (when-not name
     (die (str "usage: tik new <process> [--title T]\n"
               (if-let [ps (seq (available-processes))]
@@ -279,7 +293,9 @@
                        "none exist yet — `tik author` writes your first one")))
            (throw e)))))
 
-(defn roles-file ^File [] (io/file (root) "roles.edn"))
+(defn roles-file
+  "The store's role register, roles.edn."
+  ^File [] (io/file (root) "roles.edn"))
 
 (defn role-register
   "The store's role register (`roles.edn`), or nil when the store keeps
@@ -490,7 +506,9 @@
     []
     (filter #(str/starts-with? % (str prefix)) (map str (store/ticket-ids s)))))
 
-(defn resolve-id [s ticket-str]
+(defn resolve-id
+  "The ticket id `ticket-str` names in store `s`, a full id or a unique prefix; dies on none or several."
+  [s ticket-str]
   (when (str/blank? (str ticket-str))
     (die "which ticket? give its id or a unique prefix — `tik ls` lists open tickets"))
   (let [hits (matching-ticket-ids s ticket-str)]
@@ -611,15 +629,21 @@
   flushed into another store's cache file."
   (atom {}))
 
-(defn- cache-key [] (str (root)))
+(defn- cache-key
+  "The derivation cache's key for the current store: its root."
+  [] (str (root)))
 
-(defn cache-file ^File [] (io/file (root) ".derived-cache.json"))
+(defn cache-file
+  "The store's derivation cache file."
+  ^File [] (io/file (root) ".derived-cache.json"))
 
 ;; JSON, not EDN, purely for parse speed: reading a 10k-entry EDN
 ;; cache cost 0.8s — more than the folds it saved. Keywords ride as
 ;; \":kw\" strings and round-trip on load; the cache stays disposable,
 ;; so a decode surprise is a miss, never an error.
-(defn cache-encode [x]
+(defn cache-encode
+  "`x` with its keywords written as \":kw\" strings, for the JSON derivation cache."
+  [x]
   (cond
     (keyword? x) (str x)
     (map? x) (into {} (map (fn [[k v]] [(cache-encode k)
@@ -627,7 +651,9 @@
     (or (sequential? x) (set? x)) (mapv cache-encode x)
     :else x))
 
-(defn cache-decode [x]
+(defn cache-decode
+  "The inverse of cache-encode: \":kw\" strings read back as keywords."
+  [x]
   (cond
     (and (string? x) (str/starts-with? x ":")) (keyword (subs x 1))
     (map? x) (into {} (map (fn [[k v]] [(cache-decode k)
@@ -665,14 +691,18 @@
         (catch Exception _ nil))
       {}))
 
-(defn cache-entries []
+(defn cache-entries
+  "The derivation cache entries of the current store, read from its cache file on first use."
+  []
   (let [k (cache-key)]
     (:entries
      (or (get @cache-state k)
          (let [loaded {:dirty? false :entries (read-cache-file)}]
            (get (swap! cache-state #(if (contains? % k) % (assoc % k loaded))) k))))))
 
-(defn cache-flush! []
+(defn cache-flush!
+  "Write the current store's derivation cache to its file when it changed since it was read."
+  []
   (let [k (cache-key)]
     (when (get-in @cache-state [k :dirty?])
       (let [emit (requiring-resolve 'cheshire.core/generate-string)]
@@ -704,7 +734,9 @@
                                            (when (str/ends-with? n ".edn") n))
                                         (.listFiles d)))))))))
 
-(defn guard-ops [proc]
+(defn guard-ops
+  "The guard operators the stages of process `proc` use."
+  [proc]
   (let [ops (volatile! #{})]
     (doseq [{:keys [guards]} (:process/stages proc)]
       (walk/postwalk
@@ -771,7 +803,9 @@
   ([start]
    (context-facts* (.getCanonicalFile (io/file start)))))
 
-(defn- context-facts* [^File cwd]
+(defn- context-facts*
+  "The context facts of the canonical directory `cwd`: the repository and the markers between it and the store holder."
+  [^File cwd]
   (let [holder (store-holder)
         below? (str/starts-with? (str cwd) (str holder "/"))
         chain (when below?
@@ -821,7 +855,9 @@
         (for [id (sort-by str (store/ticket-ids s))]
           [id (into (sorted-set) (dag/heads (store/events s id)))])))
 
-(defn root-dir-roots ^File [] (io/file (root) "roots"))
+(defn root-dir-roots
+  "The directory of the store's root countersignatures."
+  ^File [] (io/file (root) "roots"))
 
 (defn link-facts
   "[{:rel :target}] for every present [:link <rel>] fact — the

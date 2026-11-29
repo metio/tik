@@ -192,8 +192,11 @@
   re-notify the same stage on every later write. The ledger it is
   checked against is LOCAL, so the dedup is per-runner — run one effect
   runner per estate, or give it the per-pipeline delivery lease ADR 0021
-  admits as its one coordination exception."
-  [{:keys [pos opts]}]
+  admits as its one coordination exception.
+
+  Every program a sink or a {:command} secret names runs through the
+  briko.process Runner `runner` (the local one when nil)."
+  [{:keys [pos opts runner]}]
   (when-not (= "run" (first pos))
     (die "usage: tik effects run [--config effects.edn] [--dry-run]"))
   (let [cfg-file (or (:config opts) (str (io/file (root) "effects.edn")))
@@ -236,7 +239,7 @@
           ;; {:env}/{:command}/{:file} spec (briko.secret). The dedup key
           ;; above hashes the UNRESOLVED sink, so a rotated secret keeps
           ;; the same effect identity and a dry-run never calls `pass`.
-          (let [sink (secret/resolve-secrets sink)]
+          (let [sink (secret/resolve-secrets nil sink {:runner runner})]
           (case (:type sink)
               ;; sendmail-compatible: the :command reads RFC822 on stdin
               ;; (default sendmail -t); MTA-agnostic like the inbound
@@ -247,7 +250,7 @@
                           (explain/render
                            (explain/explain process events (now) roles)))
                     cmdv (or (:command sink) ["sendmail" "-t"])
-                    r (proc/run cmdv {:in text :timeout-ms sink-timeout-ms})]
+                    r (proc/run cmdv {:in text :timeout-ms sink-timeout-ms :runner runner})]
                 ;; throw, don't die: die -> System/exit would abort the
                 ;; WHOLE run (remaining sinks/tickets) on the native binary;
                 ;; the catch below counts this one failed and continues
@@ -263,7 +266,8 @@
                                       (effect-payload
                                        (assoc sink :type :webhook)
                                        tr))
-                                 :timeout-ms sink-timeout-ms})]
+                                 :timeout-ms sink-timeout-ms
+                                 :runner runner})]
                 (when-let [problem (sink-problem r)]
                   (throw (ex-info (str "command sink failed: " problem)
                                   {:sink :command}))))
