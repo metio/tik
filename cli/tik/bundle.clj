@@ -21,7 +21,9 @@
   the archive is unpacked by this namespace rather than by `tar`, the
   shipped `verify.sh` is never executed, and the definition must lint
   before it is allowed to judge anything."
-  (:require [clojure.java.io :as io]
+  (:require [briko.fs :as bfs]
+            [briko.tar :as tar]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.dag :as dag]
@@ -41,9 +43,8 @@
             [tik.stage :as stage]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store])
-  (:import (java.io File InputStream)
-           (java.time Instant)
-           (java.util.zip GZIPInputStream)))
+  (:import (java.io File)
+           (java.time Instant)))
 
 (def format-name
   "The format's name, so a reader can say what it is holding."
@@ -89,127 +90,35 @@
    :max-bytes (* 64 1024 1024)
    :max-entry-bytes (* 16 1024 1024)})
 
-(defn- refuse! [msg]
+(defn- refuse!
+  "Refuse a bundle that is malformed, saying why in `msg`."
+  [msg]
   (throw (ex-info msg {:reason :bundle/malformed})))
 
-(def ^:private ^String nul (str (char 0)))
-(def ^:private nul-or-space (re-pattern (str "[" nul " ]")))
-
-(defn- safe-path
-  "`name` as a relative path with no way out of the destination, or a
-  refusal. An archive naming `/etc/…` or `../…` is not a bundle with an
-  odd layout, it is an attempt to write outside the directory."
-  [name]
-  (let [parts (remove #(or (str/blank? %) (= "." %)) (str/split name #"/"))]
-    (when (str/starts-with? name "/")
-      (refuse! (str "refusing an absolute path in the archive: " name)))
-    (when (str/includes? name nul)
-      (refuse! "refusing an archive entry whose name carries a NUL"))
-    (when (some #{".."} parts)
-      (refuse! (str "refusing a traversing path in the archive: " name)))
-    (vec parts)))
-
-(defn- read-fully
-  "Exactly `n` bytes, or a refusal — a truncated archive must not read as
-  a short entry."
-  ^bytes [^InputStream in n]
-  (let [buf (byte-array n)]
-    (loop [off 0]
-      (if (= off n)
-        buf
-        (let [r (.read in buf off (- n off))]
-          (if (neg? r)
-            (refuse! "the archive ends mid-entry")
-            (recur (+ off r))))))))
-
-(defn- octal
-  "A tar header's octal field. Trailing NUL/space padding is normal."
-  [^bytes header off len]
-  (let [s (-> (String. header (int off) (int len) "US-ASCII")
-              (str/replace nul-or-space ""))]
-    (if (str/blank? s) 0 (Long/parseLong s 8))))
-
-(defn- cstr ^String [^bytes header off len]
-  (let [^String s (String. header (int off) (int len) "UTF-8")
-        i (.indexOf s nul)]
-    (if (neg? i) s (subs s 0 i))))
-
 (defn untar-gz!
-  "Unpack a gzipped tar into `dest`, reading it ourselves rather than
-  handing an untrusted archive to `tar`.
+  "Unpack the gzipped tar `tgz` into the existing directory `dest` through
+  briko.tar, reading it ourselves rather than handing an untrusted
+  archive to `tar`.
 
-  Only regular files and directories travel: a symlink, a hardlink, a
-  device node or a pax/global header is refused by name rather than
+  Only regular files and directories travel: a link, a device node or an
+  entry type the reader does not know is refused by name rather than
   quietly skipped, because a reader that ignores what it does not
-  understand cannot say what it verified. Paths are checked before
-  anything is created, and entry count and byte totals are capped."
-  ([^File tgz ^File dest] (untar-gz! tgz dest default-limits))
-  ([^File tgz ^File dest limits]
-   (let [{:keys [max-entries max-bytes max-entry-bytes]}
-         (merge default-limits limits)
-         block 512]
-     ;; a file that is not a gzipped tar, or one that stops halfway, is a
-     ;; refusal with a sentence — never a ZipException or an EOFException
-     ;; reaching a person at a terminal
-     (try
-     (with-open [in (GZIPInputStream. (io/input-stream tgz))]
-       (loop [entries 0 total 0 long-name nil]
-         (let [header (try (read-fully in block)
-                           (catch clojure.lang.ExceptionInfo _ nil))]
-           (cond
-             ;; a tar ends with NUL blocks; a stream that simply stops is
-             ;; also an end, and everything unpacked so far still stands
-             (or (nil? header) (every? zero? header))
-             {:entries entries :bytes total}
-
-             (< max-entries entries)
-             (refuse! (str "the archive holds more than " max-entries
-                           " entries"))
-
-             :else
-             (let [raw (char (aget ^bytes header 156))
-                   ;; a plain file is type "0"; historic tars write NUL
-                   typeflag (if (= raw (char 0)) \0 raw)
-                   size (octal header 124 12)
-                   padded (* block (quot (+ size (dec block)) block))
-                   name (or long-name
-                            (let [prefix (cstr header 345 155)
-                                  n (cstr header 0 100)]
-                              (if (str/blank? prefix) n (str prefix "/" n))))]
-               (when (< max-entry-bytes size)
-                 (refuse! (str "archive entry " name " is larger than "
-                               max-entry-bytes " bytes")))
-               (when (< max-bytes (+ total size))
-                 (refuse! (str "the archive unpacks to more than " max-bytes
-                               " bytes")))
-               (case typeflag
-                 \0
-                 (let [parts (safe-path name)
-                       _ (when (empty? parts)
-                           (refuse! "refusing an archive file with no name"))
-                       ^File f (apply io/file dest parts)
-                       body (read-fully in padded)]
-                   (io/make-parents f)
-                   (with-open [o (io/output-stream f)]
-                     (.write o body 0 size))
-                   (recur (inc entries) (+ total size) nil))
-
-                 ;; "./" is the archive root and needs nothing created
-                 \5 (let [parts (safe-path name)]
-                      (when (seq parts)
-                        (.mkdirs ^File (apply io/file dest parts)))
-                      (recur (inc entries) total nil))
-
-                 ;; GNU long name: the next header's path, as data
-                 \L (let [body (read-fully in padded)]
-                      (recur entries total (cstr body 0 size)))
-
-                 (refuse! (str "refusing archive entry " name
-                               " of type " typeflag
-                               " — a bundle carries files and directories"
-                               " only"))))))))
-     (catch java.io.IOException e
-       (refuse! (str "not a readable gzipped archive: " (ex-message e))))))))
+  understand cannot say what it verified. Every name is checked before
+  anything is created, nothing is written through a symbolic link, every
+  header checksum and the gzip checksum are verified, an archive that
+  stops before its end marker is refused, and entry count and byte totals
+  are capped by `limits` over `default-limits`. A refusal is an ex-info
+  with :reason :bundle/malformed and briko's :type."
+  ([tgz dest] (untar-gz! tgz dest default-limits))
+  ([tgz dest limits]
+   (try
+     (tar/unpack! (str tgz) (str dest)
+                  (assoc (merge default-limits (select-keys limits (keys default-limits)))
+                         :types #{:file :dir}))
+     (catch clojure.lang.ExceptionInfo e
+       (if (or (tar/refusal? e) (bfs/refusal? e))
+         (throw (ex-info (ex-message e) {:reason :bundle/malformed :type (:type (ex-data e))} e))
+         (throw e))))))
 
 (defn delete-tree!
   "Remove a directory this namespace created."
@@ -249,12 +158,16 @@
 
 ;; ---------------------------------------------------------------- layout
 
-(defn- files-under [^File dir pred]
+(defn- files-under
+  "The files in `dir` that satisfy `pred`, sorted by name; none when it is no directory."
+  [^File dir pred]
   (if-not (.isDirectory dir)
     []
     (vec (sort-by #(.getName ^File %) (filter pred (.listFiles dir))))))
 
-(defn- edn? [^File f] (and (.isFile f) (str/ends-with? (.getName f) ".edn")))
+(defn- edn?
+  "Whether `f` is a regular file named *.edn."
+  [^File f] (and (.isFile f) (str/ends-with? (.getName f) ".edn")))
 
 (defn layout
   "Where everything is, checked as we go: exactly one ticket directory,
@@ -326,9 +239,15 @@
            (merge d (delegation-trust/judge d {:bytes bytes :sigs sigs
                                                :signers signers :policy policy}))))))
 
-(defn- ok [msg] {:ok? true :msg msg})
-(defn- bad [msg] {:ok? false :msg msg})
-(defn- note [msg] {:note? true :msg msg})
+(defn- ok
+  "A passing check reporting `msg`."
+  [msg] {:ok? true :msg msg})
+(defn- bad
+  "A failing check reporting `msg`."
+  [msg] {:ok? false :msg msg})
+(defn- note
+  "A check that neither passes nor fails, reporting `msg`."
+  [msg] {:note? true :msg msg})
 
 (defn- hashes-as-named?
   "sha256(bytes) = filename, the property the whole format rests on."
@@ -387,7 +306,9 @@
        (ok "exactly one root event")
        (bad (str "expected exactly one root event, found " (count roots))))]))
 
-(defn- sidecar-files [^File events-dir id kind]
+(defn- sidecar-files
+  "The sidecars of kind `kind` (sig, pqsig, ...) of event `id` in `events-dir`, sorted by name."
+  [^File events-dir id kind]
   (files-under events-dir
                (fn [^File f]
                  (and (.isFile f)
@@ -475,12 +396,16 @@
                (bad (str (.getName f) " does not verify post-quantum as its"
                          " event's actor (" actor ")"))))))))
 
-(defn- pq-registry [{:keys [pq-signers]}]
+(defn- pq-registry
+  "The bundle's post-quantum signer registry, or nil when it has none or it does not parse."
+  [{:keys [pq-signers]}]
   (when (.isFile ^File pq-signers)
     (try (pqsig/parse-registry (slurp pq-signers))
          (catch clojure.lang.ExceptionInfo _ nil))))
 
-(defn- event-bytes ^bytes [events-dir id]
+(defn- event-bytes
+  "The stored bytes of event `id` in `events-dir`."
+  ^bytes [events-dir id]
   (java.nio.file.Files/readAllBytes (.toPath (io/file events-dir (str id ".edn")))))
 
 (defn- classical-verified?
@@ -497,7 +422,9 @@
                         (some? (delegation-trust/credit @delegations e bytes sb)))))
                 (sidecar-files events-dir (:event/id e) "sig"))))))
 
-(defn- pq-verified? [{:keys [events-dir]} registry e]
+(defn- pq-verified?
+  "Whether some post-quantum sidecar of `e` verifies as its own actor under `registry`."
+  [{:keys [events-dir]} registry e]
   (let [bytes (event-bytes events-dir (:event/id e))]
     (boolean
      (some (fn [^File f]
@@ -779,7 +706,9 @@
 
 ;; --------------------------------------------------- what a consumer expects
 
-(defn- normalize-stage [s]
+(defn- normalize-stage
+  "The stage `s` written as a keyword's text, with its leading colon."
+  [s]
   (let [t (str/trim (str s))]
     (if (str/starts-with? t ":") t (str ":" t))))
 

@@ -41,7 +41,7 @@ is refused.
 ## The board and MCP
 
 ```sh
-openssl rand -hex 32 > ~/.local/state/tik/mcp-token
+(umask 077; openssl rand -hex 32 > ~/.local/state/tik/mcp-token)
 TIK_ROOT=~/work/.tik TIK_ACTOR=claude TIK_KEY=~/.config/tik/claude_ed25519 \
   tik serve --host 127.0.0.1 --port 7777 \
     --mcp-token-file ~/.local/state/tik/mcp-token --surfaces http,mcp

@@ -20,16 +20,16 @@
   Also the block list a mailbox refuses senders by, and the pure
   analytics over recorded pseudonyms. No store access here: the bridge
   and `tik reporter` bring the tickets."
-  (:require [briko.paths :as paths]
-            [briko.digest :as digest]
+  (:require [briko.digest :as digest]
+            [briko.edn :as edn]
+            [briko.fs :as bfs]
+            [briko.paths :as paths]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [briko.secret :as secret])
   (:import (java.io File)
-           (java.nio.channels FileChannel)
-           (java.nio.file CopyOption Files LinkOption OpenOption Path StandardCopyOption
-                          StandardOpenOption)
+           (java.nio.file Files LinkOption Path)
            (java.nio.file.attribute FileAttribute PosixFilePermission PosixFilePermissions)
            (javax.crypto Mac)
            (javax.crypto.spec SecretKeySpec)))
@@ -326,26 +326,22 @@
 
 (defn remember!
   "Record that `pseudonym` stands for `address`, first seen at `at` (a
-  string), unless the table already holds it: a 0600 temp file in the
-  0700 directory, forced to disk, then renamed into place."
+  string), unless the table already holds it. The row is created once
+  through briko.fs/atomic-create!: rw------- in the rwx------ directory,
+  forced to disk and linked into place whole, so of two bridges seeing
+  the same reporter at once, one writes the row and the other finds it."
   [table pseudonym address at]
   (when-not (pseudonym? pseudonym)
     (throw (ex-info "not a pseudonym" {:reason :reporter/not-a-pseudonym})))
   (let [dir (table-dir table true)
         dest (.resolve dir (row-name pseudonym))]
-    (when-not (Files/exists dest no-follow)
-      (let [tmp (Files/createTempFile dir ".row-" ".tmp" (attrs "rw-------"))]
-        (try
-          (with-open [ch (FileChannel/open tmp (into-array OpenOption [StandardOpenOption/WRITE
-                                                                       StandardOpenOption/TRUNCATE_EXISTING]))]
-            (.write ch (java.nio.ByteBuffer/wrap
-                        (.getBytes (str (pr-str {:address (normalise-address address)
-                                                 :first-seen (str at)})
-                                        "\n")
-                                   "UTF-8")))
-            (.force ch true))
-          (Files/move tmp dest (into-array CopyOption [StandardCopyOption/ATOMIC_MOVE]))
-          (finally (Files/deleteIfExists tmp)))))
+    (try
+      (bfs/atomic-create! (str dest) (str (edn/write-string {:address (normalise-address address)
+                                                              :first-seen (str at)})
+                                          "\n"))
+      (catch clojure.lang.ExceptionInfo e
+        (when-not (= :briko.fs/exists (:type (ex-data e)))
+          (throw e))))
     dest))
 
 (defn forget-rows

@@ -51,13 +51,16 @@
      {:root root :store store :outside outside :table table
       :reporter {:key {:file (str key-file)} :table table}})))
 
-(defn- cfg [{:keys [reporter]} & {:as extra}]
+(defn- cfg
+  "A bridge config for the reported process with `reporter`, DKIM required, and `extra` merged over it."
+  [{:keys [reporter]} & {:as extra}]
   (merge {:process :reported :default-actor "inbound"
           :dkim {:require true :authserv-id "mx.support.example"}
           :reporter reporter}
          extra))
 
 (defn- mail
+  "An RFC 822 message from `from`, with an Authentication-Results header unless `ar` is nil."
   [{:keys [from subject body ar msgid]
     :or {subject "help" body "the body" ar "mx.support.example; dkim=pass header.d=customer.example"}}]
   (str (when ar (str "Authentication-Results: " ar "\n"))
@@ -65,7 +68,9 @@
        (when msgid (str "Message-ID: " msgid "\n"))
        "Subject: " subject "\n\n" body))
 
-(defn- run-email [{:keys [root outside]} config raw]
+(defn- run-email
+  "Feed `raw` to `bridge email` with `config` against the store at `root`."
+  [{:keys [root outside]} config raw]
   (let [f (io/file outside "bridge.edn")]
     (spit f (pr-str config))
     (h/with-cli-root root
@@ -73,16 +78,22 @@
         (binding [*in* (java.io.StringReader. raw)]
           (tik.cli/run-argv ["bridge" "email" "--config" (str f)]))))))
 
-(defn- run-tik [{:keys [root]} & argv]
+(defn- run-tik
+  "Run the CLI in process with `argv` against the store at `root`."
+  [{:keys [root]} & argv]
   (h/with-cli-root root #(tik.cli/run-argv (vec argv))))
 
-(defn- reporter-fact [root store]
+(defn- reporter-fact
+  "The [:reporter :id] fact of every ticket in `store`."
+  [root store]
   (h/with-cli-root root
     (fn []
       (vec (for [id (store/ticket-ids store)]
              (reduce/fact-value (:state (core/ticket-ctx store id)) [:reporter :id]))))))
 
-(defn- key-bytes [^String k] (.getBytes k "UTF-8"))
+(defn- key-bytes
+  "The UTF-8 bytes of the key text `k`."
+  [^String k] (.getBytes k "UTF-8"))
 
 (defn- all-store-text
   "Every byte under the store root, read as text: events, blobs, sidecars."
@@ -111,7 +122,9 @@
 
 ;; ------------------------------------------------------------ config
 
-(defn- are-refused [problems ok]
+(defn- are-refused
+  "Assert that `problems` refuses each broken variant of the config `ok`, with its message."
+  [problems ok]
   (doseq [[why bad re] [["no key" (update ok :reporter dissoc :key) #"needs :key"]
                         ["a literal key" (assoc-in ok [:reporter :key] "secret-literal") #"literal"]
                         ["an env key" (assoc-in ok [:reporter :key] {:env "K"}) #"\{:env …\} is refused"]
@@ -294,6 +307,21 @@
         (java.nio.file.Files/setPosixFilePermissions
          (.toPath f) (java.nio.file.attribute.PosixFilePermissions/fromString "rw-r--r--"))
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"owner only" (reporter/lookup dir p)))))))
+
+(deftest racing_bridges_write_one_row_and_both_find_it
+  (let [dir (str (io/file (h/temp-dir! "tik-table-race") "reporters"))
+        p (reporter/pseudonym (key-bytes key-a) "alice@customer.example")
+        start (promise)
+        writers (mapv (fn [i]
+                        (future @start
+                                (reporter/remember! dir p "alice@customer.example"
+                                                    (str "2026-11-27T00:00:0" i "Z"))))
+                      (range 8))]
+    (deliver start true)
+    (run! deref writers)
+    (is (= [(str (subs p 12) ".edn")] (map #(.getName ^java.io.File %) (.listFiles (io/file dir))))
+        "one row and no staged file")
+    (is (re-matches #"2026-11-27T00:00:0[0-7]Z" (:first-seen (reporter/lookup dir p))))))
 
 (deftest forget_then_show_is_unresolvable
   (let [{:keys [table] :as fx} (fixture)

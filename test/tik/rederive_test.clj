@@ -67,7 +67,9 @@
   (h/tik! {:root root :actor "seb" :env env} "actor" "add" actor (str key ".pub"))
   (fn [& args] (apply h/tik! {:root root :actor actor :env env} args)))
 
-(defn- bundle! [{:keys [root id run]}]
+(defn- bundle!
+  "The evidence bundle of the store's ticket, written to evidence.tgz in its root."
+  [{:keys [root id run]}]
   (let [out (io/file root "evidence.tgz")]
     (run "bundle" id "--out" (str out))
     out))
@@ -440,14 +442,17 @@
     (put "00000000000" 136)
     (put (str typeflag) 156)
     (put "ustar  " 257)
-    ;; the checksum field is spaces while it is computed, and nothing
-    ;; here reads it back — the reader under test judges paths, not sums
+    ;; the checksum is the byte sum of the header with its own field
+    ;; read as spaces, written as six octal digits, NUL and space
     (dotimes [i 8] (aset-byte h (+ 148 i) (byte 32)))
+    (put (str (format "%06o" (reduce + (map #(bit-and (long %) 0xff) h))) (char 0) " ") 148)
     (let [pad (byte-array (- (* 512 (quot (+ (alength body) 511) 512))
                              (alength body)))]
       (byte-array (concat (seq h) (seq body) (seq pad))))))
 
-(defn- tgz-of ^File [& entries]
+(defn- tgz-of
+  "A gzipped tar of the tar `entries`, ended by its two zero blocks."
+  ^File [& entries]
   (let [f (h/temp-file! "tik-hostile" ".tgz")]
     (with-open [o (GZIPOutputStream. (io/output-stream f))]
       (doseq [^bytes e entries] (.write o e))
@@ -461,18 +466,32 @@
                          ["an absolute path" "/tmp/escaped.txt"]]]
       (testing what
         (is (thrown-with-msg?
-             clojure.lang.ExceptionInfo #"refusing"
+             clojure.lang.ExceptionInfo #"would unpack outside the root"
              (bundle/untar-gz! (tgz-of (tar-entry name \0 (.getBytes "x")))
                                dest)))))
     (testing "a symlink is refused rather than silently skipped"
       (is (thrown-with-msg?
-           clojure.lang.ExceptionInfo #"files and directories only"
+           clojure.lang.ExceptionInfo #"is symlink, which is not unpacked"
            (bundle/untar-gz! (tgz-of (tar-entry "link" \2 (byte-array 0)))
                              dest))))
     (testing "an honest path unpacks"
       (bundle/untar-gz! (tgz-of (tar-entry "./a/b.txt" \0 (.getBytes "hi")))
                         dest)
       (is (= "hi" (slurp (io/file dest "a" "b.txt")))))))
+
+(deftest an_archive_that_is_cut_short_or_corrupt_is_refused
+  (let [dest (h/temp-dir! "tik-untar-cut")
+        entry (tar-entry "a.txt" \0 (.getBytes "hi"))
+        refusal (fn [^File tgz]
+                  (try (bundle/untar-gz! tgz dest)
+                       (catch clojure.lang.ExceptionInfo e (ex-data e))))]
+    (testing "an archive without its end marker is truncated, not complete"
+      (let [f (h/temp-file! "tik-cut" ".tgz")]
+        (with-open [o (GZIPOutputStream. (io/output-stream f))] (.write o entry))
+        (is (= {:reason :bundle/malformed :type :briko.tar/truncated} (refusal f)))))
+    (testing "a header whose checksum does not add up is corrupt"
+      (aset-byte entry 0 (byte (int \b)))
+      (is (= {:reason :bundle/malformed :type :briko.tar/corrupt} (refusal (tgz-of entry)))))))
 
 (deftest an_archive_that_unpacks_without_bound_is_refused
   (let [dest (h/temp-dir! "tik-untar-bomb")

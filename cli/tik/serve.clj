@@ -8,30 +8,30 @@
   --mcp-token-file it also speaks MCP on /mcp (tik.mcp/http-endpoint), the
   one writing surface, gated by the frontier like `tik mcp`. httpkit and
   tik.mcp are resolved lazily so the namespace loads on babashka."
-  (:require [clojure.string]
+  (:require [briko.loopback :as loopback]
+            [clojure.string]
             [tik.cli-core :refer [*exit-fn* die resolve-id-soft the-store]]
             [tik.context :as context]
             [tik.inspect :as inspect]
             [tik.query :as query]))
-(defn loopback-refusal
-  "A refusal for a request a loopback-bound server must not answer, else
-  nil. A web page can reach 127.0.0.1 by making its own host name resolve
+
+(defn loopback-guard
+  "The request guard of a server bound to `host` on `port`: a function of
+  a request answering briko.loopback's refusal, or nil to let it through.
+  A web page can reach 127.0.0.1 by making its own host name resolve
   there (DNS rebinding); the browser then sends that name as Host and lets
   the page read the answer, which here is a private store's board. A server
-  bound to a loopback address (any of 127.0.0.0/8, ::1 or localhost) answers
-  only requests that name it by a loopback name; one bound elsewhere was
-  meant for other hosts and is not judged, so a board on 0.0.0.0 stays
-  readable through 127.0.0.1 by such a page: bind loopback to keep it
-  private."
-  [host port {:keys [headers]}]
-  (let [loopback? (or (contains? #{"localhost" "::1" "[::1]"} (str host))
-                       (some? (re-matches #"127\.\d{1,3}\.\d{1,3}\.\d{1,3}" (str host))))]
-    (when (and loopback?
-               (not (contains? (set (for [h ["127.0.0.1" "localhost" "[::1]" (str host)]] (str h ":" port)))
-                               (get headers "host"))))
-      {:status 421
-       :headers {"Content-Type" "text/plain; charset=utf-8"}
-       :body "tik: this server answers only to its own loopback address\n"})))
+  bound to a loopback address (127.0.0.0/8, ::1 or localhost) therefore
+  answers only requests whose Host names `localhost` or the address it is
+  bound to, with its port (421 otherwise), and refuses a request whose
+  Origin is another site's (403). One bound elsewhere was meant for other
+  hosts and is not judged, so a board on 0.0.0.0 stays readable through
+  127.0.0.1 by such a page: bind loopback to keep it private."
+  [host port]
+  (if (loopback/loopback-literal? (str host))
+    (let [cfg (loopback/config {:host (str host) :port port})]
+      (fn [request] (loopback/guard cfg request)))
+    (constantly nil)))
 
 (defn request-handler
   "The ring handler `tik serve` runs. A request must never reach a
@@ -41,13 +41,14 @@
   answers 500 with words, request-scoped. `mcp`, when given, is the
   ring handler of /mcp (tik.mcp/http-endpoint)."
   [{:keys [host port board? mcp]}]
+  (let [refusal (loopback-guard host port)]
   (fn [{:keys [uri] :as request}]
     (binding [*exit-fn* (fn [code]
                           (throw (ex-info (str "tik exit " code) {:reason :tik/exit :code code})))]
           (try
             (cond
-              (loopback-refusal host port request)
-              (loopback-refusal host port request)
+              (refusal request)
+              (refusal request)
 
               (and mcp (= uri "/mcp"))
               (mcp request)
@@ -84,7 +85,7 @@
               {:status 500
                :headers {"Content-Type" "text/plain; charset=utf-8"}
                :body (str "tik: " (or (ex-message e)
-                                      (.getName (class e))) "\n")})))))
+                                      (.getName (class e))) "\n")}))))))
 
 (defn store-router
   "The ring handler a multi-store backend serves (ADR 0041). Each store
@@ -101,9 +102,10 @@
                        (for [[n {:keys [ctx token board?]}] stores]
                          [n {:ctx ctx
                              :handler (request-handler {:host host :port port :board? board?
-                                                        :mcp (when token (endpoint {:token token :port port :ctx ctx}))})}]))]
+                                                        :mcp (when token (endpoint {:token token :port port :ctx ctx}))})}]))
+        guard (loopback-guard host port)]
     (fn [{:keys [uri] :as request}]
-      (if-let [refusal (loopback-refusal host port request)]
+      (if-let [refusal (guard request)]
         refusal
         (let [[_ n rest] (re-matches #"/s/([^/]+)(/.*)?" (str uri))]
           (if-let [{:keys [ctx handler]} (get handlers n)]
@@ -130,10 +132,10 @@
   /explain/<id>.edn expose the ADR 0016 data for tools. httpkit ships
   inside babashka: zero new dependencies, and READ-ONLY on purpose —
   writes stay with the signed CLI/bridge/MCP surfaces where authorship
-  is enforced."
+  is enforced. The MCP token is the first line of --mcp-token-file, a
+  file only its owner may access."
   [{:keys [opts]}]
-  (let [run-server (requiring-resolve 'org.httpkit.server/run-server)
-        port (if-let [p (:port opts)]
+  (let [port (if-let [p (:port opts)]
                (or (parse-long (str p))
                    (die (str "serve --port must be a number, got " p)))
                7777)
@@ -152,11 +154,13 @@
         ;; listening everywhere, as it always did.
         host (or (:host opts) (if (surfaces "mcp") "127.0.0.1" "0.0.0.0"))
         mcp (when-let [f (when (surfaces "mcp") token-file)]
-              (try ((requiring-resolve 'tik.mcp/http-endpoint) {:token (slurp (str f)) :port port})
+              (try ((requiring-resolve 'tik.mcp/http-endpoint) {:token (loopback/read-token-file f) :port port})
                    (catch clojure.lang.ExceptionInfo e
                      (die (str "serve --mcp-token-file: " (ex-message e))))))
         handler (request-handler {:host host :port port :board? board? :mcp mcp})]
-    (run-server handler {:port port :ip host})
+    ;; resolved once every option is checked, so a refused option is
+    ;; reported even where httpkit is not on the classpath (the JVM suite)
+    ((requiring-resolve 'org.httpkit.server/run-server) handler {:port port :ip host})
     (println (str "tik serves on http://" host ":" port ":"
                   (when board? " the board (read-only)")
                   (when (and board? mcp) " and")

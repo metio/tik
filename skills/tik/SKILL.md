@@ -427,7 +427,8 @@ which admits exactly the actions its actor may take on a ticket right now.
   per session: `claude mcp add --transport http tik http://127.0.0.1:7777/mcp
   --header "Authorization: Bearer $(cat F)"`. Calls write as `TIK_ACTOR`;
   the bearer token (an RFC 6750 token of at least 32 characters, such as
-  `openssl rand -hex 32`) gates them and a foreign `Origin` is refused. A
+  `openssl rand -hex 32`, on the first line of a file only its owner may
+  access) gates them and a foreign `Origin` is refused. A
   legacy client's `initialize` opens a session whose `Mcp-Session-Id`
   every later request must carry (400 without it, 404 once it has ended
   or `DELETE` closed it); a modern request carries no session. Bind it

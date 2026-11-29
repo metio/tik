@@ -6,14 +6,21 @@
   region (ADR 0007): sha256sum(file) = filename = event id. Append-only and
   content-addressed, so a git merge of two replicas only ever ADDS files —
   union merge, conflict-free by construction. Blobs live under
-  tickets/<uuid>/blobs/, also named by hash."
-  (:require [clojure.java.io :as io]
+  tickets/<uuid>/blobs/, also named by hash.
+
+  Every file is written whole through briko.fs/atomic-write!: staged
+  beside its name, forced to disk, renamed into place and its directory
+  forced, so a reader sees the old file or the new one and a crash never
+  loses a write the store reported. The writing steps go through a
+  briko.fs FileOps, the real one unless a test hands the store a fake."
+  (:require [briko.edn :as edn]
+            [briko.fs :as bfs]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.store.protocol :as p])
   (:import (java.io File)
-           (java.nio.file CopyOption Files OpenOption StandardCopyOption
-                          StandardOpenOption)))
+           (java.nio.file Files)))
 
 (defn- file-bytes
   "The raw bytes of a file, or nil if absent — no charset round-trip, so
@@ -51,58 +58,13 @@
                (str/replace (.getName f) #"\.edn$" "")
                {:file (str f)}))
 
-(defn- write-synced!
-  "Write `chunks` to `f` and force them to disk before returning. `pack!`
-  deletes the loose event files on the strength of the pack and index
-  existing; without the fsync, a crash in that window loses events the
-  store already reported as packed — the bytes were only ever in the page
-  cache.
-  Written through java.nio.file with StandardOpenOption/SYNC rather than
-  FileOutputStream + FileDescriptor.sync: the CLI runs on babashka, whose
-  class allowlist has no FileDescriptor.sync, and the store must behave
-  identically on bb, the JVM, and the native binary."
-  [^File f chunks]
-  (let [^bytes joined (byte-array (mapcat seq chunks))]
-    (Files/write (.toPath f) joined
-                 ^"[Ljava.nio.file.OpenOption;"
-                 (into-array OpenOption [StandardOpenOption/CREATE
-                                         StandardOpenOption/WRITE
-                                         StandardOpenOption/TRUNCATE_EXISTING
-                                         StandardOpenOption/SYNC]))))
-
-(defn pack-installed!
-  "Move the finished pack into place. Files/move THROWS when the install
-  fails; File.renameTo returns a boolean that is easy to drop, and
-  dropping it deletes the loose events against a pack that was never
-  installed — an index describing a pack that is not there, with no
-  originals left to rebuild from. Named so a test can make the install
-  fail and assert that packing is all-or-nothing."
-  [^File tmp ^File dest]
-  (Files/move (.toPath tmp) (.toPath dest)
-              (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING])))
-
-(defn installed!
-  "Atomically move the finished temp file `tmp` onto `dest`, replacing
-  it. A reader sees the old file or the new one, never a partial write.
-  Named so a test can fail the install and assert nothing torn remains."
-  [^File tmp ^File dest]
-  (Files/move (.toPath tmp) (.toPath dest)
-              (into-array CopyOption [StandardCopyOption/ATOMIC_MOVE
-                                      StandardCopyOption/REPLACE_EXISTING])))
-
 (defn- write-atomically!
-  "Write `bytes` to `dest` through a synced temp file in the same
-  directory, then install it atomically, removing the temp file when
-  the install fails."
-  [^File dest ^bytes bytes]
-  ;; the temp name carries neither .edn nor .sig./.witness., so a temp
-  ;; file a killed process leaves behind is never read as an event or a
-  ;; sidecar
-  (let [tmp (File/createTempFile ".tik-write-" ".tmp" (.getParentFile dest))]
-    (try
-      (write-synced! tmp [bytes])
-      (installed! tmp dest)
-      (finally (.delete tmp)))))
+  "Write `bytes` to `dest` whole through briko.fs/atomic-write!, its
+  writing steps done by the briko.fs FileOps `ops` (the real ones when
+  nil). The staged file's name carries neither .edn nor .sig., so one a
+  killed process leaves behind is never read as an event or a sidecar."
+  [^File dest ^bytes bytes ops]
+  (bfs/atomic-write! (str dest) bytes (cond-> {} ops (assoc :ops ops))))
 
 (defn- holds-event?
   "Whether the file `f` holds the event named `id`: its bytes hash to the
@@ -111,10 +73,14 @@
   (and (.isFile f)
        (= id (canonical/address-of-bytes (file-bytes f)))))
 
-(defn- ticket-dir ^File [root ticket-id]
+(defn- ticket-dir
+  "The events directory of ticket `ticket-id` below `root`."
+  ^File [root ticket-id]
   (io/file root "tickets" (str ticket-id) "events"))
 
-(defn- pack-index-file ^File [^File dir] (io/file dir "events.pack.idx"))
+(defn- pack-index-file
+  "The pack index of the events directory `dir`."
+  ^File [^File dir] (io/file dir "events.pack.idx"))
 
 (defn- named-pack-file
   "Where a pack whose bytes hash to `pack-hash` (\"sha256-<hex>\") lives:
@@ -178,7 +144,9 @@
                         :id id :offset offset :length length})))
      out)))
 
-(defn- read-packed-events [^File dir]
+(defn- read-packed-events
+  "The events the pack in `dir` holds, parsed from their slices; none without a pack."
+  [^File dir]
   (if-let [{:keys [entries] :as index} (read-pack-index dir)]
     (mapv (fn [{:keys [id] :as entry}]
             (parse-event (String. ^bytes (pack-slice dir index entry) "UTF-8")
@@ -186,12 +154,6 @@
                          {:file (str (pack-file-of dir index)) :id id}))
           entries)
     []))
-
-(defn index-installed!
-  "Replace the pack index of `dir` with `bytes` atomically. Named so a
-  test can fail it and assert an interrupted re-pack loses nothing."
-  [^File dir ^bytes bytes]
-  (write-atomically! (pack-index-file dir) bytes))
 
 (defn pack!
   "Consolidate a ticket's loose event files into events.pack + index:
@@ -202,53 +164,55 @@
   fully written; signature sidecars stay loose (small, and coreutils
   verification of them needs the detached files). Appends after
   packing land loose and merge on read. Idempotent: already-packed
-  events are carried over, loose newcomers join the new pack."
-  [root ticket-id]
-  (let [dir (ticket-dir root ticket-id)
-        packed (read-packed-events dir)
-        loose-files (when (.isDirectory dir)
-                      (filter (fn [^File f]
-                                (and (.isFile f)
-                                     (str/ends-with? (.getName f) ".edn")))
-                              (.listFiles dir)))
-        loose (mapv read-event loose-files)
-        events (sort-by :event/id
-                        (vals (into {}
-                                    (map (juxt :event/id identity))
-                                    (concat packed loose))))]
-    (when (seq events)
-      (let [chunks (mapv #(.getBytes ^String
-                           (canonical/emit (dissoc % :event/id))
-                                     "UTF-8")
-                         events)
-            entries (loop [es events cs chunks off 0 acc []]
-                      (if (empty? es)
-                        acc
-                        (recur (rest es) (rest cs)
-                               (+ off (alength ^bytes (first cs)))
-                               (conj acc {:id (:event/id (first es))
-                                          :offset off
-                                          :length (alength
-                                                   ^bytes (first cs))}))))
-            tmp (io/file dir "events.pack.tmp")]
-        (write-synced! tmp chunks)
+  events are carried over, loose newcomers join the new pack. `opts`
+  takes :ops, the briko.fs FileOps the files are written through."
+  ([root ticket-id] (pack! root ticket-id nil))
+  ([root ticket-id {:keys [ops]}]
+   (let [dir (ticket-dir root ticket-id)
+         packed (read-packed-events dir)
+         loose-files (when (.isDirectory dir)
+                       (filter (fn [^File f]
+                                 (and (.isFile f)
+                                      (str/ends-with? (.getName f) ".edn")))
+                               (.listFiles dir)))
+         loose (mapv read-event loose-files)
+         events (sort-by :event/id
+                         (vals (into {}
+                                     (map (juxt :event/id identity))
+                                     (concat packed loose))))]
+     (when (seq events)
+       (let [chunks (mapv #(.getBytes ^String
+                            (canonical/emit (dissoc % :event/id))
+                                      "UTF-8")
+                          events)
+             entries (loop [es events cs chunks off 0 acc []]
+                       (if (empty? es)
+                         acc
+                         (recur (rest es) (rest cs)
+                                (+ off (alength ^bytes (first cs)))
+                                (conj acc {:id (:event/id (first es))
+                                           :offset off
+                                           :length (alength
+                                                    ^bytes (first cs))}))))
+             ^bytes joined (byte-array (mapcat seq chunks))
+             address (canonical/address-of-bytes joined)
+             current (named-pack-file dir address)]
         ;; packing is all-or-nothing. The new pack lands under its own
         ;; content address beside the old one, so the index in place
         ;; keeps describing intact bytes until the new index replaces it
-        ;; atomically; an install that does not happen throws before
+        ;; atomically; a write that does not happen throws before
         ;; anything is deleted
-        (let [address (canonical/address-of-bytes (java.nio.file.Files/readAllBytes (.toPath tmp)))
-              current (named-pack-file dir address)]
-          (pack-installed! tmp current)
-          (index-installed! dir (.getBytes (pr-str {:pack address :entries entries})
-                                           "UTF-8"))
-          ;; loose files and superseded packs leave only once the pack
-          ;; AND its index are durable
-          (doseq [^File f loose-files] (.delete f))
-          (doseq [^File f (pack-files dir) :when (not= f current)] (.delete f))
-          {:packed (count events) :pack address})))))
+         (write-atomically! current joined ops)
+         (write-atomically! (pack-index-file dir)
+                            (.getBytes ^String (edn/write-string {:pack address :entries entries}) "UTF-8")
+                            ops)
+        ;; loose files and superseded packs leave only once the pack
+        ;; AND its index are durable
+         (doseq [^File f loose-files] (.delete f))
+         (doseq [^File f (pack-files dir) :when (not= f current)] (.delete f))
+         {:packed (count events) :pack address})))))
 
-(defrecord FileStore [root]
+(defrecord FileStore [root ops]
   p/EventStore
   (append! [_ event]
     (let [dir (ticket-dir root (:event/ticket event))
@@ -261,7 +225,7 @@
         ;; :event/id (ADR 0007). Written as UTF-8, the charset the id is
         ;; hashed over (canonical/sha256-hex), so sha256sum(file) = filename
         ;; = event id holds on any locale — verify L0 stays coreutils-checkable.
-        (write-atomically! f (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8")))
+        (write-atomically! f (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8") ops))
       event))
   (events [_ ticket-id]
     (let [dir (ticket-dir root ticket-id)]
@@ -321,11 +285,14 @@
     ;; alongside; the store seam simply names the operation.
     (let [dir (ticket-dir root ticket-id)]
       (.mkdirs dir)
-      (write-atomically! (io/file dir name) bytes)))
+      (write-atomically! (io/file dir name) bytes ops)))
   (sidecar-names [_ ticket-id]
     (let [dir (ticket-dir root ticket-id)]
       (if (.isDirectory dir)
+        ;; a file briko.fs staged and a killed write left behind carries
+        ;; its target's name, .sig. included, and is no sidecar
         (into [] (comp (filter #(.isFile ^File %))
+                       (remove #(bfs/staged? (str %)))
                        (map #(.getName ^File %))
                        (filter #(or (str/includes? % ".sig.")
                                     (str/includes? % ".pqsig.")
@@ -336,4 +303,8 @@
   (read-sidecar [_ ticket-id name]
     (file-bytes (io/file (ticket-dir root ticket-id) name))))
 
-(defn file-store [root] (->FileStore root))
+(defn file-store
+  "The file store at `root`. `opts` takes :ops, the briko.fs FileOps its
+  files are written through (the real ones when nil)."
+  ([root] (file-store root nil))
+  ([root {:keys [ops]}] (->FileStore root ops)))

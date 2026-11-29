@@ -6,7 +6,9 @@
   countersignatures, the self-contained evidence bundle (events +
   signatures + a coreutils verify.sh), and export. All read-side: it
   proves what the signed log says, and never writes authoritative state."
-  (:require [briko.process :as proc]
+  (:require [briko.edn :as edn]
+            [briko.fs :as bfs]
+            [briko.process :as proc]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.bundle :as bundle]
@@ -1177,7 +1179,7 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
                                 " unchanged heads — drift check only;"
                                 " run without --changed for the audit"))))
       (if (zero? @failures)
-        (do (spit cache-file (pr-str @verified))
+        (do (bfs/atomic-write! (str cache-file) (edn/write-string @verified))
             (println (tint "32" (str "verify: PASS (" (count ids)
                                      " tickets)"))))
         (do (println (tint "31" (str "verify: FAIL (" @failures ")")))
