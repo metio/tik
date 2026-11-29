@@ -48,7 +48,11 @@ local end. The forwarded target speaks plain HTTP; the connection that
 leaves the machine is the SSH one. Outside a tunnel, the bridge refuses a
 non-HTTPS API URL. The SSH destination must be an account allowed to
 forward ports, and ssh runs with `BatchMode=yes`, so its key must be
-usable without a prompt (an agent or an unencrypted key).
+usable without a prompt (an agent or an unencrypted key). `:ssh-port`
+names the SSH server's port when your SSH configuration does not. The
+tunnel takes no other keys and no ssh options: a destination or target
+that starts with `-` is refused before ssh runs, and ssh sends
+keepalives, so a dead connection ends the sweep instead of hanging it.
 
 ## Retried pipelines
 

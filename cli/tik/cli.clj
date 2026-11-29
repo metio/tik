@@ -579,11 +579,12 @@
   `io` holds the implementations a command reaches the outside world
   through, merged into the parsed arguments: :runner, the
   briko.process Runner every program a command starts runs through (nil
-  for the local runner)."
+  for the local runner), and :transport, the briko.http Transport its
+  webhooks are sent through (nil for the JDK client)."
   [argv io]
   (letfn [(run [] (let [[cmd & more] argv]
                     (dispatch cmd (merge (parse-args (vec more))
-                                         (select-keys io [:runner])))))]
+                                         (select-keys io [:runner :transport])))))]
     (if (System/getenv "TIK_DEBUG")
       (run)
       (try
@@ -622,7 +623,8 @@
   parser (the fail-well contract reaches the embedding seam too).
 
   `io` is dispatch-guarded's: {:runner r} runs every program the command
-  starts through the briko.process Runner r."
+  starts through the briko.process Runner r, {:transport t} sends its
+  webhooks through the briko.http Transport t."
   ([argv out err] (run-argv-to argv out err {}))
   ([argv out err io]
   (let [code (volatile! 0)]

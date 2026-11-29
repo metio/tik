@@ -28,14 +28,14 @@
   the SSH port forward for an API that only listens on its own host."
   (:require [briko.http :as http]
             [briko.json :as json]
+            [briko.ssh-tunnel :as ssh-tunnel]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.cli-core :as cli-core]
             [tik.event :as event])
-  (:import (java.net InetSocketAddress ServerSocket Socket URI URLEncoder)
-           (java.time Instant)
-           (java.util.concurrent TimeUnit)))
+  (:import (java.net URI URLEncoder)
+           (java.time Instant)))
 
 ;; ---------------------------------------------------------------- streaks
 
@@ -49,7 +49,9 @@
     green :green
     nil))
 
-(defn run-order [r] [(long (or (:number r) 0)) (long (or (:id r) 0))])
+(defn run-order
+  "The order of a run among its workflow's runs: by run number, then by id."
+  [r] [(long (or (:number r) 0)) (long (or (:id r) 0))])
 
 (defn streaks
   "Partition one workflow's completed runs on one branch into streaks.
@@ -99,7 +101,9 @@
   [host repo-id workflow-id branch start-run-id]
   (name-uuid (str "tik/ci " host " " repo-id " " workflow-id " " branch " " start-run-id)))
 
-(defn created-at ^Instant [run] (Instant/parse (:created-at run)))
+(defn created-at
+  "The instant the forge created `run`."
+  ^Instant [run] (Instant/parse (:created-at run)))
 
 (defn run-at
   "When this attempt of the run started."
@@ -121,10 +125,14 @@
              (str "started: " (or (:started-at run) (:created-at run)))
              ""]))
 
-(defn blob-hash [^String text]
+(defn blob-hash
+  "The content address of `text` as a blob, its UTF-8 bytes hashed as tik attach hashes them."
+  [^String text]
   (canonical/address-of-bytes (.getBytes text "UTF-8")))
 
-(defn run-artifact-path [run]
+(defn run-artifact-path
+  "The artifact path of one attempt of `run`, ci/run/<id>/<attempt>."
+  [run]
   (str "ci/run/" (:id run) "/" (or (:attempt run) 1)))
 
 (defn green-event
@@ -134,7 +142,9 @@
                       :parents #{create-id}
                       :path [:forge :green-run] :value (:url run)}))
 
-(defn streak-ticket-id [{:keys [host branch workflow-id]} run]
+(defn streak-ticket-id
+  "The id of the ticket that tracks the failure streak `run` belongs to on its host, repository, workflow and branch."
+  [{:keys [host branch workflow-id]} run]
   (ticket-id host (:repo-id run) workflow-id branch (:id run)))
 
 (defn streak-events
@@ -209,7 +219,9 @@
                       {:reason :forge/insecure-url :url (str url)})))
     u))
 
-(defn- query-string [q]
+(defn- query-string
+  "The URL query string of the parameters in `q`, those whose value is nil left out."
+  [q]
   (str/join "&" (for [[k v] q :when (some? v)]
                   (str (name k) "=" (URLEncoder/encode (str v) "UTF-8")))))
 
@@ -220,7 +232,9 @@
 
 (def ^:private transient-status #{500 502 503 504})
 
-(defn- address [^URI u]
+(defn- address
+  "The scheme, host and port of `u`, the part of an API URL that is safe to print."
+  [^URI u]
   (str (.getScheme u) "://" (.getHost u) (when (pos? (.getPort u)) (str ":" (.getPort u)))))
 
 (defn- send!
@@ -350,66 +364,6 @@
 
 ;; ---------------------------------------------------------------- tunnel
 
-(defn- free-port []
-  (with-open [socket (ServerSocket. 0)]
-    (.getLocalPort socket)))
-
-(defn- listening? [port]
-  (try
-    (with-open [socket (Socket.)]
-      (.connect socket (InetSocketAddress. "127.0.0.1" (int port)) 200)
-      true)
-    (catch Exception _ false)))
-
-(defn ssh-command
-  "The ssh call forwarding local `port` to the tunnel's :target, as seen
-  from its :ssh destination."
-  [{:keys [ssh target ssh-options]} port]
-  (vec (concat ["ssh" "-N" "-o" "ExitOnForwardFailure=yes" "-o" "BatchMode=yes"]
-               ssh-options
-               ["-L" (str "127.0.0.1:" port ":" target) ssh])))
-
-(defn open-tunnel
-  "Start the forward and wait until its port accepts connections while ssh
-  still runs `settle-ms` later. Another process may bind the free port
-  before ssh does; ssh then exits on the failed forward right after
-  authenticating, and that port must not count as the tunnel. Returns
-  {:process :port}."
-  [tunnel & {:keys [timeout-ms settle-ms] :or {timeout-ms 15000 settle-ms 1000}}]
-  (when-not (and (seq (:ssh tunnel)) (seq (:target tunnel)))
-    (throw (ex-info "a :tunnel needs :ssh (destination) and :target (host:port)"
-                    {:reason :forge/tunnel})))
-  (let [port (free-port)
-        proc (-> (ProcessBuilder. ^java.util.List (ssh-command tunnel port))
-                 (.redirectOutput java.lang.ProcessBuilder$Redirect/DISCARD)
-                 (.start))
-        deadline (+ (System/currentTimeMillis) (long timeout-ms))]
-    (loop [ready-since nil]
-      (let [now (System/currentTimeMillis)]
-        (cond
-          (not (.isAlive proc))
-          (throw (ex-info (str "ssh " (:ssh tunnel) " ended before forwarding " (:target tunnel)
-                               ": " (str/trim (slurp (.getErrorStream proc))))
-                          {:reason :forge/tunnel}))
-
-          (and ready-since (>= (- now (long ready-since)) (long settle-ms)))
-          {:process proc :port port}
-
-          (> now deadline)
-          (do (.destroy proc)
-              (throw (ex-info (str "ssh " (:ssh tunnel) " did not forward " (:target tunnel)
-                                   " within " (quot (long timeout-ms) 1000) "s")
-                              {:reason :forge/tunnel})))
-
-          :else
-          (do (Thread/sleep 100)
-              (recur (or ready-since (when (listening? port) now)))))))))
-
-(defn close-tunnel [{:keys [^Process process]}]
-  (.destroy process)
-  (when-not (.waitFor process 5 TimeUnit/SECONDS)
-    (.destroyForcibly process)))
-
 (defn tunneled-url
   "`url` with its scheme, host and port replaced by the local end of the
   forward. The forwarded target speaks plain HTTP; the hop that leaves
@@ -420,13 +374,17 @@
 
 (defn with-tunnel
   "Call `f` with the API base to use: `url` itself without a tunnel, else
-  the local end of a forward held open for the call."
-  [tunnel url f]
-  (if tunnel
-    (let [t (open-tunnel tunnel)]
-      (try (f (tunneled-url url (:port t)))
-           (finally (close-tunnel t))))
-    (f url)))
+  the local end of a briko.ssh-tunnel forward of `tunnel` ({:ssh :target},
+  optionally :ssh-port) held open for the call. ssh runs through the
+  briko.process Runner `runner` (the local one when nil). An invalid
+  tunnel, an ssh that exits early and a forward that never accepts are
+  briko.ssh-tunnel refusals."
+  ([tunnel url f] (with-tunnel tunnel url nil f))
+  ([tunnel url runner f]
+   (if tunnel
+     (ssh-tunnel/with-tunnel tunnel (cond-> {} runner (assoc :runner runner))
+       (fn [port] (f (tunneled-url url port))))
+     (f url))))
 
 ;; ---------------------------------------------------------------- store side
 

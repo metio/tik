@@ -4,7 +4,9 @@
   "CI failure streaks through the GitLab adapter: pipelines in the run
   shape, retried pipelines closing the ticket opened on them, project
   discovery, and the SSH forward's command and URL rewriting."
-  (:require [clojure.java.io :as io]
+  (:require [briko.process.fake :as pfake]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.bridge-sync :as sync]
             [tik.cli-core :as core]
@@ -18,6 +20,7 @@
 (def ^:private target {:repo "infra.run/ansible/ansible-base" :project-id 77 :branches ["main"]})
 
 (defn- pipeline
+  "A GitLab pipeline payload numbered `n` with `status`, triggered by `source` (push unless given)."
   ([n status] (pipeline n status "push"))
   ([n status source]
    {:id (+ 5000 n) :iid n :status status :source source :ref "main"
@@ -40,7 +43,9 @@
              (sort-by :id >) vec))
       (throw (ex-info (str "unexpected path " path) {})))))
 
-(defn- store-with-process! []
+(defn- store-with-process!
+  "A temporary store holding the repository's ci-failure process; {:root :store}."
+  []
   (let [{:keys [root store]} (h/temp-store!)
         dest (io/file root "processes" "ci-failure.edn")]
     (io/make-parents dest)
@@ -49,7 +54,9 @@
 
 (def ^:private t (Instant/parse "2030-01-01T00:00:00Z"))
 
-(defn- sync! [{:keys [root store]} pipelines source]
+(defn- sync!
+  "Sync `pipelines` from `source` into the store at the fixed instant t."
+  [{:keys [root store]} pipelines source]
   (h/with-cli-root root
     (fn []
       (with-redefs [core/now (constantly t)]
@@ -58,13 +65,17 @@
           (sync/sync-gitlab-source! store (getter pipelines) {} ctx target "main" source
                                     (Instant/ofEpochSecond 0) {}))))))
 
-(defn- current [{:keys [root store]} id]
+(defn- current
+  "The current stages of ticket `id` at the fixed instant t."
+  [{:keys [root store]} id]
   (h/with-cli-root root
     (fn []
       (let [{:keys [process events roles]} (core/ticket-ctx store id)]
         (stage/current-stages process (stage/effective-reached process events t roles))))))
 
-(defn- fact [{:keys [root store]} id path]
+(defn- fact
+  "The value of the fact at `path` on ticket `id`."
+  [{:keys [root store]} id path]
   (get-in (h/with-cli-root root #(core/ticket-ctx store id)) [:state :facts path :value]))
 
 (deftest a_pipeline_becomes_a_run_dated_by_its_creation
@@ -135,15 +146,43 @@
                        (fn [what _] (swap! errors conj what)))))
     (is (= ["secret"] @errors))))
 
+(defn- forwarded-port
+  "The local port of the `-L` argument of an ssh argv."
+  [argv]
+  (parse-long (second (str/split (second (drop-while #(not= "-L" %) argv)) #":"))))
+
 (deftest the_tunnel_forwards_a_free_local_port_and_keeps_the_api_path
-  (is (= ["ssh" "-N" "-o" "ExitOnForwardFailure=yes" "-o" "BatchMode=yes"
-          "-L" "127.0.0.1:4711:127.0.0.1:8080" "admin@git.example"]
-         (forge/ssh-command {:ssh "admin@git.example" :target "127.0.0.1:8080"} 4711)))
+  (let [runner (pfake/runner [[#(= "ssh" (first %)) (fn [argv _] {:ports #{(forwarded-port argv)}})]])
+        tunnel {:ssh "admin@git.example" :target "127.0.0.1:8080"}
+        base (forge/with-tunnel tunnel "https://git.example/api/v4" runner identity)
+        [{:keys [argv]} & more] (pfake/calls runner)
+        port (forwarded-port argv)]
+    (is (empty? more) "one ssh for the sweep")
+    (is (= (str "http://127.0.0.1:" port "/api/v4") base))
+    (is (= ["-L" (str "127.0.0.1:" port ":127.0.0.1:8080") "--" "admin@git.example"]
+           (take-last 4 argv)))
+    (is (some #{"BatchMode=yes"} argv) "ssh never prompts"))
   (is (= "http://127.0.0.1:4711/api/v4"
          (forge/tunneled-url "http://git.example/api/v4" 4711)))
   (is (= "https://git.example/api/v4"
          (forge/with-tunnel nil "https://git.example/api/v4" identity)))
   (is (= "git.example" (gl/host-of "http://git.example"))))
+
+(deftest a_tunnel_that_cannot_forward_is_refused
+  (testing "an ssh that exits names its last stderr line"
+    (let [runner (pfake/runner [[#(= "ssh" (first %)) {:exit 255 :err "Permission denied (publickey).\n"}]])
+          e (try (forge/with-tunnel {:ssh "admin@git.example" :target "127.0.0.1:8080"}
+                   "https://git.example/api/v4" runner identity)
+                 nil
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (= :briko.ssh-tunnel/exited (:type (ex-data e))))
+      (is (str/includes? (ex-message e) "Permission denied"))))
+  (testing "a destination that would read as an ssh option never reaches ssh"
+    (let [runner (pfake/runner [])]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #":ssh must be an SSH destination"
+                            (forge/with-tunnel {:ssh "-oProxyCommand=x" :target "127.0.0.1:8080"}
+                              "https://git.example/api/v4" runner identity)))
+      (is (empty? (pfake/calls runner))))))
 
 (deftest plain_http_is_refused_off_loopback
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"non-HTTPS"
