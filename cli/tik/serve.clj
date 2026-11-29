@@ -5,9 +5,9 @@
   (query/cmd-board), /tickets.edn (query/cmd-ls), and /explain/<id>.edn
   (inspect/cmd-explain) for tools — every response is a rendering of the
   same derivation, so nothing here is authoritative. With
-  --mcp-token-file it also speaks MCP on /mcp (tik.mcp/http-response), the
-  one writing surface, gated by the frontier like `tik mcp`. httpkit is
-  resolved lazily so the namespace loads on babashka."
+  --mcp-token-file it also speaks MCP on /mcp (tik.mcp/http-endpoint), the
+  one writing surface, gated by the frontier like `tik mcp`. httpkit and
+  tik.mcp are resolved lazily so the namespace loads on babashka."
   (:require [clojure.string]
             [tik.cli-core :refer [*exit-fn* die resolve-id-soft the-store]]
             [tik.context :as context]
@@ -38,8 +38,9 @@
   die/System-exit path: one hostile or unlucky GET would take the board
   down for every client. So each request runs with *exit-fn* bound to a
   throw, ids resolve softly (404, not exit), and anything that raises
-  answers 500 with words, request-scoped."
-  [{:keys [host port board? mcp mcp-response]}]
+  answers 500 with words, request-scoped. `mcp`, when given, is the
+  ring handler of /mcp (tik.mcp/http-endpoint)."
+  [{:keys [host port board? mcp]}]
   (fn [{:keys [uri] :as request}]
     (binding [*exit-fn* (fn [code]
                           (throw (ex-info (str "tik exit " code) {:reason :tik/exit :code code})))]
@@ -49,7 +50,7 @@
               (loopback-refusal host port request)
 
               (and mcp (= uri "/mcp"))
-              (mcp-response mcp request)
+              (mcp request)
 
               (not board?)
               {:status 404 :body "tik: not found\n"}
@@ -95,13 +96,12 @@
   store whichever path it is sent to. `stores` maps a name to
   {:ctx :token :board?}."
   [{:keys [host port stores]}]
-  (let [mcp-response (when (some :token (vals stores)) (requiring-resolve 'tik.mcp/http-response))
+  (let [endpoint (when (some :token (vals stores)) (requiring-resolve 'tik.mcp/http-endpoint))
         handlers (into {}
                        (for [[n {:keys [ctx token board?]}] stores]
                          [n {:ctx ctx
                              :handler (request-handler {:host host :port port :board? board?
-                                                        :mcp (when token {:token token :port port})
-                                                        :mcp-response mcp-response})}]))]
+                                                        :mcp (when token (endpoint {:token token :port port :ctx ctx}))})}]))]
     (fn [{:keys [uri] :as request}]
       (if-let [refusal (loopback-refusal host port request)]
         refusal
@@ -152,13 +152,10 @@
         ;; listening everywhere, as it always did.
         host (or (:host opts) (if (surfaces "mcp") "127.0.0.1" "0.0.0.0"))
         mcp (when-let [f (when (surfaces "mcp") token-file)]
-              (let [token (clojure.string/trim (slurp (str f)))]
-                (when (< (count token) 32)
-                  (die "serve --mcp-token-file must hold a token of at least 32 characters"))
-                {:token token :port port}))
-        mcp-response (when mcp (requiring-resolve 'tik.mcp/http-response))
-        handler (request-handler {:host host :port port :board? board?
-                                  :mcp mcp :mcp-response mcp-response})]
+              (try ((requiring-resolve 'tik.mcp/http-endpoint) {:token (slurp (str f)) :port port})
+                   (catch clojure.lang.ExceptionInfo e
+                     (die (str "serve --mcp-token-file: " (ex-message e))))))
+        handler (request-handler {:host host :port port :board? board? :mcp mcp})]
     (run-server handler {:port port :ip host})
     (println (str "tik serves on http://" host ":" port ":"
                   (when board? " the board (read-only)")

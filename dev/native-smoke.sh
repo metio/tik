@@ -359,9 +359,12 @@ if wait_on "${serve_pid}" 30 curl -fsS -o /dev/null "${base}/"; then
   }
   legacy_init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}'
   legacy_call='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tik_board","arguments":{}}}'
-  if mcp -d "${legacy_init}" > "${work}/mcp-init.json" \
+  # a legacy client names the session initialize opened on every later request
+  if mcp -D "${work}/mcp-init.headers" -d "${legacy_init}" > "${work}/mcp-init.json" \
      && jq -e '.result.serverInfo.name' "${work}/mcp-init.json" >/dev/null \
-     && mcp -d "${legacy_call}" > "${work}/mcp-board.json" \
+     && session=$(tr -d '\r' < "${work}/mcp-init.headers" | sed -n 's/^[Mm]cp-[Ss]ession-[Ii]d: //p') \
+     && [ -n "${session}" ] \
+     && mcp -H "Mcp-Session-Id: ${session}" -d "${legacy_call}" > "${work}/mcp-board.json" \
      && jq -e '.result.content[0].text | fromjson | length >= 6' "${work}/mcp-board.json" >/dev/null; then
     ok "serve: MCP initialize and tools/call tik_board (legacy era)"
   else
@@ -503,14 +506,16 @@ backend_env backend --config "${work}/backend.edn" > "${work}/ms-backend.out" 2>
 ms_pid=$!
 pids="${pids} ${ms_pid}"
 ms_base="http://127.0.0.1:${ms_port}"
-# ms_mcp <store> <whose token> <json>: prints the HTTP status; the body
+# ms_mcp <store> <whose token> <json>: prints the HTTP status of a
+# 2026-07-28 tools/call of tik_new, which needs no session; the body
 # lands in ms-<store>-<whose token>.json
 ms_mcp() {
   curl -sS -o "${work}/ms-$1-$2.json" -w '%{http_code}' -X POST "${ms_base}/s/$1/mcp" \
-    -H 'Content-Type: application/json' -H "Authorization: Bearer $(cat "${work}/ms-$2-token")" -d "$3"
+    -H 'Content-Type: application/json' -H "Authorization: Bearer $(cat "${work}/ms-$2-token")" \
+    -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/call' -H 'Mcp-Name: tik_new' -d "$3"
 }
 mint() {
-  printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tik_new","arguments":{"process":"track","title":"%s"}}}' "$1"
+  printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tik_new","arguments":{"process":"track","title":"%s"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}' "$1"
 }
 tickets_in() { find "${work}/ms/$1/tickets" -mindepth 1 -maxdepth 1 -type d | wc -l; }
 if wait_on "${ms_pid}" 60 curl -fsS -o /dev/null "${ms_base}/s/alpha/" \

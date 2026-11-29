@@ -25,7 +25,8 @@
   against that store's own actors file, and reads the MCP tokens. Any
   problem refuses the whole backend (fail closed); see the ADR for why a
   half-up backend is not offered."
-  (:require [briko.paths :as paths]
+  (:require [briko.loopback :as loopback]
+            [briko.paths :as paths]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :as args]
@@ -100,14 +101,20 @@
   [cfg]
   (and (map? cfg) (contains? cfg :stores)))
 
-(defn- key-spec? [x]
+(defn- key-spec?
+  "Whether x names a signing key: a path, or a secret spec reading a file, a credential or a command."
+  [x]
   (or (and (string? x) (not (str/blank? x)))
       (and (secret/spec? x) (some #{:file :credential :command} (keys x)))))
 
-(defn- unknown [allowed m]
+(defn- unknown
+  "The keys of m outside allowed, printed and sorted, or nil."
+  [allowed m]
   (seq (sort (map pr-str (remove allowed (keys m))))))
 
-(defn- check-store [problems sname s]
+(defn- check-store
+  "problems with those of the store sname, configured as s."
+  [problems sname s]
   (let [p (str "store " (name sname))]
     (cond-> problems
       (not (and (keyword? sname) (re-matches store-name-pattern (name sname))))
@@ -140,7 +147,9 @@
       (and (map? s) (contains? s :board) (not (boolean? (:board s))))
       (conj (str p ": :board must be true or false")))))
 
-(defn- check-pipeline [problems stores i pl]
+(defn- check-pipeline
+  "problems with those of the i-th pipeline pl, whose :store must be one of stores."
+  [problems stores i pl]
   (let [p (str "pipeline " (if (and (map? pl) (:id pl)) (pr-str (:id pl)) (str "#" i)))]
     (if-not (map? pl)
       (conj problems (str p ": must be a map"))
@@ -197,12 +206,16 @@
           (and (not (:watch pl)) (some? (duration-ms (:every pl))) (not (pos? (duration-ms (:every pl)))))
           (conj (str p ": :every must be a positive duration")))))))
 
-(defn- check-exec [problems exec]
+(defn- check-exec
+  "problems with that of :exec, the command that runs this tik."
+  [problems exec]
   (cond-> problems
     (not (and (vector? exec) (seq exec) (every? #(and (string? %) (not (str/blank? %))) exec)))
     (conj ":exec must be a non-empty vector of strings: the command that runs this tik")))
 
-(defn- check-on-failure [problems of]
+(defn- check-on-failure
+  "problems with that of :on-failure."
+  [problems of]
   (cond-> problems
     (not (map? of))
     (conj ":on-failure must be a map such as {:run [\"notify-send\" \"tik: {store}/{pipeline} failed\"]}")
@@ -216,7 +229,9 @@
     (and (map? of) (contains? of :repeat) (nil? (duration-ms (:repeat of))))
     (conj ":on-failure :repeat must be an ISO-8601 duration (PT0S reports every failure)")))
 
-(defn- check-shared-keys [problems stores allowed]
+(defn- check-shared-keys
+  "problems with that of :allow-shared-keys, pairs of the names in stores."
+  [problems stores allowed]
   (cond-> problems
     (not (and (sequential? allowed)
               (every? #(and (sequential? %) (= 2 (count %)) (every? stores %)) allowed)))
@@ -290,7 +305,9 @@
 
 ;; ------------------------------------------------------------ opening stores
 
-(defn- expand-home [s]
+(defn- expand-home
+  "The path s with a leading ~ expanded."
+  [s]
   (paths/expand-home (str s)))
 
 (defn private-runtime-dir!
@@ -318,7 +335,9 @@
            (.isDirectory (io/file r "tickets"))
            (.isFile (io/file r "tik.db")))))
 
-(defn- fingerprint-of [key-path]
+(defn- fingerprint-of
+  "The fingerprint of the public key of the private key at key-path, or nil when it cannot be read."
+  [key-path]
   (try (sign/fingerprint (sign/pubkey key-path))
        (catch Exception _ nil)))
 
@@ -347,9 +366,10 @@
         (cond
           (not= "---" (subs perms 3 6) (subs perms 6 9))
           {:problem (str p " is readable by others (" perms "); chmod 600 it")}
-          (< (count token) 32)
-          {:problem (str p " must hold a token of at least 32 characters")}
-          :else {:token token})))))
+          :else (try {:token (loopback/token token)}
+                     (catch clojure.lang.ExceptionInfo _
+                       {:problem (str p " must hold an RFC 6750 bearer token (letters, digits and -._~+/)"
+                                      " of at least 32 characters")})))))))
 
 (defn- open-store
   "Open one store: its root, its resolved key and what it is checked
@@ -404,7 +424,9 @@
           f (io/file e)]
       (str (if (.isAbsolute f) f (io/file root e))))))
 
-(defn- imap-pipeline? [{:keys [run]}]
+(defn- imap-pipeline?
+  "Whether the pipeline runs the IMAP bridge."
+  [{:keys [run]}]
   (let [pos (:pos (args/parse-args (mapv str run)))]
     (= ["bridge" "imap"] (take 2 pos))))
 

@@ -405,12 +405,28 @@ which admits exactly the actions its actor may take on a ticket right now.
   the rule it broke. An unknown tool, or `arguments` that are not an
   object, answers -32602 instead of a tool result; an unknown method
   answers -32601; a notification (a message without `id`) runs nothing
-  and is never answered, so a `tools/call` needs an `id` to act.
+  and is never answered, so a `tools/call` needs an `id` to act. A
+  missing, mistyped or unknown argument is a tool error naming the
+  parameter (`tik_new needs the parameter title; it takes process, repo,
+  title`), as is a blank one (`missing required argument(s): …`). Requests
+  run one after another and cannot be cancelled, so a client that pipes
+  its requests and closes stdin reads every answer.
+  A refused call is also sent as a `warning` log message, and what a
+  successful call printed on stderr (a similar-ticket note, say) as a
+  `notice`, once the client has set a log level.
+- The prompt `work-ticket` (argument `ticket`, completed over the ids of
+  the open tickets) hands you a ticket's frontier as `tik_explain` derives
+  it and the runbook of its first frontier stage that names one. Use it
+  to start on a ticket, then work from `tik_explain` and `tik_actions`.
 - `tik serve --mcp-token-file F` — the same MCP surface over HTTP on `/mcp`,
   so one long-running server serves every client instead of one process
   per session: `claude mcp add --transport http tik http://127.0.0.1:7777/mcp
   --header "Authorization: Bearer $(cat F)"`. Calls write as `TIK_ACTOR`;
-  the bearer token gates them and a foreign `Origin` is refused. Bind it
+  the bearer token (an RFC 6750 token of at least 32 characters, such as
+  `openssl rand -hex 32`) gates them and a foreign `Origin` is refused. A
+  legacy client's `initialize` opens a session whose `Mcp-Session-Id`
+  every later request must carry (400 without it, 404 once it has ended
+  or `DELETE` closed it); a modern request carries no session. Bind it
   with `--host 127.0.0.1`, and pick what to serve with
   `--surfaces http,mcp` (the read-only board, MCP, or both). When such a
   server is registered in your session (its `tik_*` tools are listed), use

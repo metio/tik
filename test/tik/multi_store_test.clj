@@ -30,23 +30,31 @@
 
 ;; ------------------------------------------------------------ fixtures
 
-(defn- key! [dir name]
+(defn- key!
+  "A fresh ed25519 key name in dir: its private key file and public key."
+  [dir name]
   (let [k (io/file dir name)]
     (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" name "-f" (str k))
     {:name name :key (str k) :pub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str k))))
      :fpr (sign/fingerprint (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str k)))))}))
 
-(defn- actors! [root & grants]
+(defn- actors!
+  "The actors file of root, registering each key."
+  [root & grants]
   (spit (io/file root "actors")
         (str/join (for [[actor {:keys [pub]}] grants] (str actor " namespaces=\"tik-*\" " pub "\n")))))
 
-(defn- token-file! [dir name token]
+(defn- token-file!
+  "The path of the file name in dir holding token, readable by its owner only."
+  [dir name token]
   (let [f (io/file dir name)]
     (spit f token)
     (Files/setPosixFilePermissions (.toPath f) (PosixFilePermissions/fromString "rw-------"))
     (str f)))
 
-(defn- in [ctx & argv]
+(defn- in
+  "One CLI run inside the store context ctx."
+  [ctx & argv]
   (context/with-store ctx (cli/run-argv (mapv str argv))))
 
 (defn- fixture-store!
@@ -66,10 +74,14 @@
     {:name sname :root (.getCanonicalFile root) :claude claude :maint maint
      :token (apply str sname "-" (repeat 40 "t"))}))
 
-(defn- ctx-of [{:keys [name root claude]}]
+(defn- ctx-of
+  "The store context of the store s."
+  [{:keys [name root claude]}]
   {:name name :root (str root) :key (:key claude) :actor "claude" :org name})
 
-(defn- two-stores! []
+(defn- two-stores!
+  "Two stores alpha and beta below one temporary directory, each with its own key, actors and token."
+  []
   (let [base (h/temp-dir! "tik-multi")]
     {:base base :a (fixture-store! base "alpha") :b (fixture-store! base "beta")}))
 
@@ -87,7 +99,9 @@
            {:type (:event/type e) :actor (:event/actor e) :fpr (last (str/split n #"\."))
             :ok? (boolean (sign/verify-bytes (io/file root "actors") bytes sig (:event/actor e)))}))))
 
-(defn- creates-by [sigs actor]
+(defn- creates-by
+  "The ticket creations among sigs signed by actor."
+  [sigs actor]
   (filter #(and (= actor (:actor %)) (= :ticket/create (:type %))) sigs))
 
 ;; ------------------------------------------------------------ config checks
@@ -156,7 +170,9 @@
 
 ;; ------------------------------------------------------------ opening stores
 
-(defn- cfg-for [{:keys [a b]} & {:as over}]
+(defn- cfg-for
+  "The backend config serving the fixture's two stores, with over merged in."
+  [{:keys [a b]} & {:as over}]
   (merge {:stores {:alpha {:root (str (:root a)) :org "alpha" :actor "claude" :key (:key (:claude a))
                            :mcp-token-file (token-file! (.getParentFile ^java.io.File (:root a)) "token" (:token a))}
                    :beta {:root (str (:root b)) :org "beta" :actor "claude" :key (:key (:claude b))
@@ -164,7 +180,9 @@
           :serve {:port 1}}
          over))
 
-(defn- problems-of [cfg & [env]]
+(defn- problems-of
+  "The problems opening the stores of cfg finds, one per line."
+  [cfg & [env]]
   (str/join "\n" (:problems (stores/open-stores! cfg (or env {})))))
 
 (deftest stores-open-with-their-own-key-and-actor
@@ -310,15 +328,27 @@
       (is (not (str/includes? (slurp cache-b) "alpha-only"))))
     (is (not (str/includes? (:out (in cb "ls" "--all")) "alpha-only")))))
 
-(defn- router [{:keys [a b]}]
+(defn- router
+  "The store router of the fixture's two stores, each with its token."
+  [{:keys [a b]}]
   (serve/store-router {:host "127.0.0.1" :port 7777
                        :stores {"alpha" {:ctx (ctx-of a) :token (:token a) :board? true}
                                 "beta" {:ctx (ctx-of b) :token (:token b) :board? true}}}))
 
-(defn- rpc [handler store token method params]
+(def ^:private modern-meta
+  {"io.modelcontextprotocol/protocolVersion" "2026-07-28"
+   "io.modelcontextprotocol/clientCapabilities" {}})
+
+(defn- rpc
+  "One request of the modern era, which needs no session, to the /mcp of
+  `store` through the router `handler`."
+  [handler store token method params]
   (let [r (handler {:uri (str "/s/" store "/mcp") :request-method :post
-                    :headers {"host" "127.0.0.1:7777" "authorization" (str "Bearer " token)}
-                    :body (json/generate-string {:jsonrpc "2.0" :id 1 :method method :params params})})]
+                    :headers (cond-> {"host" "127.0.0.1:7777" "authorization" (str "Bearer " token)
+                                      "mcp-protocol-version" "2026-07-28" "mcp-method" method}
+                               (:name params) (assoc "mcp-name" (:name params)))
+                    :body (json/generate-string {:jsonrpc "2.0" :id 1 :method method
+                                                 :params (assoc params :_meta modern-meta)})})]
     (cond-> r (= 200 (:status r)) (update :body json/parse-string true))))
 
 (deftest each-store-answers-on-its-own-path-with-its-own-token
@@ -369,10 +399,10 @@
                                title (str (:name s) "-write-" i)]
                            (case via
                              :cli (:exit (in (ctx-of s) "new" "track" "--title" title "--no-repo"))
-                             :mcp (if (get-in (rpc handler (:name s) (:token s) "tools/call"
-                                                   {:name "tik_new" :arguments {:process "track" :title title}})
-                                              [:body :result :isError])
-                                    1 0))))
+                             :mcp (let [r (rpc handler (:name s) (:token s) "tools/call"
+                                               {:name "tik_new" :arguments {:process "track" :title title}})]
+                                    (if (and (= 200 (:status r)) (false? (get-in r [:body :result :isError])))
+                                      0 1)))))
                        (shuffle ops)))]
     (is (every? zero? results))
     (doseq [[s other] [[a b] [b a]]]

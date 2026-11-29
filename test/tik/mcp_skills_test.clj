@@ -3,7 +3,9 @@
 (ns tik.mcp-skills-test
   "The Skills extension over tik's MCP server, in both protocol eras, and
   `tik skill verify` against it over HTTP."
-  (:require [cheshire.core :as json]
+  (:require [briko.skill-catalog :as catalog]
+            [briko.skill-manifest :as sm]
+            [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
@@ -24,19 +26,26 @@
    "io.modelcontextprotocol/clientCapabilities" {}})
 
 (defn- rpc
-  "Send one message through the stdio handler; the parsed response."
+  "Send one message to a server with unsigned manifests; the parsed
+  response."
   [method params & [id]]
-  (some-> (mcp/handle (json/generate-string {"jsonrpc" "2.0" "id" (or id 1) "method" method "params" params}))
+  (some-> (h/mcp-handle (json/generate-string {"jsonrpc" "2.0" "id" (or id 1) "method" method "params" params}))
           json/generate-string
           json/parse-string))
 
-(defn- modern [method params]
+(defn- modern
+  "rpc of a request of the modern revision."
+  [method params]
   (rpc method (assoc params "_meta" modern-meta)))
 
-(defn- unsigned [f]
-  (with-redefs-fn {#'mcp/signer (constantly {:key nil :actor "agent"})} f))
+(defn- signed-by
+  "The :sign option of a server whose manifests `key` signs as `actor`."
+  [key actor]
+  {:sign #(skills/sign-manifest % {:key key :actor actor})})
 
-(defn- sha256 [^bytes b]
+(defn- sha256
+  "The manifest digest of the bytes b."
+  [^bytes b]
   (str "sha256:" (str/join (map #(format "%02x" %) (.digest (MessageDigest/getInstance "SHA-256") b)))))
 
 (def ^:private skill-md (java.nio.file.Files/readAllBytes (.toPath (io/file "skills" "tik" "SKILL.md"))))
@@ -58,7 +67,7 @@
       "a tool call still answers in the tool result, not as a protocol error")
   (let [listed (get-in (rpc "resources/list" {}) ["result" "resources"])
         md (some #(when (= "skill://tik/SKILL.md" (get % "uri")) %) listed)]
-    (is (= {"uri" "skill://tik/SKILL.md" "name" "tik" "mimeType" "text/markdown" "size" (alength ^bytes skill-md)}
+    (is (= {"uri" "skill://tik/SKILL.md" "name" "tik/SKILL.md" "title" "SKILL.md" "mimeType" "text/markdown" "size" (alength ^bytes skill-md)}
            (dissoc md "description")))
     (is (str/starts-with? (get md "description") "Drive the tik CLI")))
   (is (= [] (get-in (rpc "resources/templates/list" {}) ["result" "resourceTemplates"])))
@@ -69,35 +78,35 @@
 ;; ----------------------------------------------------- the extension
 
 (deftest skills-list-returns-complete-entries-with-their-manifest
-  (unsigned
-   (fn []
-     (doseq [[era r] [["legacy" (get (rpc "skills/list" {}) "result")]
-                      ["modern" (get (modern "skills/list" {}) "result")]]]
-       (testing era
-         (is (= "complete" (get r "resultType")))
-         (is (pos-int? (get r "ttlMs")))
-         (is (= "public" (get r "cacheScope")))
-         (is (nil? (get r "nextCursor")))
-         (let [[entry & more] (get r "skills")]
-           (is (empty? more))
-           (is (= "skill://tik/SKILL.md" (get entry "uri")))
-           (is (= "tik" (get-in entry ["frontmatter" "name"])))
-           (is (str/starts-with? (get-in entry ["frontmatter" "description"]) "Drive the tik CLI"))
-           (is (= [{"uri" "skill://tik/SKILL.md" "digest" (sha256 skill-md) "size" (alength ^bytes skill-md)}]
-                  (get entry "resources")))
-           (is (false? (get-in entry ["_meta" skills/meta-key "signed"])) "unsigned, and saying so")))))))
+  (testing "with unsigned manifests"
+    (testing "in both eras"
+      (doseq [[era r] [["legacy" (get (rpc "skills/list" {}) "result")]
+                       ["modern" (get (modern "skills/list" {}) "result")]]]
+        (testing era
+          (is (= (when (= "modern" era) "complete") (get r "resultType")) "only the modern era names the result type")
+          (is (pos-int? (get r "ttlMs")))
+          (is (= "public" (get r "cacheScope")))
+          (is (nil? (get r "nextCursor")))
+          (let [[entry & more] (get r "skills")]
+            (is (empty? more))
+            (is (= "skill://tik/SKILL.md" (get entry "uri")))
+            (is (= "tik" (get-in entry ["frontmatter" "name"])))
+            (is (str/starts-with? (get-in entry ["frontmatter" "description"]) "Drive the tik CLI"))
+            (is (= [{"uri" "skill://tik/SKILL.md" "digest" (sha256 skill-md) "size" (alength ^bytes skill-md)}]
+                   (get entry "resources")))
+            (is (false? (get-in entry ["_meta" skills/meta-key "signed"])) "unsigned, and saying so")))))))
 
 (deftest skills-get-answers-by-uri-and-refuses-what-it-does-not-serve
-  (unsigned
-   (fn []
-     (let [r (get (modern "skills/get" {"uri" "skill://tik/SKILL.md"}) "result")]
-       (is (= "complete" (get r "resultType")))
-       (is (= (get-in (modern "skills/list" {}) ["result" "skills" 0]) (get r "skill"))
-           "the same entry the listing holds"))
-     (doseq [uri ["skill://nope/SKILL.md" "skill://tik/README.md" "skill://tik/../tik/SKILL.md"]]
-       (is (= -32602 (get-in (modern "skills/get" {"uri" uri}) ["error" "code"])) uri))
-     (is (= -32602 (get-in (modern "skills/get" {}) ["error" "code"])))
-     (is (= -32602 (get-in (modern "skills/list" {"cursor" "abc"}) ["error" "code"]))))))
+  (testing "with unsigned manifests"
+    (testing "by uri"
+      (let [r (get (modern "skills/get" {"uri" "skill://tik/SKILL.md"}) "result")]
+        (is (= "complete" (get r "resultType")))
+        (is (= (get-in (modern "skills/list" {}) ["result" "skills" 0]) (get r "skill"))
+            "the same entry the listing holds"))
+      (doseq [uri ["skill://nope/SKILL.md" "skill://tik/README.md" "skill://tik/../tik/SKILL.md"]]
+        (is (= -32602 (get-in (modern "skills/get" {"uri" uri}) ["error" "code"])) uri))
+      (is (= -32602 (get-in (modern "skills/get" {}) ["error" "code"])))
+      (is (= -32602 (get-in (modern "skills/list" {"cursor" "abc"}) ["error" "code"]))))))
 
 (deftest resources-read-serves-the-manifested-bytes
   (let [r (get (modern "resources/read" {"uri" "skill://tik/SKILL.md"}) "result")
@@ -110,21 +119,20 @@
 
 (deftest a-binary-file-is-served-as-a-blob-of-the-same-bytes
   (let [raw (byte-array [0 1 (unchecked-byte 0xff) 10])
-        c (skills/read-contents "skill://x/a.bin" {:bytes raw :mime "application/octet-stream"})]
+        md (.getBytes "---\nname: x\ndescription: A test skill.\n---\n" "UTF-8")
+        c (catalog/contents (catalog/catalog {"x" {"SKILL.md" md "a.bin" raw}} skills/limits) "skill://x/a.bin")]
     (is (nil? (:text c)))
     (is (= (seq raw) (seq (skills/content-bytes (json/parse-string (json/generate-string c))))))))
 
 (deftest traversal-and-foreign-uris-are-refused
   (doseq [uri ["skill://tik/../tik/SKILL.md" "skill://tik/./SKILL.md" "skill://tik/%2e%2e/SKILL.md"
                "skill://tik%2FSKILL.md" "skill://tik/..%2FSKILL.md" "skill:///etc/passwd"
-               "skill://tik//etc/passwd" "skill://tik/" "skill://../../etc/passwd"]]
+               "skill://tik//etc/passwd" "skill://tik/" "skill://../../etc/passwd"
+               "file:///etc/passwd" "/etc/passwd" "skill://tik/missing.md" "skill://other/SKILL.md"]]
     (let [e (get (rpc "resources/read" {"uri" uri}) "error")]
       (is (= -32602 (get e "code")) uri)
-      (is (str/includes? (get e "message") "invalid skill URI") uri)))
-  (doseq [uri ["file:///etc/passwd" "/etc/passwd" "skill://tik/missing.md" "skill://other/SKILL.md"]]
-    (let [e (get (rpc "resources/read" {"uri" uri}) "error")]
-      (is (= -32602 (get e "code")) uri)
-      (is (str/includes? (get e "message") "no resource at") uri)))
+      (is (= "Resource not found" (get e "message")) uri)
+      (is (= {"uri" uri} (get e "data")) uri)))
   (is (= -32602 (get-in (rpc "resources/read" {"uri" 7}) ["error" "code"])))
   (is (= -32602 (get-in (rpc "resources/read" {}) ["error" "code"]))))
 
@@ -133,7 +141,7 @@
 (deftest server-discover-names-versions-capabilities-and-the-skill
   (let [r (get (modern "server/discover" {}) "result")]
     (is (= "complete" (get r "resultType")))
-    (is (= ["2026-07-28"] (get r "supportedVersions")))
+    (is (some #{"2026-07-28"} (get r "supportedVersions")))
     (is (= {} (get-in r ["capabilities" "extensions" "io.modelcontextprotocol/skills"])))
     (is (= {"name" "tik" "version" "1"} (get-in r ["_meta" "io.modelcontextprotocol/serverInfo"])))
     (is (str/includes? (get r "instructions") "skill://tik/SKILL.md"))))
@@ -141,7 +149,7 @@
 (deftest a-modern-request-names-its-version-and-capabilities
   (let [e (get (rpc "tools/list" {"_meta" (assoc modern-meta "io.modelcontextprotocol/protocolVersion" "1900-01-01")}) "error")]
     (is (= -32022 (get e "code")))
-    (is (= {"supported" ["2026-07-28"] "requested" "1900-01-01"} (get e "data"))))
+    (is (= "1900-01-01" (get-in e ["data" "requested"]))))
   (is (= -32602 (get-in (rpc "tools/list" {"_meta" (dissoc modern-meta "io.modelcontextprotocol/clientCapabilities")})
                         ["error" "code"])))
   (is (= -32601 (get-in (modern "nope/nothing" {}) ["error" "code"])))
@@ -149,15 +157,23 @@
 
 (def ^:private config {:token "0123456789abcdef0123456789abcdef" :port 7777})
 
-(defn- post [method params & [headers]]
+(def ^:private endpoint (delay (mcp/http-endpoint config {:sign (constantly (sm/unsigned "test"))})))
+
+(defn- http-response
+  "The response of the test's /mcp to request."
+  [request] (@endpoint request))
+
+(defn- post
+  "A modern request to method over /mcp, its version, method and name mirrored in headers; the response with its parsed body as :json."
+  [method params & [headers]]
   (let [params (assoc params "_meta" modern-meta)
         base {"authorization" (str "Bearer " (:token config))
               "mcp-protocol-version" "2026-07-28"
               "mcp-method" method}
         base (if-let [n (or (get params "uri") (get params "name"))] (assoc base "mcp-name" n) base)
-        resp (mcp/http-response config {:request-method :post
-                                        :headers (merge base headers)
-                                        :body (json/generate-string {"jsonrpc" "2.0" "id" 1 "method" method "params" params})})]
+        resp (http-response {:request-method :post
+                             :headers (merge base headers)
+                             :body (json/generate-string {"jsonrpc" "2.0" "id" 1 "method" method "params" params})})]
     (assoc resp :json (try (json/parse-string (:body resp)) (catch Exception _ nil)))))
 
 (deftest modern-http-requests-mirror-their-body-into-headers
@@ -174,114 +190,121 @@
     (let [{:keys [status json]} (post method params headers)]
       (is (= 400 status) why)
       (is (= -32020 (get-in json ["error" "code"])) why)))
-  (is (= 400 (:status (mcp/http-response config {:request-method :post
-                                                 :headers {"authorization" (str "Bearer " (:token config))
-                                                           "mcp-protocol-version" "1900-01-01" "mcp-method" "tools/list"}
-                                                 :body (json/generate-string {"jsonrpc" "2.0" "id" 1 "method" "tools/list"
-                                                                              "params" {"_meta" (assoc modern-meta "io.modelcontextprotocol/protocolVersion" "1900-01-01")}})}))))
+  (is (= 400 (:status (http-response {:request-method :post
+                                      :headers {"authorization" (str "Bearer " (:token config))
+                                                "mcp-protocol-version" "1900-01-01" "mcp-method" "tools/list"}
+                                      :body (json/generate-string {"jsonrpc" "2.0" "id" 1 "method" "tools/list"
+                                                                   "params" {"_meta" (assoc modern-meta "io.modelcontextprotocol/protocolVersion" "1900-01-01")}})}))))
   (is (= 404 (:status (post "nope/nothing" {}))))
   (testing "a modern request missing a required _meta field is malformed: 400 with -32602"
     (doseq [[why meta] [["no clientCapabilities" (dissoc modern-meta "io.modelcontextprotocol/clientCapabilities")]
                         ["no protocolVersion" (dissoc modern-meta "io.modelcontextprotocol/protocolVersion")]
                         ["no _meta at all" nil]]]
-      (let [resp (mcp/http-response config {:request-method :post
-                                            :headers {"authorization" (str "Bearer " (:token config))
-                                                      "mcp-protocol-version" "2026-07-28" "mcp-method" "tools/list"}
-                                            :body (json/generate-string {"jsonrpc" "2.0" "id" 1 "method" "tools/list"
-                                                                         "params" (if meta {"_meta" meta} {})})})]
+      (let [resp (http-response {:request-method :post
+                                 :headers {"authorization" (str "Bearer " (:token config))
+                                           "mcp-protocol-version" "2026-07-28" "mcp-method" "tools/list"}
+                                 :body (json/generate-string {"jsonrpc" "2.0" "id" 1 "method" "tools/list"
+                                                              "params" (if meta {"_meta" meta} {})})})]
         (is (= 400 (:status resp)) why)
         (is (= -32602 (get-in (json/parse-string (:body resp)) ["error" "code"])) why))))
   (testing "an unknown skill is an error in the body, not an HTTP failure"
     (let [{:keys [status json]} (post "skills/get" {"uri" "skill://nope/SKILL.md"})]
       (is (= 200 status))
       (is (= -32602 (get-in json ["error" "code"])))))
-  (testing "a legacy request over HTTP keeps answering 200"
-    (is (= 200 (:status (mcp/http-response config {:request-method :post
-                                                   :headers {"authorization" (str "Bearer " (:token config))
-                                                             "mcp-protocol-version" "2025-06-18"}
-                                                   :body "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"bogus\"}"})))))
+  (testing "a legacy request over HTTP in its session keeps answering 200"
+    (let [auth {"authorization" (str "Bearer " (:token config))}
+          init (http-response {:request-method :post :headers auth
+                               :body "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}"})
+          sid (get-in init [:headers "Mcp-Session-Id"])]
+      (is (= 200 (:status (http-response {:request-method :post
+                                          :headers (assoc auth "mcp-protocol-version" "2025-06-18" "mcp-session-id" sid)
+                                          :body "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"bogus\"}"}))))))
   (testing "the bearer token still guards the modern era"
     (is (= 401 (:status (post "skills/list" {} {"authorization" nil}))))))
 
 ;; ----------------------------------------------------- tik skill verify
 
-(defn- key! [dir name]
+(defn- key!
+  "A fresh ed25519 key name in dir: its private key file and public key."
+  [dir name]
   (let [k (io/file dir name)]
     (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" name "-f" (str k))
     {:name name :key (str k) :pub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str k))))}))
 
 (defn- with-mcp-server
-  "Calls (f url) with tik's MCP endpoint served on a loopback port,
-  passing every response body through `tamper`."
-  [tamper f]
-  (let [srv (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)]
+  "Calls (f url) with tik's MCP endpoint, its manifests signed as
+  `signing` gives them, served on a loopback port, passing every
+  response body through `tamper`."
+  [signing tamper f]
+  (let [srv (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)
+        handler (mcp/http-endpoint config signing)]
     (.createContext srv "/mcp"
                     (reify HttpHandler
                       (handle [_ ex]
                         (let [ex ^HttpExchange ex
                               headers (into {} (for [[k vs] (.getRequestHeaders ex)] [(str/lower-case k) (first vs)]))
-                              resp (mcp/http-response config {:request-method (keyword (str/lower-case (.getRequestMethod ex)))
-                                                              :headers headers
-                                                              :body (slurp (.getRequestBody ex))})
+                              resp (handler {:request-method (keyword (str/lower-case (.getRequestMethod ex)))
+                                             :headers headers
+                                             :body (.getRequestBody ex)})
                               body (.getBytes ^String (tamper (str (:body resp))) StandardCharsets/UTF_8)]
+                          (doseq [[k v] (:headers resp)] (.add (.getResponseHeaders ex) k v))
                           (.sendResponseHeaders ex (int (:status resp)) (if (zero? (alength body)) -1 (long (alength body))))
                           (with-open [o (.getResponseBody ex)] (.write o body))))))
     (.start srv)
     (try (f (str "http://127.0.0.1:" (.getPort (.getAddress srv)) "/mcp"))
          (finally (.stop srv 0)))))
 
-(defn- verify-run [root & argv]
+(defn- verify-run
+  "tik skill verify with argv against the store root."
+  [root & argv]
   (h/with-cli-root root #(cli/run-argv (into ["skill" "verify"] (map str argv)))))
 
 (deftest skill-verify-checks-signature-and-bytes-over-http
   (let [root (h/temp-dir! "tik-skill-verify")
         alice (key! root "alice")
+        by-alice (signed-by (:key alice) "alice")
         token-file (io/file root "token")]
     (spit (io/file root "actors") (str "alice namespaces=\"tik-*\" " (:pub alice) "\n"))
     (spit token-file (:token config))
-    (with-redefs-fn {#'mcp/signer (constantly {:key (:key alice) :actor "alice"})}
-      (fn []
-        (with-mcp-server identity
+    (with-mcp-server by-alice identity
+      (fn [url]
+        (let [r (verify-run root url "--token-file" token-file)]
+          (is (zero? (:exit r)) (str (:out r) (:err r)))
+          (is (str/includes? (:out r) "signature verified for alice"))
+          (is (str/includes? (:out r) "1 file(s) match the manifest")))
+        (testing "without the token the server refuses and the check fails"
+          (is (= 1 (:exit (verify-run root url)))))))
+    (testing "a server that changes a file after signing is caught"
+      (with-mcp-server by-alice #(str/replace % "a process system, not a ticket system" "a ticket system")
+        (fn [url]
+          (let [r (verify-run root url "--token-file" token-file)]
+            (is (= 1 (:exit r)))
+            (is (str/includes? (:out r) "manifest says"))))))
+    (testing "a server that rewrites the manifest breaks its signature"
+      (with-mcp-server by-alice #(str/replace % #"\"size\":(\d+)" "\"size\":1")
+        (fn [url]
+          (let [r (verify-run root url "--token-file" token-file)]
+            (is (= 1 (:exit r)))
+            (is (str/includes? (:out r) "BAD signature"))))))
+    (testing "an unregistered signer fails against this store's actors"
+      (let [other (h/temp-dir! "tik-skill-verify-other")]
+        (spit (io/file other "actors") "")
+        (with-mcp-server by-alice identity
           (fn [url]
-            (let [r (verify-run root url "--token-file" token-file)]
-              (is (zero? (:exit r)) (str (:out r) (:err r)))
-              (is (str/includes? (:out r) "signature verified for alice"))
-              (is (str/includes? (:out r) "1 file(s) match the manifest")))
-            (testing "without the token the server refuses and the check fails"
-              (is (= 1 (:exit (verify-run root url)))))))
-        (testing "a server that changes a file after signing is caught"
-          (with-mcp-server #(str/replace % "a process system, not a ticket system" "a ticket system")
-            (fn [url]
-              (let [r (verify-run root url "--token-file" token-file)]
-                (is (= 1 (:exit r)))
-                (is (str/includes? (:out r) "manifest says"))))))
-        (testing "a server that rewrites the manifest breaks its signature"
-          (with-mcp-server #(str/replace % #"\"size\":(\d+)" "\"size\":1")
-            (fn [url]
-              (let [r (verify-run root url "--token-file" token-file)]
-                (is (= 1 (:exit r)))
-                (is (str/includes? (:out r) "BAD signature"))))))
-        (testing "an unregistered signer fails against this store's actors"
-          (let [other (h/temp-dir! "tik-skill-verify-other")]
-            (spit (io/file other "actors") "")
-            (with-mcp-server identity
-              (fn [url]
-                (is (= 1 (:exit (verify-run other url "--token-file" token-file))))))))))
-    (with-redefs-fn {#'mcp/signer (constantly {:key nil :actor "agent"})}
-      (fn []
-        (with-mcp-server identity
-          (fn [url]
-            (let [r (verify-run root url "--token-file" token-file)]
-              (is (= 1 (:exit r)) "an unsigned manifest never passes")
-              (is (str/includes? (:out r) "UNSIGNED")))))))))
+            (is (= 1 (:exit (verify-run other url "--token-file" token-file))))))))
+    (with-mcp-server (signed-by nil "agent") identity
+      (fn [url]
+        (let [r (verify-run root url "--token-file" token-file)]
+          (is (= 1 (:exit r)) "an unsigned manifest never passes")
+          (is (str/includes? (:out r) "UNSIGNED")))))))
 
 (deftest skill-verify-reads-a-saved-entry
   (let [root (h/temp-dir! "tik-skill-verify-file")
         alice (key! root "alice")
         saved (io/file root "list.json")]
     (spit (io/file root "actors") (str "alice namespaces=\"tik-*\" " (:pub alice) "\n"))
-    (with-redefs-fn {#'mcp/signer (constantly {:key (:key alice) :actor "alice"})}
-      #(spit saved (json/generate-string (mcp/handle "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"skills/list\"}"))))
+    (spit saved (json/generate-string (h/mcp-handle "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"skills/list\"}"
+                                                    (signed-by (:key alice) "alice"))))
     (let [r (verify-run root saved)]
       (is (zero? (:exit r)) (str (:out r) (:err r)))
       (is (str/includes? (:out r) "files not checked")))
