@@ -22,11 +22,20 @@ TIK_ACTOR=bot TIK_KEY=~/.config/tik/bot_ed25519 \
 
 `tik serve` also speaks MCP on `/mcp` when given a token file, so every
 client shares one long-running server instead of starting its own
-process. It answers one JSON-RPC message per POST with JSON and opens no
-event stream. A request needs the token as `Authorization: Bearer …`, and
-one whose `Origin` is not the server's own is refused, which keeps a web
-page from driving the server through DNS rebinding. The token must be at
-least 32 characters; `openssl rand -hex 32` makes one.
+process. It answers one JSON-RPC message per POST, with JSON, or, when the
+request sent log messages and the client accepts `text/event-stream`,
+with one event stream carrying those messages and then the response. A
+request needs the token as `Authorization: Bearer …`, and one whose
+`Origin` is not the server's own is refused, which keeps a web page from
+driving the server through DNS rebinding. The token must be an RFC 6750
+token (letters, digits and `-._~+/`) of at least 32 characters;
+`openssl rand -hex 32` makes one.
+
+A client of the `initialize` handshake gets a session: the answer to
+`initialize` carries `Mcp-Session-Id`, and every later request must name
+it (`400` without it, `404` for a session that has ended). `DELETE`
+ends a session, and `GET` answers `405`, since the server sends nothing
+unasked. A 2026-07-28 request needs no session.
 
 Without `--host`, a server offering MCP listens on 127.0.0.1 only, because
 `/mcp` writes over plain HTTP; put a TLS proxy in front before offering it
@@ -35,6 +44,14 @@ beyond the machine. The board alone keeps listening on every address.
 `--surfaces` picks what the server offers: `http` for the read-only board
 and its EDN, `mcp` for the tools, or `http,mcp`. Without it, the server
 offers `http`, and `mcp` too when a token file is given.
+
+## Prompt
+
+The prompt `work-ticket` takes a `ticket` (an id, or a prefix naming one
+ticket) and hands the agent the ticket's frontier as `tik_explain`
+derives it, with the runbook of the first frontier stage that names one,
+read from the store. `completion/complete` offers the ids of the open
+tickets that start with what was typed.
 
 ## Agent skill
 
@@ -48,10 +65,10 @@ as built into the binary, through the MCP Skills extension
 - `resources/read` serves the files under `skill://tik/<path>`. A client
   without the extension sees them as ordinary resources, and the server
   instructions name `skill://tik/SKILL.md`.
-- A URI with a `..` or `.` segment, an empty segment or an escaped
-  character is refused, as is a skill name other than lowercase letters,
-  digits and single inner hyphens, and any file the manifest does not
-  list.
+- A URI that names no file of the manifest answers `-32602` with
+  `Resource not found` and the URI in `data`: the files are held in
+  memory by their exact URI, so a `..` or `.` segment, an empty segment
+  or an escaped character never reaches a file system.
 
 The extension's digests only show that a file matches the manifest, and
 whoever runs the server writes both. tik therefore signs the manifest
@@ -91,17 +108,27 @@ its version, method and resource or tool name in the
 `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers, and is
 refused with `400` when they differ from the body.
 
-A message is one JSON object of at most 1 MiB, read strictly: a key named
-twice, text after the value or a body over the limit answers a parse
-error (`-32700`) whose `data.rule` names the rule, without quoting the
-input. A request without `"jsonrpc": "2.0"`, a string method and a string
-or integer `id` answers `-32600`, an unknown method `-32601`, and an
-unknown tool or `arguments` that are not an object `-32602`. A tool that
-runs and fails, such as a refused assertion or a missing argument,
-answers in its result with `isError`. A notification, a message without
-an `id`, runs nothing and gets no answer (`202` over HTTP). Over stdio, a
-line over the limit is refused without being held in memory, and the
-next line is read as usual.
+Requests run one after another, each to its end, over stdio and HTTP
+alike; `notifications/cancelled` cancels nothing. A script that pipes
+its requests into `tik mcp` and closes stdin reads every answer. The
+server offers logging: after `logging/setLevel`, or with the log level
+in a 2026-07-28 request's `_meta`, a refused tool call is sent as a
+`warning` and what a successful call printed on stderr as a `notice`.
+
+A message is one JSON object of at most 1 MiB in valid UTF-8, read
+strictly: a key named twice, text after the value or invalid UTF-8
+answers a parse error (`-32700`) whose `data.rule` names the rule,
+without quoting the input. Over HTTP a body over the limit answers
+`413`; over stdio a longer line answers `-32700`, is refused without
+being held in memory, and the next line is read as usual. A request
+without `"jsonrpc": "2.0"`, a string method and a string or integer
+`id` answers `-32600`, an unknown method `-32601`, and an unknown tool
+or `arguments` that are not an object `-32602`. A tool that runs and
+fails, such as a refused assertion, answers in its result with
+`isError`, as does a call whose arguments do not fit the tool's input
+schema: a missing or blank required argument, one of the wrong type, or
+one the tool does not take. A notification, a message without an `id`,
+runs nothing and gets no answer (`202` over HTTP).
 
 ## Why the boundary holds
 

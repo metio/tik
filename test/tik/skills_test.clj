@@ -4,7 +4,8 @@
   "The served skill is the repository's skills/ tree, its manifest
   digests the bytes, and the manifest signature verifies only for the
   bytes and the actor it was made for."
-  (:require [cheshire.core :as json]
+  (:require [briko.skill-catalog :as catalog]
+            [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
@@ -24,13 +25,15 @@
             [(str/replace (str (.relativize base (.toPath f))) java.io.File/separator "/")
              (Files/readAllBytes (.toPath f))]))))
 
-(defn- served-tree [skill]
+(defn- served-tree
+  "relative path -> bytes of every file the skill serves."
+  [skill]
   (into (sorted-map) (for [[_ {:keys [path bytes]}] (:files skill)] [path bytes])))
 
 (deftest the-served-skill-equals-skills-tik-byte-for-byte
-  (let [served (first skills/catalog)
+  (let [served (first (:skills skills/catalog))
         local (tree (io/file "skills" "tik"))]
-    (is (= 1 (count skills/catalog)) "tik serves exactly its own skill")
+    (is (= 1 (count (:skills skills/catalog))) "tik serves exactly its own skill")
     (is (= "tik" (:skill served)))
     (is (= (keys local) (keys (served-tree served))) "the same file set")
     (doseq [[p b] local]
@@ -51,7 +54,9 @@
       (doseq [{:keys [uri size]} resources]
         (is (<= size max-file-bytes) (str uri " is " size " bytes"))))))
 
-(defn- sha256-hex [^bytes b]
+(defn- sha256-hex
+  "The SHA-256 of b in hex."
+  [^bytes b]
   (str/join (map #(format "%02x" %) (.digest (MessageDigest/getInstance "SHA-256") b))))
 
 (deftest the-manifest-digests-and-sizes-are-the-bytes
@@ -63,44 +68,9 @@
       (is (= size (count b)) u)
       (is (= digest (str "sha256:" (sha256-hex b))) u))))
 
-(deftest skill-uris-outside-the-grammar-are-refused
-  (is (= ["tik" "SKILL.md"] (skills/parse-uri "skill://tik/SKILL.md")))
-  (is (= ["tik" "references/a.md"] (skills/parse-uri "skill://tik/references/a.md")))
-  (doseq [bad ["skill://tik/../tik/SKILL.md" "skill://tik/./SKILL.md" "skill://../SKILL.md"
-               "skill://tik//etc/passwd" "skill:///etc/passwd" "skill://tik/"
-               "skill://tik" "skill://tik/%2e%2e/SKILL.md" "skill://tik%2FSKILL.md"
-               "skill://tik/a%2Fb" "skill://tik/a\\b" "skill://tik/~x" "skill://tik/a b" "skill://tik/SKILL.md/"
-               "file:///etc/passwd" "SKILL://tik/SKILL.md" "skill://tik/x\n" "" nil 42]]
-    (is (nil? (skills/parse-uri bad)) (pr-str bad))))
-
-(deftest the-frontmatter-reader-accepts-only-what-it-can-read-faithfully
-  (is (= [["name" "x"] ["description" "Does a: thing"]]
-         (skills/frontmatter "---\nname: x\ndescription: \"Does a: thing\"\n---\nbody\n")))
-  (is (= [["name" "x"] ["description" "it's"]]
-         (skills/frontmatter "---\r\nname: x\r\ndescription: 'it''s'\r\n---\r\n")))
-  (doseq [bad ["no frontmatter\n" "---\nname: x\n" "---\nname: x\nname: y\n---\n"
-               "---\nname: |\n  x\n---\n" "---\nname: [a]\n---\n" "---\nname: x # c\n---\n"
-               "---\nname: a: b\n---\n" "---\nflag: true\n---\n" "---\nn: 1.5\n---\n"
-               "---\nname:\n---\n" "---\n  nested: x\n---\n" "---\nname: \"open\n---\n"]]
-    (is (thrown? clojure.lang.ExceptionInfo (skills/frontmatter bad)) (pr-str bad))))
-
-(defn- b [s] (.getBytes ^String s "UTF-8"))
-
-(def ^:private good-md "---\nname: demo\ndescription: A demo skill.\n---\n# Demo\n")
-
-(deftest an-invalid-skill-is-refused-when-it-is-built
-  (is (= "skill://demo/SKILL.md" (:uri (skills/build-skill "demo" {"SKILL.md" (b good-md)}))))
-  (testing "references sort after SKILL.md"
-    (is (= ["skill://demo/SKILL.md" "skill://demo/a.md" "skill://demo/z/b.md"]
-           (map :uri (:resources (skills/build-skill "demo" {"z/b.md" (b "b") "SKILL.md" (b good-md)
-                                                             "a.md" (b "a")}))))))
-  (doseq [[why skill files] [["no SKILL.md" "demo" {"a.md" (b "a")}]
-                             ["name mismatch" "other" {"SKILL.md" (b good-md)}]
-                             ["path with a space" "demo" {"SKILL.md" (b good-md) "a b.md" (b "x")}]
-                             ["traversal path" "demo" {"SKILL.md" (b good-md) "../x" (b "x")}]
-                             ["no description" "demo" {"SKILL.md" (b "---\nname: demo\n---\n")}]
-                             ["not UTF-8" "demo" {"SKILL.md" (byte-array [(unchecked-byte 0xff)])}]]]
-    (is (thrown? clojure.lang.ExceptionInfo (skills/build-skill skill files)) why)))
+(defn- b
+  "The UTF-8 bytes of s."
+  [s] (.getBytes ^String s "UTF-8"))
 
 (deftest canonical-bytes-are-order-free-and-refuse-ambiguity
   (let [f1 {:uri "skill://demo/SKILL.md" :digest (str "sha256:" (str/join (repeat 64 "a"))) :size 3}
@@ -127,25 +97,30 @@
 
 ;; ---------------------------------------------------------- signatures
 
-(defn- key! [dir name]
+(defn- key!
+  "A fresh ed25519 key name in dir: its private key file and public key."
+  [dir name]
   (let [k (io/file dir name)]
     (sh/sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" name "-f" (str k))
     {:name name :key (str k) :pub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str k))))}))
 
-(defn- signers [& ks]
+(defn- signers
+  "The allowed-signers text granting each key tik-*."
+  [& ks]
   (str/join (for [{:keys [name pub]} ks] (str name " namespaces=\"tik-*\" " pub "\n"))))
 
 (defn- wire
   "A skill entry as a client parses it from JSON."
   [skill signer]
-  (json/parse-string (json/generate-string (skills/wire-entry skill signer))))
+  (let [e (catalog/entry skill)]
+    (json/parse-string (json/generate-string (assoc e :_meta {skills/meta-key (skills/sign-manifest e signer)})))))
 
 (deftest a-signed-manifest-verifies-and-any-tampering-fails
   (let [dir (h/temp-dir! "tik-skill-sign")
         alice (key! dir "alice")
         mallory (key! dir "mallory")
         registry (signers alice mallory)
-        skill (first skills/catalog)
+        skill (first (:skills skills/catalog))
         entry (wire skill {:key (:key alice) :actor "alice"})
         meta (get-in entry ["_meta" skills/meta-key])]
     (is (= {"format" "skill-manifest-v1" "namespace" "tik-skill-manifest" "signed" true "actor" "alice"}
@@ -176,13 +151,13 @@
                                                                           (assoc-in ["_meta" skills/meta-key "namespace"] "kajero-skill-manifest"))))))))
     (testing "a file whose bytes differ from the manifest is caught"
       (let [uri (get entry "uri")
-            bytes (:bytes (skills/file-at skills/catalog uri))]
+            bytes (get-in skills/catalog [:files uri :bytes])]
         (is (nil? (skills/check-file entry uri bytes)))
         (is (some? (skills/check-file entry uri (b (str (String. ^bytes bytes "UTF-8") "x")))))
         (is (some? (skills/check-file entry "skill://tik/other.md" bytes)))))))
 
 (deftest without-a-key-the-entry-says-it-is-unsigned
-  (let [entry (wire (first skills/catalog) {:key nil :actor "agent"})
+  (let [entry (wire (first (:skills skills/catalog)) {:key nil :actor "agent"})
         meta (get-in entry ["_meta" skills/meta-key])]
     (is (= #{"format" "signed" "reason"} (set (keys meta))) "the shared unsigned marker, nothing more")
     (is (false? (get meta "signed")))
@@ -193,6 +168,6 @@
     (is (= :malformed (:verdict (skills/verify-entry "" (assoc-in entry ["_meta" skills/meta-key "signed"] "yes")))))))
 
 (deftest a-key-that-cannot-sign-is-reported-not-hidden
-  (let [meta (skills/sign-manifest (first skills/catalog) {:key "/nonexistent/key" :actor "a"})]
+  (let [meta (skills/sign-manifest (first (:skills skills/catalog)) {:key "/nonexistent/key" :actor "a"})]
     (is (false? (get meta "signed")))
     (is (str/includes? (get meta "reason") "failed"))))

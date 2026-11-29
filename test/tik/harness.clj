@@ -195,6 +195,7 @@
   (-> (apply run "new" args) :out str/split-lines first str/trim))
 
 (defn- sole-ticket-dir
+  "The one ticket directory of the store root."
   ^File [root]
   (let [dirs (filter #(.isDirectory ^File %)
                      (.listFiles (io/file (str root) "tickets")))]
@@ -239,3 +240,16 @@
   [root f]
   (with-redefs-fn {(requiring-resolve 'tik.cli-core/root) (constantly (str root))}
     f))
+
+(defn mcp-handle
+  "tik's MCP answer to the JSON-RPC message `line`, unwritten, or nil for
+  a notification: from a server whose manifests are unsigned and whose
+  `overrides` replace any of tik.mcp/options."
+  ([line] (mcp-handle line nil))
+  ([line overrides]
+   (let [options (requiring-resolve 'tik.mcp/options)
+         server (requiring-resolve 'tik.mcp/server)
+         handle-line (requiring-resolve 'briko.mcp/handle-line)
+         unsigned ((requiring-resolve 'briko.skill-manifest/unsigned) "test")]
+     (:response (handle-line (server (merge (options nil) {:sign (constantly unsigned)} overrides))
+                             line {:max-message-bytes @(requiring-resolve 'tik.mcp/max-message-bytes)})))))

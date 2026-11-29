@@ -5,7 +5,8 @@
   print: the same values and bytes as cheshire for every document a peer
   really sends, one reading of a document or none, and hidden code
   points escaped in output that reaches a terminal or an agent."
-  (:require [cheshire.core :as cheshire]
+  (:require [briko.mcp :as bm]
+            [cheshire.core :as cheshire]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -14,8 +15,7 @@
             [tik.identity-trust :as identity-trust]
             [tik.jwks :as jwks]
             [tik.mcp :as mcp]
-            [tik.render :as render]
-            [tik.skills :as skills])
+            [tik.render :as render])
   (:import (java.security MessageDigest)
            (java.util Base64)))
 
@@ -43,9 +43,16 @@
   (testing "keys that do not clash print as before"
     (is (= "{\"a\":1,\"1\":2}" (render/json-encode (array-map :a 1 1 2))))))
 
+(def ^:private mcp-server (delay (mcp/server (assoc (mcp/options nil) :sign (constantly nil)))))
+
+(defn- mcp-handle
+  "tik's MCP answer to the message `line`, unwritten."
+  [line]
+  (:response (bm/handle-line @mcp-server line {:max-message-bytes mcp/max-message-bytes})))
+
 (deftest an_mcp_response_escapes_hidden_code_points
-  (let [resp (mcp/handle "{\"jsonrpc\":\"2.0\",\"id\":\"x\u202Ey\",\"method\":\"ping\"}")
-        printed (#'mcp/json-emit resp)]
+  (let [resp (mcp-handle "{\"jsonrpc\":\"2.0\",\"id\":\"x\u202Ey\",\"method\":\"ping\"}")
+        printed (bm/write-response resp)]
     (is (str/includes? printed "\"x\\u202Ey\""))
     (is (= "x\u202Ey" (get (cheshire/parse-string printed) "id")))))
 
@@ -64,15 +71,17 @@
 
 (deftest an_mcp_message_is_read_one_way_or_not_at_all
   (testing "a message as clients send it"
-    (is (= "x" (get (mcp/handle "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"ping\"}") :id))))
+    (is (= "x" (get (mcp-handle "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"ping\"}") :id))))
   (doseq [line ["{\"jsonrpc\":\"2.0\",\"id\":1,\"id\":2,\"method\":\"ping\"}"
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"} {\"id\":2}"
                 (str "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"p\":\""
                      (str/join (repeat (* 1024 1024) "a")) "\"}")]]
     (testing (subs line 0 (min 60 (count line)))
-      (is (= -32700 (get-in (mcp/handle line) [:error :code]))))))
+      (is (= -32700 (get-in (mcp-handle line) [:error :code]))))))
 
-(defn- b64 [^String s]
+(defn- b64
+  "s in unpadded base64url."
+  [^String s]
   (.encodeToString (.withoutPadding (Base64/getUrlEncoder)) (.getBytes s "UTF-8")))
 
 (deftest a_token_segment_that_names_a_member_twice_is_not_read
@@ -87,13 +96,6 @@
     (is (= :oid4vci/bad-jwks (:reason (ex-data (try (jwks/parse-jwks doc) nil
                                                     (catch clojure.lang.ExceptionInfo e e)))))
         doc)))
-
-(deftest a_double_quoted_frontmatter_value_is_one_json_string
-  (is (= [["name" "tik"] ["description" "a \"quoted\" é"]]
-         (skills/frontmatter "---\nname: tik\ndescription: \"a \\\"quoted\\\" \\u00e9\"\n---\nbody\n")))
-  (is (thrown? clojure.lang.ExceptionInfo
-               (skills/frontmatter "---\nname: tik\ndescription: \"a\" \"b\"\n---\nbody\n"))
-      "text after the string is refused rather than dropped"))
 
 ;; ------------------------------------------------------------ the cache
 

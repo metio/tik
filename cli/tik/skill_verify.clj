@@ -10,6 +10,7 @@
   the one place a skill an agent received is judged by the store's
   identity registry rather than by the server that sent it."
   (:require [briko.http :as http]
+            [briko.skill-catalog :as catalog]
             [briko.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -24,11 +25,15 @@
   as about 21.3 MiB; our own skill is 40 KB (2026-11-28)."
   (* 32 1024 1024))
 
-(defn- json-parse [s] (json/parse-string s {:max-bytes max-bytes}))
+(defn- json-parse
+  "The JSON value of the text s, read within max-bytes."
+  [s] (json/parse-string s {:max-bytes max-bytes}))
 
 (def ^:private modern-version "2026-07-28")
 
-(defn- modern-params [params]
+(defn- modern-params
+  "params with the _meta a request of the modern revision carries."
+  [params]
   (assoc params "_meta" {"io.modelcontextprotocol/protocolVersion" modern-version
                          "io.modelcontextprotocol/clientInfo" {"name" "tik-skill-verify" "version" "1"}
                          "io.modelcontextprotocol/clientCapabilities" {}}))
@@ -105,7 +110,7 @@
   the reason."
   [entry ^bytes skill-md]
   (try
-    (let [parsed (into {} (skills/frontmatter (String. skill-md "UTF-8")))]
+    (let [parsed (into {} (catalog/frontmatter (String. skill-md "UTF-8")))]
       (when-not (= parsed (get entry "frontmatter"))
         "the SKILL.md frontmatter differs from the entry's frontmatter"))
     (catch clojure.lang.ExceptionInfo e
@@ -169,7 +174,9 @@
             (or (entries-of doc)
                 (throw (ex-info (str src " holds no skill entry") {})))))))
 
-(defn- describe [{:keys [uri verdict actor reason files-checked file-problems ok?]}]
+(defn- describe
+  "The report line of one verdict."
+  [{:keys [uri verdict actor reason files-checked file-problems ok?]}]
   (str uri ": "
        (case verdict
          :verified (str "signature verified for " actor)
