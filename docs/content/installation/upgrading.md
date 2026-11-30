@@ -19,11 +19,12 @@ tik rederive --serve --port 7788 --host 0.0.0.0
 ```
 
 A multi-store backend (a configuration with `:stores`) refuses an
-`:on-failure :run` that names a placeholder other than `{store}`,
+`:on-failure :run` that names a lowercase placeholder other than `{store}`,
 `{pipeline}`, `{exit}` and `{reason}`. Such a placeholder used to reach the
-failure report as literal text. Before upgrading, look for any other `{name}`
-in `:run` and remove or correct it; otherwise `tik backend` names it and does
-not start.
+failure report as literal text. Before upgrading, look for any other
+lowercase `{name}` in `:run` and remove or correct it; otherwise `tik backend`
+names it and does not start. A shell variable such as `${HOME}` in a
+`sh -c` script stays as written.
 
 Placeholders in failure reports, notifier commands and alert sink templates
 are now filled in one pass. A value that itself holds a placeholder, such as a
