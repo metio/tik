@@ -7,6 +7,17 @@ tags: [upgrade, operations]
 Releases that need nothing from you have no entry here; the release notes
 list every change.
 
+## 2026.11.30
+
+`tik rederive --serve` binds 127.0.0.1 unless `--host` names another
+address. A service that other machines reach, or one running in a
+container, stops answering them until it is started with
+`--host 0.0.0.0` (or the address it should listen on):
+
+```sh
+tik rederive --serve --port 7788 --host 0.0.0.0
+```
+
 ## 2026.11.29
 
 `tik serve --mcp-token-file F` refuses to start when the token file can be

@@ -27,7 +27,8 @@
   Also here: the JSON-over-HTTP getter every forge adapter injects, and
   the SSH port forward for an API that only listens on its own host."
   (:require [briko.http :as http]
-            [briko.json :as json]
+            [briko.http.json :as hjson]
+            [briko.net :as net]
             [briko.ssh-tunnel :as ssh-tunnel]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -214,7 +215,7 @@
   (let [u (URI/create (str url))
         host (some-> (.getHost u) str/lower-case)]
     (when-not (or (= "https" (some-> (.getScheme u) str/lower-case))
-                  (contains? #{"localhost" "127.0.0.1" "::1"} host))
+                  (net/loopback-host? host))
       (throw (ex-info (str "refusing a non-HTTPS API URL: " url)
                       {:reason :forge/insecure-url :url (str url)})))
     u))
@@ -225,94 +226,85 @@
   (str/join "&" (for [[k v] q :when (some? v)]
                   (str (name k) "=" (URLEncoder/encode (str v) "UTF-8")))))
 
-(def ^:dynamic *retry-pauses*
+(def ^:private retry-pauses-ms
   "Milliseconds to wait before each repeat of a request the server failed
-  transiently; its length is how many repeats a request gets."
+  transiently (5xx, or a rate limit within briko.http.json's wait bound);
+  its length is how many repeats a request gets."
   [2000 10000])
-
-(def ^:private transient-status #{500 502 503 504})
 
 (defn- address
   "The scheme, host and port of `u`, the part of an API URL that is safe to print."
   [^URI u]
   (str (.getScheme u) "://" (.getHost u) (when (pos? (.getPort u)) (str ":" (.getPort u)))))
 
-(defn- send!
-  "The response {:status :headers :body} to one request. A server that
-  cannot be reached - refused, timed out, failing the TLS handshake, or
-  answering past the deadline - is an operational fault of that server or
-  of this host's trust store, so it becomes an ex-info naming the API, the
-  address and the cause instead of escaping as an exception without a
-  message. A body over the limit is :forge/too-large."
-  [label method url opts]
-  (let [u (require-tls! url)]
-    (try
-      (http/request method (str u) (merge limits {:as :text} opts))
-      (catch clojure.lang.ExceptionInfo e
-        (if-not (http/refusal? e)
-          (throw e)
-          (let [{:keys [type limit]} (ex-data e)
-                cause (or (ex-cause e) e)]
-            (cond
-              (= ::http/too-large type)
-              (throw (ex-info (str label " answered with more than " limit " bytes at " (address u))
-                              {:reason :forge/too-large :url (str u) :limit limit} e))
+(def ^:private unreachable-types
+  "The refusals of briko.http that mean the server could not be reached:
+  refused, timed out, failing the TLS handshake, or answering past the
+  deadline."
+  #{::http/connect-failed ::http/connect-timeout ::http/tls-failed ::http/timeout
+    ::http/idle-timeout ::http/failed ::http/interrupted})
 
-              (#{::http/connect-failed ::http/connect-timeout ::http/tls-failed ::http/timeout
-                 ::http/failed ::http/interrupted} type)
-              (throw (ex-info (str label " unreachable at " (address u)
-                                   ": " (.getSimpleName (class cause))
-                                   (when-let [m (not-empty (ex-message cause))] (str ": " m)))
-                              {:reason :forge/unreachable :url (str u)} cause))
+(defn- refused!
+  "Throws the ex-info of this namespace for `e`, a refusal of
+  briko.http.json or briko.http of the request for `what` (a path or an
+  RPC method, under the key `what-key`) to the API `label` at `u`: an
+  answer outside 2xx is :forge/http with its status and the start of the
+  body, a body that is not one JSON value :forge/json, a body over the
+  limit :forge/too-large, and a server that cannot be reached
+  :forge/unreachable, naming the address and the cause. Anything else is
+  rethrown."
+  [label ^URI u what-key what ^clojure.lang.ExceptionInfo e]
+  (let [{:keys [type status excerpt limit]} (ex-data e)
+        cause (or (ex-cause e) e)]
+    (cond
+      (and status (hjson/refusal? e))
+      (throw (ex-info (str label " " status " for " what (when excerpt (str ": " excerpt)))
+                      {:reason :forge/http :status status what-key what} e))
 
-              :else (throw e))))))))
+      (= ::hjson/decode type)
+      (throw (ex-info (str label " returned non-JSON for " what) {:reason :forge/json what-key what} e))
 
-(defn- send-with-retry
-  "The response to a request, repeating it after each of `*retry-pauses*`
-  while the server answers with a gateway or internal error. Forges return
-  these for a few requests a week and answer the same request a moment
-  later; every request here reads (a GET, or an RPC call to a read-only
-  method), so a repeat cannot double an effect. `label` names the API in
-  errors."
-  [label method url opts]
-  (loop [pauses (seq *retry-pauses*)]
-    (let [resp (send! label method url opts)]
-      (if (and pauses (transient-status (:status resp)))
-        (do (Thread/sleep (long (first pauses)))
-            (recur (next pauses)))
-        resp))))
+      (= ::http/too-large type)
+      (throw (ex-info (str label " answered with more than " limit " bytes at " (address u))
+                      {:reason :forge/too-large :url (str u) :limit limit} e))
 
-(defn- parse-json
-  "The parsed JSON of a forge's answer, keys as keywords, within the
-  forge limits; nil for an empty body, ::invalid when it is not one JSON
-  value."
-  [body]
-  (when-not (str/blank? body)
-    (try (json/parse-string body {:keys :keyword :max-bytes (:max-bytes limits)})
-         (catch Exception _ ::invalid))))
+      (unreachable-types type)
+      (throw (ex-info (str label " unreachable at " (address u)
+                           ": " (.getSimpleName (class cause))
+                           (when-let [m (not-empty (ex-message cause))] (str ": " m)))
+                      {:reason :forge/unreachable :url (str u)} cause))
+
+      :else (throw e))))
+
+(defn- request-options
+  "The briko.http.json options of a forge request: the forge limits, the
+  JSON read with keyword keys within them, `headers` without blank
+  values, and `opts`, any of :transport, :clock and :retry-pauses-ms."
+  [headers opts]
+  (merge limits
+         {:json {:keys :keyword}
+          :headers (into {} (filter (comp seq val)) headers)
+          :retry-pauses-ms retry-pauses-ms}
+         (select-keys opts [:transport :clock :retry-pauses-ms])))
 
 (defn json-getter
   "A `get-json` ((path query-map) -> parsed JSON) over the API at `base`,
   sending `headers` with every request. `label` names the API in errors,
   which carry {:reason :forge/http :status n}, {:reason :forge/json},
-  {:reason :forge/too-large} or {:reason :forge/unreachable}.
-  A transient server error is retried before it becomes one."
-  [label base headers]
-  (let [base (str/replace (str base) #"/+$" "")
-        headers (into {} (filter (comp seq val)) (assoc headers "User-Agent" "tik-bridge"))]
-    (fn [path q]
-      (let [url (str base path (when (seq q) (str "?" (query-string q))))
-            {:keys [status body]} (send-with-retry label :get url {:headers headers})
-            body (str body)]
-        (when (>= status 400)
-          (throw (ex-info (str label " " status " for " path ": "
-                               (subs body 0 (min 200 (count body))))
-                          {:reason :forge/http :status status :path path})))
-        (let [r (parse-json body)]
-          (if (= ::invalid r)
-            (throw (ex-info (str label " returned non-JSON for " path)
-                            {:reason :forge/json :path path}))
-            r))))))
+  {:reason :forge/too-large} or {:reason :forge/unreachable}. A 5xx or
+  rate-limited answer is repeated (briko.http.json/get-json) before it
+  becomes one. `opts` may give the briko.http :transport, the
+  briko.http.json :clock and :retry-pauses-ms, for tests."
+  ([label base headers] (json-getter label base headers nil))
+  ([label base headers opts]
+   (let [base (str/replace (str base) #"/+$" "")
+         req-opts (request-options (assoc headers "User-Agent" "tik-bridge") opts)]
+     (fn [path q]
+       (let [url (str base path (when (seq q) (str "?" (query-string q))))
+             u (require-tls! url)]
+         (try (hjson/get-json (str u) req-opts)
+              (catch clojure.lang.ExceptionInfo e
+                (refused! label u :path path e))))))))
 
 ;; HTTP 200 carries both results and errors in JSON-RPC, so `json-rpc-caller`
 ;; reads the error member itself.
@@ -322,32 +314,27 @@
   :args}. `label` names the API in errors, which carry {:reason
   :forge/http :status n}, {:reason :forge/json}, {:reason :forge/rpc},
   {:reason :forge/too-large} or {:reason :forge/unreachable}.
-  Only read-only methods may go through it, because a transient server
-  error is retried."
-  [label url]
-  (let [url (str (require-tls! url))]
-    (fn [service method & args]
-      (let [{:keys [status body]}
-            (send-with-retry label :post url
-                             {:headers {"Content-Type" "application/json"
-                                        "User-Agent" "tik-bridge"}
-                              :body (json/write-string
-                                     {:jsonrpc "2.0" :method "call" :id 1
-                                      :params {:service service :method method :args (vec args)}})})
-            body (str body)
-            _ (when (>= status 400)
-                (throw (ex-info (str label " " status " for " method ": "
-                                     (subs body 0 (min 200 (count body))))
-                                {:reason :forge/http :status status :method method})))
-            r (parse-json body)
-            _ (when (= ::invalid r)
-                (throw (ex-info (str label " returned non-JSON for " method)
-                                {:reason :forge/json :method method})))]
-        (if-let [e (:error r)]
-          (let [msg (str (or (get-in e [:data :message]) (:message e)))]
-            (throw (ex-info (str label " refused " method ": " (subs msg 0 (min 300 (count msg))))
-                            {:reason :forge/rpc :method method})))
-          (:result r))))))
+  Only read-only methods may go through it: the call is declared
+  idempotent (briko.http.json/post-json), so a 5xx or rate-limited
+  answer is repeated. `opts` as for `json-getter`."
+  ([label url] (json-rpc-caller label url nil))
+  ([label url opts]
+   (let [u (require-tls! url)
+         req-opts (assoc (request-options {"User-Agent" "tik-bridge"} opts) :idempotent? true)]
+     (fn [service method & args]
+       (let [r (try (hjson/post-json (str u) {:jsonrpc "2.0" :method "call" :id 1
+                                               :params {:service service :method method :args (vec args)}}
+                                     req-opts)
+                    (catch clojure.lang.ExceptionInfo e
+                      (refused! label u :method method e)))]
+         (when-not (map? r)
+           (throw (ex-info (str label " returned non-JSON for " method)
+                           {:reason :forge/json :method method})))
+         (if-let [e (:error r)]
+           (let [msg (str (or (get-in e [:data :message]) (:message e)))]
+             (throw (ex-info (str label " refused " method ": " (subs msg 0 (min 300 (count msg))))
+                             {:reason :forge/rpc :method method})))
+           (:result r)))))))
 
 (def per-page 100)
 
