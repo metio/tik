@@ -3,10 +3,12 @@
 (ns tik.pipeline-run
   "Running a multi-store backend's pipelines: the impure half of the
   scheduler (`tik.schedule` decides, this executes). Each run is a child
-  process of the same binary, started with its store's variables only
-  (`tik.context/child-env`), its output streamed line by line into the
-  backend's own, labelled with the pipeline, and killed when it outlives
-  its timeout. See ADR 0042 for why a run is a process and not a call.
+  process of the same binary, started through briko.process with its
+  store's variables only (`tik.context/child-env`), its output streamed
+  line by line into the backend's own, labelled with the pipeline, and
+  stopped when it outlives its timeout: SIGTERM to its whole process
+  tree, then SIGKILL after `stop-grace-ms`. See ADR 0042 for why a run
+  is a process and not a call.
 
   Output is labelled `[store/pipeline]`. When the backend's output goes
   to the journal (systemd sets JOURNAL_STREAM), each line also carries
@@ -14,13 +16,12 @@
   pipelines' error output and the failure reports without the sweeps'
   progress lines."
   (:require [briko.backoff :as backoff]
+            [briko.process :as process]
             [briko.template :as template]
-            [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.context :as context]
             [tik.schedule :as schedule])
-  (:import (java.io BufferedReader File InputStream InputStreamReader)
-           (java.nio.charset StandardCharsets)
+  (:import (java.io File)
            (java.time LocalDate ZoneOffset)
            (java.util.concurrent LinkedBlockingQueue TimeUnit)))
 
@@ -123,28 +124,12 @@
 
 ;; ------------------------------------------------------------ one run
 
-(def ^:private live (atom #{}))
-
-(defn- tree-fn [sym]
-  (try (requiring-resolve sym) (catch Throwable _ nil)))
-
-(defn- kill-tree!
-  "Stop a process and whatever it started (a password manager, an ssh
-  tunnel): ask first, force after `grace-ms`. On babashka, which cannot
-  list a process's descendants, only the process itself is stopped."
-  [^Process proc grace-ms]
-  (let [kids (or (some-> (tree-fn 'tik.process-tree/descendants-of) (apply [proc])) [])
-        destroy! (or (tree-fn 'tik.process-tree/destroy!) (fn [_ _]))]
-    (destroy! kids false)
-    (.destroy proc)
-    (when-not (.waitFor proc (long grace-ms) TimeUnit/MILLISECONDS)
-      (destroy! kids true)
-      (.destroyForcibly proc)
-      (.waitFor proc 5 TimeUnit/SECONDS))))
-
-(defonce ^:private hook
-  (delay (.addShutdownHook (Runtime/getRuntime)
-                           (Thread. ^Runnable (fn [] (doseq [p @live] (kill-tree! p 2000)))))))
+(def stop-grace-ms
+  "How long a run that is stopped, at its timeout or when the backend
+  exits, may take after SIGTERM before SIGKILL ends what is left of its
+  process tree. A run cleans up from shutdown hooks (its temporary
+  directories, a notifier's socket), which SIGKILL would skip."
+  5000)
 
 (defn- daemon!
   "Start `f` on a daemon thread named `thread-name`."
@@ -153,47 +138,27 @@
     (.setDaemon true)
     (.start)))
 
-(defn- pump!
-  "Copy each line of `in` to the backend's output under `lbl`."
-  ^Thread [^InputStream in level lbl]
-  (daemon! (str "tik-pump " lbl)
-           (bound-fn []
-             (with-open [r (BufferedReader. (InputStreamReader. in StandardCharsets/UTF_8))]
-               (loop []
-                 (when-let [l (try (.readLine r) (catch java.io.IOException _ nil))]
-                   (emit! level lbl l)
-                   (recur)))))))
-
 (defn run-child!
-  "Run `argv` with `env` as one run labelled `lbl`, its output streamed
-  as it comes, and kill it after `timeout-ms` (nil: no bound). Returns
-  {:exit :ms :timed-out?}; a command that cannot start is exit 127."
+  "Run `argv` with exactly `env` as one run labelled `lbl`, its output
+  streamed line by line as it comes (stdout as `:info`, stderr as
+  `:warning`), and stop it after `timeout-ms` (nil: no bound). A run
+  still going when the backend exits is stopped the same way. Returns
+  {:exit :ms :timed-out?}; a command that cannot start is exit 127 and
+  a timed-out run exit 124."
   [lbl argv env timeout-ms]
-  @hook
   (let [t0 (System/currentTimeMillis)
-        pb (doto (ProcessBuilder. ^java.util.List (vec argv))
-             (.redirectInput (java.lang.ProcessBuilder$Redirect/from (io/file "/dev/null"))))
-        _ (doto (.environment pb) (.clear) (.putAll ^java.util.Map env))
-        ^Process proc (try (.start pb)
-                  (catch java.io.IOException e
-                    (emit! :err lbl (str "cannot start " (first argv) ": " (ex-message e)))
-                    nil))]
-    (if-not proc
-      {:exit 127 :ms 0 :timed-out? false}
-      (do
-        (swap! live conj proc)
-        (let [o (pump! (.getInputStream proc) :info lbl)
-              e (pump! (.getErrorStream proc) :warning lbl)
-              done? (if timeout-ms
-                      (.waitFor proc (long timeout-ms) TimeUnit/MILLISECONDS)
-                      (do (.waitFor proc) true))]
-          (when-not done? (kill-tree! proc 5000))
-          (.join o 2000)
-          (.join e 2000)
-          (swap! live disj proc)
-          {:exit (.exitValue proc)
-           :ms (- (System/currentTimeMillis) t0)
-           :timed-out? (not done?)})))))
+        r (process/run argv {:env env
+                             :timeout-ms (or timeout-ms :none)
+                             :max-out-bytes 0
+                             :max-err-bytes 0
+                             :on-out-line (bound-fn* (fn [line] (emit! :info lbl line)))
+                             :on-err-line (bound-fn* (fn [line] (emit! :warning lbl line)))
+                             :stop-grace-ms stop-grace-ms})]
+    (when-not (:launched? r)
+      (emit! :err lbl (str "cannot start " (first argv) ": " (:err r))))
+    {:exit (:exit r)
+     :ms (if (:launched? r) (- (System/currentTimeMillis) t0) 0)
+     :timed-out? (:timed-out? r)}))
 
 ;; ------------------------------------------------------------ failure reports
 
