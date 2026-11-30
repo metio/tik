@@ -284,12 +284,12 @@
         post (fn [^File f] (rederive/handler {:request-method :post :uri "/rederive"
                                               :body (io/input-stream f)}))
         fetched (fn [uri ^File f]
-                  ;; the handler deletes what it fetched, so it gets a copy
-                  (let [copy (h/temp-file! "tik-fetched" ".tgz")]
-                    (io/copy f copy)
-                    (with-redefs [rederive/fetch! (fn [_] copy)]
-                      (rederive/handler {:request-method :get :uri uri
-                                         :query-string "bundle=https%3A%2F%2Fexample.org%2Fb.tgz"}))))]
+                  (let [handler (rederive/make-handler
+                                 {:transport (fake/transport [[[:get "https://example.org/b.tgz"]
+                                                               {:status 200 :body (java.nio.file.Files/readAllBytes (.toPath f))}]])
+                                  :resolver (net-fake/resolver {"example.org" ["93.184.216.34"]})})]
+                    (handler {:request-method :get :uri uri
+                              :query-string "bundle=https%3A%2F%2Fexample.org%2Fb.tgz"})))]
     (testing "a register that reads"
       (let [r (post tgz)]
         (is (= 200 (:status r)))
@@ -682,7 +682,7 @@
                      [[:get "https://cdn.example.net/b"] {:status 200 :body "bundle-bytes"}]
                      [[:get "https://bundles.example.org/to-private"] {:status 301 :headers {"location" "https://internal.example.org/x"}}]
                      [[:get "https://bundles.example.org/loop"] {:status 302 :headers {"location" "/loop"}}]
-                     [[:get "https://bundles.example.org/gone"] {:status 404}]])]
+                     [#(str/starts-with? (:url %) "https://bundles.example.org/gone") {:status 404}]])]
     (let [f (rederive/fetch! "https://bundles.example.org/a" opts)]
       (is (= "bundle-bytes" (slurp f)))
       (.delete ^java.io.File f))
@@ -708,6 +708,8 @@
   (doseq [url ["https://internal.example.org/b.tgz" "https://10.1.2.3/b.tgz" "https://[::1]/b.tgz"
                "https://169.254.169.254/latest"]]
     (let [{:keys [transport] :as opts} (fetch-opts [[(constantly true) {:status 200 :body "x"}]])
+          ;; an IP literal is judged as itself, without asking a resolver
+          opts (if (str/includes? url "example.org") opts (dissoc opts :resolver))
           e (try (rederive/fetch! url opts) nil (catch clojure.lang.ExceptionInfo e e))]
       (is (re-find #"resolves inside a private network" (str (ex-message e))) url)
       (is (empty? (fake/calls transport)) url))))
