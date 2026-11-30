@@ -69,6 +69,17 @@
     (is (= "tik_stage_reached"
            (get-in (first (payload {:type :alertmanager} tr))
                    ["labels" "alertname"]))))
+  (testing "a title cannot mention anybody or form a Slack link"
+    (let [tr (assoc tr :title "<!channel> & <https://evil.example|go>")]
+      (is (= "tik: \"&lt;!channel&gt; &amp; &lt;https://evil.example|go&gt;\" reached :escalated (018f2f6e)"
+             (get (payload {:type :slack} tr) "text")))
+      (is (= {"parse" []} (get (payload {:type :discord} tr) "allowed_mentions")))
+      (is (= {} (get (payload {:type :matrix} tr) "m.mentions")))))
+  (testing "a sink missing its addressing is refused before anything is sent"
+    (doseq [sink [{:type :ntfy} {:type :ntfy :topic "a/b"} {:type :pushover :token "tok"} {:type :telegram}]]
+      (is (thrown? clojure.lang.ExceptionInfo (payload sink tr)) (pr-str sink))))
+  (testing "PagerDuty takes the sink's routing key"
+    (is (= "rk" (get (payload {:type :pagerduty :routing-key "rk"} tr) "routing_key"))))
   (testing "the fallback is the stable webhook contract"
     (is (= #{"ticket" "title" "stage" "text"}
            (set (keys (payload {:type :something-new} tr)))))))
