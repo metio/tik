@@ -7,7 +7,8 @@
   overlapping runs of one pipeline, and the failure report. The child
   is a small shell script standing in for tik, so each behaviour (slow,
   failing, hanging) is chosen by the pipeline's :run."
-  (:require [clojure.java.io :as io]
+  (:require [briko.backoff :as backoff]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [tik.backend :as backend]
@@ -207,6 +208,14 @@
                                                        (ticks 1))))]
     (is (str/includes? err "[s/stuck] FAILED: timed out after 0.4 s and was killed"))
     (is (str/includes? (slurp report) "timed out"))))
+
+(deftest restarts_back_off_and_recover_after_a_stable_run
+  (is (= [1000 2000 4000 8000 16000 32000 60000 60000] (take 8 (backoff/delays run/restart-policy)))
+      "fast failures double the wait up to a minute")
+  (is (= 1000 (:wait-ms (backoff/next-delay run/restart-policy 60000 60000)))
+      "a run that lasted a minute starts over at the first wait")
+  (is (= 60000 (:wait-ms (backoff/next-delay run/restart-policy 60000 59999)))
+      "a shorter one keeps the long wait"))
 
 (deftest a_watcher_is_restarted_with_backoff_and_reported_once
   (let [dir (h/temp-dir! "tik-run")

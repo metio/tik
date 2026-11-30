@@ -6,8 +6,9 @@
   it needs as arguments and returns plain data, so the properties the
   backend promises — no overlapping runs of one pipeline, one catch-up
   run after a suspend instead of a burst, jitter within its bound, a
-  bounded run time, restarts that back off — are tested without a clock
-  or a process. `tik.pipeline-run` executes the decisions.
+  bounded run time — are tested without a clock or a process.
+  `tik.pipeline-run` executes the decisions, and restarts continuous
+  pipelines with briko.backoff.
 
   Times are epoch milliseconds. A scheduled pipeline keeps a grid point
   `:base` (the start plus a whole number of intervals) and the time it
@@ -34,15 +35,6 @@
   and every pipeline that missed would otherwise start in the same
   instant; it is re-drawn into its jitter window instead."
   (+ max-sleep-ms 5000))
-
-(def first-backoff-ms 1000)
-(def max-backoff-ms 60000)
-
-(def stable-run-ms
-  "A continuous pipeline that ran at least this long before it exited
-  restarts after the first backoff again: it was working, and a single
-  drop should not wait as long as a crash loop."
-  60000)
 
 (defn jitter-ms
   "The jitter bound of a pipeline whose interval is `every-ms`: the
@@ -135,15 +127,6 @@
   its interval, so a stuck run never outlives the period it belongs to."
   ^long [{:keys [every-ms timeout-ms]}]
   (long (or timeout-ms every-ms)))
-
-(defn restart
-  "After a continuous pipeline exits: how long to wait before starting it
-  again and the backoff to keep for the time after. It doubles from
-  `first-backoff-ms` up to `max-backoff-ms` while the pipeline keeps
-  failing fast, and starts over once a run lasted `stable-run-ms`."
-  [backoff ran-ms]
-  (let [b (if (<= stable-run-ms (long ran-ms)) first-backoff-ms (long (or backoff first-backoff-ms)))]
-    {:wait b :backoff (min max-backoff-ms (* 2 b))}))
 
 (defn report?
   "Should this outcome of a pipeline send a failure report? `last` is
