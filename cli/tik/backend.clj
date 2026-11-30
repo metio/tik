@@ -27,7 +27,8 @@
       {:id :release     :every \"PT1H\" :run [\"recur\" \"release-train\"] :period :iso-week :as \"tik-backend\"}
       {:id :dashboard   :every \"PT1H\" :run [\"probe\"] :as \"tik-backend\"}
       {:id :notify      :every \"PT5M\" :run [\"effects\"] :as \"tik-backend\"}]}"
-  (:require [clojure.string :as str]
+  (:require [briko.backoff :as backoff]
+            [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
             [tik.backend-stores :as stores]
             [tik.cli :as cli]
@@ -114,12 +115,12 @@
   (let [out *out* err *err*]
     (doto (Thread.
            ^Runnable (fn []
-                       (loop [backoff 1000]
-                         (watch-once! p out err)
-                         (binding [*out* err]
-                           (println (label p) "restarting in" (quot backoff 1000) "s"))
-                         (Thread/sleep backoff)
-                         (recur (min (* 2 backoff) 60000))))
+                       (backoff/supervise!
+                        #(watch-once! p out err)
+                        (assoc run/restart-policy
+                               :on-exit (fn [{:keys [wait-ms]}]
+                                          (binding [*out* err]
+                                            (println (label p) "restarting in" (quot (long wait-ms) 1000) "s"))))))
            (str "tik-backend-" (name (:id p))))
       (.setDaemon true)
       (.start))))
@@ -184,12 +185,11 @@
         notify! (requiring-resolve 'tik.notifier/notify-forever!)]
     (start-thread! "tik-backend-notify"
                    (fn []
-                     (loop [backoff 1000]
-                       (try (notify! cfg)
+                     (backoff/supervise!
+                      #(try (notify! cfg)
                             (catch Throwable e
                               (binding [*out* *err*] (println "[notify] stopped:" (ex-message e)))))
-                       (Thread/sleep backoff)
-                       (recur (min (* 2 backoff) 60000)))))))
+                      run/restart-policy)))))
 
 (defn- self-of [cfg]
   (run/self-command (:exec cfg) (run/runtime-properties)))

@@ -13,7 +13,8 @@
   an sd-daemon priority prefix, so `journalctl -p warning` shows the
   pipelines' error output and the failure reports without the sweeps'
   progress lines."
-  (:require [clojure.java.io :as io]
+  (:require [briko.backoff :as backoff]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.context :as context]
             [tik.schedule :as schedule])
@@ -306,32 +307,39 @@
                                              :reported-at (if report? t (:reported-at last-o))
                                              :last r})))))))))))
 
-(defn start-watcher!
-  "Run a continuous pipeline as a child process, restarted with backoff
-  whenever it exits, on a daemon thread, until `stop?` (tests) says
-  stop. A non-zero exit is a failure and reported like a scheduled
-  run's. Returns the thread."
-  [p {:keys [self props tick-argv repeat-ms stop?] :or {repeat-ms 3600000 stop? (constantly false)} :as env}]
-  (daemon!
-   (str "tik-backend-" (name (:id p)))
-   (bound-fn []
-           (loop [backoff schedule/first-backoff-ms last-o nil]
-             (let [argv (run-argv self props (today) tick-argv p)
-                   r (try (run-child! (label p) argv (child-env p) nil)
-                          (catch Throwable e
-                            (emit! :err (label p) (str "run threw: " (ex-message e)))
-                            {:exit 1 :ms 0}))
-                   why (reason r nil)
-                   t (System/currentTimeMillis)
-                   report? (schedule/report? last-o (some? why) t repeat-ms)
-                   {:keys [wait] :as nxt} (schedule/restart backoff (:ms r 0))]
-               (emit! (if why :err :notice) (label p)
-                      (str "exited with code " (:exit r) " after "
-                           (format "%.1f" (/ (double (:ms r 0)) 1000)) " s; restarting in "
-                           (quot (long wait) 1000) " s"))
-               (when report? (report! env p r why))
-               (Thread/sleep (long wait))
-               (when-not (stop?)
-                 (recur (:backoff nxt)
-                        {:ok? (nil? why) :reported-at (if report? t (:reported-at last-o))})))))))
+(def restart-policy
+  "The briko.backoff options of a continuous pipeline's restarts: after
+  1 s, doubling up to a minute while it keeps failing fast, and after 1 s
+  again once a run lasted a minute, since it was working and a single
+  drop should not wait as long as a crash loop."
+  {:first-ms 1000 :max-ms 60000 :factor 2 :stable-ms 60000})
 
+(defn start-watcher!
+  "Run a continuous pipeline as a child process, restarted with
+  `restart-policy` whenever it exits, on a daemon thread, until `stop?`
+  (tests) says stop. A non-zero exit is a failure and reported like a
+  scheduled run's. Returns the thread."
+  [p {:keys [self props tick-argv repeat-ms stop?] :or {repeat-ms 3600000 stop? (constantly false)} :as env}]
+  (let [last-o (atom nil)]
+    (daemon!
+     (str "tik-backend-" (name (:id p)))
+     (bound-fn []
+       (backoff/supervise!
+        (fn []
+          (try (run-child! (label p) (run-argv self props (today) tick-argv p) (child-env p) nil)
+               (catch Exception e
+                 (emit! :err (label p) (str "run threw: " (ex-message e)))
+                 {:exit 1 :ms 0})))
+        (assoc restart-policy
+               :on-exit (fn [{r :value :keys [wait-ms]}]
+                          (let [why (reason r nil)
+                                t (System/currentTimeMillis)
+                                report? (schedule/report? @last-o (some? why) t repeat-ms)]
+                            (emit! (if why :err :notice) (label p)
+                                   (str "exited with code " (:exit r) " after "
+                                        (format "%.1f" (/ (double (:ms r 0)) 1000)) " s; restarting in "
+                                        (quot (long wait-ms) 1000) " s"))
+                            (when report? (report! env p r why))
+                            (reset! last-o {:ok? (nil? why)
+                                            :reported-at (if report? t (:reported-at @last-o))})))
+               :stop? (fn [_] (stop?))))))))

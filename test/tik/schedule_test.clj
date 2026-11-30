@@ -5,8 +5,8 @@
   pipeline's runs keep whatever the clock does — never two runs of one
   pipeline at once, one catch-up run after a gap instead of a burst,
   fire times inside their jitter window and on their grid, bounded
-  sleeps and run times, and restarts that back off and recover."
-  (:require [clojure.test :refer [deftest is testing]]
+  sleeps and run times."
+  (:require [clojure.test :refer [deftest is]]
             [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
@@ -151,22 +151,6 @@
 (deftest a_run_is_bounded_by_its_timeout_or_its_interval
   (is (= (* 10 minute) (s/timeout-ms {:every-ms (* 10 minute)})))
   (is (= 30000 (s/timeout-ms {:every-ms (* 10 minute) :timeout-ms 30000}))))
-
-;; ------------------------------------------------------------ restarts
-
-(deftest restarts_back_off_and_recover_after_a_stable_run
-  (testing "fast failures double the wait up to the cap"
-    (let [waits (->> {:backoff s/first-backoff-ms}
-                     (iterate #(s/restart (:backoff %) 10))
-                     rest (take 10) (map :wait))]
-      (is (= [1000 2000 4000 8000 16000 32000 60000 60000 60000 60000] waits))))
-  (testing "a run that lasted starts over at the first backoff"
-    (is (= {:wait 1000 :backoff 2000} (s/restart 60000 s/stable-run-ms)))))
-
-(defspec a_restart_wait_is_always_within_bounds 200
-  (prop/for-all [backoff (gen/choose 1 1000000) ran (gen/choose 0 1000000)]
-    (let [{:keys [wait backoff]} (s/restart backoff ran)]
-      (and (pos? wait) (<= backoff s/max-backoff-ms)))))
 
 ;; ------------------------------------------------------------ failure reports
 
