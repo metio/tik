@@ -93,7 +93,9 @@
   "A stand-in for tik: `<mode> <log> …`. It logs `start`/`end` lines to
   <log>, prints a line to stdout and one to stderr, and then: `ok` exits
   0, `slow` sleeps first, `fail` exits 3, `hang` sleeps a minute, `env`
-  prints TIK_ROOT."
+  prints TIK_ROOT, `cleanup` sleeps a minute but logs `cleaned` when it
+  is asked to stop, as tik's shutdown hooks clean up, and `stubborn`
+  ignores the request."
   [dir]
   (let [f (io/file dir "stub.sh")]
     (spit f (str "#!/bin/sh\n"
@@ -104,6 +106,8 @@
                  "case \"$mode\" in\n"
                  "  slow) sleep 1.2 ;;\n"
                  "  hang) sleep 60 ;;\n"
+                 "  cleanup) trap 'echo cleaned >> \"$log\"; exit 0' TERM; sleep 60 & wait ;;\n"
+                 "  stubborn) trap '' TERM; sleep 60 ;;\n"
                  "  env) echo \"root=$TIK_ROOT\" ;;\n"
                  "esac\n"
                  "echo \"end $$\" >> \"$log\"\n"
@@ -149,6 +153,28 @@
     (is (not (zero? (:exit r))))
     (is (< (- (System/currentTimeMillis) t0) 20000) "it did not run its minute")
     (is (not (str/includes? (slurp log) "end")) "it was stopped before it finished")))
+
+(deftest a_timed_out_run_may_clean_up_before_it_is_killed
+  (let [dir (h/temp-dir! "tik-run")
+        log (io/file dir "log")
+        t0 (System/currentTimeMillis)
+        [r] (capture #(run/run-child! "[s/x]" ["sh" (stub! dir) "cleanup" (str log)] {} 500))]
+    (is (:timed-out? r))
+    (is (= 124 (:exit r)))
+    (is (str/includes? (slurp log) "cleaned") "SIGTERM came first, so its trap ran")
+    (is (< (- (System/currentTimeMillis) t0) (+ 500 run/stop-grace-ms))
+        "a run that cleans up at once is not held for the whole grace")))
+
+(deftest a_timed_out_run_that_ignores_sigterm_is_killed_after_the_grace
+  (let [dir (h/temp-dir! "tik-run")
+        log (io/file dir "log")
+        t0 (System/currentTimeMillis)
+        [r] (capture #(run/run-child! "[s/x]" ["sh" (stub! dir) "stubborn" (str log)] {} 300))
+        ms (- (System/currentTimeMillis) t0)]
+    (is (:timed-out? r))
+    (is (<= (+ 300 run/stop-grace-ms) ms) (str "the grace was waited out: " ms " ms"))
+    (is (< ms 30000) "and then it was killed")
+    (is (not (str/includes? (slurp log) "end")))))
 
 (deftest a_command_that_cannot_start_is_exit_127
   (let [[r _ err] (capture #(run/run-child! "[s/x]" ["/nonexistent/tik"] {} 1000))]

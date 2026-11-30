@@ -53,8 +53,7 @@ other store's.
 - **A bounded run needs a kill.** A bridge blocked in a socket read ignores
   `Thread.interrupt`, so an in-process run cannot be stopped when it hangs.
   A child is stopped with SIGTERM, then SIGKILL after five seconds, with
-  the processes it started (a password manager, an ssh tunnel) where the
-  runtime can list them (the JVM and the native image; babashka cannot).
+  the processes it started (a password manager, an ssh tunnel).
 - **Labelled output.** A child's stdout and stderr are read line by line
   and written as `[store/pipeline] <line>`, from every thread the verb
   starts. An in-process run captures only the calling thread's `*out*`, and
@@ -184,7 +183,8 @@ refusal ends it instead of retrying.
   running `tik backend --config backend.edn`; see the local-service guide.
 - The board and MCP move below `/s/<store>/` (ADR 0041), so MCP clients
   registered on `/mcp` need the new path.
-- `tik.process-tree` exists only for the JVM and the native image;
-  babashka stops a timed-out run without its descendants.
+- Runs go through briko.process, which stops a run's whole process
+  tree, and every process still holding its output, on every runtime:
+  SIGTERM first, SIGKILL after the grace.
 - Not done: a per-mailbox fact on new tickets (such as `product=klimpi`);
   each mailbox chooses its process instead.
