@@ -13,7 +13,7 @@
             [clojure.string :as str]
             [tik.context :as context]
             [tik.args :refer [actor parse-key read-edn-file typed-value]]
-            [tik.cli-core :refer [all-ticket-ctx append!* archive-process! available-processes blob-dir
+            [tik.cli-core :as cli-core :refer [all-ticket-ctx append!* archive-process! available-processes blob-dir
                                   cache-flush!
                                   db-path die display-title exit! git-tracked? link-lines
                                   load-process load-ticket now parse-instant process-file
@@ -918,7 +918,6 @@
                                  " if you might ever need the old rules.")))))
           (println "dry run — nothing deleted. Re-run with --apply to remove."))))))
 
-(declare delete-tree!)
 
 (defn cmd-init
   "init [--sqlite] [--hidden]: mark this directory as a store. The
@@ -952,17 +951,12 @@
             (println (str "store initialized at " store))))
       (catch Throwable e
         ;; a bare .tik/ left behind would win discovery as an empty store
-        (when fresh-hidden? (delete-tree! hidden-dir))
+        (when fresh-hidden? (cli-core/delete-tree-quietly! hidden-dir))
         (throw e)))
     (println (str "every tik command run at or below " here
                   " now uses it — try:"))
     (println "  tik new track --title \"the first thing\"")
     (println "  tik author --template bug")))
-
-(defn delete-tree!
-  "Remove a file or directory tree, postorder (contents before the dir)."
-  [^File f]
-  (doseq [^File c (reverse (file-seq f))] (.delete c)))
 
 (defn- open-destination
   "Opens the store a migration writes into, under the staging root `dir`."
@@ -1059,21 +1053,21 @@
             (case from
               :sqlite (do (doseq [suffix ["" "-journal" "-wal" "-shm"]]
                             (.delete (io/file (str db suffix))))
-                          (delete-tree! (io/file r "blobs")))
-              :file (delete-tree! tickets))
+                          (cli-core/delete-tree! (io/file r "blobs")))
+              :file (cli-core/delete-tree! tickets))
             (vreset! moved? true)
             (doseq [entry (staged-entries to)
                     :let [f (io/file staging entry)]
                     :when (.exists f)]
               (Files/move (.toPath f) (.toPath (io/file r entry))
                           (into-array CopyOption [StandardCopyOption/ATOMIC_MOVE])))
-            (delete-tree! staging)
+            (cli-core/delete-tree! staging)
             (println (str "moved " (count blob-moves) " blob(s)"))))
         (finally
           ;; until the source is removed the staging tree holds only
           ;; copies and goes; once it is removed the staging tree holds
           ;; the store's only copy, so it stays for the operator
-          (when-not @moved? (delete-tree! staging))))
+          (when-not @moved? (cli-core/delete-tree-quietly! staging))))
       (println (str "migrated " (count ids) " ticket(s), " (count src-ids)
                     " event(s), " (count sidecars) " sidecar(s) to the "
                     (name to) " backend"))

@@ -222,3 +222,25 @@
               (is (not (.exists (io/file root "tickets"))) "no half-built destination")
               (is (= names-before (leftovers)) "no staging left behind")
               (is (= before (:out (tik.cli/run-argv ["ls" "--edn"]))) "the store still works"))))))))
+
+(deftest migrate-removes-a-linked-directory-as-a-link
+  ;; A store tree may hold a symbolic link somebody planted; removing the
+  ;; source after the copy must remove the link, never what it points at.
+  (let [{:keys [root]} (h/temp-store!)
+        outside (io/file (str root "-outside"))]
+    (try
+      (.mkdirs (io/file outside "keep"))
+      (spit (io/file outside "keep" "precious") "p")
+      (h/with-cli-root root
+        (fn []
+          (tik.cli/run-argv ["new" "track" "--title" "l"])
+          (let [id (uuid-in (:out (tik.cli/run-argv ["ls" "--edn"])))
+                link (.toPath (io/file root "tickets" id "planted"))]
+            (java.nio.file.Files/createSymbolicLink link (.toPath outside)
+                                                    (make-array java.nio.file.attribute.FileAttribute 0))
+            (let [r (tik.cli/run-argv ["store" "migrate" "--to" "sqlite"])]
+              (is (zero? (:exit r)) (:err r))
+              (is (not (.exists (io/file root "tickets"))) "the source tree is gone")
+              (is (= "p" (slurp (io/file outside "keep" "precious")))
+                  "the linked directory and its content are untouched")))))
+      (finally (h/delete-tree! outside)))))
