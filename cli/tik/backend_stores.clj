@@ -27,12 +27,14 @@
   half-up backend is not offered."
   (:require [briko.loopback :as loopback]
             [briko.paths :as paths]
+            [briko.template :as template]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :as args]
             [tik.context :as context]
             [tik.identity :as identity]
             [tik.mailbox :as mailbox]
+            [tik.pipeline-run :as run]
             [tik.schedule :as schedule]
             [briko.secret :as secret]
             [tik.sign :as sign])
@@ -213,6 +215,12 @@
     (not (and (vector? exec) (seq exec) (every? #(and (string? %) (not (str/blank? %))) exec)))
     (conj ":exec must be a non-empty vector of strings: the command that runs this tik")))
 
+(defn- unknown-report-keys
+  "The placeholders the :on-failure command run names beyond
+  `tik.pipeline-run/report-keys`, sorted."
+  [run]
+  (sort (remove run/report-keys (mapcat #(template/placeholders % {:max-chars Integer/MAX_VALUE}) run))))
+
 (defn- check-on-failure
   "problems with that of :on-failure."
   [problems of]
@@ -225,6 +233,11 @@
 
     (and (map? of) (not (and (vector? (:run of)) (seq (:run of)) (every? string? (:run of)))))
     (conj ":on-failure needs :run, a vector of strings run without a shell")
+
+    (and (map? of) (vector? (:run of)) (every? string? (:run of)) (seq (unknown-report-keys (:run of))))
+    (conj (str ":on-failure :run names unknown placeholder(s) "
+               (str/join ", " (map #(str "{" (name %) "}") (unknown-report-keys (:run of))))
+               "; it may name {store}, {pipeline}, {exit} and {reason}"))
 
     (and (map? of) (contains? of :repeat) (nil? (duration-ms (:repeat of))))
     (conj ":on-failure :repeat must be an ISO-8601 duration (PT0S reports every failure)")))

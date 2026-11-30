@@ -486,7 +486,8 @@ which admits exactly the actions its actor may take on a ticket right now.
   (default one minute), `:timeout` (default `:every`), no overlapping runs
   of one pipeline, one catch-up run after a suspend, lines labelled
   `[store/pipeline]`, and `:on-failure {:run [...]}` reporting a failed or
-  timed-out run. An IMAP pipeline's mailboxes are checked before the
+  timed-out run (its placeholders are `{store}`, `{pipeline}`, `{exit}` and
+  `{reason}`; any other refuses the configuration). An IMAP pipeline's mailboxes are checked before the
   backend starts: DKIM at a pinned verifier, a secret-spec password, and a
   key the store grants to every actor a mailbox records mail as.
 - `tik notify [--config notify.edn]` — a local notifier (ADR 0040) that

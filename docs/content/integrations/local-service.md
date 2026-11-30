@@ -266,7 +266,9 @@ The backend's own keys:
   moment the backend noticed, at most 30 seconds after a resume.
 - **`:on-failure`** runs a command, without a shell, when a run fails or
   times out, with `{store}`, `{pipeline}`, `{exit}` and `{reason}` filled
-  in. A pipeline is reported when it starts failing and again every
+  in. Any other `{name}` in `:run` refuses the configuration, so a
+  misspelled placeholder is reported when the backend starts. A
+  pipeline is reported when it starts failing and again every
   `:repeat` while it keeps failing; `"PT0S"` reports every failure, as a
   unit's `OnFailure=` does.
 - **The journal.** Every line is labelled `[store/pipeline]`, and under

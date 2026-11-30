@@ -14,6 +14,7 @@
   pipelines' error output and the failure reports without the sweeps'
   progress lines."
   (:require [briko.backoff :as backoff]
+            [briko.template :as template]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.context :as context]
@@ -196,18 +197,22 @@
 
 ;; ------------------------------------------------------------ failure reports
 
+(def report-keys
+  "The placeholders a failure report command may name."
+  #{:store :pipeline :exit :reason})
+
 (defn report-argv
   "The failure report command with its placeholders filled: {store},
-  {pipeline}, {exit} and {reason}. Every value comes from the backend
-  (names from its config, a number, a sentence it wrote), never from a
-  remote, and the command runs without a shell."
+  {pipeline}, {exit} and {reason}, by briko.template in one pass, so a
+  value holding a placeholder arrives as written. Every value comes from
+  the backend (names from its config, a number, a sentence it wrote),
+  never from a remote, and the command runs without a shell. The backend
+  config check refuses any other placeholder; one that reaches this
+  point anyway stays as written, so a failure is still reported."
   [run {:keys [store pipeline exit reason]}]
-  (mapv #(-> (str %)
-             (str/replace "{store}" (str store))
-             (str/replace "{pipeline}" (str pipeline))
-             (str/replace "{exit}" (str exit))
-             (str/replace "{reason}" (str reason)))
-        run))
+  (template/render-argv (mapv str run)
+                        {:store (str store) :pipeline (str pipeline) :exit (str exit) :reason (str reason)}
+                        {:keys report-keys :unknown :keep}))
 
 (defn seconds
   "Milliseconds as seconds for a person: whole when they are whole."

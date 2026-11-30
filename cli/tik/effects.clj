@@ -11,6 +11,7 @@
             [briko.notify :as notify]
             [briko.process :as proc]
             [briko.secret :as secret]
+            [briko.template :as template]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
@@ -24,13 +25,13 @@
 
 (defn render-template
   "{{ticket}} {{short}} {{title}} {{stage}} in the sink's own words —
-  every sink may carry a :template; the default reads like a log line."
-  [template {:keys [ticket title stage]}]
-  (-> template
-      (str/replace "{{ticket}}" (str ticket))
-      (str/replace "{{short}}" (sid ticket))
-      (str/replace "{{title}}" (str title))
-      (str/replace "{{stage}}" (str stage))))
+  every sink may carry a :template; the default reads like a log line.
+  briko.template fills them in one pass, so a title holding {{stage}}
+  arrives as written; any other {{name}} stays as written."
+  [tpl {:keys [ticket title stage]}]
+  (template/render (str tpl)
+                   {:ticket (str ticket) :short (str (sid ticket)) :title (str title) :stage (str stage)}
+                   {:delimiters :double :keys #{:ticket :short :title :stage} :unknown :keep}))
 
 (defn- service-options
   "The briko.notify options of a sink of `type` for the transition: its

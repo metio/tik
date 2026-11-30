@@ -18,6 +18,18 @@ container, stops answering them until it is started with
 tik rederive --serve --port 7788 --host 0.0.0.0
 ```
 
+A multi-store backend (a configuration with `:stores`) refuses an
+`:on-failure :run` that names a placeholder other than `{store}`,
+`{pipeline}`, `{exit}` and `{reason}`. Such a placeholder used to reach the
+failure report as literal text. Before upgrading, look for any other `{name}`
+in `:run` and remove or correct it; otherwise `tik backend` names it and does
+not start.
+
+Placeholders in failure reports, notifier commands and alert sink templates
+are now filled in one pass. A value that itself holds a placeholder, such as a
+ticket title containing `{{stage}}`, appears as written instead of being
+filled again.
+
 ## 2026.11.29
 
 `tik serve --mcp-token-file F` refuses to start when the token file can be
