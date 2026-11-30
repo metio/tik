@@ -178,8 +178,17 @@
   (let [answer (fn [response]
                  (core/git-tracked? "/some/store" (fake/runner [[#(= "git" (first %)) response]])))]
     (is (true? (answer {:out "true\n"})))
-    (is (false? (answer {:exit 128 :err "not a git repository"})))
-    (is (false? (answer (fake/not-launched))) "no git answers false")))
+    (is (false? (answer {:out "false\n"})) "inside .git is no work tree")
+    (is (false? (answer {:exit 128 :err "fatal: not a git repository (or any of the parent directories): .git\n"})))
+    (is (false? (answer {:exit 128 :err "fatal: detected dubious ownership in repository\n"}))
+        "a git that refuses to answer promises no recovery")
+    (is (false? (answer (fake/not-launched))) "no git answers false"))
+  (let [runner (fake/runner [[#(= "git" (first %)) {:out "true\n"}]])]
+    (core/git-tracked? "/some/store" runner)
+    (is (= ["git" "-C" "/some/store" "rev-parse" "--is-inside-work-tree"]
+           (:argv (first (fake/calls runner)))))
+    (is (= "0" (get-in (first (fake/calls runner)) [:opts :extra-env "GIT_OPTIONAL_LOCKS"]))
+        "the query never takes git's index lock")))
 
 ;; ------------------------------------------------------------ notifier
 

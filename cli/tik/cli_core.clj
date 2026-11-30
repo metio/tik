@@ -9,9 +9,9 @@
   command namespaces); no command handler or lens lives in it, so the
   command namespaces (tik.effects, tik.audit, …) can depend on it without
   cycling back through tik.cli."
-  (:require [briko.process :as proc]
+  (:require [briko.edn :as bedn]
+            [briko.git :as git]
             [clojure.java.io :as io]
-            [clojure.pprint :as pp]
             [clojure.string :as str]
             [clojure.walk :as walk]
             [tik.args :refer [read-edn-file]]
@@ -228,14 +228,15 @@
 
 (defn git-tracked?
   "Is `dir` inside a git work tree? Governs whether a destructive op can
-  honestly promise git recovery. git runs through the briko.process
-  Runner `runner`, the local one when nil; a git that cannot be asked
-  answers false."
+  honestly promise git recovery. briko.git asks git through the
+  briko.process Runner `runner`, the local one when nil. A git that
+  cannot answer (none installed, a repository of another owner, a
+  timeout) answers false, so recovery is promised only when git
+  confirmed it."
   ([dir] (git-tracked? dir nil))
   ([dir runner]
    (try
-     (zero? (long (:exit (proc/run ["git" "-C" (str dir) "rev-parse" "--is-inside-work-tree"]
-                                   {:runner runner}))))
+     (git/work-tree? (str dir) (cond-> {} runner (assoc :runner runner)))
      (catch Exception _ false))))
 
 (defn archive-process!
@@ -269,7 +270,7 @@
       ;; the built-in fallback works in an EMPTY store; materialize it
       ;; so the store stays self-contained and hand-editable
       (io/make-parents f)
-      (spit f (with-out-str (pp/pprint templates/track-process))))
+      (spit f (bedn/write-pretty templates/track-process {:width 72})))
     (when-not (.exists f)
       (throw (ex-info (str "no process named '" name "' (looked for " f ")")
                       {:reason :process/missing :process name})))

@@ -19,6 +19,7 @@
   cannot go stale: its inputs are immutable, and the whole cache can be
   dropped at any moment with nothing lost but time."
   (:require [briko.http :as http]
+            [briko.lru :as lru]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.badge :as badge]
@@ -31,13 +32,29 @@
 
 ;; --------------------------------------------------------------- caching
 
-(def ^:private cache
-  "digest+minute -> derivation. Disposable by construction (ADR 0013):
-  every input is in the key, so an entry is either exactly right or
-  absent, and dropping the lot costs only recomputation."
-  (atom {}))
+(def cache-limit
+  "How many derivations the service keeps at once."
+  512)
 
-(def ^:private cache-limit 512)
+(def ^:private cache-ttl-ms
+  "How long a derivation stays cached. Two minutes outlives the minute
+  bucket an entry is keyed on, so an expired entry is one no request of
+  the current minute can hit."
+  120000)
+
+(defn new-cache
+  "A cache of derivations: digest+minute -> derivation. Disposable by
+  construction (ADR 0013): every input is in the key, so an entry is
+  either exactly right or absent, and dropping it costs only
+  recomputation. It holds at most `cache-limit` entries and forgets the
+  least recently used first, so a client sending many distinct bundles
+  pushes out only the coldest answers; `opts` are briko.lru/cache's."
+  ([] (new-cache nil))
+  ([opts] (lru/cache cache-limit (merge {:ttl-ms cache-ttl-ms} opts))))
+
+(def ^:private cache
+  "The derivations the service has computed."
+  (new-cache))
 
 (defn- bucket
   "The minute a derivation was computed for. Coarser than the clock and
@@ -48,17 +65,15 @@
   (quot (.getEpochSecond t) 60))
 
 (defn cached
-  "`(f)` memoized on [digest, minute]. A digest-less input (a directory
-  on disk, which can change under us) is never cached."
-  [digest ^Instant t f]
-  (if-not digest
-    (f)
-    (let [k [digest (bucket t)]]
-      (if-let [hit (get @cache k)]
-        hit
-        (let [v (f)]
-          (swap! cache (fn [c] (assoc (if (< cache-limit (count c)) {} c) k v)))
-          v)))))
+  "`(f)` memoized on [digest, minute] in `c` (the service's cache when
+  not given). A digest-less input (a directory on disk, which can change
+  under us) is never cached. Concurrent requests for one missing key run
+  `f` once; a throwing `f` caches nothing."
+  ([digest t f] (cached cache digest t f))
+  ([c digest ^Instant t f]
+   (if-not digest
+     (f)
+     (lru/through c [digest (bucket t)] f))))
 
 ;; ------------------------------------------------------ fetching a bundle
 

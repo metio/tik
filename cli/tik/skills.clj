@@ -22,6 +22,7 @@
   the entry says it is unsigned and why, so a missing signature is never
   silent."
   (:require [briko.skill-catalog :as catalog]
+            [briko.skill-catalog.tree :as tree]
             [briko.skill-manifest :as sm]
             [clojure.java.io :as io]
             [clojure.string :as str]))
@@ -69,6 +70,10 @@
   checkout, the uberjar build compiles before it copies the skills in),
   so the list holds no matter how the bytes are later read.
 
+  briko.skill-catalog.tree lists the directory, so a symbolic link, a
+  file that is not regular, a name a skill may not serve or more than
+  `max-files` entries stop compilation instead of being served.
+
   The skill `tik` shares its classpath prefix with the tik namespaces. A
   directory that also holds this namespace's own source is a merged
   class directory, and listing it would serve the sources as skill
@@ -77,15 +82,12 @@
   (let [url (or (io/resource (str skill "/" skill-file))
                 (throw (ex-info (str "skills/" skill "/" skill-file " is not on the classpath")
                                 {:reason :skills/not-on-classpath})))
-        dir (.getParentFile (io/as-file url))
-        base (.toPath dir)]
+        dir (.getParentFile (io/as-file url))]
     (when (.exists (io/file dir "skills.clj"))
       (throw (ex-info (str dir " holds both the skill " skill " and tik's sources;"
                            " copy skills/ into a class directory only after compiling")
                       {:reason :skills/merged-directory})))
-    (vec (sort (for [^java.io.File f (file-seq dir)
-                     :when (.isFile f)]
-                 (str/replace (str (.relativize base (.toPath f))) java.io.File/separator "/"))))))
+    (tree/tree dir {:max-entries max-files})))
 
 (defn- read-resource
   "The bytes of the classpath resource `path`."

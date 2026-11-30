@@ -7,7 +7,8 @@
   reached through an untrusted archive — the paths inside it, the
   definition it pins, the URL a service is asked to fetch — is refused
   rather than trusted."
-  (:require [briko.ssh-sign]
+  (:require [briko.lru :as lru]
+            [briko.ssh-sign]
             [briko.sshsig]
             [clojure.java.io :as io]
             [clojure.java.shell :as sh]
@@ -547,20 +548,59 @@
   ;; content alone would be wrong: a guard with a freshness window makes
   ;; a derivation a function of the instant too, so memoizing on bytes
   ;; would serve last week's answer forever
-  (let [calls (atom 0)
+  (let [c (rederive/new-cache)
+        calls (atom 0)
         f (fn [] (swap! calls inc))
         t (Instant/parse "2026-08-06T12:00:00Z")]
-    (rederive/cached "sha256-a" t f)
-    (rederive/cached "sha256-a" (.plusSeconds t 30) f)
+    (rederive/cached c "sha256-a" t f)
+    (rederive/cached c "sha256-a" (.plusSeconds t 30) f)
     (is (= 1 @calls) "the same minute reuses the answer")
-    (rederive/cached "sha256-a" (.plusSeconds t 90) f)
+    (rederive/cached c "sha256-a" (.plusSeconds t 90) f)
     (is (= 2 @calls) "a later minute derives again")
-    (rederive/cached "sha256-b" t f)
+    (rederive/cached c "sha256-b" t f)
     (is (= 3 @calls) "different bytes derive again")
     (testing "a directory has no content address, so it is never cached"
-      (rederive/cached nil t f)
-      (rederive/cached nil t f)
+      (rederive/cached c nil t f)
+      (rederive/cached c nil t f)
       (is (= 5 @calls)))))
+
+(deftest a_flood_of_distinct_bundles_neither_grows_the_cache_nor_evicts_a_hot_answer
+  ;; the service answers whoever asks, so a client sending many distinct
+  ;; bundles must not grow memory, nor wipe every cached derivation at once
+  (let [c (rederive/new-cache)
+        t (Instant/parse "2026-08-06T12:00:00Z")
+        hot-calls (atom 0)
+        hot #(swap! hot-calls inc)]
+    (rederive/cached c "sha256-hot" t hot)
+    (dotimes [i 10000]
+      (rederive/cached c (str "sha256-flood-" i) t (constantly i))
+      (when (zero? (mod i 100))
+        (rederive/cached c "sha256-hot" t hot)))
+    (is (<= (lru/size c) rederive/cache-limit) "the cache stays within its bound")
+    (is (= 1 @hot-calls) "an answer in use survives the flood")))
+
+(deftest a_derivation_expires_once_its_minute_cannot_be_asked_for_again
+  (let [now (atom 0)
+        c (rederive/new-cache {:clock #(deref now)})
+        calls (atom 0)
+        f #(swap! calls inc)
+        t (Instant/parse "2026-08-06T12:00:00Z")]
+    (rederive/cached c "sha256-a" t f)
+    (reset! now 119999)
+    (rederive/cached c "sha256-a" t f)
+    (is (= 1 @calls) "kept within its lifetime")
+    (reset! now 120000)
+    (is (zero? (lru/size c)) "expired, so its memory is free")
+    (rederive/cached c "sha256-a" t f)
+    (is (= 2 @calls))))
+
+(deftest a_failed_derivation_is_not_cached
+  (let [c (rederive/new-cache)
+        t (Instant/parse "2026-08-06T12:00:00Z")
+        calls (atom 0)]
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (rederive/cached c "sha256-a" t #(do (swap! calls inc) (throw (ex-info "bad bundle" {}))))))
+    (is (= 2 (rederive/cached c "sha256-a" t #(swap! calls inc))))))
 
 (deftest the_service_answers_hostile_requests_instead_of_dying
   (testing "an unknown path"
