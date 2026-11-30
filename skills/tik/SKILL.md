@@ -414,7 +414,12 @@ which admits exactly the actions its actor may take on a ticket right now.
   the CLI: it runs nothing and is answered nothing. A call whose CLI run
   has begun completes whole, so after cancelling a write, check with
   `tik_explain` whether it landed. A client that pipes its requests and
-  closes stdin still reads every answer. Over HTTP nothing is cancelled.
+  closes stdin still reads every answer. Over HTTP the same holds for a
+  call of a legacy session (one opened with `initialize`), cancelled by a
+  `notifications/cancelled` sent with that session's `Mcp-Session-Id`; a
+  2026-07-28 call carries no session, so no notification can cancel it,
+  and it runs until it ends or its five-minute deadline passes. At most
+  64 calls run at once over HTTP; one more is answered with HTTP 503.
   A refused call is also sent as a `warning` log message, and what a
   successful call printed on stderr (a similar-ticket note, say) as a
   `notice`, once the client has set a log level.

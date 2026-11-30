@@ -32,16 +32,16 @@
   version and capabilities in `_meta`), logging, and the legacy sessions,
   which over HTTP are minted on initialize and named in Mcp-Session-Id. A tool
   call's refusal, and the warnings a successful call printed, also reach
-  the client as log messages. Over stdio, `notifications/cancelled`
-  cancels a request that has not begun its CLI run (see `run-cli`); /mcp
-  cancels nothing (see `http-endpoint`).
+  the client as log messages. `notifications/cancelled` cancels a
+  request that has not begun its CLI run (see `run-cli`): over stdio any
+  request of the connection, over /mcp a request of the legacy session
+  the notification names (see `http-endpoint`).
 
   Run: TIK_ROOT=… TIK_ACTOR=agent-x TIK_KEY=… tik mcp
   (or `bb mcp` from the dev shell — the same loop on either runtime), or
   `tik serve --mcp-token-file F` for one shared server on /mcp."
   (:require [briko.fs :as bfs]
             [briko.json :as json]
-            [briko.loopback :as loopback]
             [briko.mcp :as mcp]
             [briko.mcp.completion :as completion]
             [briko.mcp.http :as http]
@@ -348,8 +348,8 @@
   the CLI lock (see `run-cli`). `serve-stdio` waits for every request
   it started, each bounded by the registry's deadline, before it
   returns, so a client that pipes its requests and closes stdin still
-  reads every answer.
-  `http-endpoint` leaves the registry out (see there)."
+  reads every answer. `http-endpoint` runs its requests under the
+  registry too (see there)."
   [ctx]
   {:ctx ctx
    :run run-cli
@@ -411,62 +411,38 @@
 
 ;; ------------------------------------------------------------ over HTTP
 
-(defn guard
-  "The guard of /mcp: a request carrying an Origin other than the
-  server's own (http://127.0.0.1:<port> or http://localhost:<port>) is
-  refused with 403, so a web page cannot drive the server through DNS
-  rebinding, and one without the bearer `token` with 401. The calls
-  write as TIK_ACTOR, so the token is what stands between anything that
-  can reach the port and that actor's signature."
-  [token port]
-  (let [cfg (loopback/config {:host "127.0.0.1" :port port})]
-    (fn [request]
-      (or (loopback/origin-refusal cfg request)
-          (loopback/bearer-refusal token request)))))
-
-(defn whole-responder
-  "A briko.mcp.http/Responder that answers in one piece, for a ring
-  server that takes a response map, delivered to the promise `result`:
-  a stream of events becomes one text/event-stream body, the
-  notifications of the request and then its response."
-  [result]
-  (let [events (StringBuilder.)
-        headers (volatile! nil)]
-    (reify http/Responder
-      (respond! [_ response] (deliver result response))
-      (open-stream! [_ hs] (vreset! headers hs))
-      (send-event! [_ data] (.append events (str "data: " data "\n\n")) true)
-      (close-stream! [_] (deliver result {:status 200 :headers @headers :body (str events)})))))
-
 (defn http-endpoint
   "The ring handler of /mcp for one store: MCP's Streamable HTTP
-  transport through briko.mcp.http/serve!, each request answered whole
-  (see `whole-responder`) on the thread that called the handler.
-  `token` is the bearer token, refused unless
-  it is an RFC 6750 token of at least 32 characters, `port` the port
-  served, and `ctx` the store context of a multi-store backend, nil
-  otherwise. `overrides` replaces any of `options`, for tests.
+  transport through briko.mcp.http/handler, each request answered whole
+  on the thread that called the handler. `token` is the bearer token,
+  refused unless it is an RFC 6750 token of at least 32 characters,
+  `port` the port served, and `ctx` the store context of a multi-store
+  backend, nil otherwise. `overrides` replaces any of `options`, for
+  tests.
 
-  /mcp runs without an in-flight registry, so its requests cannot be
-  cancelled. briko keys a running request by its legacy session and
-  JSON-RPC id, and a 2026-07-28 request carries no session: every
-  modern client's request 1 would share the key [nil 1], so a second
-  client's request would be refused as a duplicate while the first
-  runs, and one client's `notifications/cancelled` could cancel
-  another's request."
+  briko.mcp.http/loopback-guard refuses a request whose Origin is not
+  this server's own with 403, so a web page cannot drive the server
+  through DNS rebinding, and then one without the token with 401. The
+  calls write as TIK_ACTOR, so the token is what stands between
+  anything that can reach the port and that actor's signature.
+
+  Requests run under the in-flight registry of `options`: at most its
+  :max-requests at once (503 beyond), each answered with an error past
+  its deadline. A request of a legacy session is cancelled by
+  `notifications/cancelled` on that session while it waits for the CLI
+  lock (see `run-cli`). A request without a session runs in a scope of
+  its own, so another client's request with the same id neither
+  collides with it nor cancels it; a whole response cannot tell that its
+  client went away, so such a request runs until it ends or its
+  deadline passes."
   ([cfg] (http-endpoint cfg nil))
   ([{:keys [token port ctx]} overrides]
-   (let [token (loopback/token token)
-         {:keys [sessions] :as opts} (dissoc (merge (options ctx) overrides) :inflight)
-         srv (server opts)
-         serve-opts {:guard (guard token port)
-                     :max-message-bytes max-message-bytes
-                     :sessions sessions}]
-     (fn [{:keys [request-method headers body]}]
-       (let [result (promise)]
-         (http/serve! srv {:method request-method :headers headers :body body}
-                      (whole-responder result) serve-opts)
-         @result)))))
+   (let [{:keys [sessions inflight] :as opts} (merge (options ctx) overrides)]
+     (http/handler (server opts)
+                   (cond-> {:guard (http/loopback-guard {:port port :token token})
+                            :max-message-bytes max-message-bytes
+                            :sessions sessions}
+                     inflight (assoc :inflight inflight))))))
 
 (defn reader-port
   "A briko.mcp.stdio port reading the java.io.Reader `in` and writing

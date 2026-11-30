@@ -122,9 +122,14 @@ requests into `tik mcp` and closes stdin reads every answer: the server
 waits for every request it accepted, each bounded by a five-minute
 deadline, before it exits.
 
-Over HTTP, requests run to their end and `notifications/cancelled`
-cancels nothing: a 2026-07-28 request carries no session, so the server
-could not tell one client's request 1 from another's. The server offers
+Over HTTP, at most 64 requests run at once (one more is answered with
+HTTP 503) and each has the same five-minute deadline. A request of a
+legacy session, opened with `initialize`, is cancelled by a
+`notifications/cancelled` sent with that session's `Mcp-Session-Id`, as
+over stdio. A 2026-07-28 request carries no session, so each runs in a
+scope of its own: two clients may both send request 1 at once, and no
+notification can cancel either; such a request runs until it ends or its
+deadline passes. The server offers
 logging: after `logging/setLevel`, or with the log level
 in a 2026-07-28 request's `_meta`, a refused tool call is sent as a
 `warning` and what a successful call printed on stderr as a `notice`.
