@@ -7,8 +7,8 @@
         ;; HTTP requests with deadlines and body limits (briko.http); it
         ;; brings babashka.fs and babashka.process for the JVM, which bb
         ;; carries itself
-        io.github.metio/briko {:git/tag "2026.11.30150837"
-                               :git/sha "5eec75128efeef3dbb4a27dd23f08293a82bd975"}
+        io.github.metio/briko {:git/tag "2026.11.30155235"
+                               :git/sha "896c9f0e2c866b810c504b75af52434a430541bc"}
         ;; bb ships cheshire built-in; the JVM needs it declared. The
         ;; OIDC bridge and MCP server reach it via requiring-resolve so
         ;; the kernel never loads JSON machinery.

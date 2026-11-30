@@ -85,6 +85,57 @@
     (is (= ["notifications/message" nil] (mapv #(get % "method") events)) "the log message, then the response")
     (is (true? (get-in (last events) ["result" "isError"])))))
 
+(defn- gated-run
+  "A :run that waits until `gate` is delivered or the request is
+  cancelled, counting the runs that began in `started`."
+  [gate started]
+  (fn [_argv cancelled?]
+    (swap! started inc)
+    (loop []
+      (cond (realized? gate) {:exit 0 :out "released" :err ""}
+            (cancelled?) :cancelled
+            :else (do (Thread/sleep 2) (recur))))))
+
+(defn- await-count
+  "Waits up to two seconds until @a is n; @a."
+  [a n]
+  (loop [i 0] (if (or (= n @a) (< 400 i)) @a (do (Thread/sleep 5) (recur (inc i))))))
+
+(def ^:private modern-call
+  (str "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"tik_actions\","
+       "\"arguments\":{\"ticket\":\"t\"},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
+       "\"io.modelcontextprotocol/clientCapabilities\":{}}}}"))
+
+(def ^:private modern-headers
+  {"mcp-protocol-version" "2026-07-28" "mcp-method" "tools/call" "mcp-name" "tik_actions"})
+
+(deftest two-clients-may-send-the-same-id-at-once
+  (let [gate (promise)
+        started (atom 0)
+        handler (mcp/http-endpoint config {:sign (constantly (sm/unsigned "test")) :run (gated-run gate started)})
+        a (future (post handler modern-call modern-headers))
+        b (future (post handler modern-call modern-headers))]
+    (is (= 2 (await-count started 2)) "both run at once, neither refused as a duplicate")
+    (deliver gate true)
+    (doseq [f [a b]]
+      (let [{:keys [status body]} (deref f 5000 {:status ::timeout})]
+        (is (= 200 status))
+        (is (= "released" (get-in (json/parse-string body) ["result" "content" 0 "text"])))))))
+
+(deftest a-legacy-session-cancels-its-own-request
+  (let [gate (promise)
+        started (atom 0)
+        handler (mcp/http-endpoint config {:sign (constantly (sm/unsigned "test")) :run (gated-run gate started)})
+        sid (initialize! handler)
+        session {"mcp-session-id" sid "mcp-protocol-version" "2025-11-25"}
+        call (future (post handler "{\"jsonrpc\":\"2.0\",\"id\":\"w\",\"method\":\"tools/call\",\"params\":{\"name\":\"tik_actions\",\"arguments\":{\"ticket\":\"t\"}}}" session))]
+    (is (= 1 (await-count started 1)))
+    (is (= 202 (:status (post handler "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":\"w\"}}" session))))
+    (let [{:keys [status body]} (deref call 5000 {:status ::timeout})]
+      (is (not= ::timeout status) "the cancelled request is answered without the gate")
+      (is (not (str/includes? (str body) "released"))))
+    (deliver gate true)))
+
 (deftest a-token-outside-rfc-6750-is-refused-when-the-endpoint-is-built
   (is (thrown? clojure.lang.ExceptionInfo (mcp/http-endpoint {:token "short" :port 7777})))
   (is (thrown? clojure.lang.ExceptionInfo (mcp/http-endpoint {:token (str/join (repeat 32 "ü")) :port 7777}))))
