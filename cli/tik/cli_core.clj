@@ -10,6 +10,7 @@
   command namespaces (tik.effects, tik.audit, …) can depend on it without
   cycling back through tik.cli."
   (:require [briko.edn :as bedn]
+            [briko.fs :as bfs]
             [briko.git :as git]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -183,34 +184,30 @@
   (exit! 1))
 
 (defn delete-tree!
-  "Remove `f` and everything below it. A symbolic link is removed, never
-  followed, so an unpacked archive cannot point this at anything else."
-  [^File f]
-  (when (and (.isDirectory f)
-             (not (java.nio.file.Files/isSymbolicLink (.toPath f))))
-    (doseq [^File c (.listFiles f)] (delete-tree! c)))
-  (.delete f))
+  "Remove `f` and everything below it. A symbolic link anywhere in the
+  tree is removed, never followed, so a link planted in a store or an
+  unpacked archive cannot point this at anything else. Throws a
+  briko.fs refusal when an entry cannot be removed."
+  [f]
+  (bfs/delete-tree! f)
+  nil)
+
+(defn delete-tree-quietly!
+  "`delete-tree!` for cleanup on a path that is already failing: an
+  entry that cannot be removed is left, so the error being handled stays
+  the one reported."
+  [f]
+  (try (delete-tree! f)
+       (catch clojure.lang.ExceptionInfo e
+         (when-not (bfs/refusal? e) (throw e)))))
 
 (defn call-with-temp-dir
-  "(f dir) with a fresh temp directory named after `prefix`, made with
-  `attrs` (FileAttributes, e.g. owner-only permissions), and removed once
-  f returns or throws. die ends the process, which skips finally, so a
-  shutdown hook removes the directory on that path."
-  ([prefix f] (call-with-temp-dir prefix [] f))
-  ([prefix attrs f]
-   (let [dir (.toFile (java.nio.file.Files/createTempDirectory
-                       ^String prefix
-                       ^"[Ljava.nio.file.attribute.FileAttribute;"
-                       (into-array java.nio.file.attribute.FileAttribute attrs)))
-         cleanup (Thread. ^Runnable (fn [] (delete-tree! dir)))]
-     (.addShutdownHook (Runtime/getRuntime) cleanup)
-     (try
-       (f dir)
-       (finally
-         (delete-tree! dir)
-         (try (.removeShutdownHook (Runtime/getRuntime) cleanup)
-              ;; the JVM is already shutting down and runs the hook itself
-              (catch IllegalStateException _ nil)))))))
+  "(f dir) with a fresh directory only this user can enter, named after
+  `prefix`, and removed once f returns or throws. die ends the process,
+  which skips finally, so briko.exit's shutdown hook removes the
+  directory on that path."
+  [prefix f]
+  (bfs/with-private-temp-dir {:prefix prefix} (fn [dir] (f (io/file dir)))))
 
 
 

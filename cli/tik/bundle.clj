@@ -121,10 +121,16 @@
          (throw e))))))
 
 (defn delete-tree!
-  "Remove a directory this namespace created."
-  [^File dir]
-  (when (and dir (.exists dir))
-    (doseq [^File f (reverse (file-seq dir))] (.delete f))))
+  "Remove a directory this namespace created, and everything in it. A
+  symbolic link in it, which an unpacked archive may hold, is removed and
+  never followed. An entry that cannot be removed is left, because this
+  runs on the way out of a call whose own result or error matters more."
+  [dir]
+  (when dir
+    (try (bfs/delete-tree! dir)
+         (catch clojure.lang.ExceptionInfo e
+           (when-not (bfs/refusal? e) (throw e))))
+    nil))
 
 (defn open!
   "A bundle as a directory: `src` may already be one, or a .tgz that is
@@ -137,9 +143,14 @@
        (refuse! (str "no such bundle: " src)))
      (if (.isDirectory f)
        {:dir f}
+       ;; the caller removes it through :tmp; briko.fs/private-temp-dir!
+       ;; would keep an exit removal registered for every bundle a
+       ;; long-running verifier reads
        (let [tmp (.toFile (java.nio.file.Files/createTempDirectory
                            "tik-bundle-read"
-                           (make-array java.nio.file.attribute.FileAttribute 0)))]
+                           (into-array java.nio.file.attribute.FileAttribute
+                                       [(java.nio.file.attribute.PosixFilePermissions/asFileAttribute
+                                         (java.nio.file.attribute.PosixFilePermissions/fromString "rwx------"))])))]
          ;; a refused archive is the caller's error, the half-unpacked
          ;; directory is ours to remove
          (try (untar-gz! f tmp limits)

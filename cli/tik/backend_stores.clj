@@ -25,7 +25,8 @@
   against that store's own actors file, and reads the MCP tokens. Any
   problem refuses the whole backend (fail closed); see the ADR for why a
   half-up backend is not offered."
-  (:require [briko.loopback :as loopback]
+  (:require [briko.fs :as bfs]
+            [briko.loopback :as loopback]
             [briko.paths :as paths]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -36,9 +37,7 @@
             [tik.schedule :as schedule]
             [briko.secret :as secret]
             [tik.sign :as sign])
-  (:import (java.io File)
-           (java.nio.file Files)
-           (java.nio.file.attribute FileAttribute PosixFilePermissions)))
+  (:import (java.io File)))
 
 (def store-name-pattern #"[a-z0-9][a-z0-9._-]{0,62}")
 
@@ -313,19 +312,10 @@
 (defn private-runtime-dir!
   "A fresh directory only this user can enter, below XDG_RUNTIME_DIR when
   there is one: resolved keys live there while the backend runs. It is
-  removed on exit."
+  removed with everything in it when the JVM exits."
   ^File []
-  (let [base (or (paths/runtime-dir) (System/getProperty "java.io.tmpdir"))
-        p (Files/createTempDirectory (.toPath (io/file base)) "tik-backend."
-                                     (into-array FileAttribute
-                                                 [(PosixFilePermissions/asFileAttribute
-                                                   (PosixFilePermissions/fromString "rwx------"))]))
-        dir (.toFile p)]
-    (.addShutdownHook (Runtime/getRuntime)
-                      (Thread. ^Runnable (fn []
-                                           (doseq [^File f (.listFiles dir)] (.delete f))
-                                           (.delete dir))))
-    dir))
+  (io/file (bfs/private-temp-dir! {:dir (or (paths/runtime-dir) (System/getProperty "java.io.tmpdir"))
+                                   :prefix "tik-backend."})))
 
 (defn- store-root?
   "Is `r` a store root: a .tik directory, or one holding tickets/ or tik.db?"
