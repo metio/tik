@@ -112,7 +112,7 @@
 (defn- host-of
   "The host of url, or the whole of it when it has none."
   [url]
-  (or (some-> (try (URI. (str url)) (catch Exception _ nil)) .getHost) (str url)))
+  (or (when-let [^URI u (try (URI. (str url)) (catch Exception _ nil))] (.getHost u)) (str url)))
 
 (defn fetch!
   "Download a bundle to a temp file. The fetch goes through briko.http
