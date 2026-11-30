@@ -8,6 +8,7 @@
   time. Delivery state is disposable — the ledger makes it at-least-once,
   and truth is never touched."
   (:require [briko.http :as http]
+            [briko.notify :as notify]
             [briko.process :as proc]
             [briko.secret :as secret]
             [clojure.java.io :as io]
@@ -31,43 +32,44 @@
       (str/replace "{{title}}" (str title))
       (str/replace "{{stage}}" (str stage))))
 
+(defn- service-options
+  "The briko.notify options of a sink of `type` for the transition: its
+  addressing from the sink, the rest from the ticket and stage. nil for a
+  service that takes none."
+  [type sink {:keys [ticket title stage]}]
+  (case type
+    :ntfy {:topic (:topic sink) :title (str "tik: " title)}
+    :gotify {:title (str "tik: " title)}
+    :pushover {:token (:token sink) :user (:user sink)}
+    :telegram {:chat-id (:chat-id sink)}
+    :opsgenie {:alias (str ticket ":" stage) :source "tik"}
+    :alertmanager {:labels {"alertname" "tik_stage_reached"
+                            "ticket" (str ticket)
+                            "stage" (str stage)}}
+    :pagerduty (cond-> {:source "tik" :severity "info"}
+                 (:routing-key sink) (assoc :routing-key (:routing-key sink)))
+    nil))
+
 (defn effect-payload
-  "One derived transition in each service's native shape. Every
-  adapter is a pure data mapping over the same {ticket title stage};
-  credentials, addressing and message :template come from the sink's
-  own config. The fallback shape is the stable :webhook contract."
+  "One derived transition in each service's native shape, built by
+  briko.notify: Slack's text cannot form a link or a mention, Discord and
+  Matrix mention nobody, and a text over a service's limit or a sink
+  missing its addressing is refused (the sink counts as failed and the
+  effect is retried on the next run). Credentials, addressing and message
+  :template come from the sink's own config. ntfy and Gotify say \"reached
+  <stage>\" under a \"tik: <title>\" title unless the sink has a template.
+  A type briko.notify does not know gets the stable :webhook shape."
   [{:keys [type] :as sink} {:keys [ticket title stage] :as tr}]
   (let [text (render-template
               (or (:template sink)
                   "tik: \"{{title}}\" reached {{stage}} ({{short}})")
               tr)]
-    (case type
-      :slack {"text" text}
-      :discord {"content" text}
-      :matrix {"msgtype" "m.text" "body" text}
-      :mattermost {"text" text}
-      :rocketchat {"text" text}
-      :googlechat {"text" text}
-      :teams {"type" "message" "text" text}
-      :ntfy {"topic" (:topic sink) "title" (str "tik: " title)
-             "message" (if (:template sink) text (str "reached " stage))}
-      :gotify {"title" (str "tik: " title)
-               "message" (if (:template sink) text (str "reached " stage))
-               "priority" 5}
-      :pushover {"token" (:token sink) "user" (:user sink)
-                 "message" text}
-      :telegram {"chat_id" (:chat-id sink) "text" text}
-      :opsgenie {"message" text
-                 "alias" (str ticket ":" stage)
-                 "source" "tik"}
-      :alertmanager [{"labels" {"alertname" "tik_stage_reached"
-                                "ticket" (str ticket)
-                                "stage" (str stage)}
-                      "annotations" {"summary" text}}]
-      :pagerduty {"payload" {"summary" text
-                             "source" "tik"
-                             "severity" "info"}
-                  "event_action" "trigger"}
+    (if (contains? notify/builders type)
+      (notify/payload type
+                      (if (and (#{:ntfy :gotify} type) (not (:template sink)))
+                        (str "reached " stage)
+                        text)
+                      (service-options type sink tr))
       {"ticket" (str ticket) "title" title
        "stage" (str stage) "text" text})))
 
