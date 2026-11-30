@@ -7,8 +7,8 @@
   the kernel ignores), actor add (register a signer in the allowed-signers
   registry), roles (the store's role register), and sign (sign this
   actor's own events). Porcelain over tik.cli-core and tik.sign."
-  (:require [clojure.java.io :as io]
-            [clojure.pprint :as pp]
+  (:require [briko.edn :as bedn]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [actor read-edn-file slurp-existing]]
             [tik.canonical :as canonical]
@@ -166,9 +166,8 @@
         r (keyword role-name)
         members (get-in register [r :members] [])
         write! (fn [m]
-                 (spit f (with-out-str
-                           (pp/pprint (into (sorted-map)
-                                            (assoc-in register [r :members] m)))))
+                 (spit f (bedn/write-pretty (assoc-in register [r :members] m)
+                                            {:width 72 :sort-keys? true}))
                  (println "ok"))]
     (case sub
       "add"

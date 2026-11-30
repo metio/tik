@@ -6,8 +6,8 @@
   by default, its own malli spec driving typed, validated prompts, or from
   --params — then expanded, linted, and written with its runbooks. The
   expanded EDN is authoritative; nothing runs the template as code."
-  (:require [clojure.java.io :as io]
-            [clojure.pprint :as pp]
+  (:require [briko.edn :as bedn]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
             [tik.canonical :as canonical]
@@ -186,7 +186,7 @@
         pname (name (:process/id definition))
         dest (io/file (root) "processes" (str pname ".edn"))]
     (io/make-parents dest)
-    (spit dest (with-out-str (pp/pprint definition)))
+    (spit dest (bedn/write-pretty definition {:width 72}))
     (let [copied (adopt-runbooks! definition (source-root srcf) (root))
           pub (adopt-publication! definition (source-root srcf) (root))]
       (println (str "✓ " (if tmpl? "expanded" "adopted") " · lint clean → processes/"

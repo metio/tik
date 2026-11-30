@@ -38,6 +38,56 @@
     (doseq [[p b] local]
       (is (MessageDigest/isEqual ^bytes b ^bytes (get (served-tree served) p)) p))))
 
+(defn- list-classpath-skill
+  "What the compile-time listing of tik.skills makes of the skill `skill`
+  under the class directory `root`, found through the context class
+  loader as io/resource finds it."
+  [^java.io.File root skill]
+  (let [t (Thread/currentThread)
+        before (.getContextClassLoader t)]
+    (.setContextClassLoader t (java.net.URLClassLoader.
+                               (into-array java.net.URL [(.toURL (.toURI root))])
+                               before))
+    (try
+      (#'skills/tree-paths nil nil skill)
+      (finally (.setContextClassLoader t before)))))
+
+(defn- skill-dir!
+  "A class directory under a fresh temporary directory holding the skill
+  `skill` with a SKILL.md and a references/a.md."
+  ^java.io.File [skill]
+  (let [root (.toFile (Files/createTempDirectory "tik-skills" (make-array java.nio.file.attribute.FileAttribute 0)))
+        dir (io/file root skill)]
+    (io/make-parents (io/file dir "references" "a.md"))
+    (spit (io/file dir "SKILL.md") "---\nname: x\n---\n")
+    (spit (io/file dir "references" "a.md") "a")
+    root))
+
+(deftest the-skill-listing-holds-every-regular-file-and-refuses-a-link
+  (let [root (skill-dir! "listed")]
+    (is (= ["SKILL.md" "references/a.md"] (list-classpath-skill root "listed")))
+    (testing "a symbolic link inside the skill is refused, never followed"
+      (let [secret (io/file root "secret")]
+        (spit secret "private")
+        (Files/createSymbolicLink (.toPath (io/file root "listed" "references" "key"))
+                                  (.toPath secret)
+                                  (make-array java.nio.file.attribute.FileAttribute 0))
+        (let [e (try (list-classpath-skill root "listed")
+                     (catch clojure.lang.ExceptionInfo e e))]
+          (is (= :briko.skill-catalog.tree/symbolic-link (:type (ex-data e)))))))
+    (testing "a file name a skill may not serve is refused"
+      (let [root (skill-dir! "named")]
+        (spit (io/file root "named" "a b.md") "x")
+        (is (= :briko.skill-catalog.tree/unsafe-name
+               (:type (ex-data (try (list-classpath-skill root "named")
+                                    (catch clojure.lang.ExceptionInfo e e))))))))
+    (testing "a directory holding tik's sources is refused as a merged class directory"
+      (let [root (skill-dir! "merged")]
+        (spit (io/file root "merged" "skills.clj") "(ns x)")
+        (is (= :skills/merged-directory
+               (:reason (ex-data (try (list-classpath-skill root "merged")
+                                      (catch clojure.lang.ExceptionInfo e e))))))))))
+
 ;; Claude Code loads an MCP skill only within these limits; the build
 ;; fails before a release could ship a skill it would refuse. Counted in
 ;; decimal kilobytes, the stricter reading of "100 KB".

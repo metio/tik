@@ -6,8 +6,8 @@
   skeleton and runbook stubs — no EDN knowledge needed. Porcelain over
   the pure authoring lens in tik.author; org lint rules can be layered in
   from the store."
-  (:require [clojure.java.io :as io]
-            [clojure.pprint :as pp]
+  (:require [briko.edn :as bedn]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
             [tik.author :as author]
@@ -97,7 +97,7 @@ Each entry in :needs is one of:
        ";; Written by `tik author`. Edit freely — the definition is plain\n"
        ";; EDN; `tik lint` checks it, `tik sim` runs it live, `tik test`\n"
        ";; runs the scripted cases next to it.\n"
-       (with-out-str (pp/pprint definition))))
+       (bedn/write-pretty definition {:width 72})))
 
 (defn cmd-author
   "The authoring lens (H11): interview -> linted definition + a test
@@ -147,9 +147,8 @@ Each entry in :needs is one of:
                         ";; Starter cases from `tik author` — one per outcome. Each\n"
                         ";; fails until you state HOW the outcome is reached; the\n"
                         ";; failure prints explain, which shows what is missing.\n"
-                        (with-out-str
-                          (pp/pprint (author/tests-skeleton definition
-                                                            (str pname ".edn")))))
+                        (bedn/write-pretty (author/tests-skeleton definition (str pname ".edn"))
+                                           {:width 72}))
                    (:force opts))
     (doseq [[path content] (author/runbook-stubs answers)]
       (let [f (io/file (root) path)]
