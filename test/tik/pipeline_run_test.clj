@@ -66,6 +66,13 @@
          (run/report-argv ["notify-send" "tik: {store}/{pipeline} failed" "{reason} (exit {exit})"]
                           {:store "metio" :pipeline "github-metio" :exit 1 :reason "exited with code 1"}))))
 
+(deftest a_failure_report_value_is_never_filled_again
+  (is (= ["notify" "{pipeline}/p" "exit 3: {exit}"]
+         (run/report-argv ["notify" "{store}/{pipeline}" "exit {exit}: {reason}"]
+                          {:store "{pipeline}" :pipeline "p" :exit 3 :reason "{exit}"})))
+  (is (= ["notify" "-/{other}"] (run/report-argv ["notify" "{store}/{other}"] {:store "-"}))
+      "a placeholder the config check would have refused stays as written"))
+
 (deftest how_a_run_ended_in_one_sentence
   (is (nil? (run/reason {:exit 0} 1000)))
   (is (= "exited with code 3" (run/reason {:exit 3} 1000)))

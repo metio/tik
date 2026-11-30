@@ -105,7 +105,11 @@
   (is (re-find #":on-failure has unknown key\(s\) :shell"
                (str/join (stores/check (assoc base-cfg :on-failure {:run ["x"] :shell true})))))
   (is (re-find #":repeat must be an ISO-8601 duration"
-               (str/join (stores/check (assoc base-cfg :on-failure {:run ["x"] :repeat "hourly"}))))))
+               (str/join (stores/check (assoc base-cfg :on-failure {:run ["x"] :repeat "hourly"})))))
+  (is (re-find #":on-failure :run names unknown placeholder\(s\) \{pipe\}, \{store-name\}"
+               (str/join (stores/check (assoc base-cfg :on-failure {:run ["notify-send" "{store-name}/{pipe}" "{exit}"]})))))
+  (is (empty? (stores/check (assoc base-cfg :on-failure {:run ["sh" "-c" "echo '{\"a\": 1}'" "{reason}"]})))
+      "braces that hold no placeholder are no placeholder"))
 
 (deftest a_bridge_secret_in_the_environment_refuses_the_backend
   (let [ps (str/join "\n" (stores/environment-problems {"GITHUB_TOKEN" "x" "ODOO_PASSWORD" "y" "HOME" "/h"}))]

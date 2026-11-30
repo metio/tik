@@ -19,7 +19,8 @@
 
   Every function here takes its time as epoch milliseconds and returns new
   values; none of them reads a clock."
-  (:require [clojure.string :as str]))
+  (:require [briko.template :as template]
+            [clojure.string :as str]))
 
 ;; ------------------------------------------------------------ hints
 
@@ -244,15 +245,16 @@
 
 (defn render-argv
   "A command sink's argv with {store} {ticket} {title} {from} {to} {actor}
-  replaced by the hint's values. Each element stays one argument and no
-  shell ever sees it, so a title cannot inject a command."
+  {line} replaced by the hint's values in one pass (briko.template), so a
+  title holding {ticket} arrives as written; any other {name} stays as
+  written. Each element stays one argument and no shell ever sees it, so
+  a title cannot inject a command."
   [argv h]
-  (let [vals {"store" (:store h) "ticket" (:ticket h) "title" (:title h)
-              "from" (str/join "," (:from h)) "to" (str/join "," (:to h))
-              "actor" (:actor h) "line" (line h)}]
-    (mapv (fn [arg] (str/replace (str arg) #"\{(store|ticket|title|from|to|actor|line)\}"
-                                 (fn [[_ k]] (get vals k ""))))
-          argv)))
+  (template/render-argv (mapv str argv)
+                        {:store (str (:store h)) :ticket (str (:ticket h)) :title (str (:title h))
+                         :from (str/join "," (:from h)) :to (str/join "," (:to h))
+                         :actor (str (:actor h)) :line (line h)}
+                        {:keys #{:store :ticket :title :from :to :actor :line} :unknown :keep}))
 
 (defn channel-notification
   "The Claude Code channel event for `h`: notifications/claude/channel with

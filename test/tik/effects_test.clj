@@ -119,6 +119,17 @@
          (get (payload {:type :slack :template "{{ticket}}"} tr) "text")
          "018f2f6e-7c1a-7000-8000-00000000beef"))))
 
+(deftest a_title_holding_a_placeholder_arrives_as_written
+  ;; the title is written by whoever writes the ticket; filling the
+  ;; template in one pass keeps its text out of the other placeholders
+  (let [hostile (assoc tr :title "{{stage}} {{ticket}} {{short}}")]
+    (is (= "{{stage}} {{ticket}} {{short}} reached :escalated"
+           (get (payload {:type :slack :template "{{title}} reached {{stage}}"} hostile) "text")))
+    (is (= "tik: \"{{stage}} {{ticket}} {{short}}\" reached :escalated (018f2f6e)"
+           (get (payload {:type :slack} hostile) "text"))))
+  (testing "a placeholder tik does not fill stays as written"
+    (is (= "printer on fire {{actor}}" (get (payload {:type :slack :template "{{title}} {{actor}}"} tr) "text")))))
+
 (deftest a_whole_sink_resolves_its_secrets_before_firing
   ;; every secret-bearing field of a sink — not just headers — flows
   ;; through the unified resolver (briko.secret): a webhook :url, a :token,

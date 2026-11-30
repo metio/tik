@@ -242,6 +242,12 @@
                         {:store "s" :ticket "t1" :title "$(rm -rf ~)" :from ["open"]
                          :to ["done"] :actor "seb"}))))
 
+(deftest a_command_sink_title_holding_a_placeholder_arrives_as_written
+  (is (= ["notify-send" "{actor} {ticket}" "t1" "{nope}"]
+         (n/render-argv ["notify-send" "{title}" "{ticket}" "{nope}"]
+                        {:store "s" :ticket "t1" :title "{actor} {ticket}" :from ["open"]
+                         :to ["done"] :actor "seb"}))))
+
 (deftest the_channel_event_has_identifier_meta_keys_only
   (let [ev (n/channel-notification (h "t1" ["open"] ["done"]))]
     (is (= "notifications/claude/channel" (:method ev)))
