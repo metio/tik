@@ -140,6 +140,10 @@ own build if you have one.
 tik rederive --serve --port 7788
 ```
 
+The service binds 127.0.0.1 unless `--host` names another address; a
+service meant for other machines, or one in a container, passes
+`--host 0.0.0.0`.
+
 ```text
 POST /rederive                     the bundle as the request body -> EDN
 GET  /derivation?bundle=<url>      fetch it, re-derive, render the page
@@ -153,7 +157,12 @@ is either exactly right or absent and the whole cache is disposable.
 
 The service fetches `https` URLs whose every resolved address is public,
 follows at most four redirects, checking each hop, and caps what it will
-download. It runs nothing from inside a bundle: the `verify.sh` that
+download. Each host is resolved once and the connection goes to the
+address that was checked, so a name that answers with a private address
+a moment later cannot redirect the fetch into the network the service
+runs in. Every answer carries `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: no-referrer` and a `Content-Security-Policy` that loads
+nothing and lets no page frame it. It runs nothing from inside a bundle: the `verify.sh` that
 travels in an archive is a convenience for whoever chooses to run it, and
 the service implements the checks itself.
 

@@ -1,107 +1,100 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.forge-test
-  "The forge JSON getter and JSON-RPC caller against a loopback server:
-  transient server errors are repeated, anything else fails at once, and
-  an RPC error member becomes an ex-info."
-  (:require [clojure.string :as str]
+  "The forge JSON getter and JSON-RPC caller through briko.http.fake and
+  against loopback sockets: transient server errors are repeated,
+  anything else fails at once, and an RPC error member becomes an
+  ex-info."
+  (:require [briko.http.fake :as fake]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.forge :as forge]
             [tik.loopback-http :as lh])
-  (:import (com.sun.net.httpserver HttpExchange HttpHandler HttpServer)
-           (java.net InetSocketAddress)
-           (java.nio.charset StandardCharsets)))
+  (:import (java.nio.charset StandardCharsets)))
 
-(defn- with-server
-  "Calls `f` with a getter over a loopback server answering successive
-  requests with `statuses` (the last one repeats), and returns
-  [result-or-exception request-count]."
-  [statuses f]
-  (let [hits (atom 0)
-        srv (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)]
-    (.createContext srv "/"
-                    (reify HttpHandler
-                      (handle [_ ex]
-                        (let [n (swap! hits inc)
-                              status (nth statuses (min (dec n) (dec (count statuses))))
-                              body (.getBytes "{\"ok\":true}" StandardCharsets/UTF_8)]
-                          (.sendResponseHeaders ^HttpExchange ex (int status) (long (alength body)))
-                          (with-open [o (.getResponseBody ^HttpExchange ex)]
-                            (.write o body))))))
-    (.start srv)
-    (try
-      (let [get-json (forge/json-getter "Test API"
-                                        (str "http://127.0.0.1:" (.getPort (.getAddress srv)))
-                                        {})
-            result (binding [forge/*retry-pauses* [0 0]]
-                     (try (f get-json) (catch clojure.lang.ExceptionInfo e e)))]
-        [result @hits])
-      (finally (.stop srv 0)))))
+(def ^:private base "https://forge.example.org")
+
+(defn- in-turn
+  "A fake transport answering successive requests with `statuses` (the
+  last one repeats), each with `body`."
+  [statuses body]
+  (fake/transport [] {:unmatched (apply fake/in-turn (mapv (fn [s] {:status s :body body}) statuses))}))
+
+(defn- outcome
+  "The value of (f) or the ex-info it throws."
+  [f]
+  (try (f) (catch clojure.lang.ExceptionInfo e e)))
+
+(defn- get-with
+  "[result-or-exception requests clock] of a GET of /runs through a fake
+  answering `statuses`."
+  [statuses]
+  (let [t (in-turn statuses "{\"ok\":true}")
+        clock (fake/clock)
+        get-json (forge/json-getter "Test API" base {} {:transport t :clock clock})]
+    [(outcome #(get-json "/runs" {})) (fake/calls t) clock]))
 
 (deftest a-transient-server-error-is-repeated-until-it-answers
-  (let [[result hits] (with-server [502 500 200] #(% "/runs" {}))]
+  (let [[result calls clock] (get-with [502 500 200])]
     (is (= {:ok true} result))
-    (is (= 3 hits))))
+    (is (= 3 (count calls)))
+    (is (= [2000 10000] (fake/sleeps clock)) "after the pauses, waited on the clock")))
 
 (deftest a-server-error-that-persists-fails-after-the-repeats
-  (let [[result hits] (with-server [503] #(% "/runs" {}))]
+  (let [[result calls] (get-with [503])]
     (is (= {:reason :forge/http :status 503 :path "/runs"} (ex-data result)))
-    (is (= 3 hits))))
+    (is (= 3 (count calls)))))
+
+(deftest a-rate-limit-is-repeated-after-the-wait-the-server-asks-for
+  (let [t (fake/transport [] {:unmatched (fake/in-turn {:status 429 :headers {"Retry-After" "30"}} {:body "{}"})})
+        clock (fake/clock)]
+    (is (= {} ((forge/json-getter "Test API" base {} {:transport t :clock clock}) "/runs" {})))
+    (is (= [30000] (fake/sleeps clock)))))
 
 (deftest a-client-error-is-not-repeated
-  (let [[result hits] (with-server [404] #(% "/runs" {}))]
+  (let [[result calls] (get-with [404])]
     (is (= 404 (:status (ex-data result))))
-    (is (= 1 hits))))
+    (is (= :forge/http (:reason (ex-data result))))
+    (is (= 1 (count calls)))))
 
-(defn- with-rpc-server
-  "Calls `f` with a JSON-RPC `call` over a loopback server answering
-  every request with `status` and `reply`; returns [result-or-exception
-  request-bodies]."
+(defn- rpc-with
+  "[result-or-exception request-bodies] of (f call) for a JSON-RPC call
+  through a fake answering every request with `status` and `reply`."
   [status reply f]
-  (let [seen (atom [])
-        srv (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)]
-    (.createContext srv "/"
-                    (reify HttpHandler
-                      (handle [_ ex]
-                        (swap! seen conj (slurp (.getRequestBody ^HttpExchange ex)))
-                        (let [body (.getBytes ^String reply StandardCharsets/UTF_8)]
-                          (.sendResponseHeaders ^HttpExchange ex (int status) (long (alength body)))
-                          (with-open [o (.getResponseBody ^HttpExchange ex)]
-                            (.write o body))))))
-    (.start srv)
-    (try
-      (let [call (forge/json-rpc-caller "Test RPC"
-                                        (str "http://127.0.0.1:" (.getPort (.getAddress srv)) "/jsonrpc"))
-            result (binding [forge/*retry-pauses* [0 0]]
-                     (try (f call) (catch clojure.lang.ExceptionInfo e e)))]
-        [result @seen])
-      (finally (.stop srv 0)))))
+  (let [t (fake/transport [] {:unmatched {:status status :body reply}})
+        call (forge/json-rpc-caller "Test RPC" (str base "/jsonrpc") {:transport t :clock (fake/clock)})]
+    [(outcome #(f call)) (mapv #(String. ^bytes (:body %) StandardCharsets/UTF_8) (fake/calls t))]))
 
 (deftest a-json-rpc-call-sends-service-method-and-args
-  (let [[result [body]] (with-rpc-server 200 "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":45}"
-                          #(% "common" "login" "db" "u" "p"))]
+  (let [[result [body]] (rpc-with 200 "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":45}"
+                                  #(% "common" "login" "db" "u" "p"))]
     (is (= 45 result))
     (is (re-find #"\"service\":\"common\"" body))
     (is (re-find #"\"args\":\[\"db\",\"u\",\"p\"\]" body))))
 
 (deftest a-json-rpc-call-without-arguments-sends-an-empty-args-list
-  (let [[result [body]] (with-rpc-server 200 "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"
-                          #(% "common" "version"))]
+  (let [[result [body]] (rpc-with 200 "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"
+                                  #(% "common" "version"))]
     (is (= {} result))
     (is (re-find #"\"args\":\[\]" body) "Odoo spreads args into the method, so null would fail")))
 
 (deftest a-json-rpc-error-is-an-ex-info-with-its-message
-  (let [[result] (with-rpc-server 200 (str "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":"
-                                           "{\"message\":\"Odoo Server Error\","
-                                           "\"data\":{\"message\":\"Access denied\"}}}")
-                   #(% "object" "execute_kw"))]
+  (let [[result] (rpc-with 200 (str "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":"
+                                    "{\"message\":\"Odoo Server Error\","
+                                    "\"data\":{\"message\":\"Access denied\"}}}")
+                           #(% "object" "execute_kw"))]
     (is (= :forge/rpc (:reason (ex-data result))))
     (is (re-find #"Access denied" (ex-message result)))))
 
 (deftest a-json-rpc-server-error-that-persists-fails-after-the-repeats
-  (let [[result seen] (with-rpc-server 502 "bad gateway" #(% "object" "execute_kw"))]
+  (let [[result seen] (rpc-with 502 "bad gateway" #(% "object" "execute_kw"))]
     (is (= 502 (:status (ex-data result))))
-    (is (= 3 (count seen)))))
+    (is (= :forge/http (:reason (ex-data result))))
+    (is (= 3 (count seen)) "a read-only call is repeated")))
+
+(deftest a-json-rpc-answer-that-is-no-object-is-not-json-rpc
+  (let [[result] (rpc-with 200 "[1]" #(% "common" "version"))]
+    (is (= {:reason :forge/json :method "version"} (ex-data result)))))
 
 (defn- closed-port
   "A loopback port nothing listens on."
@@ -126,9 +119,10 @@
     (try (f (.getLocalPort ss))
          (finally (.close ss) (future-cancel worker)))))
 
-(defn- attempt [f]
-  (binding [forge/*retry-pauses* [0 0]]
-    (try (f) nil (catch clojure.lang.ExceptionInfo e e))))
+(defn- attempt
+  "The ex-info (f) throws, or nil."
+  [f]
+  (try (f) nil (catch clojure.lang.ExceptionInfo e e)))
 
 (deftest a-refused-connection-is-an-ex-info-naming-the-api-and-address
   (let [port (closed-port)
@@ -216,7 +210,7 @@
             (is (= {:reason :forge/json :path "/runs"} (ex-data e)))))))))
 
 (deftest a-json-rpc-request-escapes-hidden-characters-and-keeps-readable-text
-  (let [[_ [body]] (with-rpc-server 200 "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":1}"
-                     #(% "object" "execute_kw" "Größe" "a\u202Eb"))]
+  (let [[_ [body]] (rpc-with 200 "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":1}"
+                             #(% "object" "execute_kw" "Größe" "a\u202Eb"))]
     (is (str/includes? body "\"Größe\""))
     (is (str/includes? body "\"a\\u202Eb\""))))

@@ -19,6 +19,7 @@
   cannot go stale: its inputs are immutable, and the whole cache can be
   dropped at any moment with nothing lost but time."
   (:require [briko.http :as http]
+            [briko.http.server :as server]
             [briko.lru :as lru]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -27,7 +28,10 @@
             [tik.cli-core :refer [die exit! now]]
             [tik.identity-trust :as identity-trust])
   (:import (java.io File)
-           (java.net InetAddress URI)
+           (java.net URI)
+           (java.nio.charset StandardCharsets)
+           (java.security MessageDigest)
+           (java.util Base64)
            (java.time Instant)))
 
 ;; --------------------------------------------------------------- caching
@@ -80,26 +84,6 @@
 (def ^:private max-fetch-bytes (* 32 1024 1024))
 (def ^:private max-redirects 4)
 
-(defn- public-address?
-  "Does every address this host resolves to sit on the public internet?
-  A service that fetches a URL for whoever asks is a request forwarder,
-  so a name pointing at the loopback, the link-local range, a private
-  network or a unique-local IPv6 prefix is refused before a socket is
-  opened."
-  [^String host]
-  (let [addrs (try (seq (InetAddress/getAllByName host)) (catch Exception _ nil))]
-    (boolean
-     (and addrs
-          (every? (fn [^InetAddress a]
-                    (let [b (.getAddress a)]
-                      (not (or (.isLoopbackAddress a) (.isLinkLocalAddress a)
-                               (.isSiteLocalAddress a) (.isAnyLocalAddress a)
-                               (.isMulticastAddress a)
-                               ;; fc00::/7, which none of the above cover
-                               (and (= 16 (alength b))
-                                    (= 0xfc (bit-and (aget b 0) 0xfe)))))))
-                  addrs)))))
-
 (defn- refuse! [msg]
   ;; never `die`: this runs inside request handling, and a hostile URL
   ;; must answer with a status rather than exit the process everyone else
@@ -115,9 +99,6 @@
       (not= "https" (.getScheme uri))
       (refuse! "only https URLs are fetched — a bundle travels over the network")
       (str/blank? (str (.getHost uri))) (refuse! (str "no host in " url))
-      (not (public-address? (.getHost uri)))
-      (refuse! (str "refusing to fetch " (.getHost uri)
-                    " — it resolves inside a private network"))
       :else uri)))
 
 (defn- redacted
@@ -128,40 +109,53 @@
     (str (.getScheme u) "://" (.getHost u) (when (pos? (.getPort u)) (str ":" (.getPort u)))
          (.getRawPath u))))
 
+(defn- host-of
+  "The host of url, or the whole of it when it has none."
+  [url]
+  (or (some-> (try (URI. (str url)) (catch Exception _ nil)) .getHost) (str url)))
+
 (defn fetch!
-  "Download a bundle to a temp file. Every redirect target is judged by
-  `check-url!` before it is requested, because a redirect into a private
-  network is exactly how an allowlist checked only on the first URL is
-  defeated. The body is bounded while it is read, and the whole fetch,
-  redirects and body included, by a deadline."
-  ^File [url]
-  ;; the URL is judged before any request is made: a refusal must not
-  ;; depend on anything the fetch would need
-  (let [start (check-url! url)
-        resp (try (http/request :get (str start)
-                                {:max-redirects max-redirects
-                                 ;; check-url! throws its own refusal for a
-                                 ;; target it will not fetch
-                                 :allow-redirect? #(boolean (check-url! %))
-                                 :max-bytes max-fetch-bytes
-                                 :connect-timeout-ms 10000
-                                 :timeout-ms 60000})
-                  (catch clojure.lang.ExceptionInfo e
-                    (if-not (http/refusal? e)
-                      (throw e)
-                      (let [{:keys [type limit] u :url} (ex-data e)]
-                        (refuse! (case type
-                                   ::http/too-large (str "the bundle at " u " is larger than "
-                                                         limit " bytes")
-                                   ::http/too-many-redirects (str "too many redirects fetching " url)
-                                   (str "cannot fetch " u ": " (ex-message e))))))))
-        status (:status resp)]
-    (if (not= 200 status)
-      (refuse! (str "fetching " (redacted (:url resp)) " answered " status))
-      (let [f (File/createTempFile "tik-fetched" ".tgz")]
-        (.deleteOnExit f)
-        (io/copy ^bytes (:body resp) f)
-        f))))
+  "Download a bundle to a temp file. The fetch goes through briko.http
+  with :public-only?: before the first request to an origin, the
+  first one and every one a redirect leads to, its host is resolved
+  once and refused unless every address is public, and the connection
+  goes to the address that was checked, so a name that resolves
+  elsewhere a moment later (DNS rebinding) cannot move it into a private
+  network. Every hop must be https. The body is bounded while it is
+  read, and the whole fetch, redirects and body included, by a deadline.
+  `opts` may give the briko.http :transport and the briko.net :resolver,
+  for tests."
+  (^File [url] (fetch! url nil))
+  (^File [url {:keys [transport resolver]}]
+   ;; the URL is judged before any request is made: a refusal must not
+   ;; depend on anything the fetch would need
+   (let [start (check-url! url)
+         resp (try (http/request :get (str start)
+                                 (cond-> {:public-only? true
+                                          :max-redirects max-redirects
+                                          :max-bytes max-fetch-bytes
+                                          :connect-timeout-ms 10000
+                                          :timeout-ms 60000}
+                                   transport (assoc :transport transport)
+                                   resolver (assoc :resolver resolver)))
+                   (catch clojure.lang.ExceptionInfo e
+                     (if-not (http/refusal? e)
+                       (throw e)
+                       (let [{:keys [type limit] u :url} (ex-data e)]
+                         (refuse! (case type
+                                    ::http/too-large (str "the bundle at " u " is larger than "
+                                                          limit " bytes")
+                                    ::http/too-many-redirects (str "too many redirects fetching " (redacted url))
+                                    ::http/address-refused (str "refusing to fetch " (host-of u)
+                                                                " — it resolves inside a private network")
+                                    (str "cannot fetch " u ": " (ex-message e))))))))
+         status (:status resp)]
+     (if (not= 200 status)
+       (refuse! (str "fetching " (redacted (:url resp)) " answered " status))
+       (let [f (File/createTempFile "tik-fetched" ".tgz")]
+         (.deleteOnExit f)
+         (io/copy ^bytes (:body resp) f)
+         f)))))
 
 ;; ---------------------------------------------------------- the HTTP face
 
@@ -199,26 +193,38 @@
        " it does not read the SBOM.</p>"
        "</main></body></html>"))
 
+(def ^:private page-csp
+  "The Content-Security-Policy of every answer: nothing loads, nothing
+  frames the page, and the one inline style sheet the pages carry,
+  badge/page-css, applies by its hash, so no other inline style or script
+  can."
+  (let [digest (.digest (MessageDigest/getInstance "SHA-256")
+                        (.getBytes ^String badge/page-css StandardCharsets/UTF_8))]
+    (str "default-src 'none'; style-src 'sha256-" (.encodeToString (Base64/getEncoder) digest) "'; "
+         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")))
+
 (defn- html [status body]
   {:status status :headers {"Content-Type" "text/html; charset=utf-8"}
    :body body})
 
-(defn handler
-  "One request, one derivation. A server request must never reach a
-  die/exit path — a hostile GET would take the service down for everyone
-  — so refusals answer with words and a status."
-  [{:keys [uri request-method body query-string]}]
-  (try
-    (let [t (now)
-          param (fn [k]
-                  (some (fn [pair]
-                          (let [[a b] (str/split pair #"=" 2)]
-                            (when (= a k)
-                              (java.net.URLDecoder/decode (str b) "UTF-8"))))
-                        (str/split (or query-string "") #"&")))
-          from-url (fn [render content-type]
-                     (if-let [u (param "bundle")]
-                       (let [f (fetch! u)]
+(defn make-handler
+  "The ring handler of the service. One request, one derivation. A server
+  request must never reach a die/exit path — a hostile GET would take
+  the service down for everyone — so refusals answer with words and a
+  status. Every answer carries X-Content-Type-Options nosniff,
+  Referrer-Policy no-referrer and `page-csp`
+  (briko.http.server/wrap-security-headers). `fetch-opts` go to
+  `fetch!`: the briko.http :transport and the briko.net :resolver, for
+  tests."
+  [fetch-opts]
+  (server/wrap-security-headers
+   (fn [{:keys [uri request-method body query-string]}]
+     (try
+       (let [t (now)
+             params (server/parse-query query-string)
+             from-url (fn [render content-type]
+                        (if-let [u (peek (get params "bundle"))]
+                          (let [f (fetch! u fetch-opts)]
                          (try {:status 200
                                :headers {"Content-Type" content-type
                                          ;; a minute, matching the cache: a
@@ -252,15 +258,32 @@
     (catch Throwable e
       {:status 400 :headers {"Content-Type" "text/plain; charset=utf-8"}
        :body (str "tik: " (or (ex-message e) (.getName (class e))) "\n")})))
+   {:csp page-csp}))
+
+(def handler
+  "The ring handler `rederive --serve` runs: `make-handler` with the real
+  network and resolver."
+  (make-handler nil))
+
+(def ^:private default-host
+  "The address `rederive --serve` binds unless --host names another: the
+  loopback, so a service started to try it out answers only this
+  machine. A service meant for others names its address, such as
+  0.0.0.0 in a container."
+  "127.0.0.1")
 
 (defn- serve! [opts]
   (let [run-server (requiring-resolve 'org.httpkit.server/run-server)
         port (if-let [p (:port opts)]
                (or (parse-long (str p))
                    (die (str "serve --port must be a number, got " p)))
-               7788)]
-    (run-server handler {:port port :max-body (* 64 1024 1024)})
-    (println (str "tik rederive live at http://127.0.0.1:" port
+               7788)
+        host (let [h (:host opts)]
+               (cond (nil? h) default-host
+                     (and (string? h) (not (str/blank? h))) h
+                     :else (die "serve --host needs an address, such as 0.0.0.0")))]
+    (run-server handler {:ip host :port port :max-body (* 64 1024 1024)})
+    (println (str "tik rederive live at http://" (if (str/includes? host ":") (str "[" host "]") host) ":" port
                   "  (stateless; ctrl-c stops)"))
     (println "  POST /rederive          a bundle as the body -> EDN")
     (println "  GET  /derivation?bundle=<url>")

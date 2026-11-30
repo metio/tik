@@ -222,12 +222,14 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   derivation (`ls`, `status`, `explain`, `next`, `verify`). It never runs the
   bundle's own `verify.sh`, unpacks the archive itself (refusing traversal,
   symlinks and unbounded expansion), and refuses a pinned definition that does
-  not lint. `--serve [--port N]` is the same over HTTP —
+  not lint. `--serve [--port N] [--host H]` is the same over HTTP —
   `POST /rederive`, `GET /derivation?bundle=<url>`, `GET /badge.svg?bundle=<url>`
-  — deriving per request and caching only on `[content-hash, minute]`. A
-  fetch follows at most four redirects, each target judged by the same
-  public-HTTPS rule before it is requested, refuses a bundle over 32 MiB
-  while reading it, and gives up after 60 s.
+  — deriving per request and caching only on `[content-hash, minute]`; it
+  binds 127.0.0.1 unless `--host` names another address (`0.0.0.0` in a
+  container). A fetch follows at most four redirects, each target judged by
+  the same public-HTTPS rule before it is requested and connected to at the
+  address that rule checked, refuses a bundle over 32 MiB while reading it,
+  and gives up after 60 s.
 - `tik gc [--apply]` — remove archived process definitions no ticket pins
   and no named definition is at (versions every ticket has been moved off
   with `reprocess`), with their

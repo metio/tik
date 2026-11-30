@@ -7,7 +7,9 @@
   reached through an untrusted archive — the paths inside it, the
   definition it pins, the URL a service is asked to fetch — is refused
   rather than trusted."
-  (:require [briko.lru :as lru]
+  (:require [briko.http.fake :as fake]
+            [briko.lru :as lru]
+            [briko.net.fake :as net-fake]
             [briko.ssh-sign]
             [briko.sshsig]
             [clojure.java.io :as io]
@@ -19,7 +21,6 @@
             [tik.canonical :as canonical]
             [tik.cli]
             [tik.harness :as h]
-            [tik.loopback-http :as lh]
             [tik.rederive :as rederive]
             [tik.sign])
   (:import (java.io File)
@@ -664,61 +665,113 @@
 
 ;; ------------------------------------------------------ fetching, bounded
 
-(defn- with-loopback-allowed
-  "Runs f with the URL rule relaxed to admit the loopback test server,
-  except for any path under /private, which stands for a target the rule
-  refuses."
-  [f]
-  (with-redefs-fn {#'rederive/check-url!
-                   (fn [url]
-                     (let [u (java.net.URI. (str url))]
-                       (when (str/starts-with? (str (.getPath u)) "/private")
-                         (throw (ex-info (str "refusing to fetch " (.getHost u)
-                                              " — it resolves inside a private network")
-                                         {:reason :fetch/refused})))
-                       u))}
-    f))
+(def ^:private resolver
+  (net-fake/resolver {"bundles.example.org" ["93.184.216.34"]
+                      "cdn.example.net" ["2606:4700:4700::1111"]
+                      "internal.example.org" ["10.0.0.7"]}))
+
+(defn- fetch-opts
+  "The fetch options of a test: a fake network answering `routes` and
+  the fake resolver."
+  [routes]
+  {:transport (fake/transport routes) :resolver resolver})
 
 (deftest a_fetch_follows_redirects_each_judged_by_the_url_rule
-  (with-loopback-allowed
-    (fn []
-      (lh/with-server
-        (fn [{:keys [path]}]
-          (case path
-            "/a" {:status 302 :headers {"Location" "/b"}}
-            "/b" {:status 200 :body "bundle-bytes"}
-            "/to-private" {:status 301 :headers {"Location" "/private/x"}}
-            "/loop" {:status 302 :headers {"Location" "/loop"}}
-            {:status 404}))
-        (fn [base seen]
-          (let [f (rederive/fetch! (str base "/a"))]
-            (is (= "bundle-bytes" (slurp f)))
-            (.delete ^java.io.File f))
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"private network"
-                                (rederive/fetch! (str base "/to-private"))))
-          (is (not-any? #(str/starts-with? (:path %) "/private") @seen)
-              "the refused target is never requested")
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"too many redirects"
-                                (rederive/fetch! (str base "/loop"))))
-          (is (= 5 (count (filter #(= "/loop" (:path %)) @seen)))
-              "four redirects are followed, the fifth refused")
-          (let [marker (str (random-uuid))
-                e (try (rederive/fetch! (str base "/gone?q=" marker)) nil
-                       (catch clojure.lang.ExceptionInfo e e))]
-            (is (= :fetch/refused (:reason (ex-data e))))
-            (is (re-find #"answered 404" (ex-message e)))
-            (is (not (str/includes? (ex-message e) marker)) "a query never reaches the message")))))))
+  (let [{:keys [transport] :as opts}
+        (fetch-opts [[[:get "https://bundles.example.org/a"] {:status 302 :headers {"location" "https://cdn.example.net/b"}}]
+                     [[:get "https://cdn.example.net/b"] {:status 200 :body "bundle-bytes"}]
+                     [[:get "https://bundles.example.org/to-private"] {:status 301 :headers {"location" "https://internal.example.org/x"}}]
+                     [[:get "https://bundles.example.org/loop"] {:status 302 :headers {"location" "/loop"}}]
+                     [[:get "https://bundles.example.org/gone"] {:status 404}]])]
+    (let [f (rederive/fetch! "https://bundles.example.org/a" opts)]
+      (is (= "bundle-bytes" (slurp f)))
+      (.delete ^java.io.File f))
+    (is (= [{:host "93.184.216.34" :port 443} {:host "[2606:4700:4700:0:0:0:0:1111]" :port 443}]
+           (mapv :connect-to (take 2 (fake/calls transport))))
+        "each origin is connected to at the address that was checked")
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"refusing to fetch internal\.example\.org — it resolves inside a private network"
+                          (rederive/fetch! "https://bundles.example.org/to-private" opts)))
+    (is (not-any? #(str/includes? (:url %) "internal") (fake/calls transport))
+        "the refused target is never requested")
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"too many redirects"
+                          (rederive/fetch! "https://bundles.example.org/loop" opts)))
+    (is (= 5 (count (filter #(str/ends-with? (:url %) "/loop") (fake/calls transport))))
+        "four redirects are followed, the fifth refused")
+    (let [marker (str (random-uuid))
+          e (try (rederive/fetch! (str "https://bundles.example.org/gone?q=" marker) opts) nil
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (= :fetch/refused (:reason (ex-data e))))
+      (is (re-find #"answered 404" (ex-message e)))
+      (is (not (str/includes? (ex-message e) marker)) "a query never reaches the message"))))
+
+(deftest a_private_host_is_refused_before_any_request
+  (doseq [url ["https://internal.example.org/b.tgz" "https://10.1.2.3/b.tgz" "https://[::1]/b.tgz"
+               "https://169.254.169.254/latest"]]
+    (let [{:keys [transport] :as opts} (fetch-opts [[(constantly true) {:status 200 :body "x"}]])
+          e (try (rederive/fetch! url opts) nil (catch clojure.lang.ExceptionInfo e e))]
+      (is (re-find #"resolves inside a private network" (str (ex-message e))) url)
+      (is (empty? (fake/calls transport)) url))))
+
+(deftest a_rebinding_name_cannot_move_the_fetch
+  (let [n (atom 0)
+        r (net-fake/resolver {"rebind.example" #(if (= 1 (swap! n inc)) ["93.184.216.34"] ["127.0.0.1"])})
+        t (fake/transport [[[:get "https://rebind.example/a"] {:status 302 :headers {"location" "/b"}}]
+                           [[:get "https://rebind.example/b"] {:status 200 :body "bundle-bytes"}]])
+        f (rederive/fetch! "https://rebind.example/a" {:transport t :resolver r})]
+    (is (= "bundle-bytes" (slurp f)))
+    (.delete ^java.io.File f)
+    (is (= 1 (count (net-fake/lookups r))) "the name is resolved once")
+    (is (every? #{{:host "93.184.216.34" :port 443}} (map :connect-to (fake/calls t))))))
+
+(deftest a_plain_http_url_is_refused
+  (let [{:keys [transport] :as opts} (fetch-opts [[(constantly true) {:status 200}]])]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"only https"
+                          (rederive/fetch! "http://bundles.example.org/b.tgz" opts)))
+    (is (empty? (fake/calls transport)))))
 
 (deftest a_fetched_bundle_larger_than_the_bound_is_refused_while_it_is_read
-  (with-loopback-allowed
-    (fn []
-      (let [huge (byte-array (inc (* 32 1024 1024)))]
-        (doseq [chunked? [false true]]
-          (testing (if chunked? "of unannounced length" "with a Content-Length")
-            (lh/with-server
-              (constantly {:status 200 :chunked? chunked? :body huge})
-              (fn [base _]
-                (let [e (try (rederive/fetch! (str base "/big")) nil
-                             (catch clojure.lang.ExceptionInfo e e))]
-                  (is (= :fetch/refused (:reason (ex-data e))))
-                  (is (re-find #"larger than 33554432 bytes" (ex-message e))))))))))))
+  (let [n (inc (* 32 1024 1024))]
+    (doseq [announced? [true false]]
+      (testing (if announced? "with a Content-Length" "of unannounced length")
+        (let [opts {:resolver (net-fake/resolver {"big.example.org" ["93.184.216.34"]})
+                    :transport (fake/transport [[(constantly true)
+                                                 (cond-> {:status 200 :body (fake/sized-body n)}
+                                                   announced? (assoc :headers {"content-length" (str n)}))]])}
+              e (try (rederive/fetch! "https://big.example.org/big" opts) nil
+                     (catch clojure.lang.ExceptionInfo e e))]
+          (is (= :fetch/refused (:reason (ex-data e))))
+          (is (re-find #"larger than 33554432 bytes" (ex-message e))))))))
+
+(deftest every_answer_carries_the_security_headers
+  (let [handler (rederive/make-handler nil)
+        csp-of #(get-in % [:headers "Content-Security-Policy"])
+        digest (.digest (java.security.MessageDigest/getInstance "SHA-256")
+                        (.getBytes ^String badge/page-css java.nio.charset.StandardCharsets/UTF_8))
+        style-hash (str "'sha256-" (.encodeToString (java.util.Base64/getEncoder) digest) "'")]
+    (doseq [r [(handler {:request-method :get :uri "/"})
+               (handler {:request-method :get :uri "/nowhere"})
+               (handler {:request-method :get :uri "/badge.svg" :query-string "bundle=%zz"})]]
+      (is (= "nosniff" (get-in r [:headers "X-Content-Type-Options"])))
+      (is (= "no-referrer" (get-in r [:headers "Referrer-Policy"])))
+      (is (str/starts-with? (str (csp-of r)) "default-src 'none'"))
+      (is (str/includes? (str (csp-of r)) "frame-ancestors 'none'")))
+    (let [r (handler {:request-method :get :uri "/"})]
+      (is (str/includes? (csp-of r) (str "style-src " style-hash)) "the page's own style sheet applies by its hash")
+      (is (str/includes? (:body r) (str "<style>" badge/page-css "</style>")) "and it is exactly that sheet"))))
+
+(deftest a_query_that_is_not_url_encoded_answers_400
+  (let [{:keys [transport] :as opts} (fetch-opts [[(constantly true) {:status 200}]])
+        handler (rederive/make-handler opts)]
+    (doseq [q ["bundle=%zz" "bundle=%FF"]]
+      (let [r (handler {:request-method :get :uri "/badge.svg" :query-string q})]
+        (is (= 400 (:status r)) q)
+        (is (str/starts-with? (:body r) "tik: ") q)))
+    (is (empty? (fake/calls transport)))))
+
+(deftest the_service_refuses_a_bundle_url_inside_its_network
+  (let [{:keys [transport] :as opts} (fetch-opts [[(constantly true) {:status 200}]])
+        r ((rederive/make-handler opts) {:request-method :get :uri "/derivation"
+                                         :query-string "bundle=https%3A%2F%2Finternal.example.org%2Fb.tgz"})]
+    (is (= 400 (:status r)))
+    (is (re-find #"resolves inside a private network" (:body r)))
+    (is (empty? (fake/calls transport)) "nothing is requested")))
