@@ -6,7 +6,8 @@
   counts only when the authenticator reports that a user was present,
   which ssh-keygen -Y verify does not check, so here the in-process
   reader is the stricter of the two."
-  (:require [clojure.java.io :as io]
+  (:require [briko.ssh-sign :as ssh-sign]
+            [clojure.java.io :as io]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -147,9 +148,6 @@
         (is (not (untouched-by-script? (sk/sign e "tik-event" msg))))))
     (testing "a plain Ed25519 signature carries no flags to check"
       (let [dir (h/temp-dir! "sk-plain")
-            key (io/file dir "k")
-            m (io/file dir "m")]
+            key (io/file dir "k")]
         (h/keygen! key)
-        (spit m "x")
-        (sh/sh "ssh-keygen" "-Y" "sign" "-f" (str key) "-n" "tik-event" (str m))
-        (is (not (untouched-by-script? (slurp (str m ".sig")))))))))
+        (is (not (untouched-by-script? (String. (ssh-sign/sign-bytes key (.getBytes "x" "UTF-8") "tik-event") "UTF-8"))))))))

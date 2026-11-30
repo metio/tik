@@ -8,7 +8,6 @@
   whose runs are child processes each seeing only its own store."
   (:require [briko.paths]
             [clojure.java.io :as io]
-            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [tik.backend :as backend]
@@ -25,8 +24,7 @@
   "A fresh key pair named `n` in `dir`: {:key path :pub public key line}."
   [dir n]
   (let [k (io/file dir n)]
-    (h/keygen! k {:comment n})
-    {:key (str k) :pub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str k))))}))
+    {:key (str k) :pub (h/keygen! k {:comment n})}))
 
 (defn- store!
   "A store `<base>/<n>/.tik` whose actors file grants `grants`:

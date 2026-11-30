@@ -75,9 +75,14 @@
              (.update (.getBytes si "US-ASCII")))]
      (str si "." (b64url (.sign s))))))
 
-(defn- ssh-keygen! [dir name]
+(defn- keygen!
+  "The ed25519 key pair `name` in `dir`, commented `name`, made on first
+  use; returns the private key's path. A test that binds one actor twice
+  binds the same key both times."
+  [dir name]
   (let [path (str (io/file dir name))]
-    (sh/sh "ssh-keygen" "-t" "ed25519" "-N" "" "-C" name "-f" path)
+    (when-not (.exists (io/file path))
+      (h/keygen! path {:comment name}))
     path))
 
 (defn- setup!
@@ -107,7 +112,7 @@
                                               "--title" "identity registry")))
         _ (is registry "the registry ticket should mint")
         ;; the job's ephemeral key: generated here, never stored anywhere
-        ci-key (ssh-keygen! root "ci_key")
+        ci-key (keygen! root "ci_key")
         token-file (str (io/file root "token.jwt"))
         _ (spit token-file (id-token {:key ci-key}))
         ci-env (assoc env :actor "ci" :env {"TIK_KEY" ci-key})
@@ -150,7 +155,7 @@
           registry (ticket-id (:out (h/run-tik! env "new" "identity-registry"
                                                 "--title" "identity registry")))
           _ (.delete (trust/jwks-file root issuer))
-          ci-key (ssh-keygen! root "ci_key")
+          ci-key (keygen! root "ci_key")
           token-file (str (io/file root "token.jwt"))
           _ (spit token-file (id-token {:key ci-key}))
           r (h/run-tik! (assoc env :actor "ci" :env {"TIK_KEY" ci-key})
@@ -167,7 +172,7 @@
   (let [{:keys [root env]} (setup!)
         registry (ticket-id (:out (h/run-tik! env "new" "identity-registry"
                                               "--title" "identity registry")))
-        ci-key (ssh-keygen! root "ci_key")
+        ci-key (keygen! root "ci_key")
         token-file (str (io/file root "token.jwt"))
         old (let [t (- (.getEpochSecond (Instant/now)) 100000)
                   payload (str "{\"iss\":\"" issuer "\",\"sub\":\"" subject "\","
@@ -193,7 +198,7 @@
   `token` returns for the key path it is given; returns the result and the
   key it bound."
   [{:keys [root env]} registry actor token]
-  (let [ci-key (ssh-keygen! root (str actor "_key"))
+  (let [ci-key (keygen! root (str actor "_key"))
         token-file (str (io/file root (str actor ".jwt")))]
     (spit token-file (if (fn? token) (token ci-key) token))
     {:key ci-key
@@ -259,7 +264,7 @@
   (let [{:keys [root env]} (setup!)
         registry (ticket-id (:out (h/run-tik! env "new" "identity-registry"
                                               "--title" "identity registry")))
-        ci-key (ssh-keygen! root "ci_key")
+        ci-key (keygen! root "ci_key")
         token-file (str (io/file root "token.jwt"))
         _ (spit token-file (id-token {:key ci-key}))
         ci-env (assoc env :actor "ci" :env {"TIK_KEY" ci-key})
@@ -306,7 +311,7 @@
         registry (ticket-id (:out (h/run-tik! env "new" "identity-registry"
                                               "--title" "identity registry")))
         bind! (fn [actor token]
-                (let [k (ssh-keygen! root (str actor "_key"))
+                (let [k (keygen! root (str actor "_key"))
                       tf (str (io/file root (str actor ".jwt")))]
                   (spit tf (token k))
                   (h/run-tik! (assoc env :actor actor :env {"TIK_KEY" k})
@@ -351,7 +356,7 @@
 (deftest the-bundle-script-checks-what-a-binding-claims
   (let [{:keys [root env]} (setup!)
         registry (ticket-id (:out (h/run-tik! env "new" "identity-registry" "--title" "registry")))
-        ci-key (ssh-keygen! root "ci_key")
+        ci-key (keygen! root "ci_key")
         token-file (str (io/file root "token.jwt"))
         _ (spit token-file (id-token {:key ci-key}))
         ci-env (assoc env :actor "ci" :env {"TIK_KEY" ci-key})

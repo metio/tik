@@ -25,7 +25,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [actor parse-key typed-value]]
-            [tik.cli-core :refer [append!* archive-process! available-processes call-with-temp-dir
+            [tik.cli-core :refer [append!* archive-process! available-processes
                                   by-hash-file die load-process now
                                   registry-events resolve-id root
                                   signing-key stage-delta the-store ticket-ctx
@@ -42,8 +42,7 @@
             [tik.render :refer [emit-data shash]]
             [tik.sign :as sign]
             [tik.stage :as stage]
-            [tik.store.protocol :as store])
-  (:import (java.nio.file.attribute PosixFilePermissions)))
+            [tik.store.protocol :as store]))
 
 ;; ------------------------------------------------------------------ plan
 
@@ -210,20 +209,15 @@
                    (when (not= (set heads) (set (get current id))) id)))
         shown))
 
-(def ^:private owner-only
-  "The attribute of a directory only its owner may enter."
-  [(PosixFilePermissions/asFileAttribute (PosixFilePermissions/fromString "rwx------"))])
-
 (defn approve-batch!
   "Sign one delegation with the reviewer's key, then every step of
   `tickets` with a throwaway key it names. Each fact's parents are the
   heads the reviewer was shown, because the delegation's scope names
   exactly those; chaining the facts would put all but the first outside
-  it. The throwaway Ed25519 key is made by briko.ssh-sign/generate-key!
+  it. The throwaway Ed25519 key comes from briko.ssh-sign/with-temporary-key
   through the briko.process Runner `runner` (the local one when nil), in
-  a directory only this user can enter that call-with-temp-dir removes
-  afterwards, also when a die inside ends the process. Returns the
-  delegation event."
+  a directory only this user can enter that is removed afterwards, also
+  when a die inside ends the process. Returns the delegation event."
   ([s tickets opts] (approve-batch! s tickets opts nil))
   ([s tickets opts runner]
    (let [who (actor opts)
@@ -236,12 +230,10 @@
                        " changed after the list was drawn; review again")))
          made? (volatile! false)]
      (try
-       (call-with-temp-dir
-        "tik-batch" owner-only
-        (fn [dir]
-          (let [tkey (:key-file (ssh-sign/generate-key!
-                                 dir (cond-> {:comment "tik-batch"} runner (assoc :runner runner))))
-                _ (vreset! made? true)
+       (ssh-sign/with-temporary-key
+        (cond-> {:comment "tik-batch"} runner (assoc :runner runner))
+        (fn [{tkey :key-file}]
+          (let [_ (vreset! made? true)
                 at (now)
                 not-after (.plus ^java.time.Instant at ^java.time.Duration delegation/max-window)
                 d (event/add-attestation

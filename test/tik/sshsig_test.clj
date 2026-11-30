@@ -18,13 +18,11 @@
   (:import (java.io File)))
 
 (defn- signer!
-  "A keypair and the allowed-signers line naming it."
+  "A keypair, its public key line and the allowed-signers line naming it."
   [dir who]
-  (let [key (io/file dir (str who "-key"))]
-    (h/keygen! key {:comment who})
-    {:key key
-     :line (sign/allowed-signers-line
-            who (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str key)))))}))
+  (let [key (io/file dir (str who "-key"))
+        pub (h/keygen! key {:comment who})]
+    {:key key :pub pub :line (sign/allowed-signers-line who pub)}))
 
 (defn- sign!
   "Detached SSHSIG over `message`, as ssh-keygen writes it."
@@ -130,8 +128,8 @@
 
 (deftest it-never-grants-what-ssh-keygen-refuses
   (let [dir (h/temp-dir! "sshsig-opts")
-        {:keys [key]} (signer! dir "seb")
-        pub (str/join " " (take 2 (str/split (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str key)))) #"\s+")))
+        {key :key line :pub} (signer! dir "seb")
+        pub (str/join " " (take 2 (str/split line #"\s+")))
         msg "endorsed bytes"
         armor (sign! dir key "tik-event" msg)
         lines [(str "seb " pub)

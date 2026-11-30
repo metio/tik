@@ -6,8 +6,8 @@
   store can already verify one — because `verify` fails a definition
   signed by nobody it recognizes, and handing back a store that fails its
   own audit is worse than arriving without the signature."
-  (:require [clojure.java.io :as io]
-            [clojure.java.shell :as sh]
+  (:require [briko.ssh-sign :as ssh-sign]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.adopt :as adopt]
@@ -15,7 +15,8 @@
             [tik.canonical :as canonical]
             [tik.harness :as h]
             [tik.process :as process])
-  (:import (java.io File)))
+  (:import (java.io File)
+           (java.nio.file Files)))
 
 (def ^:private repo (System/getProperty "user.dir"))
 
@@ -26,7 +27,7 @@
   []
   (let [root (h/temp-dir! "tik-library")
         key (io/file root "publisher")
-        _ (h/keygen! key {:comment "pub"})
+        pub (h/keygen! key {:comment "pub"})
         src (io/file repo "processes/track.edn")
         proc (args/read-edn-file src)
         hash (process/process-hash proc)
@@ -35,14 +36,10 @@
     (io/copy src (io/file (doto (io/file root "processes") (.mkdirs))
                           "track.edn"))
     (spit archived (canonical/emit proc))
-    (sh/sh "ssh-keygen" "-Y" "sign" "-f" (str key) "-n" "tik-process"
-           (str archived))
-    (.renameTo (io/file (str archived ".sig"))
-               (io/file by-hash (str hash ".sig.deadbeef")))
+    (io/copy (ssh-sign/sign-bytes key (Files/readAllBytes (.toPath archived)) "tik-process")
+             (io/file by-hash (str hash ".sig.deadbeef")))
     (spit (io/file root "actors")
-          (str "publisher namespaces=\"tik-*\" "
-               (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str key))))
-               "\n"))
+          (str "publisher namespaces=\"tik-*\" " pub "\n"))
     {:root root :hash hash :definition proc
      :source (io/file root "processes" "track.edn")}))
 

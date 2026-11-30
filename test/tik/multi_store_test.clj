@@ -8,7 +8,6 @@
   (:require [briko.paths]
             [cheshire.core :as json]
             [clojure.java.io :as io]
-            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [tik.backend :as backend]
@@ -33,10 +32,9 @@
 (defn- key!
   "A fresh ed25519 key name in dir: its private key file and public key."
   [dir name]
-  (let [k (io/file dir name)]
-    (h/keygen! k {:comment name})
-    {:name name :key (str k) :pub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str k))))
-     :fpr (sign/fingerprint (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str k)))))}))
+  (let [k (io/file dir name)
+        pub (h/keygen! k {:comment name})]
+    {:name name :key (str k) :pub pub :fpr (sign/fingerprint pub)}))
 
 (defn- actors!
   "The actors file of root, registering each key."

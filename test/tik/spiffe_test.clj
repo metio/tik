@@ -119,9 +119,12 @@
 
 ;; ------------------------------------------------------------ end to end
 
-(defn- ssh-keygen! [dir name]
+(defn- keygen!
+  "A fresh ed25519 key pair `name` in `dir`, commented `name`; returns
+  the private key's path."
+  [dir name]
   (let [path (str (io/file dir name))]
-    (sh/sh "ssh-keygen" "-t" "ed25519" "-N" "" "-C" name "-f" path)
+    (h/keygen! path {:comment name})
     path))
 
 (defn- ticket-id [out]
@@ -155,7 +158,7 @@
                                            :subject "spiffe://example.org/ns/ci/*"}]}}))
         registry (ticket-id (:out (h/run-tik! env "new" "identity-registry"
                                               "--title" "identity registry")))
-        ci-key (ssh-keygen! root "ci_key")
+        ci-key (keygen! root "ci_key")
         ci-env (assoc env :actor "ci" :env {"TIK_KEY" ci-key})
         now (.getEpochSecond (Instant/now))
         bind! (fn [token]
