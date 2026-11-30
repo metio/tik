@@ -5,7 +5,8 @@
   somewhere tik-less, and require verify.sh (coreutils + ssh-keygen
   only) to pass on honest bytes and fail on one flipped byte or an
   unregistered signer."
-  (:require [tik.harness :as h]
+  (:require [briko.ssh-sign :as ssh-sign]
+            [tik.harness :as h]
             [clojure.java.io :as io]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
@@ -103,8 +104,7 @@
       ;; the event's own :event/actor, matching in-process L1.
       (sh/sh "tar" "xzf" (str out) "-C" (str dest))   ; honest bytes + actors
       (let [mkey (io/file dest "id_mallory")
-            _ (h/keygen! mkey)
-            mpub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str mkey))))
+            mpub (h/keygen! mkey)
             _ (spit (io/file dest "actors")
                     (str "mallory namespaces=\"tik-*\" " mpub "\n") :append true)
             sig (->> (file-seq (io/file dest "tickets"))
@@ -113,10 +113,7 @@
             event (io/file (str/replace (str sig) #"\.sig\..*$" ".edn"))]
         ;; mallory re-signs seb's event (its bytes, hence its :event/actor
         ;; "seb", are untouched — L0 still passes) and overwrites the sidecar
-        (sh/sh "ssh-keygen" "-Y" "sign" "-f" (str mkey) "-n" "tik-event"
-               (str event))
-        (io/copy (io/file (str event ".sig")) sig)
-        (.delete (io/file (str event ".sig")))
+        (io/copy (ssh-sign/sign-bytes mkey (Files/readAllBytes (.toPath event)) "tik-event") sig)
         (let [r (verify)]
           (is (= 1 (:exit r)))
           (is (re-find #"does not verify as its event's actor" (:out r))

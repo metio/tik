@@ -8,7 +8,6 @@
   a store with a real key."
   (:require [briko.process.fake :as pfake]
             [clojure.java.io :as io]
-            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.cli :as cli]
@@ -105,10 +104,8 @@
     (spit (io/file root "processes" "change.edn")
           (pr-str (assoc change :lint {:runbooks :off}
                          :process/purpose "one change, merged and reviewed")))
-    (h/keygen! key {:comment "seb"})
     (spit (io/file root "actors")
-          (str "seb namespaces=\"tik-*\" "
-               (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str key)))) "\n"))
+          (str "seb namespaces=\"tik-*\" " (h/keygen! key {:comment "seb"}) "\n"))
     [root key]))
 
 (defn- run
@@ -222,7 +219,7 @@
     (let [out (:out (run root "seb" "verify" (first ids)))]
       (is (re-find #"signed by seb \(delegated by sha256-" out) out))
     (testing "the throwaway key is gone"
-      (is (empty? (filter #(str/includes? (.getName ^java.io.File %) "tik-batch")
+      (is (empty? (filter #(str/starts-with? (.getName ^java.io.File %) "briko-ssh-sign")
                           (file-seq (h/temp-root!))))))))
 
 (deftest a_throwaway_key_that_cannot_be_made_signs_nothing
@@ -251,10 +248,8 @@
   ;; no delegation and a forged throwaway Ed25519 key alone cannot pass
   (let [[root seb-key] (store-with-key!)
         claude-key (io/file root "claude_key")
-        _ (h/keygen! claude-key {:comment "claude"})
         _ (spit (io/file root "actors")
-                (str "claude namespaces=\"tik-*\" "
-                     (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str claude-key)))) "\n")
+                (str "claude namespaces=\"tik-*\" " (h/keygen! claude-key {:comment "claude"}) "\n")
                 :append true)
         pq (into {} (for [who ["seb" "claude"]
                           :let [k (pq-keys/jdk-key) f (io/file root (str who ".pq.pem"))]]
@@ -275,7 +270,7 @@
                      id)))
         _ (as "seb" seb-key "review" "--yes" "--key" (str seb-key) "change")]
     (testing "without the reviewer's ML-DSA key the batch writes nothing and leaves no key behind"
-      (let [batch-dirs #(set (filter (fn [^java.io.File f] (str/starts-with? (.getName f) "tik-batch"))
+      (let [batch-dirs #(set (filter (fn [^java.io.File f] (str/starts-with? (.getName f) "briko-ssh-sign"))
                                      (.listFiles (h/temp-root!))))
             before (batch-dirs)
             r (h/run-tik! {:root root :dir root :actor "seb" :env (env "seb" seb-key :pq? false)}

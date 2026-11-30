@@ -6,7 +6,6 @@
   cursor that survives a restart, store-aware routing, sinks behind one
   interface, and a socket only this user can reach."
   (:require [clojure.java.io :as io]
-            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [cheshire.core :as json]
@@ -33,10 +32,8 @@
   []
   (let [{:keys [root]} (h/temp-store!)
         keyf (io/file root "id_ed25519")]
-    (h/keygen! keyf)
     (spit (io/file root "actors")
-          (str "seb namespaces=\"tik-*\" "
-               (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str keyf)))) "\n"))
+          (str "seb namespaces=\"tik-*\" " (h/keygen! keyf) "\n"))
     {:root root :key (str keyf)}))
 
 (defn- tik!

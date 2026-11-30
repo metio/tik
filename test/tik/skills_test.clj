@@ -7,7 +7,6 @@
   (:require [briko.skill-catalog :as catalog]
             [cheshire.core :as json]
             [clojure.java.io :as io]
-            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.harness :as h]
@@ -101,8 +100,7 @@
   "A fresh ed25519 key name in dir: its private key file and public key."
   [dir name]
   (let [k (io/file dir name)]
-    (h/keygen! k {:comment name})
-    {:name name :key (str k) :pub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str k))))}))
+    {:name name :key (str k) :pub (h/keygen! k {:comment name})}))
 
 (defn- signers
   "The allowed-signers text granting each key tik-*."

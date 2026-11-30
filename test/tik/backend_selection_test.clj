@@ -7,7 +7,6 @@
   working in one store never reroutes another. (These tests shell out to
   sqlite3, present in the devShell, like the store-contract tests.)"
   (:require [clojure.java.io :as io]
-            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.cli]
@@ -74,8 +73,7 @@
   ;; authorship of anything (verify would only note "unsigned").
   (let [{:keys [root]} (h/temp-store!)
         keyf (io/file root "id_ed25519")
-        _ (h/keygen! keyf)
-        pub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str keyf))))]
+        pub (h/keygen! keyf)]
     (spit (io/file root "actors") (str "seb namespaces=\"tik-*\" " pub "\n"))
     (h/with-cli-root root
       (fn []
@@ -120,8 +118,7 @@
   ;; carry the sidecars losslessly (both directions), verify still green.
   (let [{:keys [root]} (h/temp-store!)
         keyf (io/file root "id_ed25519")
-        _ (h/keygen! keyf)
-        pub (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str keyf))))]
+        pub (h/keygen! keyf)]
     (spit (io/file root "actors") (str "seb namespaces=\"tik-*\" " pub "\n"))
     (h/with-cli-root root
       (fn []

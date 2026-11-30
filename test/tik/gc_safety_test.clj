@@ -15,7 +15,6 @@
   the possibility of GC is now a tested contract."
   (:require [tik.harness :as h]
             [clojure.java.io :as io]
-            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]))
 
@@ -47,11 +46,8 @@
     (spit (io/file procs "gct.edn") v1)
     ;; v1 is published, so collecting it must take its signature along
     (let [key (io/file store "publisher")]
-      (h/keygen! key {:comment "seb"})
       (spit (io/file store "actors")
-            (str "seb namespaces=\"tik-*\" "
-                 (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str key))))
-                 "\n"))
+            (str "seb namespaces=\"tik-*\" " (h/keygen! key {:comment "seb"}) "\n"))
       (h/tik! {:root store :dir store :actor "seb"}
               "process" "sign" "gct" "--key" key))
     (let [id (str/trim (:out (tik store "new" "gct" "--title" "x")))]
@@ -102,11 +98,8 @@
                        "process" "sign" "gct" "--key" key)
         names #(sort (map (fn [^java.io.File f] (.getName f)) (.listFiles by-hash)))]
     (.mkdirs (io/file store "tickets"))
-    (h/keygen! key {:comment "seb"})
     (spit (io/file store "actors")
-          (str "seb namespaces=\"tik-*\" "
-               (str/trim (:out (sh/sh "ssh-keygen" "-y" "-f" (str key))))
-               "\n"))
+          (str "seb namespaces=\"tik-*\" " (h/keygen! key {:comment "seb"}) "\n"))
     (spit (io/file procs "gct.edn") v1)
     (sign!)
     (testing "a published definition no ticket pins yet stays, with its signature"
