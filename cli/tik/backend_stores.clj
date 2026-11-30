@@ -216,10 +216,16 @@
     (conj ":exec must be a non-empty vector of strings: the command that runs this tik")))
 
 (defn- unknown-report-keys
-  "The placeholders the :on-failure command run names beyond
-  `tik.pipeline-run/report-keys`, sorted."
+  "The lowercase placeholders the :on-failure command run names beyond
+  `tik.pipeline-run/report-keys`, sorted. Text such as the `${HOME}` of a
+  `sh -c` script names no report key and stays as written, so only a key
+  shaped like the report keys counts as a typo."
   [run]
-  (sort (remove run/report-keys (mapcat #(template/placeholders % {:max-chars Integer/MAX_VALUE}) run))))
+  (->> run
+       (mapcat #(template/placeholders % {:max-chars Integer/MAX_VALUE}))
+       (filter #(re-matches #"[a-z][a-z0-9-]*" (name %)))
+       (remove run/report-keys)
+       sort))
 
 (defn- check-on-failure
   "problems with that of :on-failure."

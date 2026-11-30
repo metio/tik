@@ -109,7 +109,9 @@
   (is (re-find #":on-failure :run names unknown placeholder\(s\) \{pipe\}, \{store-name\}"
                (str/join (stores/check (assoc base-cfg :on-failure {:run ["notify-send" "{store-name}/{pipe}" "{exit}"]})))))
   (is (empty? (stores/check (assoc base-cfg :on-failure {:run ["sh" "-c" "echo '{\"a\": 1}'" "{reason}"]})))
-      "braces that hold no placeholder are no placeholder"))
+      "braces that hold no placeholder are no placeholder")
+  (is (empty? (stores/check (assoc base-cfg :on-failure {:run ["sh" "-c" "echo ${HOME} ${Store} {store}"]})))
+      "a shell variable in braces is no placeholder"))
 
 (deftest a_bridge_secret_in_the_environment_refuses_the_backend
   (let [ps (str/join "\n" (stores/environment-problems {"GITHUB_TOKEN" "x" "ODOO_PASSWORD" "y" "HOME" "/h"}))]
