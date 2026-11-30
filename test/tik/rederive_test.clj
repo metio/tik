@@ -7,7 +7,8 @@
   reached through an untrusted archive — the paths inside it, the
   definition it pins, the URL a service is asked to fetch — is refused
   rather than trusted."
-  (:require [briko.http.fake :as fake]
+  (:require [briko.clock.fake :as clock-fake]
+            [briko.http.fake :as fake]
             [briko.lru :as lru]
             [briko.net.fake :as net-fake]
             [briko.ssh-sign]
@@ -581,16 +582,16 @@
     (is (= 1 @hot-calls) "an answer in use survives the flood")))
 
 (deftest a_derivation_expires_once_its_minute_cannot_be_asked_for_again
-  (let [now (atom 0)
-        c (rederive/new-cache {:clock #(deref now)})
+  (let [now (clock-fake/clock)
+        c (rederive/new-cache {:clock now})
         calls (atom 0)
         f #(swap! calls inc)
         t (Instant/parse "2026-08-06T12:00:00Z")]
     (rederive/cached c "sha256-a" t f)
-    (reset! now 119999)
+    (clock-fake/advance! now 119999)
     (rederive/cached c "sha256-a" t f)
     (is (= 1 @calls) "kept within its lifetime")
-    (reset! now 120000)
+    (clock-fake/advance! now 1)
     (is (zero? (lru/size c)) "expired, so its memory is free")
     (rederive/cached c "sha256-a" t f)
     (is (= 2 @calls))))
