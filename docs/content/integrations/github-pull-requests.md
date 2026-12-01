@@ -1,6 +1,6 @@
 ---
 title: GitHub pull requests
-description: Open tickets follow their pull requests: a changed pull request re-runs the ticket's own probe.
+description: "Open tickets follow their pull requests: a changed pull request re-runs the ticket's own probe."
 tags: [github, bridge, probe, notify]
 ---
 
