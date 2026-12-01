@@ -316,6 +316,23 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   subdomains). `tik reporter show <p>`, `tik reporter forget
   <address|p>` (erasure) and `tik reporter stats` read the table (ADR
   0043).
+- `tik bridge github [--config github.edn]` — one polling sweep. `:actions
+  {}` turns failed Actions runs into `ci-failure` tickets, one per failure
+  streak. `:pulls {}` watches the pull request of every unsettled ticket
+  whose `pr.url` is a github.com pull request of an account in `:owners`
+  (default: `:orgs` and the owners of `:repos`) and whose process declares
+  a `:probe`. One GraphQL query per repository reads head, state, merge
+  commit, merge-queue entry and check-run counts; a pull request whose
+  fingerprint changed since the last sweep has the ticket's own probe re-run,
+  signed by the bridge actor, so its stages move with nobody polling GitHub.
+  The cursor lives outside the store (`$XDG_STATE_HOME/tik/bridge-github/`);
+  losing it costs one probe per ticket. GitHub is read at most once per
+  `:min-interval` (PT1M, the floor). Bounds: `:max-tickets` 200,
+  `:max-probes` 20, `:batch` 50, `:budget` PT5M, answers over 1 MiB
+  refused. A failed query or probe exits 1 and is retried next sweep; an
+  unresolvable pull request is reported as `unresolved`. To wait for a pull
+  request, run `tik notify watch --where 'fact:pr.url'` under Monitor and
+  re-derive with `tik status <id>` on each hint instead of looping on `gh`.
 - `tik bridge oidc [--registry ID] [--actor A]` — identity rung 2 (§9): a
   device-flow (or `--user` + a password) login binds an IdP subject to a
   signing key as an attestation on the registry ticket; verification never

@@ -1,0 +1,326 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+(ns tik.bridge-pulls-test
+  "The pulls source of `bridge github` over a real store: GitHub answers
+  through a briko.http fake, the probe through a briko.process fake, and
+  each sweep is checked for what it asked, what it probed, the facts that
+  landed and the cursor it kept."
+  (:require [briko.http.fake :as hfake]
+            [briko.json :as json]
+            [briko.process.fake :as pfake]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [tik.bridge-pulls :as bp]
+            [tik.cli :as cli]
+            [tik.cli-core :as core]
+            [tik.github :as gh]
+            [tik.harness :as h]
+            [tik.reduce :as red]
+            [tik.store.protocol :as store]
+            [tik.storeops :as storeops])
+  (:import (java.time Duration Instant)))
+
+(def ^:private process-def
+  {:process/id :watched :process/version 1 :process/guard-vocab 1
+   :lint {:runbooks :off}
+   :probe "probe.sh"
+   :process/facts {[:pr :url] [:string {:min 5}]
+                   [:pr :head] [:re "^[0-9a-f]{7,40}$"]
+                   [:pr :checks] [:enum :success :failure :pending :none]
+                   [:merge :commit] [:re "^[0-9a-f]{7,40}$"]}
+   :process/stages [{:stage/id :proposed :guards [[:fact [:pr :url]]]}
+                    {:stage/id :proven :after [:proposed]
+                     :guards [[:fact= [:pr :checks] :success]]}
+                    {:stage/id :merged :after [:proven] :stage/sticky? true
+                     :guards [[:fact [:merge :commit]]]}]})
+
+(defn- in
+  "Run the CLI in process against the store at `root`."
+  [root & argv]
+  (h/with-cli-root root #(cli/run-argv (mapv str argv))))
+
+(defn- mint!
+  "A watched ticket in the store at `root` with the facts `kvs`; its id."
+  [root & kvs]
+  (let [out (:out (in root "new" "watched" "--title" "a change"))
+        id (re-find #"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" out)]
+    (doseq [kv kvs] (in root "set" id kv))
+    id))
+
+(defn- store!
+  "A store with the watched process, its probe file and the repository
+  directory `widget` below the holder."
+  []
+  (System/setProperty "user.name" "tester")
+  (let [root (h/temp-dir! "tik-pulls")]
+    (.mkdirs (io/file root "processes"))
+    (spit (io/file root "processes" "watched.edn") (pr-str process-def))
+    (spit (io/file root "probe.sh") "exit 0\n")
+    (.mkdirs (io/file root "widget"))
+    root))
+
+(def ^:private head-a (str/join (repeat 40 "a")))
+(def ^:private head-b (str/join (repeat 40 "b")))
+
+(defn- node
+  "A pull request node in the shape the query asks for."
+  [{:keys [n head state rollup success running merge-commit]
+    :or {state "OPEN" rollup "PENDING" success 0 running 0}}]
+  {:number n :state state :headRefOid head
+   :mergeCommit (when merge-commit {:oid merge-commit})
+   :isInMergeQueue false :mergeQueueEntry nil
+   :commits {:nodes [{:commit {:statusCheckRollup
+                               {:state rollup
+                                :contexts {:totalCount (+ success running)
+                                           :checkRunCountsByState [{:state "SUCCESS" :count success}
+                                                                   {:state "IN_PROGRESS" :count running}]
+                                           :statusContextCountsByState []}}}}]}})
+
+(defn- answer
+  "A 200 GraphQL answer holding the pull request `nodes` of one repository."
+  [& nodes]
+  {:status 200
+   :headers {"content-type" "application/json"}
+   :body (json/write-string {:data {:repository (into {} (for [x nodes]
+                                                           [(keyword (str "pr" (:number x))) x]))}})})
+
+(defn- harness
+  "A sweep environment over the store at `root`: GitHub answers with
+  @(:github h) and the probe with @(:probe h)."
+  [root]
+  (let [github (atom (answer))
+        probe-out (atom {:out ""})
+        transport (hfake/transport [[[:post gh/graphql-url] (fn [_] @github)]])
+        runner (pfake/runner [[#(= "sh" (first %)) (fn [_ _] @probe-out)]])
+        clock (atom (Instant/parse "2026-12-01T12:00:00Z"))]
+    {:github github :probe probe-out :transport transport :runner runner :clock clock
+     :cursor (io/file root "state" "pulls.edn")}))
+
+(defn- sweep!
+  "One sweep; returns {:tally :out}."
+  [root {:keys [transport runner clock cursor]} & {:as cfg}]
+  (let [tally (atom {})
+        out (with-out-str
+              (h/with-cli-root
+                root
+                (fn []
+                  (let [s (core/the-store)
+                        holder (core/store-holder)]
+                    (bp/sweep! (core/all-ticket-ctx s)
+                               {:post-for (fn [_] (gh/graphql-poster gh/graphql-url "t0ken"
+                                                                     {:transport transport}))
+                                :probe! #(storeops/probe-ticket! s holder % {:actor "github"} runner)
+                                :now #(deref clock)
+                                :cursor-file cursor
+                                :bump #(swap! tally update % (fnil inc 0))
+                                :report (fn [what e]
+                                          (swap! tally update :error (fnil inc 0))
+                                          (println (str "error " what ": " (ex-message e))))}
+                               (bp/config (merge {:orgs ["metio"]} {:pulls (or cfg {})})))))))]
+    ;; the next sweep starts after :min-interval, unless a test says otherwise
+    (swap! clock #(.plus ^Instant % (Duration/ofMinutes 2)))
+    {:tally @tally :out out}))
+
+(defn- facts
+  "The head and checks of ticket `id`, and the actors that asserted them."
+  [root id]
+  (h/with-cli-root root
+    #(let [s (core/the-store)
+           st (red/ticket-state (store/events s id))]
+       {:head (red/fact-value st [:pr :head])
+        :checks (red/fact-value st [:pr :checks])
+        :actors (set (for [e (store/events s id)
+                           :when (= :fact/assert (:event/type e))
+                           :when (#{[:pr :head] [:pr :checks]} (get-in e [:event/body :fact/path]))]
+                       (:event/actor e)))})))
+
+(defn- probes-run
+  "How many probes the fake runner was asked to run."
+  [{:keys [runner]}] (count (pfake/calls runner)))
+
+(defn- graphql-calls
+  "The GraphQL requests the fake transport received."
+  [{:keys [transport]}] (hfake/calls transport))
+
+(deftest a_changed_pull_request_reruns_the_probe_and_its_facts_land_as_the_bridge
+  (let [root (store!)
+        id (mint! root "repo=widget" "pr.url=\"https://github.com/metio/widget/pull/7\"")
+        env (harness root)]
+    (reset! (:github env) (answer (node {:n 7 :head head-a :running 2})))
+    (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\npr.checks=pending\n"})
+    (let [{:keys [tally out]} (sweep! root env)]
+      (is (= {:probed 1} tally) out)
+      (is (= 1 (probes-run env)))
+      (is (= {:head "aaaaaaa" :checks :pending :actors #{"github"}} (facts root id)))
+      (is (.isFile ^java.io.File (:cursor env))))
+    (testing "what the bridge asked: one query, the repository as variables, bearer token"
+      (let [[call] (graphql-calls env)
+            b (:body call)
+            sent (json/parse-string (if (bytes? b) (String. ^bytes b "UTF-8") (str b)) {:keys :keyword})
+            auth (some (fn [[k v]] (when (= "authorization" (str/lower-case (name k))) v)) (:headers call))]
+        (is (= {:owner "metio" :name "widget"} (:variables sent)))
+        (is (str/includes? (:query sent) "pr7: pullRequest(number: 7)"))
+        (is (= "Bearer t0ken" auth))))
+    (testing "an unchanged pull request is not probed again"
+      (let [{:keys [tally]} (sweep! root env)]
+        (is (= {:unchanged 1} tally))
+        (is (= 1 (probes-run env)))))
+    (testing "the checks finishing re-run the probe, and the stage follows"
+      (reset! (:github env) (answer (node {:n 7 :head head-a :success 2 :rollup "SUCCESS"})))
+      (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\npr.checks=success\n"})
+      (let [{:keys [tally out]} (sweep! root env)]
+        (is (= {:probed 1} tally))
+        (is (re-find #"pr.checks=:success -> proven" out) out)
+        (is (= :success (:checks (facts root id))))))))
+
+(deftest tickets_the_bridge_must_not_read_are_never_queried
+  (let [root (store!)
+        _ (mint! root "repo=widget" "pr.url=\"https://gitlab.com/metio/widget/-/merge_requests/1\"")
+        _ (mint! root "repo=widget" "pr.url=\"https://github.com/someone-else/widget/pull/1\"")
+        env (harness root)
+        {:keys [tally out]} (sweep! root env)]
+    (is (= {:skipped 2} tally))
+    (is (re-find #"is not a github.com pull request" out))
+    (is (re-find #"belongs to an account outside :pulls :owners" out))
+    (is (empty? (graphql-calls env)) "no query for a foreign owner's or another forge's pull request")
+    (is (zero? (probes-run env)))))
+
+(deftest a_failing_probe_is_an_error_and_is_retried_on_the_next_sweep
+  (let [root (store!)
+        id (mint! root "repo=widget" "pr.url=\"https://github.com/metio/widget/pull/7\"")
+        env (harness root)]
+    (reset! (:github env) (answer (node {:n 7 :head head-a})))
+    (reset! (:probe env) {:exit 1 :err "gh: HTTP 502"})
+    (let [{:keys [tally out]} (sweep! root env)]
+      (is (= {:error 1} tally))
+      (is (re-find #"exited 1 — gh: HTTP 502" out))
+      (is (nil? (:head (facts root id))) "a failed probe asserts nothing"))
+    (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\n"})
+    (is (= {:probed 1} (:tally (sweep! root env))) "the cursor did not advance past the failure")
+    (is (= 2 (probes-run env)))))
+
+(deftest refused_or_odd_answers_fail_the_repository_and_probe_nothing
+  (doseq [[why response pattern]
+          [["403 without a rate limit" {:status 403 :body "{\"message\":\"Resource not accessible by integration\"}"}
+            #"403"]
+           ["304 to a POST" {:status 304} #"304"]
+           ["an answer over 1 MiB" {:status 200 :body (hfake/sized-body (inc gh/graphql-max-bytes))}
+            #"more than 1048576 bytes"]
+           ["a body that is not JSON" {:status 200 :body "<html>"} #"non-JSON"]
+           ["no repository in the answer" {:status 200 :body "{\"data\":{\"repository\":null}}"}
+            #"without the repository"]]]
+    (let [root (store!)
+          _ (mint! root "repo=widget" "pr.url=\"https://github.com/metio/widget/pull/7\"")
+          env (harness root)]
+      (reset! (:github env) response)
+      (let [{:keys [tally out]} (sweep! root env)]
+        (is (= {:error 1} tally) why)
+        (is (re-find pattern out) (str why ": " out))
+        (is (zero? (probes-run env)) why)
+        (is (= {} (:tickets (bp/read-cursor (:cursor env))))
+            (str why ": no ticket counts as read"))
+        (is (some? (:swept-at (bp/read-cursor (:cursor env))))
+            (str why ": the attempt counts against :min-interval"))))))
+
+(deftest an_unresolvable_pull_request_is_reported_without_failing_the_sweep
+  (let [root (store!)
+        _ (mint! root "repo=widget" "pr.url=\"https://github.com/metio/widget/pull/7\"")
+        env (harness root)]
+    (reset! (:github env)
+            {:status 200
+             :body (json/write-string {:data {:repository {:pr7 nil}}
+                                       :errors [{:type "NOT_FOUND" :path ["repository" "pr7"]
+                                                 :message "Could not resolve to a PullRequest with the number of 7."}]})})
+    (let [{:keys [tally out]} (sweep! root env)]
+      (is (= {:unresolved 1} tally))
+      (is (re-find #"unresolved https://github.com/metio/widget/pull/7: Could not resolve" out))
+      (is (zero? (probes-run env))))))
+
+(deftest a_settled_ticket_drops_out_of_the_watch_and_the_cursor
+  (let [root (store!)
+        id (mint! root "repo=widget" "pr.url=\"https://github.com/metio/widget/pull/7\"")
+        env (harness root)]
+    (reset! (:github env) (answer (node {:n 7 :head head-a})))
+    (reset! (:probe env) {:out "pr.checks=success\nmerge.commit=\"bbbbbbb\"\n"})
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (is (str/includes? (slurp (:cursor env)) id))
+    (reset! (:github env) (answer (node {:n 7 :head head-b :state "MERGED" :merge-commit head-b})))
+    (let [{:keys [tally]} (sweep! root env)]
+      (is (= {} tally) "a merged ticket is settled and no longer watched")
+      (is (empty? (rest (graphql-calls env))) "nothing is asked about it")
+      (is (not (str/includes? (slurp (:cursor env)) id))))))
+
+(deftest a_sweep_stays_within_max_probes_and_its_budget
+  (let [root (store!)
+        ids (doall (for [n [1 2 3]]
+                     (mint! root "repo=widget" (str "pr.url=\"https://github.com/metio/widget/pull/" n "\""))))
+        env (harness root)]
+    (reset! (:github env) (answer (node {:n 1 :head head-a}) (node {:n 2 :head head-a})
+                                  (node {:n 3 :head head-a})))
+    (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\n"})
+    (testing ":max-probes defers the rest to the next sweep"
+      (is (= {:probed 2 :deferred 1} (:tally (sweep! root env :max-probes 2))))
+      (is (= {:probed 1 :unchanged 2} (:tally (sweep! root env :max-probes 2)))))
+    (testing "a spent :budget starts no further probe"
+      (reset! (:github env) (answer (node {:n 1 :head head-b}) (node {:n 2 :head head-b})
+                                    (node {:n 3 :head head-b})))
+      (let [env (assoc env :runner (pfake/runner
+                                    [[#(= "sh" (first %))
+                                      (fn [_ _]
+                                        (swap! (:clock env) #(.plus ^Instant % (Duration/ofMinutes 6)))
+                                        {:out "pr.head=\"bbbbbbb\"\n"})]]))]
+        (is (= {:probed 1 :deferred 2} (:tally (sweep! root env))))))
+    (is (= 3 (count ids)))))
+
+(deftest a_bad_pulls_block_is_refused
+  (doseq [bad [{:max-probes 0} {:batch "50"} {:budget "five minutes"} {:owners "metio"}]]
+    (is (thrown? clojure.lang.ExceptionInfo (bp/config {:orgs ["metio"] :pulls bad})) (pr-str bad)))
+  (is (= ["metio" "sebhoss"] (:owners (bp/config {:orgs ["metio"]
+                                                  :repos ["sebhoss/dotfiles" {:repo "metio/tik"}]
+                                                  :pulls {}})))))
+
+(deftest bridge_github_runs_a_pulls_only_config
+  (let [root (store!)
+        _ (mint! root "repo=widget" "pr.url=\"https://github.com/someone-else/widget/pull/1\"")
+        cfg (io/file root "github.edn")]
+    (spit cfg (pr-str {:orgs ["metio"] :pulls {:state-dir (str (io/file root "state"))}}))
+    (let [r (in root "bridge" "github" "--config" (str cfg))]
+      (is (zero? (:exit r)) (str (:out r) (:err r)))
+      (is (re-find #"belongs to an account outside :pulls :owners" (:out r)))
+      (is (re-find #"github sweep complete: \{:skipped 1\}" (:out r))))
+    (testing "a config enabling no source names both"
+      (spit cfg (pr-str {:orgs ["metio"]}))
+      (let [r (in root "bridge" "github" "--config" (str cfg))]
+        (is (= 1 (:exit r)))
+        (is (re-find #":actions \{\}, :pulls \{\} or both" (str (:out r) (:err r))))))
+    (testing "an invalid :pulls setting is refused before anything is read"
+      (spit cfg (pr-str {:orgs ["metio"] :pulls {:max-probes -1}}))
+      (let [r (in root "bridge" "github" "--config" (str cfg))]
+        (is (= 1 (:exit r)))
+        (is (re-find #":max-probes must be a positive integer" (str (:out r) (:err r))))))))
+
+(deftest github_is_read_at_most_once_per_min_interval
+  (let [root (store!)
+        _ (mint! root "repo=widget" "pr.url=\"https://github.com/metio/widget/pull/7\"")
+        env (harness root)]
+    (reset! (:github env) (answer (node {:n 7 :head head-a})))
+    (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\n"})
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (testing "a sweep 30 s after the last read reads nothing"
+      (swap! (:clock env) #(.minus ^Instant % (Duration/ofSeconds 90)))
+      (let [{:keys [tally out]} (sweep! root env)]
+        (is (= {:rested 1} tally))
+        (is (re-find #"within :min-interval PT1M; nothing read" out))
+        (is (= 1 (count (graphql-calls env))))))
+    (testing "a longer :min-interval is honoured"
+      (is (= {:rested 1} (:tally (sweep! root env :min-interval "PT10M")))))
+    (testing "once the interval has passed, GitHub is read again"
+      (is (= {:unchanged 1} (:tally (sweep! root env))))
+      (is (= 2 (count (graphql-calls env)))))))
+
+(deftest a_min_interval_below_a_minute_is_refused
+  (doseq [bad ["PT59S" "PT0S" "-PT1M"]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"below PT1M"
+                          (bp/config {:orgs ["metio"] :pulls {:min-interval bad}}))
+        bad)))

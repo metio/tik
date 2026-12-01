@@ -678,6 +678,101 @@
                             :when (< 1 (count es))]
                         [n (mapv :path es)]))}))
 
+(defn current-definition
+  "The process definition named by the ticket `state`, as it stands in
+  processes/ now (the definition a probe is looked up in, not the one the
+  ticket pins), or nil when the file is gone."
+  [state]
+  (let [f (process-file (process-name state))]
+    (when (.exists f) (read-edn-file f))))
+
+(defn probe-ticket!
+  "Run the probe of one ticket, `ctx` as all-ticket-ctx gives it, and
+  assert each value it prints that differs from the ticket's current one
+  as a fact signed by (actor opts) with the key in `opts`. The probe
+  comes from (:command opts) or the :probe of the ticket's process
+  definition; it runs through the briko.process Runner `runner` (the
+  local one when nil) with cwd in the ticket's repository below
+  `holder`, or `holder` itself for a ticket whose subject has no
+  repository. Never prints and never exits, so a sweep, `tik probe` and
+  `bridge github` share it. Returns a map with :id, :label, :collisions
+  (fact names exported for neither path, see `fact-env`) and :outcome:
+
+    :blocked  the ticket cannot be probed at all; :reason says why
+    :failed   the probe ran and answered nothing usable; :problem
+    :ran      the probe ran; :facts [[key value] ...] it asserted, and
+              :gained, the stages the ticket reached through them"
+  [s ^File holder {:keys [id events state process roles]} opts runner]
+  (let [repo (red/fact-value state [:repo])
+        repo-name (when repo (safe-name repo))
+        {^File dir :dir dir-error :error} (when repo-name
+                                            (repo-under-holder holder repo-name))
+        definition (current-definition state)
+        probe (or (:command opts) (:probe definition))
+        ;; only a :subject the definition declares lets a ticket
+        ;; without a repository be probed
+        spath (when (some? (:subject definition))
+                (:path (subject-path definition true)))
+        subject (when (and spath (not= spath [:repo]))
+                  (some-> (red/fact-value state spath) safe-name))
+        label (or repo-name subject)
+        ;; why this ticket cannot be probed AT ALL, or nil when it can.
+        ;; Distinct from "probed and nothing changed": conflating the two
+        ;; reports an unperformed measurement as a clean one.
+        blocked (cond
+                  (and (nil? repo) (nil? subject))
+                  (str "no [:repo] fact"
+                       (when spath (str " and no " (pr-str spath) " subject"))
+                       " — a probe runs for a ticket's repository or declared subject")
+                  (nil? probe)
+                  (str "process " (process-name state)
+                       " declares no :probe — pass --command to run one")
+                  dir-error dir-error
+                  :else nil)
+        base {:id id :label label :collisions []}]
+    (if blocked
+      (assoc base :outcome :blocked :reason blocked)
+      (let [^File f (resolve-file probe)
+            ;; the probe runs with cwd in the repository, so a file found
+            ;; relative to tik's own working directory travels as an
+            ;; absolute path
+            argv (if (.exists f) ["sh" (.getPath (.getAbsoluteFile f))] ["sh" "-c" probe])
+            {facts :env collisions :collisions} (fact-env state)
+            before (stage/effective-reached process events (now) roles)
+            r (proc/run argv
+                        (merge (context/child-env-options
+                                ;; the reserved names land LAST: a fact can
+                                ;; add to the probe's world, never rewrite
+                                ;; which ticket it is
+                                (cond-> (merge facts {"TIK_TICKET" (str id)})
+                                  repo-name (assoc "TIK_REPO" repo-name)
+                                  subject (assoc "TIK_SUBJECT" subject)))
+                               {:dir (str (or dir holder))
+                                :timeout-ms script-timeout-ms
+                                :max-out-bytes probe-max-bytes
+                                :runner runner}))
+            base (assoc base :collisions collisions)]
+        (if-let [problem (script-problem r)]
+          (assoc base :outcome :failed :problem problem)
+          (let [asserted
+                (vec (for [line (str/split-lines (:out r))
+                           :let [[_ k v] (re-matches #"\s*([^=\s]+)=(.*)" line)]
+                           :when k
+                           :let [path (parse-key k)
+                                 value (typed-value process path (str/trim v))]
+                           :when (not= value (red/fact-value
+                                              (red/ticket-state (store/events s id))
+                                              path))]
+                       (do (append!* s (event/assert-fact
+                                        {:ticket id :actor (actor opts) :at (now)
+                                         :parents (dag/heads (store/events s id))
+                                         :path path :value value})
+                                     opts)
+                           [k value])))
+                after (stage/effective-reached process (store/events s id) (now) roles)]
+            (assoc base :outcome :ran :facts asserted
+                   :gained (vec (sort-by str (remove before after))))))))))
+
 (defn cmd-probe
   "probe [<id>] [--command C]
   Auto-derive facts from the world: for every open ticket carrying a
@@ -719,100 +814,38 @@
         changed (atom 0)
         ran (atom 0)
         skipped (atom 0)]
-    (doseq [{:keys [id events state process roles]} ctxs
+    (doseq [{:keys [events process roles] :as ctx} ctxs
             ;; the sweep leaves settled tickets alone; a named ticket is
             ;; probed on request, settled or not
             :when (or named
                       (not (next-lens/settled? process events t roles)))
-            :let [repo (red/fact-value state [:repo])
-                  repo-name (when repo (safe-name repo))
-                  {^File dir :dir dir-error :error} (when repo-name
-                                                      (repo-under-holder holder repo-name))
-                  definition (let [f (process-file (process-name state))]
-                               (when (.exists f) (read-edn-file f)))
-                  probe (or (:command opts) (:probe definition))
-                  ;; only a :subject the definition declares lets a ticket
-                  ;; without a repository be probed
-                  spath (when (some? (:subject definition))
-                          (:path (subject-path definition true)))
-                  subject (when (and spath (not= spath [:repo]))
-                            (some-> (red/fact-value state spath) safe-name))
-                  label (or repo-name subject)
-                  ;; why this ticket cannot be probed AT ALL, or nil when
-                  ;; it can. Distinct from "probed and nothing changed":
-                  ;; conflating the two reports an unperformed measurement
-                  ;; as a clean one.
-                  blocked
-                  (cond
-                    (and (nil? repo) (nil? subject))
-                    (str "no [:repo] fact"
-                         (when spath (str " and no " (pr-str spath) " subject"))
-                         " — a probe runs for a ticket's repository or declared subject")
-                    (nil? probe)
-                    (str "process " (process-name state)
-                         " declares no :probe — pass --command to run one")
-                    dir-error dir-error
-                    :else nil)]]
-      (cond
+            :let [{:keys [id label outcome reason problem facts gained collisions]}
+                  (probe-ticket! s holder ctx opts runner)]]
+      (doseq [[n paths] collisions]
+        (binding [*out* *err*]
+          (println (str (sid id) " " label ": " n
+                        " is ambiguous between "
+                        (str/join " and " (map pr-str paths))
+                        " — exported for neither"))))
+      (case outcome
         ;; Naming an id asks for THIS ticket's probe; when it cannot run,
         ;; the answer is why, not a summary line that reads like success.
-        (and blocked named) (die (str "cannot probe " (sid id) " — " blocked))
-        blocked (swap! skipped inc)
-        :else
-        (let [^File f (resolve-file probe)
-              ;; the probe runs with cwd in the repository, so a file
-              ;; found relative to tik's own working directory travels
-              ;; as an absolute path
-              argv (if (.exists f) ["sh" (.getPath (.getAbsoluteFile f))] ["sh" "-c" probe])
-              {facts :env collisions :collisions} (fact-env state)
-              _ (doseq [[n paths] collisions]
-                  (binding [*out* *err*]
-                    (println (str (sid id) " " label ": " n
-                                  " is ambiguous between "
-                                  (str/join " and " (map pr-str paths))
-                                  " — exported for neither"))))
-              r (proc/run argv
-                          (merge (context/child-env-options
-                                  ;; the reserved names land LAST: a
-                                  ;; fact can add to the probe's world,
-                                  ;; never rewrite which ticket it is
-                                  (cond-> (merge facts {"TIK_TICKET" (str id)})
-                                    repo-name (assoc "TIK_REPO" repo-name)
-                                    subject (assoc "TIK_SUBJECT" subject)))
-                                 {:dir (str (or dir holder))
-                                  :timeout-ms script-timeout-ms
-                                  :max-out-bytes probe-max-bytes
-                                  :runner runner}))
-              before (stage/effective-reached process events t roles)]
-          (swap! ran inc)
-          (if-let [problem (script-problem r)]
-            (do (println (str (sid id) " " label ": probe failed — " problem))
-                ;; one bad repo must not abort a store sweep, but a named
-                ;; ticket whose probe failed did not measure anything
-                (when named (exit! 1)))
-            (do
-              (doseq [line (str/split-lines (:out r))
-                      :let [[_ k v] (re-matches #"\s*([^=\s]+)=(.*)" line)]
-                      :when k
-                      :let [path (parse-key k)
-                            value (typed-value process path (str/trim v))]
-                      :when (not= value (red/fact-value
-                                         (red/ticket-state (store/events s id))
-                                         path))]
-                (append!* s (event/assert-fact
-                             {:ticket id :actor (actor opts) :at (now)
-                              :parents (dag/heads (store/events s id))
-                              :path path :value value})
-                          opts)
-                (swap! changed inc)
-                (println (str (sid id) " " label ": " k " = "
-                              (pr-str value))))
-              (let [evs (store/events s id)
-                    after (stage/effective-reached process evs (now) roles)
-                    gained (sort-by str (remove before after))]
-                (when (seq gained)
-                  (println (str (sid id) " " label " -> "
-                                (tint "32" (str/join ", " (map name gained))))))))))))
+        :blocked (if named
+                   (die (str "cannot probe " (sid id) " — " reason))
+                   (swap! skipped inc))
+        :failed (do (swap! ran inc)
+                    (println (str (sid id) " " label ": probe failed — " problem))
+                    ;; one bad repo must not abort a store sweep, but a
+                    ;; named ticket whose probe failed did not measure
+                    ;; anything
+                    (when named (exit! 1)))
+        :ran (do (swap! ran inc)
+                 (doseq [[k value] facts]
+                   (swap! changed inc)
+                   (println (str (sid id) " " label ": " k " = " (pr-str value))))
+                 (when (seq gained)
+                   (println (str (sid id) " " label " -> "
+                                 (tint "32" (str/join ", " (map name gained)))))))))
     ;; the count of facts alone cannot separate "every probe ran and the
     ;; world had not moved" from "no probe ran"; both are 0, and only one
     ;; of them measured anything

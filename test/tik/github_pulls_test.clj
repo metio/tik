@@ -1,0 +1,187 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+(ns tik.github-pulls-test
+  "The pure decisions of the pulls source of `bridge github`: which
+  tickets it watches, what it asks GitHub, how it reads the answer, and
+  which tickets a sweep probes. The answers are GraphQL bodies GitHub
+  gave on 2026-12-01 (github_pulls_recorded.edn) and variations of them."
+  (:require [briko.json :as json]
+            [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [tik.github-pulls :as pulls]))
+
+(def ^:private recorded
+  (edn/read-string (slurp (io/file "test/tik/github_pulls_recorded.edn"))))
+
+(defn- body
+  "The recorded answer `k`, parsed as the bridge parses it."
+  [k]
+  (json/parse-string (get-in recorded [k :body]) {:keys :keyword}))
+
+(def ^:private open-pr
+  "metio/pasejo#531 as GitHub answered it."
+  (get-in (body :open-and-missing) [:data :repository :pr531]))
+
+(deftest a_github_pull_request_url_parses_and_nothing_else_does
+  (is (= {:owner "metio" :name "tik" :number 180}
+         (pulls/parse-url "https://github.com/metio/tik/pull/180")))
+  (is (= {:owner "Some-Org" :name "a.b_c-d" :number 7}
+         (pulls/parse-url "https://github.com/Some-Org/a.b_c-d/pull/7")))
+  (doseq [url ["https://gitlab.com/metio/tik/-/merge_requests/1"
+               "https://github.com/metio/tik/issues/180"
+               "http://github.com/metio/tik/pull/180"
+               "https://github.com.evil.example/metio/tik/pull/180"
+               "https://github.com/metio/tik/pull/180/files"
+               "https://github.com/metio/tik/pull/0180"
+               "https://github.com/metio/../pull/1"
+               "https://github.com/-metio/tik/pull/1"
+               "https://github.com/metio/tik/pull/180\n"
+               nil 180 :url]]
+    (is (nil? (pulls/parse-url url)) (pr-str url))))
+
+(defn- t
+  "A watch-list candidate; its process declares a probe unless :probe? false."
+  [id url & {:keys [probe?] :or {probe? true}}]
+  {:id id :url url :probe? probe?})
+
+(deftest the_watch_list_skips_what_it_must_not_read_and_says_why
+  (let [{:keys [watch skipped over]}
+        (pulls/watch-list [(t "b" "https://github.com/metio/tik/pull/2")
+                           (t "a" "https://gitlab.com/metio/tik/-/merge_requests/1")
+                           (t "c" "https://github.com/sebhoss/dotfiles/pull/3")
+                           (t "d" "https://github.com/METIO/kajero/pull/4")
+                           (t "e" "https://github.com/metio/tik/pull/5" :probe? false)]
+                          ["metio"] 10)]
+    (is (= ["b" "d"] (map :id watch)) "the owner compares without regard to case")
+    (is (= {"a" :not-github "c" :foreign-owner "e" :no-probe}
+           (into {} (map (juxt :id :reason)) skipped)))
+    (is (zero? over))))
+
+(deftest the_watch_list_is_capped_the_same_way_every_sweep
+  (let [ts (for [i (range 5)] (t (str "id" i) (str "https://github.com/metio/tik/pull/" (inc i))))
+        a (pulls/watch-list ts ["metio"] 3)
+        b (pulls/watch-list (reverse ts) ["metio"] 3)]
+    (is (= ["id0" "id1" "id2"] (map :id (:watch a))))
+    (is (= 2 (:over a)))
+    (is (= (:watch a) (:watch b)) "the order tickets arrive in does not change who is watched")))
+
+(deftest batches_group_by_repository_share_a_pull_request_and_chunk
+  (let [w (:watch (pulls/watch-list
+                   [(t "1" "https://github.com/metio/tik/pull/3")
+                    (t "2" "https://github.com/metio/tik/pull/1")
+                    (t "3" "https://github.com/metio/tik/pull/2")
+                    (t "4" "https://github.com/metio/tik/pull/1")
+                    (t "5" "https://github.com/metio/kajero/pull/9")]
+                   ["metio"] 10))]
+    (is (= [{:owner "metio" :name "kajero" :numbers [9]}
+            {:owner "metio" :name "tik" :numbers [1 2]}
+            {:owner "metio" :name "tik" :numbers [3]}]
+           (pulls/batches w 2)))))
+
+(deftest the_query_names_each_pull_request_and_takes_the_repository_as_variables
+  (let [q (pulls/query [531 99999])]
+    (is (str/includes? q "pr531: pullRequest(number: 531)"))
+    (is (str/includes? q "pr99999: pullRequest(number: 99999)"))
+    (is (str/includes? q "repository(owner: $owner, name: $name)"))
+    (is (str/includes? q "checkRunCountsByState") "checks are read as counts, never as a list"))
+  (doseq [bad [["1) { x }"] [-1] [0] [1.5]]]
+    (is (thrown? clojure.lang.ExceptionInfo (pulls/query bad)) (pr-str bad))))
+
+(deftest a_recorded_answer_reads_into_snapshots_and_unresolved_pull_requests
+  (let [{:keys [snapshots unresolved]} (pulls/read-answer [531 99999] (body :open-and-missing))]
+    (is (= {:state "OPEN"
+            :head "be69e8be99a286b026ed119186821b1c625cd2cf"
+            :merge-commit nil
+            :queue nil
+            :rollup "FAILURE"
+            :checks 316
+            :runs {"CANCELLED" 10 "FAILURE" 29 "IN_PROGRESS" 2 "SKIPPED" 13 "SUCCESS" 262}
+            :statuses {}}
+           (get snapshots 531)))
+    (is (re-find #"Could not resolve to a PullRequest" (get unresolved 99999))))
+  (testing "a merged pull request carries its merge commit"
+    (let [{:keys [snapshots]} (pulls/read-answer [180] (body :merged))]
+      (is (= "MERGED" (get-in snapshots [180 :state])))
+      (is (= "234f6d953c83ba50e4da3fd3c42a04d047aa9fe8" (get-in snapshots [180 :merge-commit]))))))
+
+(deftest an_answer_without_the_repository_fails_the_repository_not_each_pull_request
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Could not resolve to a Repository"
+                        (pulls/read-answer [1] {:data {:repository nil}
+                                                :errors [{:type "NOT_FOUND" :path ["repository"]
+                                                          :message "Could not resolve to a Repository with the name 'metio/x'."}]})))
+  (is (thrown? clojure.lang.ExceptionInfo (pulls/read-answer [1] {:errors [{:message "Bad credentials"}]})))
+  (is (thrown? clojure.lang.ExceptionInfo (pulls/read-answer [1] {}))))
+
+(deftest a_garbled_pull_request_is_unresolved_never_unchanged
+  (doseq [[why node] [["a short head" (assoc open-pr :headRefOid "be69e8b")]
+                      ["an unknown state" (assoc open-pr :state "DRAFTED")]
+                      ["a malformed merge commit" (assoc open-pr :mergeCommit {:oid "nope"})]
+                      ["counts that are not counts"
+                       (assoc-in open-pr [:commits :nodes 0 :commit :statusCheckRollup :contexts
+                                          :checkRunCountsByState] [{:state "SUCCESS" :count -1}])]
+                      ["not a map" "pr"]]]
+    (is (nil? (pulls/snapshot node)) why)
+    (is (contains? (:unresolved (pulls/read-answer [1] {:data {:repository {:pr1 node}}})) 1) why)))
+
+(deftest the_fingerprint_moves_with_anything_the_probe_could_read
+  (let [base (pulls/snapshot open-pr)
+        fp (pulls/fingerprint base)]
+    (is (= fp (pulls/fingerprint (pulls/snapshot open-pr))) "the same answer, the same fingerprint")
+    (doseq [[what changed] [["a new head" (assoc base :head (str/join (repeat 40 "a")))]
+                            ["one check run finishing" (update base :runs #(-> %
+                                                                               (update "IN_PROGRESS" dec)
+                                                                               (update "SUCCESS" inc)))]
+                            ["the rollup" (assoc base :rollup "SUCCESS")]
+                            ["entering the merge queue" (assoc base :queue "QUEUED")]
+                            ["the merge" (assoc base :state "MERGED" :merge-commit (str/join (repeat 40 "b")))]
+                            ["closing" (assoc base :state "CLOSED")]]]
+      (is (not= fp (pulls/fingerprint changed)) what))))
+
+(deftest a_snapshot_without_checks_reads_as_none_rather_than_failing
+  (let [node (assoc-in open-pr [:commits :nodes 0 :commit :statusCheckRollup] nil)
+        snap (pulls/snapshot node)]
+    (is (zero? (:checks snap)))
+    (is (nil? (:rollup snap)))))
+
+(defn- watched
+  "The watch list of one ticket per URL, ids id0, id1, …"
+  [& urls]
+  (:watch (pulls/watch-list (map-indexed (fn [i u] (t (str "id" i) u)) urls) ["metio"] 10)))
+
+(deftest the_plan_probes_what_changed_and_defers_past_the_cap
+  (let [w (watched "https://github.com/metio/tik/pull/1"
+                   "https://github.com/metio/tik/pull/2"
+                   "https://github.com/metio/tik/pull/3"
+                   "https://github.com/metio/tik/pull/4")
+        snap (pulls/snapshot open-pr)
+        snaps (into {} (for [n [1 2 3]] [(pulls/snapshot-key "metio" "tik" n) snap]))
+        fp (pulls/fingerprint snap)]
+    (testing "a ticket the cursor does not know is due"
+      (let [p (pulls/plan w snaps {} 10)]
+        (is (= ["id0" "id1" "id2"] (map :id (:probe p))))
+        (is (every? #(= fp (:fingerprint %)) (:probe p)))))
+    (testing "an unchanged fingerprint is not probed; a pull request that was not read never is"
+      (let [p (pulls/plan w snaps {"id0" fp "id1" "stale"} 10)]
+        (is (= ["id1" "id2"] (map :id (:probe p))))
+        (is (= ["id0"] (:unchanged p)))))
+    (testing "past :max-probes the rest waits for the next sweep"
+      (let [p (pulls/plan w snaps {} 2)]
+        (is (= ["id0" "id1"] (map :id (:probe p))))
+        (is (= ["id2"] (:deferred p)))))))
+
+(deftest the_cursor_keeps_only_watched_tickets_and_only_finished_probes
+  (let [w (watched "https://github.com/metio/tik/pull/1" "https://github.com/metio/tik/pull/2")]
+    (is (= {"id0" "new" "id1" "kept"}
+           (pulls/next-cursor {"id0" "old" "id1" "kept" "settled" "gone"} w {"id0" "new"})))
+    (is (= {} (pulls/next-cursor {"settled" "gone"} [] {})))))
+
+(deftest rested_reads_the_last_sweep_against_the_interval
+  (let [t (java.time.Instant/parse "2026-12-01T12:00:00Z")
+        m (java.time.Duration/ofMinutes 1)]
+    (is (false? (pulls/rested? nil t m)) "no sweep yet")
+    (is (true? (pulls/rested? (.minusSeconds t 59) t m)))
+    (is (false? (pulls/rested? (.minusSeconds t 60) t m)))
+    (is (false? (pulls/rested? (.plusSeconds t 3600) t m))
+        "a last sweep in the future does not stop the source")))

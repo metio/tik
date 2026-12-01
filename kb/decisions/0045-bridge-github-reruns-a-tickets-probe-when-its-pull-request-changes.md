@@ -1,0 +1,134 @@
+---
+type: decision
+status: proposed
+date: 2026-12-01
+title: bridge github watches the pull requests of open tickets and re-runs each ticket's own probe when its pull request changes
+supersedes: null
+---
+
+# ADR 0045: bridge github re-runs a ticket's probe when its pull request changes
+
+## Decision
+
+Proposed on 2026-12-01. Not accepted. It is implemented as the `:pulls`
+source of `tik bridge github` (`tik.github-pulls`, `tik.bridge-pulls`),
+under ticket 816531be of the metio store. Each choice names the
+alternatives and why it was taken, ranked by security first, then
+extensibility and re-use, then performance.
+
+**For every unsettled ticket with a github.com `[:pr :url]`, the bridge
+reads the pull request in one GraphQL query per repository, compares a
+fingerprint of the answer with a cursor kept outside the store, and runs
+the ticket's own process probe when it moved.** The probe asserts what it
+reads as facts signed by the bridge actor; stages derive from them, and
+`tik notify` pushes the stage change to whoever waits. Agents and
+`tik-merge` can wait on a stage instead of polling GitHub.
+
+1. **Evidence enters through the ticket's own probe.** The bridge calls
+   `tik.storeops/probe-ticket!`, the function `tik probe` runs, so the
+   probe stays the one definition of what a pull request means for a
+   stage, and the change-family process definitions stay as they are.
+   The alternative, bridge-signed attestations of head, checks and merge
+   (a `[:signed-by :bridge …]` guard reading `[:forge :pr …]` facts), was
+   declined. It would put a second reading of GitHub beside the probe's.
+   The two would disagree on a re-run check or a stacked pull request,
+   where the probe applies rules GitHub's rollup does not. Every process
+   definition would also change and need the maintainer's signature
+   again. The attestation route would bind the facts to the bridge role,
+   which the probe route does not: a probe fact counts whoever signs it,
+   as it does when an agent runs `tik probe`. That is the trust the
+   processes already grant, so the bridge widens nothing.
+
+2. **The bridge signs as its own actor.** Probe facts carry the bridge's
+   actor (`github` by default) and `TIK_KEY`, or the pipeline delegate's
+   key under `tik backend`, so the log tells a sweep's facts from an
+   agent's. Signing as `claude` was declined: the bridge is not an agent
+   and must not hold an agent's key.
+
+3. **Change detection polls GraphQL, batched per repository.** The host
+   has no public endpoint, so no webhook can reach it.
+   - *Conditional REST requests* (`If-None-Match`, where a 304 does not
+     count against the rate limit) were declined. The pull request
+     resource does not change when its checks finish: on 2026-12-01,
+     metio/pasejo#531 kept `updated_at` 18:22:51Z while its last check
+     run completed at 18:42:30Z. Seeing checks would take a second
+     conditional request per pull request against the head's check
+     suites, so 2N requests a sweep where GraphQL needs one per
+     repository.
+   - *GraphQL* reads head, state, merge commit, merge-queue entry, the
+     rollup state and the number of check runs per state
+     (`checkRunCountsByState`). Counts keep the answer small whatever the
+     matrix: 316 check runs answered about 930 bytes, and a query of 50
+     pull requests answered 44.7 KB and cost 1 point of the 5000-point
+     hourly budget (both measured on metio/pasejo on 2026-12-01). A list of check
+     contexts was declined because `contexts(first: 100)` cut pasejo's
+     316 runs and answered about 20 KB per pull request.
+   - *GitHub event subscriptions* (`gh event listen`, gh 2.106.0) push
+     pull request state, head and check-suite events over an outbound
+     stream. They were declined for now: the feature is a preview,
+     subscriptions expire after 24 hours and are limited per account,
+     and events missed while disconnected are not replayed, so a poll
+     would still be needed to stay correct. A future `--watch` driver
+     could use them to trigger a sweep sooner; the poll stays the
+     reconciliation.
+
+4. **Cadence and request budget.** GitHub is shared, and the estate's
+   polling already strains it, so the source reads it at most once per
+   `:min-interval`, which defaults to and may not go below one minute.
+   The last read's start is kept in the cursor, so a sweep that comes
+   sooner, from any timer or pipeline, reads nothing. The bridge's own
+   cadence decides the rest: `tik-bridge@github-metio.timer` runs every
+   10 minutes, and a `tik backend` pipeline would use the same
+   `:every "PT10M"`. One sweep sends, per repository with watched pull
+   requests, ceil(n / 50) GraphQL queries of 1 point each, and no REST
+   request. The 29 unsettled tickets with a `pr.url` in the metio store
+   on 2026-12-01 fit in one query per repository, so a sweep costs one
+   point per such repository, and six sweeps an hour cost six points per
+   repository out of 5000. The probes are the larger load: the change
+   probes make three or four GitHub calls each (pull request, default
+   branch, files) plus a `git fetch`, and run only for a ticket whose
+   pull request changed, at most `:max-probes` (20) per sweep.
+   Conditional REST requests would add requests rather than save them,
+   since the pull request resource does not record its checks (above).
+
+5. **The fingerprint decides when, never what.** It is a hash of the
+   snapshot, kept in a cursor file under
+   `$XDG_STATE_HOME/tik/bridge-github/`, one per store. Comparing the
+   snapshot with the ticket's facts instead, with no cursor, was
+   declined: it would repeat the probe's mapping from GitHub to facts in
+   tik, and every process with a different probe would need its own
+   mapping. Keeping the cursor in the store was declined because it is
+   not evidence (ADR 0013): losing it costs one probe per ticket, and a
+   stale one at worst a change noticed one sweep late.
+
+6. **Discovery is a selection over the store, bounded.** A ticket is
+   watched when it is not settled, its `[:pr :url]` matches
+   `https://github.com/<owner>/<repo>/pull/<n>`, its owner is one of
+   `:owners` (default: the config's `:orgs` and the owners of its
+   `:repos`), and its process declares a probe. Other hosts and other
+   accounts are skipped and named, so the bridge's token never reads an
+   account it was not set up for. A settled ticket drops out of the
+   watch and its cursor entry is removed. Bounds: `:max-tickets` 200,
+   `:batch` 50 pull requests a query, answers over 1 MiB refused,
+   `:max-probes` 20 per sweep, and a `:budget` of five minutes after which
+   no probe starts; a probe itself keeps `tik probe`'s ten-minute limit.
+
+7. **Failures are retried by the next sweep.** A failed query (a 403, a
+   5xx past the retries, a body that is not JSON or is too large, an
+   answer without the repository) and a failed probe are errors: the
+   sweep exits 1, and the tickets' cursor entries stay, so they are due
+   again. A 304 is also an error, since a POST carries no validator. A
+   pull request GitHub cannot resolve counts as `unresolved` without
+   failing the sweep, because one ticket's wrong URL must not mask every
+   other failure; its own probe fails on the same URL.
+
+## Consequences
+
+- The probe runs with the bridge's environment. The metio probes read
+  their GitHub token from pasejo, so the bridge's service needs that
+  token reachable, or the probes would have to take one from the
+  environment.
+- `--webhook` still serves only Actions deliveries.
+- A change that the probe reads but the snapshot does not (the files of
+  a pull request, for `pr.skill`) is noticed only together with a head
+  change, which is when it changes.

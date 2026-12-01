@@ -2,7 +2,9 @@
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.bridge-sync
   "The polling bridges that mirror another system into the store:
-  `bridge github` and `bridge gitlab` (CI failure streaks, tik.forge),
+  `bridge github` and `bridge gitlab` (CI failure streaks, tik.forge;
+  `bridge github` also watches the pull requests of open tickets,
+  tik.bridge-pulls),
   `bridge redmine` (issues, tik.redmine) and `bridge odoo` (Odoo records
   through a per-model profile, tik.odoo). Each mints events that are a
   pure function of the remote history and appends the ones the store
@@ -13,8 +15,10 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
-            [tik.cli-core :refer [append!* archive-process! cache-flush! claimed-at
-                                  die exit! load-process now repo-key root the-store]]
+            [tik.bridge-pulls :as bp]
+            [tik.cli-core :refer [all-ticket-ctx append!* archive-process! cache-flush! claimed-at
+                                  die exit! load-process now repo-key root store-holder
+                                  the-store]]
             [tik.forge :as forge]
             [tik.github :as gh]
             [tik.gitlab :as gl]
@@ -24,6 +28,7 @@
             [tik.render :as render :refer [sid]]
             [briko.secret :as secret]
             [tik.store.protocol :as store]
+            [tik.storeops :as storeops]
             [tik.text :refer [safe-name]])
   (:import (java.time Duration Instant)))
 
@@ -161,7 +166,7 @@
 
 (def ^:private gh-sources
   "The config blocks that enable a GitHub source."
-  [:actions])
+  [:actions :pulls])
 
 (defn- github-cfg
   "The run conclusions counting as failing and green for a GitHub Actions block, defaults overridden by the block."
@@ -188,25 +193,29 @@
   [opts]
   (let [cfg (read-config opts "github.edn"
                          (str "need {:repos [\"owner/name\" …] or :orgs [\"owner\"]"
-                              " and a source block such as :actions {}}"))]
+                              " and a source block, :actions {} or :pulls {}}"))]
     (when-not (some cfg gh-sources)
-      (die "the github config enables no source: add :actions {} (the only source so far)"))
+      (die "the github config enables no source: add :actions {}, :pulls {} or both"))
     cfg))
 
-(defn- github-getter
-  "owner -> the `get-json` carrying that owner's token: the :tokens entry
-  for the owner, else :token, else $GITHUB_TOKEN. A fine-grained GitHub
-  token is scoped to one resource owner, hence one per owner. Each token
-  resolves once, on first use, so a command for an owner the sweep never
-  touches never runs, and one that runs goes through the briko.process
-  Runner `runner` (the local one when nil)."
+(defn- github-token
+  "owner -> that owner's token: the :tokens entry for the owner, else
+  :token, else $GITHUB_TOKEN. A fine-grained GitHub token is scoped to
+  one resource owner, hence one per owner. Each token resolves once, on
+  first use, so a command for an owner the sweep never touches never
+  runs, and one that runs goes through the briko.process Runner `runner`
+  (the local one when nil)."
   [cfg runner]
-  (let [api (or (:api cfg) "https://api.github.com")
-        getter (memoize
-                (fn [spec]
-                  (gh/json-getter api (secret/resolve1 "token" spec {:runner runner}))))]
+  (let [resolve-spec (memoize (fn [spec] (secret/resolve1 "token" spec {:runner runner})))]
     (fn [owner]
-      (getter (or (get-in cfg [:tokens owner]) (:token cfg) {:env "GITHUB_TOKEN"})))))
+      (resolve-spec (or (get-in cfg [:tokens owner]) (:token cfg) {:env "GITHUB_TOKEN"})))))
+
+(defn- github-getter
+  "owner -> the `get-json` carrying that owner's token, from `token-for`."
+  [cfg token-for]
+  (let [api (or (:api cfg) "https://api.github.com")
+        getter (memoize (fn [token] (gh/json-getter api token)))]
+    (fn [owner] (getter (token-for owner)))))
 
 (defn github-poll!
   "One sweep over every configured repository for each enabled source:
@@ -228,6 +237,34 @@
           (println (outcome-line r)))
         (catch Exception e
           (report (str repo "@" branch) e))))
+    @tally))
+
+(defn pulls-poll!
+  "One sweep of the :pulls source when `cfg` enables it (see
+  tik.bridge-pulls): the probes it runs sign as the bridge actor with the
+  key in `opts` and go through the briko.process Runner `runner`.
+  `post-for` maps an owner to the GraphQL `post-json` carrying its token.
+  Returns the tally; a :pulls block with an invalid setting dies."
+  [s post-for cfg opts runner]
+  (let [{:keys [tally bump report]} (tallying)]
+    (when (:pulls cfg)
+      (let [pcfg (try (bp/config cfg)
+                      (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
+            popts (-> opts
+                      (dissoc :command)
+                      (assoc :actor (or (:actor opts) (:actor cfg) "github")))
+            holder (store-holder)
+            dflt (bp/default-cursor-file (root))]
+        (bp/sweep! (all-ticket-ctx s)
+                   {:post-for post-for
+                    :probe! #(storeops/probe-ticket! s holder % popts runner)
+                    :now now
+                    :cursor-file (if-let [d (:state-dir pcfg)]
+                                   (io/file (str d) (.getName dflt))
+                                   dflt)
+                    :bump bump
+                    :report report}
+                   pcfg)))
     @tally))
 
 (defn watched?
@@ -302,8 +339,10 @@
 (defn cmd-bridge-github
   "bridge github [--config github.edn] [--webhook [--port N]]
   Failed GitHub Actions runs become ci-failure tickets, one per failure
-  streak (see tik.forge). Without --webhook it polls every configured
-  repository once and exits; schedule it from a timer or `tik backend`.
+  streak (see tik.forge), and with a :pulls block every unsettled ticket
+  whose github.com pull request changed has its own probe re-run (see
+  tik.bridge-pulls). Without --webhook it polls once and exits; schedule
+  it from a timer or `tik backend`. Pull requests are only polled.
   With --webhook it serves GitHub `workflow_run` deliveries, authenticated
   by the X-Hub-Signature-256 HMAC, and syncs the delivered workflow. Both
   drivers are idempotent, so running them side by side, or on several
@@ -315,7 +354,8 @@
   ([opts runner]
   (let [cfg (github-config opts)
         s (the-store)
-        get-json-for (github-getter cfg runner)
+        token-for (github-token cfg runner)
+        get-json-for (github-getter cfg token-for)
         ctxs (cond-> {}
                (:actions cfg) (assoc :actions (github-ctx (:actions cfg) cfg opts)))]
     (if (:webhook opts)
@@ -332,7 +372,10 @@
         (run-server (github-webhook-handler s get-json-for cfg ctxs opts secret) {:port port})
         (println (str "github webhook listening on :" port " (ctrl-c stops)"))
         @(promise))
-      (finish! "github" (github-poll! s get-json-for cfg ctxs opts))))))
+      (let [graphql (or (get-in cfg [:pulls :graphql]) gh/graphql-url)
+            post-for (memoize (fn [owner] (gh/graphql-poster graphql (token-for owner))))]
+        (finish! "github" (merge-with + (github-poll! s get-json-for cfg ctxs opts)
+                                      (pulls-poll! s post-for cfg opts runner))))))))
 
 ;; ---------------------------------------------------------------- gitlab
 
