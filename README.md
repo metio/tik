@@ -49,6 +49,7 @@ board, MCP, the bridges, `tik backend` and `tik notify` on its own:
 export TIK_ROOT=~/work/.tik TIK_ACTOR=claude TIK_KEY=~/.config/tik/claude_ed25519
 tik serve --host 127.0.0.1 --port 7777 --mcp-token-file ~/.local/state/tik/mcp-token --surfaces http,mcp
 TIK_KEY=~/.config/tik/github_ed25519 tik bridge github   # github.edn; token via :token or GITHUB_TOKEN
+tik notify watch --where 'fact:pr.url'                   # stage hints as bridge github's :pulls source moves tickets
 ```
 
 The [Local service](docs/content/integrations/local-service.md) page has

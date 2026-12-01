@@ -64,6 +64,28 @@
                       "X-GitHub-Api-Version" "2022-11-28"
                       "Authorization" (when (seq token) (str "Bearer " token))}))
 
+(def graphql-url
+  "GitHub's GraphQL endpoint for github.com."
+  "https://api.github.com/graphql")
+
+(def graphql-max-bytes
+  "The largest GraphQL answer read: 1 MiB. A query of 50 pull requests
+  answers about 47 KB (930 bytes each, measured 2026-12-01), so the
+  bound leaves twentyfold room and still refuses a runaway answer."
+  (* 1024 1024))
+
+(defn graphql-poster
+  "A `post-json` (body -> parsed JSON) over the GraphQL endpoint `url`
+  with bearer `token`, reading at most `graphql-max-bytes`. Only queries
+  may go through it, since a transient answer is repeated. `opts` as for
+  `tik.forge/json-poster`."
+  ([url token] (graphql-poster url token nil))
+  ([url token opts]
+   (forge/json-poster "GitHub GraphQL API" url
+                      {"Authorization" (when (seq token) (str "Bearer " token))}
+                      "pull requests"
+                      (merge {:max-bytes graphql-max-bytes} opts))))
+
 ;; ---------------------------------------------------------------- discovery
 
 (defn owner-of

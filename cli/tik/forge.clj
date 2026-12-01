@@ -306,6 +306,32 @@
               (catch clojure.lang.ExceptionInfo e
                 (refused! label u :path path e))))))))
 
+(defn json-poster
+  "A `post-json` (body -> parsed JSON) that POSTs `body` as JSON to `url`
+  and reads the answer within the forge limits, for a read-only query
+  endpoint such as GitHub's GraphQL API. The call is declared idempotent,
+  so a 5xx or rate-limited answer is repeated; nothing that changes state
+  may go through it. Every answer outside 2xx is an error, a 304 among
+  them: a POST carries no validator, so a 304 is a misbehaving hop and
+  never means \"unchanged\". `label` names the API and `what` the query in
+  errors, which carry {:reason :forge/http :status n}, {:reason
+  :forge/json}, {:reason :forge/too-large} or {:reason :forge/unreachable}.
+  `opts` as for `json-getter`, plus :max-bytes to narrow the body limit."
+  ([label url headers what] (json-poster label url headers what nil))
+  ([label url headers what opts]
+   (let [u (require-tls! url)
+         req-opts (cond-> (assoc (request-options (assoc headers "User-Agent" "tik-bridge") opts)
+                                 :idempotent? true)
+                    (:max-bytes opts) (assoc :max-bytes (:max-bytes opts)))]
+     (fn [body]
+       (let [r (try (hjson/post-json (str u) body req-opts)
+                    (catch clojure.lang.ExceptionInfo e
+                      (refused! label u :query what e)))]
+         (when-not (map? r)
+           (throw (ex-info (str label " returned no JSON object for " what)
+                           {:reason :forge/json :query what})))
+         r)))))
+
 ;; HTTP 200 carries both results and errors in JSON-RPC, so `json-rpc-caller`
 ;; reads the error member itself.
 (defn json-rpc-caller

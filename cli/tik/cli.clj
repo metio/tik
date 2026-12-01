@@ -159,7 +159,10 @@
                     [--webhook [--port N]]      tickets, one per failure streak of a
                                                 workflow on a branch; a green run closes
                                                 the streak. polls once, or --webhook serves
-                                                workflow_run deliveries (HMAC-checked)
+                                                workflow_run deliveries (HMAC-checked);
+                                                with :pulls, an open ticket whose
+                                                github.com pr.url changed re-runs its
+                                                own probe (polled only)
   tik bridge gitlab [--config gitlab.edn]       failed GitLab pipelines -> the same
                                                 ci-failure tickets; :tunnel holds an SSH
                                                 port forward open for the sweep

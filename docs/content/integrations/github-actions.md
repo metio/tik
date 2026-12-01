@@ -37,7 +37,9 @@ with the same facts, so the metrics below cover both forges.
  :webhook {:secret {:env "GITHUB_WEBHOOK_SECRET"} :port 8787}}
 ```
 
-Each source is enabled by its block; `:actions` is the only source so far.
+Each source is enabled by its block: `:actions` here, and `:pulls`, which
+re-runs the probe of every open ticket whose pull request changed (see
+[GitHub pull requests](/integrations/github-pull-requests/)).
 A token needs read access to Actions and metadata on the repositories it
 covers. `:tokens` maps a repository owner to its own token, because a
 fine-grained GitHub token is scoped to one resource owner; owners without
