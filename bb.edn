@@ -3,8 +3,8 @@
 {:paths ["src" "cli" "skills"]
  ;; the same briko pin as deps.edn
  :deps {metosin/malli {:mvn/version "0.20.3"}
-        io.github.metio/briko {:git/tag "2026.11.30212521"
-                               :git/sha "d18ed142c408e63036a571324c2c99c3631bf455"}}
+        io.github.metio/briko {:git/tag "2026.12.1210038"
+                               :git/sha "215339ec91c22e8859094feb1928434b0c134797"}}
  :tasks
  {tik  {:doc "Run the tik CLI (bb tik -- status <id>)"
         :requires ([tik.cli])
