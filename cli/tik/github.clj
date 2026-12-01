@@ -56,13 +56,28 @@
                            "UTF-8")]
        (MessageDigest/isEqual want (.getBytes ^String header "UTF-8"))))))
 
+(defn- rest-headers
+  "The headers of every GitHub REST request carrying bearer `token`."
+  [token]
+  {"Accept" "application/vnd.github+json"
+   "X-GitHub-Api-Version" "2022-11-28"
+   "Authorization" (when (seq token) (str "Bearer " token))})
+
 (defn json-getter
-  "A `get-json` over the GitHub REST API at `api` with bearer `token`."
-  [api token]
-  (forge/json-getter "GitHub API" api
-                     {"Accept" "application/vnd.github+json"
-                      "X-GitHub-Api-Version" "2022-11-28"
-                      "Authorization" (when (seq token) (str "Bearer " token))}))
+  "A `get-json` over the GitHub REST API at `api` with bearer `token`.
+  `opts` as for `tik.forge/json-getter`."
+  ([api token] (json-getter api token nil))
+  ([api token opts]
+   (forge/json-getter "GitHub API" api (rest-headers token) opts)))
+
+(defn conditional-getter
+  "A `get-json?` (tik.forge/conditional-getter) over the GitHub REST API
+  at `api` with bearer `token`. GitHub answers a request whose
+  If-None-Match names the current ETag with 304, which does not count
+  against the primary rate limit."
+  ([api token] (conditional-getter api token nil))
+  ([api token opts]
+   (forge/conditional-getter "GitHub API" api (rest-headers token) opts)))
 
 (def graphql-url
   "GitHub's GraphQL endpoint for github.com."
@@ -144,12 +159,18 @@
            :when (seq branches)]
        {:repo (:repo t) :branches (vec branches)}))))
 
-(defn active-workflows
-  "Workflow ids with a completed run on `branch` since `since`, from the
-  repository's most recent page of runs."
-  [get-json repo branch ^Instant since]
-  (->> (:workflow_runs (get-json (str "/repos/" repo "/actions/runs")
-                                 {:branch branch :status "completed" :per_page forge/per-page}))
+(defn runs-path
+  "The path and query of the newest page of completed runs of `repo` on
+  `branch`: the listing whose ETag tells a sweep whether anything ran."
+  [repo branch]
+  [(str "/repos/" repo "/actions/runs")
+   {:branch branch :status "completed" :per_page forge/per-page}])
+
+(defn active-workflow-ids
+  "Workflow ids with a completed run since `since` in `body`, a page of
+  the runs listing."
+  [body ^Instant since]
+  (->> (:workflow_runs body)
        (map run)
        (filter #(not (.isBefore (forge/run-at %) since)))
        (map :workflow-id)

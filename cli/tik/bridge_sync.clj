@@ -15,12 +15,15 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
+            [tik.bridge-actions :as actions]
+            [tik.bridge-cursor :as cursor]
             [tik.bridge-pulls :as bp]
             [tik.cli-core :refer [all-ticket-ctx append!* archive-process! cache-flush! claimed-at
                                   die exit! load-process now repo-key root store-holder
                                   the-store]]
             [tik.forge :as forge]
             [tik.github :as gh]
+            [tik.github-actions :as ga]
             [tik.gitlab :as gl]
             [tik.odoo :as od]
             [tik.odoo-describe :as odd]
@@ -211,32 +214,52 @@
       (resolve-spec (or (get-in cfg [:tokens owner]) (:token cfg) {:env "GITHUB_TOKEN"})))))
 
 (defn- github-getter
-  "owner -> the `get-json` carrying that owner's token, from `token-for`."
-  [cfg token-for]
-  (let [api (or (:api cfg) "https://api.github.com")
-        getter (memoize (fn [token] (gh/json-getter api token)))]
-    (fn [owner] (getter (token-for owner)))))
+  "owner -> the `get-json` carrying that owner's token, from `token-for`,
+  built by `make` (tik.github/json-getter or conditional-getter). Every
+  answer's rate limit goes into the atom `rates` under its owner."
+  [cfg token-for make rates]
+  (let [api (or (:api cfg) "https://api.github.com")]
+    (fn [owner]
+      (make api (token-for owner)
+            {:observe (fn [{:keys [headers]}]
+                        (let [r (forge/rate headers)]
+                          (when (seq r) (swap! rates assoc owner r))))}))))
 
 (defn github-poll!
-  "One sweep over every configured repository for each enabled source:
-  each (repo, branch, workflow) syncs in isolation, so one failing API
-  call skips that unit and the sweep continues. Returns the tally."
-  [s get-json-for cfg ctxs opts]
-  (let [{:keys [tally bump report]} (tallying)
-        acfg (:actions cfg)
-        t0 (since acfg)]
-    (doseq [{:keys [repo branches]} (when acfg (gh/targets get-json-for cfg report))
-            :let [get-json (get-json-for (gh/owner-of repo))]
-            branch branches]
-      (try
-        (doseq [wf (gh/active-workflows get-json repo branch t0)
-                r (sync-github-workflow! s get-json acfg (:actions ctxs)
-                                         {:repo repo :branch branch :workflow-id wf :since t0}
-                                         opts)]
-          (bump (:outcome r))
-          (println (outcome-line r)))
-        (catch Exception e
-          (report (str repo "@" branch) e))))
+  "One sweep of the :actions source over every configured repository
+  (tik.bridge-actions): a repository whose newest completed runs carry
+  the ETag the cursor holds is skipped, every other one has each active
+  workflow synced in isolation, so one failing API call skips that
+  repository and the sweep continues. `read-for` maps an owner to its
+  tik.github/conditional-getter, `rates` is the atom of the last rate
+  limit each owner's token reported. Returns the tally; an :actions
+  block with an invalid setting dies."
+  [s get-json-for read-for rates cfg ctxs opts]
+  (let [{:keys [tally bump report]} (tallying)]
+    (when-let [acfg (:actions cfg)]
+      (let [incr (try (ga/config acfg)
+                      (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
+            ctx (:actions ctxs)
+            t0 (since acfg)
+            dflt (cursor/cursor-file (root) "actions")]
+        (actions/sweep! (gh/targets get-json-for cfg report)
+                   {:read! (fn [owner path q etag] ((read-for owner) path q etag))
+                    :sync! (fn [repo branch wf]
+                             (sync-github-workflow! s (get-json-for (gh/owner-of repo)) acfg ctx
+                                                    {:repo repo :branch branch :workflow-id wf
+                                                     :since t0}
+                                                    opts))
+                    :rate-of #(get @rates %)
+                    :now now
+                    :since t0
+                    :cursor-file (if-let [d (:state-dir acfg)]
+                                   (io/file (str d) (.getName dflt))
+                                   dflt)
+                    :fingerprint (ga/fingerprint ctx (github-cfg acfg))
+                    :bump bump
+                    :report report
+                    :print-outcome #(println (outcome-line %))}
+                   incr)))
     @tally))
 
 (defn pulls-poll!
@@ -342,7 +365,9 @@
   streak (see tik.forge), and with a :pulls block every unsettled ticket
   whose github.com pull request changed has its own probe re-run (see
   tik.bridge-pulls). Without --webhook it polls once and exits; schedule
-  it from a timer or `tik backend`. Pull requests are only polled.
+  it from a timer or `tik backend`. A poll skips a repository whose runs
+  answer 304 to the ETag of its last sync (tik.bridge-actions). Pull
+  requests are only polled.
   With --webhook it serves GitHub `workflow_run` deliveries, authenticated
   by the X-Hub-Signature-256 HMAC, and syncs the delivered workflow. Both
   drivers are idempotent, so running them side by side, or on several
@@ -355,7 +380,9 @@
   (let [cfg (github-config opts)
         s (the-store)
         token-for (github-token cfg runner)
-        get-json-for (github-getter cfg token-for)
+        rates (atom {})
+        get-json-for (memoize (github-getter cfg token-for gh/json-getter rates))
+        read-for (memoize (github-getter cfg token-for gh/conditional-getter rates))
         ctxs (cond-> {}
                (:actions cfg) (assoc :actions (github-ctx (:actions cfg) cfg opts)))]
     (if (:webhook opts)
@@ -374,7 +401,7 @@
         @(promise))
       (let [graphql (or (get-in cfg [:pulls :graphql]) gh/graphql-url)
             post-for (memoize (fn [owner] (gh/graphql-poster graphql (token-for owner))))]
-        (finish! "github" (merge-with + (github-poll! s get-json-for cfg ctxs opts)
+        (finish! "github" (merge-with + (github-poll! s get-json-for read-for rates cfg ctxs opts)
                                       (pulls-poll! s post-for cfg opts runner))))))))
 
 ;; ---------------------------------------------------------------- gitlab

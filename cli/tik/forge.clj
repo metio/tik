@@ -249,7 +249,8 @@
   briko.http.json or briko.http of the request for `what` (a path or an
   RPC method, under the key `what-key`) to the API `label` at `u`: an
   answer outside 2xx is :forge/http with its status and the start of the
-  body, a body that is not one JSON value :forge/json, a body over the
+  body, plus :rate-limited? true and the :wait-ms the server named when
+  it was a rate limit, a body that is not one JSON value :forge/json, a body over the
   limit :forge/too-large, and a server that cannot be reached
   :forge/unreachable, naming the address and the cause. Anything else is
   rethrown."
@@ -259,7 +260,10 @@
     (cond
       (and status (hjson/refusal? e))
       (throw (ex-info (str label " " status " for " what (when excerpt (str ": " excerpt)))
-                      {:reason :forge/http :status status what-key what} e))
+                      (cond-> {:reason :forge/http :status status what-key what}
+                        (= ::hjson/rate-limited type) (assoc :rate-limited? true)
+                        (:wait-ms (ex-data e)) (assoc :wait-ms (:wait-ms (ex-data e))))
+                      e))
 
       (= ::hjson/decode type)
       (throw (ex-info (str label " returned non-JSON for " what) {:reason :forge/json what-key what} e))
@@ -276,16 +280,52 @@
 
       :else (throw e))))
 
+(defn- observing
+  "The `briko.http/Transport` `inner` (`briko.http/jdk-transport` when
+  nil) that hands the status and headers of every response it receives
+  to `observe` before `briko.http/request` reads the body."
+  [inner observe]
+  (let [inner (or inner http/jdk-transport)]
+    (reify http/Transport
+      (-open [_ opts]
+        (let [c (http/-open inner opts)]
+          (reify http/Connection
+            (-send [_ hop]
+              (let [r (http/-send c hop)]
+                (observe (select-keys r [:status :headers]))
+                r))
+            (-close [_] (http/-close c))))))))
+
 (defn- request-options
   "The briko.http.json options of a forge request: the forge limits, the
   JSON read with keyword keys within them, `headers` without blank
-  values, and `opts`, any of :transport, :clock and :retry-pauses-ms."
+  values, and `opts`, any of :transport, :clock and :retry-pauses-ms.
+  With :observe in `opts`, every response's {:status :headers} goes to
+  that function as it arrives."
   [headers opts]
-  (merge limits
-         {:json {:keys :keyword}
-          :headers (into {} (filter (comp seq val)) headers)
-          :retry-pauses-ms retry-pauses-ms}
-         (select-keys opts [:transport :clock :retry-pauses-ms])))
+  (cond-> (merge limits
+                 {:json {:keys :keyword}
+                  :headers (into {} (filter (comp seq val)) headers)
+                  :retry-pauses-ms retry-pauses-ms}
+                 (select-keys opts [:transport :clock :retry-pauses-ms]))
+    (:observe opts) (assoc :transport (observing (:transport opts) (:observe opts)))))
+
+(defn- header
+  "The first value of the lower-case header `n` in `headers`, as
+  briko.http answers them, trimmed; nil when absent."
+  [headers n]
+  (some-> (first (get headers n)) str/trim))
+
+(defn rate
+  "The primary rate limit the response `headers` report, as {:remaining
+  n :reset epoch-seconds}, each key present only when its
+  X-RateLimit-* header holds a number."
+  [headers]
+  (let [n (fn [h] (let [v (header headers h)]
+                    (when (and v (re-matches #"[0-9]{1,12}" v)) (parse-long v))))]
+    (cond-> {}
+      (n "x-ratelimit-remaining") (assoc :remaining (n "x-ratelimit-remaining"))
+      (n "x-ratelimit-reset") (assoc :reset (n "x-ratelimit-reset")))))
 
 (defn json-getter
   "A `get-json` ((path query-map) -> parsed JSON) over the API at `base`,
@@ -294,7 +334,8 @@
   {:reason :forge/too-large} or {:reason :forge/unreachable}. A 5xx or
   rate-limited answer is repeated (briko.http.json/get-json) before it
   becomes one. `opts` may give the briko.http :transport, the
-  briko.http.json :clock and :retry-pauses-ms, for tests."
+  briko.http.json :clock and :retry-pauses-ms, for tests, and :observe,
+  a function given every response's {:status :headers}."
   ([label base headers] (json-getter label base headers nil))
   ([label base headers opts]
    (let [base (str/replace (str base) #"/+$" "")
@@ -305,6 +346,33 @@
          (try (hjson/get-json (str u) req-opts)
               (catch clojure.lang.ExceptionInfo e
                 (refused! label u :path path e))))))))
+
+(defn conditional-getter
+  "A `get-json?` ((path query-map etag) -> answer) over the API at `base`
+  that sends `etag`, when not nil, as If-None-Match. The answer is
+  {:modified? true :body parsed-json :etag e :rate r} for a 2xx, :etag
+  the ETag it carried or nil, and {:modified? false :etag etag :rate r}
+  for a 304 to a request that carried one; :rate is `rate` of the final
+  response. A 304 GitHub answers this way does not count against the
+  primary rate limit. Everything else, the refusals among them, as for
+  `json-getter`, whose `opts` it takes."
+  ([label base headers] (conditional-getter label base headers nil))
+  ([label base headers opts]
+   (fn [path q etag]
+     (let [seen (atom nil)
+           get-json (json-getter label base
+                                 (cond-> headers etag (assoc "If-None-Match" etag))
+                                 (assoc opts :observe (fn [r]
+                                                        (reset! seen r)
+                                                        (when-let [f (:observe opts)] (f r)))))]
+       (try
+         (let [body (get-json path q)
+               hs (:headers @seen)]
+           {:modified? true :body body :etag (header hs "etag") :rate (rate hs)})
+         (catch clojure.lang.ExceptionInfo e
+           (if (and etag (= 304 (:status (ex-data e))))
+             {:modified? false :etag etag :rate (rate (:headers @seen))}
+             (throw e))))))))
 
 (defn json-poster
   "A `post-json` (body -> parsed JSON) that POSTs `body` as JSON to `url`
