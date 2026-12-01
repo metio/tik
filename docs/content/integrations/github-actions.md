@@ -33,7 +33,10 @@ with the same facts, so the metrics below cover both forges.
            :lookback  "P14D"        ; streaks with no run newer than this are left alone
            :max-pages 5             ; history pages fetched to find a streak's first run
            :failing   #{"failure" "timed_out" "startup_failure"}
-           :green     #{"success"}}
+           :green     #{"success"}
+           :max-age      "P1D"      ; read every repository in full at least this often
+           :reserve      1000       ; stop an owner's sweep below this many requests left
+           :min-interval "PT1M"}    ; read GitHub at most this often (PT1M at least)
  :webhook {:secret {:env "GITHUB_WEBHOOK_SECRET"} :port 8787}}
 ```
 
@@ -86,6 +89,34 @@ listener with content type `application/json`, the shared secret, and the
 refused with 401. A delivery only names the workflow; the bridge then reads
 that workflow's history from the API, so a lost delivery is repaired by the
 next poll.
+
+## Incremental sweeps
+
+A poll reads each repository's newest page of completed runs with the
+ETag of the last sweep that synced it. GitHub answers 304 when no run on
+that page changed, and a 304 does not count against the token's rate
+limit, so a repository where nothing ran costs nothing and is skipped.
+Any other answer syncs every active workflow in full. A re-run that
+changes a run's conclusion moves the ETag too. Each repository is still
+read in full once per `:max-age`, which bounds what an ETag cannot show,
+such as a re-run of a run older than the newest 100.
+
+The cursor lives outside the store, at
+`$XDG_STATE_HOME/tik/bridge-github/actions-<hash>.edn` (or below
+`:state-dir`), one per store. It never decides what is written: a lost,
+corrupt or out-of-date cursor, or one written under other `:actions`
+settings, makes the next sweep read every repository in full over the
+whole `:lookback`, as the first sweep did. A repository whose sync
+failed, or met a streak beyond `:max-pages`, is read in full again next
+time. A poll that starts within `:min-interval` of the last one that read
+GitHub reads nothing.
+
+The bridge keeps the `X-RateLimit-Remaining` every answer reports, per
+owner. Once it falls below `:reserve`, or GitHub refuses a request for its
+rate limit, the owner's remaining repositories are deferred: each is
+printed as `defer <repo>@<branch>`, the sweep exits 1, and the next sweep
+reads the least recently checked repositories first. A deferred
+repository is never dropped.
 
 A streak whose first run lies beyond `:max-pages` of history is skipped
 with a message instead of being opened on a guessed start, because a

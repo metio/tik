@@ -14,13 +14,8 @@
   enters as `post-for` (owner -> post-json), the probe as `probe!` (ticket
   context -> result) and time as `now`, so the sweep is testable without
   a network, a process or a clock."
-  (:require [briko.edn :as edn]
-            [briko.fs :as bfs]
-            [briko.paths :as paths]
-            [clojure.java.io :as io]
-            [clojure.string :as str]
-            [tik.args :refer [read-edn-file]]
-            [tik.canonical :as canonical]
+  (:require [clojure.string :as str]
+            [tik.bridge-cursor :as cursor]
             [tik.github-pulls :as pulls]
             [tik.next :as next-lens]
             [tik.reduce :as red]
@@ -89,14 +84,9 @@
 ;; ---------------------------------------------------------------- cursor
 
 (defn default-cursor-file
-  "Where the cursor of the store at `root` lives: one file per store
-  under $XDG_STATE_HOME/tik/bridge-github, named by a hash of the store's
-  canonical path, so two stores bridged from one account never share a
-  cursor."
+  "Where the cursor of the store at `root` lives (tik.bridge-cursor)."
   ^File [root]
-  (let [canon (str (.getCanonicalFile (io/file (str root))))]
-    (io/file (paths/state-home) "tik" "bridge-github"
-             (str "pulls-" (subs (canonical/sha256-hex canon) 0 16) ".edn"))))
+  (cursor/cursor-file root "pulls"))
 
 (defn read-cursor
   "The cursor kept in `f`: {:tickets {ticket-id fingerprint} :swept-at
@@ -105,31 +95,22 @@
   one probe per watched ticket and lets the next sweep read GitHub at
   once."
   [^File f]
-  (let [empty-cursor {:tickets {} :swept-at nil}]
-    (if (.isFile f)
-      (try (let [c (read-edn-file f)
-                 t (:tickets c)]
-             (if (and (= 1 (:tik/pulls-cursor c)) (map? t)
-                      (every? string? (keys t)) (every? string? (vals t)))
-               {:tickets t
-                :swept-at (try (some-> (:swept-at c) str Instant/parse)
-                               (catch Exception _ nil))}
-               empty-cursor))
-           (catch Exception e
-             (binding [*out* *err*]
-               (println (str "pulls cursor " f " unreadable, probing every watched ticket: "
-                             (ex-message e))))
-             empty-cursor))
-      empty-cursor)))
+  (let [c (cursor/read-cursor f "probing every watched ticket")
+        t (:tickets c)]
+    (if (and (= 1 (:tik/pulls-cursor c)) (map? t)
+             (every? string? (keys t)) (every? string? (vals t)))
+      {:tickets t
+       :swept-at (try (some-> (:swept-at c) str Instant/parse)
+                      (catch Exception _ nil))}
+      {:tickets {} :swept-at nil})))
 
 (defn- write-cursor!
-  "Write the cursor beside itself and move it into place, so a crash
-  leaves the old cursor or the new one."
+  "Write the cursor through tik.bridge-cursor, so a crash leaves the old
+  cursor or the new one."
   [^File f tickets ^Instant swept-at]
-  (.mkdirs (.getParentFile f))
-  (bfs/atomic-write! (str f) (edn/write-string (cond-> {:tik/pulls-cursor 1
-                                                        :tickets (into (sorted-map) tickets)}
-                                                 swept-at (assoc :swept-at (str swept-at))))))
+  (cursor/write-cursor! f (cond-> {:tik/pulls-cursor 1
+                                   :tickets (into (sorted-map) tickets)}
+                            swept-at (assoc :swept-at (str swept-at)))))
 
 ;; ---------------------------------------------------------------- sweep
 

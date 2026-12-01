@@ -318,15 +318,22 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   0043).
 - `tik bridge github [--config github.edn]` — one polling sweep. `:actions
   {}` turns failed Actions runs into `ci-failure` tickets, one per failure
-  streak. `:pulls {}` watches the pull request of every unsettled ticket
+  streak. Each repository's newest runs are read with the ETag of its last
+  sync; a 304 (free against the rate limit) skips it, anything else syncs
+  it in full. Every repository is read in full once per `:max-age` (P1D),
+  and a lost or corrupt cursor reads everything over the `:lookback`. Below
+  `:reserve` (1000) requests left, or on a rate-limit refusal, an owner's
+  remaining repositories print `defer …`, the sweep exits 1 and the next
+  sweep reads them first. `:pulls {}` watches the pull request of every unsettled ticket
   whose `pr.url` is a github.com pull request of an account in `:owners`
   (default: `:orgs` and the owners of `:repos`) and whose process declares
   a `:probe`. One GraphQL query per repository reads head, state, merge
   commit, merge-queue entry and check-run counts; a pull request whose
   fingerprint changed since the last sweep has the ticket's own probe re-run,
   signed by the bridge actor, so its stages move with nobody polling GitHub.
-  The cursor lives outside the store (`$XDG_STATE_HOME/tik/bridge-github/`);
-  losing it costs one probe per ticket. GitHub is read at most once per
+  The cursors of both sources live outside the store
+  (`$XDG_STATE_HOME/tik/bridge-github/`); losing the `:pulls` one costs one
+  probe per ticket. Each source reads GitHub at most once per its
   `:min-interval` (PT1M, the floor). Bounds: `:max-tickets` 200,
   `:max-probes` 20, `:batch` 50, `:budget` PT5M, answers over 1 MiB
   refused. A failed query or probe exits 1 and is retried next sweep; an

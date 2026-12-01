@@ -1,0 +1,23 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+;; Answers GitHub gave on 2026-12-01 (22:02 UTC) to
+;; GET /repos/metio/tik/actions/runs?branch=main&status=completed&per_page=100
+;; with the read-only token of the metio organisation: first without, then
+;; with If-None-Match naming the ETag of the first answer. The 200 body
+;; carried 100 runs of four workflows in 1268361 bytes; it is cut to its
+;; four newest runs and to the fields tik.github/run reads. The headers are
+;; those the bridge reads, as GitHub sent them.
+{:runs-200
+ {:status 200
+  :headers {"etag" "\"5a97138b8edd3a98203781dcd4088a4a0923fd7a75b8d7810447b1d06e2dddcb\""
+            "x-ratelimit-limit" "5000"
+            "x-ratelimit-remaining" "3740"
+            "x-ratelimit-reset" "1796163794"
+            "x-ratelimit-used" "1260"
+            "x-ratelimit-resource" "core"}
+  :body "{\"total_count\": 481, \"workflow_runs\": [{\"id\": 46746517932, \"name\": \"Soak\", \"head_branch\": \"main\", \"head_sha\": \"31209b71da739165a112472bc23ba02623682639\", \"display_title\": \"Soak\", \"run_number\": 16, \"event\": \"schedule\", \"status\": \"completed\", \"conclusion\": \"success\", \"workflow_id\": 419111541, \"html_url\": \"https://github.com/metio/tik/actions/runs/46746517932\", \"created_at\": \"2026-12-01T21:13:50Z\", \"updated_at\": \"2026-12-01T21:16:56Z\", \"run_attempt\": 1, \"run_started_at\": \"2026-12-01T21:13:50Z\", \"actor\": {\"login\": \"sebhoss\"}, \"repository\": {\"id\": 1300779768, \"full_name\": \"metio/tik\"}}, {\"id\": 46736952703, \"name\": \"Baseline\", \"head_branch\": \"main\", \"head_sha\": \"31209b71da739165a112472bc23ba02623682639\", \"display_title\": \"docs: quote the pull requests page description, which holds a colon\", \"run_number\": 1257, \"event\": \"push\", \"status\": \"completed\", \"conclusion\": \"success\", \"workflow_id\": 403141419, \"html_url\": \"https://github.com/metio/tik/actions/runs/46736952703\", \"created_at\": \"2026-12-01T20:22:19Z\", \"updated_at\": \"2026-12-01T20:23:06Z\", \"run_attempt\": 1, \"run_started_at\": \"2026-12-01T20:22:19Z\", \"actor\": {\"login\": \"github-merge-queue[bot]\"}, \"repository\": {\"id\": 1300779768, \"full_name\": \"metio/tik\"}}, {\"id\": 46736952669, \"name\": \"Documentation\", \"head_branch\": \"main\", \"head_sha\": \"31209b71da739165a112472bc23ba02623682639\", \"display_title\": \"docs: quote the pull requests page description, which holds a colon\", \"run_number\": 300, \"event\": \"push\", \"status\": \"completed\", \"conclusion\": \"success\", \"workflow_id\": 328145024, \"html_url\": \"https://github.com/metio/tik/actions/runs/46736952669\", \"created_at\": \"2026-12-01T20:22:19Z\", \"updated_at\": \"2026-12-01T20:23:21Z\", \"run_attempt\": 1, \"run_started_at\": \"2026-12-01T20:22:19Z\", \"actor\": {\"login\": \"github-merge-queue[bot]\"}, \"repository\": {\"id\": 1300779768, \"full_name\": \"metio/tik\"}}, {\"id\": 46736952235, \"name\": \"Release\", \"head_branch\": \"main\", \"head_sha\": \"31209b71da739165a112472bc23ba02623682639\", \"display_title\": \"docs: quote the pull requests page description, which holds a colon\", \"run_number\": 219, \"event\": \"push\", \"status\": \"completed\", \"conclusion\": \"failure\", \"workflow_id\": 313176333, \"html_url\": \"https://github.com/metio/tik/actions/runs/46736952235\", \"created_at\": \"2026-12-01T20:22:19Z\", \"updated_at\": \"2026-12-01T20:24:12Z\", \"run_attempt\": 1, \"run_started_at\": \"2026-12-01T20:22:19Z\", \"actor\": {\"login\": \"github-merge-queue[bot]\"}, \"repository\": {\"id\": 1300779768, \"full_name\": \"metio/tik\"}}]}"}
+ :runs-304
+ {:status 304
+  :headers {"etag" "\"5a97138b8edd3a98203781dcd4088a4a0923fd7a75b8d7810447b1d06e2dddcb\""
+            "x-ratelimit-remaining" "3736"
+            "x-ratelimit-used" "1264"}}}

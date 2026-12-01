@@ -6,6 +6,7 @@
   anything else fails at once, and an RPC error member becomes an
   ex-info."
   (:require [briko.http.fake :as fake]
+            [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.forge :as forge]
@@ -214,3 +215,53 @@
                              #(% "object" "execute_kw" "Größe" "a\u202Eb"))]
     (is (str/includes? body "\"Größe\""))
     (is (str/includes? body "\"a\\u202Eb\""))))
+
+;; ---------------------------------------------------------------- conditional
+
+(def ^:private recorded
+  (edn/read-string (slurp "test/tik/github_actions_recorded.edn")))
+
+(defn- conditional-with
+  "[answer-or-exception requests] of one conditional GET of /runs sending
+  `etag`, through a fake answering `responses` in turn."
+  [etag & responses]
+  (let [t (fake/transport [] {:unmatched (apply fake/in-turn responses)})
+        get-json? (forge/conditional-getter "Test API" base {} {:transport t :clock (fake/clock)})]
+    [(outcome #(get-json? "/runs" {:per_page 100} etag)) (fake/calls t)]))
+
+(deftest a-conditional-get-without-an-etag-sends-none-and-keeps-the-answers-etag
+  (let [[answer [req]] (conditional-with nil (:runs-200 recorded))]
+    (is (true? (:modified? answer)))
+    (is (= "\"5a97138b8edd3a98203781dcd4088a4a0923fd7a75b8d7810447b1d06e2dddcb\"" (:etag answer)))
+    (is (= {:remaining 3740 :reset 1796163794} (:rate answer)))
+    (is (= 481 (get-in answer [:body :total_count])))
+    (is (not-any? #(= "if-none-match" (str/lower-case (key %))) (:headers req)))))
+
+(deftest a-304-to-the-etag-sent-is-unchanged-and-reads-no-body
+  (let [etag (get-in recorded [:runs-304 :headers "etag"])
+        [answer [req]] (conditional-with etag (:runs-304 recorded))]
+    (is (= {:modified? false :etag etag :rate {:remaining 3736}} answer))
+    (is (= etag (some #(when (= "if-none-match" (str/lower-case (key %))) (val %)) (:headers req))))))
+
+(deftest a-304-to-a-request-without-an-etag-is-an-error
+  (let [[answer calls] (conditional-with nil (:runs-304 recorded))]
+    (is (= {:reason :forge/http :status 304 :path "/runs"} (ex-data answer)))
+    (is (= 1 (count calls)))))
+
+(deftest a-403-naming-a-wait-beyond-the-bound-is-a-rate-limit-refused-at-once
+  (let [[answer calls] (conditional-with "\"e\"" {:status 403 :headers {"retry-after" "3600"}
+                                                  :body "{\"message\":\"secondary rate limit\"}"})]
+    (is (= 403 (:status (ex-data answer))))
+    (is (true? (:rate-limited? (ex-data answer))))
+    (is (= 3600000 (:wait-ms (ex-data answer))))
+    (is (= 1 (count calls)) "a wait over briko's bound is not waited for")))
+
+(deftest a-403-without-a-rate-limit-is-no-rate-limit
+  (let [[answer] (conditional-with nil {:status 403 :body "{\"message\":\"Resource not accessible\"}"})]
+    (is (= 403 (:status (ex-data answer))))
+    (is (nil? (:rate-limited? (ex-data answer))))))
+
+(deftest the-rate-reads-only-numeric-headers
+  (is (= {} (forge/rate {})))
+  (is (= {:remaining 0 :reset 5} (forge/rate {"x-ratelimit-remaining" ["0"] "x-ratelimit-reset" ["5"]})))
+  (is (= {:reset 5} (forge/rate {"x-ratelimit-remaining" ["-1"] "x-ratelimit-reset" [" 5 "]}))))
