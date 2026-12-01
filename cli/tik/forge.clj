@@ -316,13 +316,14 @@
   never means \"unchanged\". `label` names the API and `what` the query in
   errors, which carry {:reason :forge/http :status n}, {:reason
   :forge/json}, {:reason :forge/too-large} or {:reason :forge/unreachable}.
-  `opts` as for `json-getter`, plus :max-bytes to narrow the body limit."
+  `poster-opts` as the options of `json-getter`, plus :max-bytes to
+  narrow the body limit."
   ([label url headers what] (json-poster label url headers what nil))
-  ([label url headers what opts]
+  ([label url headers what {:keys [max-bytes] :as poster-opts}]
    (let [u (require-tls! url)
-         req-opts (cond-> (assoc (request-options (assoc headers "User-Agent" "tik-bridge") opts)
+         req-opts (cond-> (assoc (request-options (assoc headers "User-Agent" "tik-bridge") poster-opts)
                                  :idempotent? true)
-                    (:max-bytes opts) (assoc :max-bytes (:max-bytes opts)))]
+                    max-bytes (assoc :max-bytes max-bytes))]
      (fn [body]
        (let [r (try (hjson/post-json (str u) body req-opts)
                     (catch clojure.lang.ExceptionInfo e
