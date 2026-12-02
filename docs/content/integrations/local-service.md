@@ -507,3 +507,53 @@ tik notify watch --store work --where "stage=:asked"  # one JSON line per hint
 
 See [Claude Code](/integrations/claude-code/) for the notifier's config
 and what a hint holds.
+
+## Reviews on the desktop
+
+`tik notify desktop` shows one desktop notification of everything that
+waits for your review, the same set `tik review --list` prints, and
+keeps it current. It talks to any freedesktop notification server
+(dunst, GNOME, KDE) through `notify-send` and `gdbus`, so both have to
+be installed. It reads the store directly and needs no tik server.
+
+- A changed set replaces the notification instead of stacking a new
+  one; an unchanged set shows nothing new; an empty set closes it.
+- A ticket whose log does not verify is left out of the set.
+- The notification never expires on its own, and carries the category
+  `tik.review.waiting` and the dunst stack tag `tik-review` for rules.
+
+```clojure
+;; ~/.config/tik/desktop.edn
+{:store "~/work/.tik"
+ :actor "alice"
+ :given ["review.verdict=approved"]   ; the k=v you would pass to tik review
+ :on-click :confirm                   ; or :sign
+ :confirm ["foot" "--hold" "--" "tik" "review" "review.verdict=approved" "{items}"]
+ :sign ["tik" "review" "review.verdict=approved" "--yes" "{items}"]
+ :poll "PT30S"                        ; how often the store is checked for changes
+ :refresh "PT15M"}                    ; a full re-read for guards that depend on time
+```
+
+A click acts on exactly the items its notification announced. Each item
+goes to the program as a pin, `<process>@<hash>` for a definition or
+`<ticket-id>@<heads>` for a ticket, in place of the element `{items}`,
+and `tik review` matches a pin only while the item is unchanged.
+Anything that arrived or changed after the notification was shown is
+not signed by that click. Only the `notify-send` that showed a
+notification receives its click, and the pins come from the notifier's
+own memory, never from the notification's text. A program without
+`{items}` is refused.
+
+- With `:on-click :confirm`, the default, the click starts the
+  `:confirm` program: a terminal running the review, which lists every
+  item with the values it would sign and waits for your answer.
+- With `:on-click :sign`, the click runs the `:sign` program at once
+  and replaces the notification with what it signed or why it failed;
+  the notifier also logs it. Choose it only where no other program can
+  reach your session bus: any program on the bus can invoke a
+  notification's action (`dunstctl action`, for example) the same way a
+  click does.
+
+The notifier holds no signing key; the program a click runs signs as
+whoever runs the notifier. dunst closes a notification on a left click
+unless `mouse_left_click` includes `do_action`.

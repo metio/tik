@@ -724,10 +724,11 @@
   (notify-forever! (assoc (config opts) :runner runner)))
 
 (defn cmd-notify
-  "notify [run] | notify watch | notify channel"
+  "notify [run] | notify watch | notify channel | notify desktop"
   [{:keys [pos opts runner]}]
   (case (first pos)
     (nil "run") (cmd-run opts runner)
     "watch" (cmd-watch opts)
     "channel" (cmd-channel opts)
-    (die "usage: tik notify [run|watch|channel] [--config notify.edn] [--socket P] [--store NAME] [--where SELECTOR] [--ttl PT1H]")))
+    "desktop" ((requiring-resolve 'tik.desktop-notifier/cmd-desktop) opts runner)
+    (die "usage: tik notify [run|watch|channel|desktop] [--config notify.edn|desktop.edn] [--socket P] [--store NAME] [--where SELECTOR] [--ttl PT1H] [--actor A]")))

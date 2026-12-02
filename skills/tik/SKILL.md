@@ -245,7 +245,11 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   `--batch [--registry ID]` signs one five-minute delegation scoping the
   listed heads and fact paths (ADR 0037), then the facts with a throwaway
   key it deletes, so a security key is touched once. It signs nothing when
-  a listed ticket changed after the list was drawn.
+  a listed ticket changed after the list was drawn. A process name selects
+  its definition and every waiting ticket of it; a pin selects exactly one
+  item while it is unchanged: `<process>@<hash>` a definition alone,
+  `<ticket-id>@<heads>` (the full id, heads sorted and joined by `+`) one
+  ticket.
 
 ### Bringing the outside world in — the bridges
 
@@ -533,6 +537,12 @@ which admits exactly the actions its actor may take on a ticket right now.
   a stdin line over 1 MiB, or one that is not valid JSON, answers -32700
   with `data.rule` and the next line is read. Keep a slow fallback poll:
   hints sent while you were not subscribed are not replayed.
+- `tik notify desktop [--config desktop.edn]` — one desktop notification
+  (freedesktop: dunst, GNOME, KDE) of what waits for an actor's review, as
+  `tik review --list` derives it; a click runs a configured program on the
+  pins of exactly the announced items (`:on-click :confirm`, the default,
+  opens a confirming review; `:sign` signs at once). It is the
+  maintainer's surface: an agent never configures or clicks it.
 
 Facts take EDN values but you rarely need to know EDN: a bare word becomes a
 keyword (`sev=high` → `:high`), a number stays a number, and anything the
