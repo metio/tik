@@ -45,7 +45,10 @@
   (let [f (io/file root "signatures.edn")]
     (when (.isFile f) (sigpolicy/parse (slurp f)))))
 
-(defn- identity-registry-create? [e]
+(defn identity-registry-create?
+  "Whether event `e` creates a ticket pinned to the identity-registry
+  process, which makes its ticket part of the trust base."
+  [e]
   (and (= :ticket/create (:event/type e))
        (let [p (get-in e [:event/body :ticket/process])]
          (and (or (keyword? p) (string? p))
@@ -70,6 +73,19 @@
                            evs))
                        (catch Exception _ nil))))
         (store/ticket-ids s)))
+
+(defn trust
+  "The part of the ladder that is the same for every ticket of a store:
+  the identity-registry events, the signer view rung 1 and rung 2 grant,
+  and every delegation on the registry with its verdict. A caller that
+  verifies many tickets builds it once and passes it to `ticket-ladder` as
+  :trust; it is a function of `actors`, `oidc.edn`, `jwks/` and the
+  registry tickets' events and sidecars, and of nothing else, so it stays
+  valid for as long as those stay the same."
+  [root s registry-events]
+  {:registry-events registry-events
+   :signers-at (identity-trust/signer-view root registry-events)
+   :delegations (delegation-trust/assess root s registry-events)})
 
 (defn line
   "The text `tik verify` prints for one ladder item."
@@ -173,12 +189,12 @@
   identity binding grants, each only for events claimed inside the window
   of the token that bound it. Returns the ids of the events a signature by
   their own actor verified, for the signature policy."
-  [{:keys [root store id registry-events]} evs item! check]
+  [{:keys [root store id registry-events] :as ctx} evs item! check]
   (let [classical-ok (atom #{})
-        signers-at (identity-trust/signer-view root registry-events)
         ;; ADR 0037: a key outside the registry still counts for a
         ;; verdict a trusted delegation covers, and for nothing else
-        delegations (delegation-trust/assess root store registry-events)]
+        {:keys [signers-at delegations]} (or (:trust ctx)
+                                             (trust root store registry-events))]
     (doseq [d delegations
             :when (not (:trusted? d))]
       (item! {:kind :note :level :l1 :note :delegation-untrusted
@@ -349,6 +365,8 @@
                      file store
     :id              the ticket uuid
     :registry-events the store's identity-registry events
+    :trust           the result of `trust` for this store, used instead of
+                     :registry-events when given
     :load-process    state -> the definition the ticket derives under
     :role-register   thunk -> the store's role register, or nil
     :now             thunk -> the verifier's Instant"

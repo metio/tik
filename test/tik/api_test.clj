@@ -14,6 +14,7 @@
             [tik.api :as api]
             [tik.canonical :as canonical]
             [tik.cli :as cli]
+            [tik.dag :as dag]
             [tik.delegation-fixture :as f]
             [tik.event :as event]
             [tik.harness :as h]
@@ -430,3 +431,121 @@
     (is (zero? (:exit r)) (:err r))
     (is (= [(:current (api/derive (api/open-store root) (first ids))) true]
            (mapv read-edn (str/split-lines (str/trim (:out r))))))))
+
+;; ------------------------------------------------------------ many tickets
+
+(defn- delegated-store!
+  "The delegation fixture with a trusted delegation, the verdict it
+  credits, and an unsigned delegation that credits nothing."
+  []
+  (let [fx (f/fixture)]
+    (f/delegate! fx (:seb fx))
+    (f/verdict! fx)
+    (f/delegate! fx nil :facts #{[:summary]})
+    fx))
+
+(defn- refused [store ref]
+  (try (api/verify-ticket store ref {:at (Instant/parse at)})
+       (catch clojure.lang.ExceptionInfo e
+         {:ref ref :refused {:type (:type (ex-data e)) :message (ex-message e)}})))
+
+(deftest verify-tickets-equals-verify-ticket-on-every-fixture-ticket
+  (doseq [[label root] (concat (fixture-stores)
+                               [["delegation fixture" (:root (delegated-store!))]])]
+    (testing label
+      (let [ids (store/ticket-ids (:tik.api/store (api/open-store root)))
+            refs (concat ids [(str (first ids)) "dddddddd-3333-4333-8333-333333333333" "zz"])
+            batch (api/verify-tickets (api/open-store root) refs {:at (Instant/parse at)})]
+        (is (seq ids) "the population is not empty")
+        (is (= (count refs) (count batch)))
+        (doseq [[ref r] (map vector refs batch)]
+          ;; a fresh handle per ticket builds its trust index from nothing
+          (is (= (refused (api/open-store root) ref) r) (str ref)))))))
+
+(deftest the-batch-comparison-can-fail
+  (let [{:keys [root ticket] :as fx} (delegated-store!)
+        [r] (api/verify-tickets (api/open-store root) [ticket] {:at (Instant/parse at)})]
+    (is (= (refused (api/open-store root) ticket) r) "positive control")
+    (is (some #(= :delegated (:signature %)) (:events r)) "the fixture delegates")
+    (f/verdict! fx :path [:summary])
+    (is (not= (refused (api/open-store root) ticket) r) "one more event changes the verdict")))
+
+(deftest a-batch-refuses-what-is-not-a-batch
+  (let [{:keys [root]} (built-store! :file)
+        s (api/open-store root)]
+    (is (= [] (api/verify-tickets s [])) "positive control")
+    (is (= :tik.api/invalid-argument (api-type #(api/verify-tickets s "aaaaaaaa"))))
+    (is (= :tik.api/invalid-argument (api-type #(api/verify-tickets s #{}))))
+    (is (= :tik.api/invalid-argument (api-type #(api/verify-tickets s [] {:now 1}))))
+    (is (= :tik.api/invalid-argument (api-type #(api/verify-tickets {} []))))))
+
+(defn- signature-of [store fx event-id]
+  (->> (:events (api/verify-ticket store (:ticket fx)))
+       (filter #(= event-id (:event %)))
+       first
+       :signature))
+
+(defn- last-event-id [fx]
+  (:event/id (last (sort-by :event/at (store/events (:s fx) (:ticket fx))))))
+
+(deftest the-trust-index-is-built-once-while-nothing-changes
+  (let [{:keys [root ticket]} (delegated-store!)
+        s (api/open-store root)
+        built (atom 0)
+        real verify/trust]
+    (with-redefs [verify/trust (fn [& args] (swap! built inc) (apply real args))]
+      (api/verify-ticket s ticket)
+      (api/verify-ticket s ticket)
+      (api/verify-tickets s [ticket ticket])
+      (is (= 1 @built))
+      (testing "a fresh handle builds its own"
+        (api/verify-ticket (api/open-store root) ticket)
+        (is (= 2 @built))))))
+
+(deftest the-trust-index-sees-a-signature-added-to-a-delegation
+  (let [fx (f/fixture)
+        s (api/open-store (:root fx))
+        d (f/delegate! fx nil)
+        _ (f/verdict! fx)
+        v (last-event-id fx)]
+    (is (= :failed (signature-of s fx v)) "an unsigned delegation credits nothing")
+    (store/put-sidecar! (:s fx) (:registry fx)
+                        (str (:event/id d) ".sig." (sign/fingerprint (sign/pubkey (:seb fx))))
+                        (sign/sign-bytes (:seb fx) (f/bytes-of d)))
+    (is (= :delegated (signature-of s fx v)))))
+
+(deftest the-trust-index-sees-a-new-registry-event
+  (let [fx (f/fixture)
+        s (api/open-store (:root fx))
+        claimed (.minusSeconds (f/now) 60)
+        _ (f/verdict! fx)
+        v (last-event-id fx)]
+    (is (= :failed (signature-of s fx v)) "no delegation yet")
+    ;; claimed before the verdict, so its window covers it
+    (f/delegate! fx (:seb fx) :at claimed)
+    (is (= :delegated (signature-of s fx v)))))
+
+(deftest the-trust-index-sees-a-new-registry-ticket
+  (let [fx (f/fixture)
+        s (api/open-store (:root fx))
+        claimed (.minusSeconds (f/now) 60)
+        _ (f/verdict! fx)
+        v (last-event-id fx)
+        _ (is (= :failed (signature-of s fx v)) "no delegation yet")
+        registry (java.util.UUID/fromString
+                  (str/trim (:out (h/tik! {:root (:root fx) :actor "seb"
+                                           :env {"TIK_KEY" (str (:seb fx))}}
+                                          "new" "identity-registry" "--title" "second"))))
+        head (first (dag/heads (store/events (:s fx) registry)))]
+    (f/delegate! (assoc fx :registry registry :registry-head head) (:seb fx) :at claimed)
+    (is (= :delegated (signature-of s fx v)))))
+
+(deftest the-trust-index-sees-a-changed-actors-file
+  (let [fx (f/fixture)
+        s (api/open-store (:root fx))
+        _ (f/delegate! fx (:seb fx))
+        _ (f/verdict! fx)
+        v (last-event-id fx)]
+    (is (= :delegated (signature-of s fx v)) "positive control")
+    (spit (io/file (:root fx) "actors") "")
+    (is (= :failed (signature-of s fx v)) "a delegator actors no longer grants credits nothing")))
