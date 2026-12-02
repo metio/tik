@@ -40,6 +40,12 @@ A 304 to a conditional request did not count: five 304s left
 `x-ratelimit-used` where it was, while three 200s around them raised it
 by three (metio/tik's runs listing, 2026-12-01 22:05 UTC).
 
+The incremental sweep, run three times on 2026-12-02 through the same
+read path without a store and from an empty cursor, sent 160 requests
+in 256 s on the first sweep. The two sweeps after it, 70 s and 10
+minutes later, each sent 49 requests in 28 s: the organisation listing
+and 48 runs listings answered 304, so one request was billed.
+
 ## Choices
 
 1. **Change detection by ETag on the runs listing.** A 304 costs no
@@ -118,10 +124,9 @@ by three (metio/tik's runs listing, 2026-12-01 22:05 UTC).
 
 ## Consequences
 
-- A quiet sweep bills one request instead of 162 (estimated from the
-  measured counts and the 304 check, not from a production run). Each
-  changed repository bills 1 + W, and every repository is read in full
-  once a day.
+- A quiet sweep bills one request instead of 162 (measured without a
+  store, not on the production bridge). Each changed repository bills
+  1 + W, and every repository is read in full once a day.
 - The `:actions` block takes `:max-age`, `:reserve`, `:min-interval`
   and `:state-dir`.
 - Losing `$XDG_STATE_HOME/tik/bridge-github/` costs one sweep at
