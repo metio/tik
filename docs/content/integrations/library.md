@@ -50,6 +50,20 @@ Add tik as a git dependency in `deps.edn`:
   `:failures`, one summary per event (`:integrity` and `:signature`, which
   is `:verified`, `:delegated`, `:unsigned`, `:unchecked` or `:failed`)
   and every check as an item.
+- `(verify-tickets store refs {:at instant})` verifies many tickets at one
+  instant and returns one result per ref, in order: what `verify-ticket`
+  returns for it, or `{:ref ref :refused {:type … :message …}}` where
+  `verify-ticket` would refuse, so one bad reference does not hide the
+  other verdicts.
+
+Verification reads the store's trust base, which is every
+identity-registry ticket and the key and token files beside `tickets/`.
+Finding the registries means reading every ticket once, which takes
+seconds in a store of a thousand tickets. The handle keeps the result,
+the signer view and the assessed delegations, and reuses them while
+`actors`, `oidc.edn`, the files of `jwks/` and the registries' events and
+signatures stay the same, so only the first verification through a handle
+pays for the scan. Keep one handle open rather than opening one per call.
 
 `tik.api/version` is the contract's version; it changes only when a
 documented key, argument or refusal changes meaning or goes away.

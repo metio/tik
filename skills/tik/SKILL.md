@@ -401,6 +401,7 @@ or signature verdicts calls `tik.api` in process instead of running
 (def store (tik.api/open-store "/path/to/.tik"))  ; the dir holding tickets/ or tik.db
 (tik.api/derive store "f106aa78")                 ; = tik status --edn: :current :reached :facts …
 (tik.api/verify-ticket store "f106aa78")          ; the tik verify ladder as data, :ok?
+(tik.api/verify-tickets store ["f106aa78" …])     ; one result (or :refused) per ref, one trust scan
 ```
 
 It is read-only (a SQLite store opens with `mode=ro`), starts no process

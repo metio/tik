@@ -29,6 +29,12 @@
     :signature :signatures}, where :integrity is :ok or :failed and
     :signature is :verified, :delegated, :unsigned, :unchecked or
     :failed. :ok? is true only when no check failed.
+  - `(verify-tickets store refs)` verifies every ticket `refs` names at
+    one instant and returns a vector in the order of `refs`: for each,
+    what `verify-ticket` returns for it, or {:ref :refused {:type
+    :message}} with the refusal `verify-ticket` would have thrown. A
+    refusal of the call itself (a bad handle, bad options, an unreadable
+    store) is thrown.
 
   Every refusal is an ex-info whose ex-data :type is one of
   :tik.api/not-a-store, :tik.api/ambiguous-store,
@@ -253,7 +259,8 @@
             ::root (str dir)
             ::backend backend
             ::limits limits
-            ::db (when (= :sqlite backend) (sqlite/read-only-db db))}
+            ::db (when (= :sqlite backend) (sqlite/read-only-db db))
+            ::trust (atom nil)}
          inner (if (= :sqlite backend)
                  (sqlite/read-only-store db)
                  (fstore/file-store (str dir)))]
@@ -288,9 +295,8 @@
 (def ^:private full-uuid
   #"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
-(defn- resolve* [h ref]
-  (let [ids (store/ticket-ids (::store h))
-        s (cond
+(defn- resolve-in [ids ref]
+  (let [s (cond
             (uuid? ref) (str ref)
             (string? ref) (str/lower-case ref)
             :else (refuse ::invalid-id "a ticket reference is a uuid or a string" {:ref ref}))]
@@ -307,6 +313,9 @@
         1 (first hits)
         (refuse ::ambiguous-id (str s " names " (count hits) " tickets")
                 {:ref ref :candidates (vec (sort-by str hits))})))))
+
+(defn- resolve* [h ref]
+  (resolve-in (store/ticket-ids (::store h)) ref))
 
 (defn resolve-id
   "The uuid of the ticket `ref` names (see the namespace docstring)."
@@ -460,14 +469,82 @@
                               (select-keys % [:sidecar :verdict :delegation]))
                        sigs)}))
 
-(defn- verify* [h id {:keys [at]}]
+(defn- trust-files
+  "The digest of every file the trust index reads, by name; nil for an
+  absent one."
+  [h]
+  (let [root (::root h)
+        digest (fn [^File f] (when (.isFile f)
+                               (canonical/address-of-bytes
+                                (Files/readAllBytes (.toPath f)))))
+        jwks (io/file root "jwks")]
+    (into [["actors" (digest (io/file root "actors"))]
+           ["oidc.edn" (digest (io/file root "oidc.edn"))]]
+          (when (.isDirectory jwks)
+            (for [^File f (sort-by #(.getName ^File %) (.listFiles jwks))]
+              [(str "jwks/" (.getName f)) (digest f)])))))
+
+(defn- scan-registries
+  "Which tickets of the store are identity registries, reading only the
+  tickets `plain` does not already name as plain tickets. Returns
+  {:registries [[id events] ...] :plain #{id ...}}, registries in the
+  store's ticket order, as `tik.verify/registry-events` reads them.
+
+  A ticket becomes plain once a :ticket/create event that pins another
+  process was read from it, because the event that names a ticket's
+  process cannot change. A ticket that cannot be read, or holds no create
+  event yet (a sync still writing it), is read again on the next scan,
+  exactly as `registry-events` skips it now and reads it then."
+  [h plain]
+  (let [s (::store h)]
+    (reduce (fn [acc id]
+              (if (contains? plain id)
+                (update acc :plain conj id)
+                (let [evs (try (store/events s id) (catch Exception _ nil))]
+                  (condp some evs
+                    verify/identity-registry-create? (update acc :registries conj [id evs])
+                    #(= :ticket/create (:event/type %)) (update acc :plain conj id)
+                    acc))))
+            {:registries [] :plain #{}}
+            (store/ticket-ids s))))
+
+(defn- trust!
+  "The trust index of `tik.verify/trust` for the store as it is now,
+  reused from the handle while its inputs are unchanged: the digests of
+  `actors`, `oidc.edn` and every file of `jwks/`, and, per identity
+  registry, its event ids and sidecar names. Rebuilt otherwise. One cost
+  remains per call: listing the tickets and reading the registries.
+
+  The one change this does not see is a plain ticket that later gains a
+  second :ticket/create event naming the identity registry. Such a ticket
+  fails its own L0 check, and leaving it out grants fewer keys, never
+  more."
+  [h]
+  (check-config! h)
+  (let [cell (::trust h)
+        {:keys [plain] :as cached} @cell
+        {:keys [registries] :as scan} (scan-registries h (or plain #{}))
+        s (::store h)
+        k {:files (trust-files h)
+           :registries (mapv (fn [[id evs]]
+                               [id (sort (map :event/id evs))
+                                (sort (store/sidecar-names s id))])
+                             registries)}]
+    (if (= k (:key cached))
+      (do (swap! cell assoc :plain (:plain scan))
+          (:index cached))
+      (let [index (verify/trust (::root h) s (into [] (mapcat second) registries))]
+        (reset! cell {:key k :plain (:plain scan) :index index})
+        index))))
+
+(defn- verify* [h id {:keys [at]} trust]
   (let [t (instant! at)
         s (::store h)
         _ (check-config! h)
         _ (check-ticket! h id)
         items (verify/ticket-ladder
                {:root (::root h) :store s :db (::db h) :id id
-                :registry-events (verify/registry-events s)
+                :trust trust
                 :load-process #(:process (load-definition h %))
                 :role-register #(role-register h)
                 :now (constantly t)})
@@ -496,4 +573,27 @@
   ([store ref opts]
    (let [h (handle! store)]
      (option-keys! opts #{:at})
-     (call #(verify* h (resolve* h ref) opts)))))
+     (call #(verify* h (resolve* h ref) opts (trust! h))))))
+
+(defn verify-tickets
+  "The `tik verify` ladder for every ticket `refs` names, judged against
+  one trust index and one instant (see the namespace docstring). Each
+  result equals what `verify-ticket` returns for the ref at that instant;
+  a ref it would refuse yields {:ref ref :refused {:type :message}} in
+  its place, so one bad citation does not hide the verdicts of the rest.
+  Options: :at, the verifier's clock (now by default)."
+  ([store refs] (verify-tickets store refs {}))
+  ([store refs opts]
+   (let [h (handle! store)]
+     (option-keys! opts #{:at})
+     (when-not (sequential? refs)
+       (refuse ::invalid-argument "refs is a sequential collection" {:refs refs}))
+     (let [opts {:at (instant! (:at opts))}
+           [ids trust] (call #(vector (store/ticket-ids (::store h)) (trust! h)))]
+       (mapv (fn [ref]
+               (try (call #(verify* h (resolve-in ids ref) opts trust))
+                    (catch clojure.lang.ExceptionInfo e
+                      (if (api-error? e)
+                        {:ref ref :refused {:type (:type (ex-data e)) :message (ex-message e)}}
+                        (throw e)))))
+             refs)))))
