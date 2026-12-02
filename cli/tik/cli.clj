@@ -28,7 +28,6 @@
             [tik.rederive :as rederive]
             [tik.reporter-cmd :as reporter-cmd]
             [tik.review :as review]
-            [tik.serve :as serve]
             [tik.storeops :as storeops]
             [tik.workcmd :as workcmd]
             [tik.write :as write]))
@@ -497,7 +496,10 @@
       "whatif"  (design/cmd-whatif parsed)
       "debug"   (design/cmd-debug parsed)
       "board"   (query/cmd-board parsed)
-      "serve"   (serve/cmd-serve parsed)
+      ;; the board's HTTP server is resolved lazily so an image built
+      ;; without it (tik.main.cli) carries no HTTP or WebAuthn parsing;
+      ;; tik.main and tik.main.server force-require it.
+      "serve"   ((requiring-resolve 'tik.serve/cmd-serve) parsed)
       ;; resolved lazily so no other verb loads the served skill's bytes;
       ;; tik.main force-requires it for the native image.
       "skill"   ((requiring-resolve 'tik.skill-verify/cmd-skill) parsed)

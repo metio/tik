@@ -25,3 +25,4 @@ board.html
 /target/
 /.derived-cache.json
 /.derived-cache.edn
+/target-split/
