@@ -215,6 +215,39 @@
           (println (str at) "derived —"
                    (str "stage " stage-id " became reachable")))))))
 
+(defn inbox-tickets
+  "The per-ticket input of the inbox lenses (`tik next` and the board's
+  per-role view): the `contributions` of every live ticket, each with
+  its :title, its resolved :roles, and :blocked-by when an upstream
+  ticket it `[:link :depends-on]`s is not settled yet. With
+  `include-settled?` settled tickets are derived too. The cache answers
+  settled? from a directory listing, so only live tickets pay for the
+  full contributions fold. Returns {:per-ticket [...] :errors [{:ticket
+  :error}] :settled n}, :settled counting the settled tickets skipped (nil
+  when none were)."
+  [s t include-settled?]
+  (let [rows (for [id (store/ticket-ids s)] [id (ticket-row s t id)])
+        errors (vec (for [[id row] rows :when (:error row)]
+                      {:ticket id :error (:error row)}))
+        live-ids (for [[id row] rows
+                       :when (nil? (:error row))
+                       :when (or include-settled? (not (:settled? row)))]
+                   id)]
+    {:per-ticket (vec (for [id live-ids
+                            :let [{:keys [events state process roles]} (ticket-ctx s id)
+                                  ;; an upstream that does not resolve names
+                                  ;; its reference: an unknown dependency
+                                  ;; never reads as met
+                                  blocked-by (mapv #(or (:tid %) (:target %))
+                                                   (unmet-deps s t id))]]
+                        (cond-> (assoc (next-lens/contributions id process events t roles)
+                                       :title (display-title state)
+                                       :roles roles)
+                          (seq blocked-by) (assoc :blocked-by blocked-by))))
+     :errors errors
+     :settled (when-not include-settled?
+                (count (filter (comp :settled? second) rows)))}))
+
 (defn cmd-next
   "The inbox: frontier actions across every ticket, sorted by unlock
   count, filtered by --actor when given. A rendering of tik.next — plus
@@ -223,34 +256,18 @@
   [{:keys [opts]}]
   (let [s (the-store)
         t (now)
-        include-settled? (:all opts)
-        ;; the cache answers settled? from a directory listing; only
-        ;; live tickets pay for the full contributions fold
-        live-ids (for [id (store/ticket-ids s)
-                       :let [row (ticket-row s t id)]
-                       :when (or include-settled? (not (:settled? row)))
-                       :when (or (nil? (:error row))
-                                 (do (binding [*out* *err*]
-                                       (println (str "skipping "
-                                                     (sid id)
-                                                     ": " (:error row))))
-                                     false))]
-                   id)
-        deps-blocked (set (filter #(seq (unmet-deps s t %)) live-ids))
-        per-ticket (for [id live-ids
-                         :when (not (contains? deps-blocked id))
-                         :let [{:keys [events process roles]} (ticket-ctx s id)]]
-                     (next-lens/contributions id process events t roles))
-        settled-skipped (when-not include-settled?
-                          (count (filter #(:settled? (ticket-row s t %))
-                                         (store/ticket-ids s))))
-        {:keys [items waiting settled] :as inbox}
+        {:keys [per-ticket errors settled]} (inbox-tickets s t (:all opts))
+        _ (binding [*out* *err*]
+            (doseq [{:keys [ticket error]} errors]
+              (println (str "skipping " (sid ticket) ": " error))))
+        deps-blocked (filter (comp seq :blocked-by) per-ticket)
+        {:keys [items waiting] :as inbox}
         (next-lens/inbox per-ticket (:actor opts)
                          {:include-settled? (:all opts)
                           :role (some-> (:role opts) parse-value)})
-        settled (or settled-skipped settled)]
+        settled (or settled (:settled inbox))]
     (when-not (emit-data opts inbox)
-            (if (empty? items)
+      (if (empty? items)
         (println "Nothing actionable"
                  (if (:actor opts) (str "for " (:actor opts)) "right now")
                  "right now.")

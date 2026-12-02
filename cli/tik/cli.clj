@@ -23,6 +23,7 @@
             [tik.gallery :as gallery]
             [tik.inspect :as inspect]
             [tik.linting :as linting]
+            [tik.passkey :as passkey]
             [tik.query :as query]
             [tik.rederive :as rederive]
             [tik.reporter-cmd :as reporter-cmd]
@@ -527,6 +528,7 @@
                   (admin/cmd-role parsed)
                   (query/cmd-roles parsed))
       "attest"  (admin/cmd-attest parsed)
+      "passkey" (passkey/cmd-passkey parsed)
       "work"    (workcmd/cmd-work parsed)
       "witness" (audit/cmd-witness parsed)
       "anchor"  (audit/cmd-anchor parsed)
