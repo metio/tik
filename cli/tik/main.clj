@@ -15,6 +15,7 @@
             [tik.backend]
             [tik.cli :as cli]
             [tik.cli-core :refer [process-exit!]]
+            [tik.desktop-notifier]
             [tik.mcp]
             [tik.notifier]
             [tik.serve]

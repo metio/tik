@@ -120,19 +120,20 @@
 (defn unsigned-definitions
   "The store's current definitions that lint clean and carry no
   publication signature of `who`, as {:process :hash}. A definition with
-  lint errors stays unsigned and is reported on stderr."
+  lint errors stays unsigned and is reported on stderr. `wanted?` is
+  called with {:process :hash}."
   [who wanted?]
   (vec
    (for [nm (available-processes)
-         :when (wanted? nm nil)
          :let [proc (load-process nm)
-               errors (filter #(= :error (:level %)) (lint/lint proc))]
+               hash (process/process-hash proc)]
+         :when (wanted? {:process nm :hash hash})
+         :let [errors (filter #(= :error (:level %)) (lint/lint proc))]
          :when (or (empty? errors)
                    (binding [*out* *err*]
                      (println (str "tik review: " nm " does not lint, so it stays"
                                    " unsigned: " (:msg (first errors))))
                      false))
-         :let [hash (process/process-hash proc)]
          :when (not (published-by? hash who))]
      {:process nm :hash hash})))
 
@@ -152,9 +153,10 @@
 
 (defn waiting-tickets
   "Every open ticket with a plan for `who`, as {:id :title :process
-  :stage :steps}. A ticket whose log lacks ancestors, or whose upstream
-  dependencies are unsettled, is left out: either would make the plan's
-  dry run disagree with the replica that holds the whole story."
+  :stage :steps :heads}. A ticket whose log lacks ancestors, or whose
+  upstream dependencies are unsettled, is left out: either would make the
+  plan's dry run disagree with the replica that holds the whole story.
+  `wanted?` is called with {:process :id :heads}."
   [s t who given-raw wanted?]
   (vec
    (for [id (sort-by str (store/ticket-ids s))
@@ -163,7 +165,7 @@
          :let [{:keys [events process roles state missing-parents]} (ticket-ctx s id)
                pname (process-name process)]
          :when (and (empty? missing-parents)
-                    (wanted? pname (str id))
+                    (wanted? {:process pname :id (str id) :heads (set (dag/heads events))})
                     (empty? (inspect/unmet-deps s t id)))
          :let [given (into {} (for [[k v] given-raw
                                     :let [path (parse-key k)]
@@ -266,15 +268,45 @@
 
 ;; --------------------------------------------------------------- command
 
-(defn- wanted-fn
-  "Positional filters: a process name, or a prefix of a ticket id. No
-  filters means everything."
+(defn heads-pin
+  "A ticket's heads as the text a pin names: the event ids, sorted, joined
+  by `+`."
+  [heads]
+  (str/join "+" (sort (map str heads))))
+
+(defn pin
+  "The pin naming `item` exactly as it is now: `NAME@HASH` for a
+  definition {:process :hash}, `ID@HEADS` for a ticket {:id :heads}."
+  [{:keys [process hash id heads]}]
+  (if id
+    (str id "@" (heads-pin heads))
+    (str process "@" hash)))
+
+(defn- pinned?
+  "Does the item {:process :hash} or {:id :heads} match the pin `left@right`?
+  A definition matches its name and the hash it has now, a ticket its full
+  id and the heads it has now, so a pin never names what changed or
+  arrived after it was written."
+  [[left right] {:keys [process hash id heads]}]
+  (if id
+    (and (= left id) (= right (heads-pin heads)))
+    (and (= left process) (= right (str hash)))))
+
+(defn wanted-fn
+  "Positional filters as a predicate over an item, {:process :hash} for a
+  definition or {:process :id :heads} for a ticket. A process name selects
+  its definition and its tickets, a prefix of a ticket id that ticket, and
+  a pin `NAME@HASH` or `ID@HEADS` exactly that definition or ticket while
+  it is unchanged. No filters means everything."
   [filters]
   (if (empty? filters)
     (constantly true)
-    (fn [pname id]
-      (boolean (some #(or (= % pname) (and id (str/starts-with? id %)))
-                     filters)))))
+    (let [pins (keep #(when (str/includes? % "@") (str/split % #"@" 2)) filters)
+          plain (remove #(str/includes? % "@") filters)]
+      (fn [{:keys [process id] :as item}]
+        (boolean (or (some #(pinned? % item) pins)
+                     (some #(or (= % process) (and id (str/starts-with? id %)))
+                           plain)))))))
 
 (defn- show-path
   "The fact path `path` written with dots."

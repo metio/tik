@@ -138,6 +138,11 @@
                    [--socket P] [--ttl PT1H]    Claude Code's Monitor tool or a script
   tik notify channel [--store S] [--where SEL]  subscribe as a Claude Code channel: a stdio
                                                 MCP server forwarding each hint
+  tik notify desktop [--config desktop.edn]    one desktop notification of what waits for
+                   [--actor A]                  your review (freedesktop, replaced, never
+                                                stacked); a click opens a confirming review
+                                                of exactly the items it announced, or signs
+                                                them with :on-click :sign
   tik bridge email [--config F] < msg           mail in: sender->actor per config;
                                                 [tik <id>] comments that ticket and
                                                 tik> key=value lines become facts;
@@ -308,7 +313,9 @@
   tik review [k=v ...] [<process>|<id> ...]     sign in one batch what waits on you alone:
          [--list] [--yes]                       unpublished definitions, and tickets whose
                                                 next stage needs only your signature on
-                                                recorded facts plus the k=v you pass
+                                                recorded facts plus the k=v you pass;
+                                                a pin <process>@<hash> or <id>@<heads>
+                                                names one item only while it is unchanged
   tik agent actions|set|attest <id> --actor A   the GATED agent surface: only what the
                                                 frontier admits for the role; everything
                                                 else is refused with the derived reason
