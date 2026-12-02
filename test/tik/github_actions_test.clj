@@ -9,7 +9,7 @@
             [tik.github-actions :as ga])
   (:import (java.time Duration Instant)))
 
-(def ^:private t (Instant/parse "2026-12-01T22:00:00Z"))
+(def ^:private ^Instant t (Instant/parse "2026-12-01T22:00:00Z"))
 (def ^:private fp "fp-1")
 (def ^:private etag "\"5a97138b\"")
 
