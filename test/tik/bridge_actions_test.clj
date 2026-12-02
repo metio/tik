@@ -18,7 +18,7 @@
             [tik.store.protocol :as store])
   (:import (java.time Instant)))
 
-(def ^:private t0 (Instant/parse "2026-12-01T22:00:00Z"))
+(def ^:private ^Instant t0 (Instant/parse "2026-12-01T22:00:00Z"))
 (def ^:private fp "fp")
 (def ^:private acfg (ga/config {}))
 
