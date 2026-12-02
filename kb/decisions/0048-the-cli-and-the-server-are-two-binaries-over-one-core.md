@@ -288,9 +288,7 @@ starts (`warm-in-background!`) and the per-request binding of `*warm*`
 router, which are server modules. The resumed work keeps
 `tik.derivation-cache` where it is, calls its warming functions only from
 server namespaces, and adds the kernel digest of "Release coupling" 4 to
-its key once the digest exists. That branch's own decision record is
-numbered 0047, which `main` has since given to the per-role board; it
-needs the next free number when it lands.
+its key once the digest exists. Its decision record is ADR 0052.
 
 ### Alternatives
 

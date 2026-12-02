@@ -12,10 +12,65 @@
   (:require [briko.loopback :as loopback]
             [clojure.string]
             [tik.board-http :as board-http]
-            [tik.cli-core :refer [*exit-fn* die resolve-id-soft the-store]]
+            [tik.cli-core :refer [*exit-fn* die now resolve-id-soft the-store]]
             [tik.context :as context]
+            [tik.derivation-cache :as dc]
             [tik.inspect :as inspect]
-            [tik.query :as query]))
+            [tik.query :as query])
+  (:import (java.io ByteArrayInputStream ByteArrayOutputStream)
+           (java.util.zip GZIPOutputStream)))
+
+(def ^:private gzip-threshold
+  "The smallest body worth compressing, in characters."
+  8192)
+
+(defn gzipped
+  "`response` compressed with gzip when `request` accepts it and the body
+  is a string of at least gzip-threshold characters; otherwise unchanged.
+  The board's HTML and EDN repeat stage and fact names on every card, so
+  they shrink to a small fraction for a client that is not on loopback."
+  [request {:keys [body] :as response}]
+  (if (and (string? body)
+           (>= (count body) gzip-threshold)
+           (re-find #"\bgzip\b" (str (get-in request [:headers "accept-encoding"]))))
+    (let [out (ByteArrayOutputStream.)]
+      (with-open [z (GZIPOutputStream. out)]
+        (.write z (.getBytes ^String body "UTF-8")))
+      (-> response
+          (assoc :body (ByteArrayInputStream. (.toByteArray out)))
+          (assoc-in [:headers "Content-Encoding"] "gzip")
+          (assoc-in [:headers "Vary"] "Accept-Encoding")))
+    response))
+
+(defn etag-matches?
+  "Does If-None-Match header value `header` name entity tag `tag`? The
+  comparison is weak (RFC 9110 13.1.2): a list of tags, each with or
+  without W/, or *."
+  [header tag]
+  (boolean
+   (when header
+     (some #(or (= "*" %) (= (str "\"" tag "\"") (clojure.string/replace % #"^W/" "")))
+           (map clojure.string/trim (clojure.string/split header #","))))))
+
+(defn- tagged
+  "Answer 304 when `request` already holds entity tag `tag`, else the
+  response `make` builds, carrying the tag. The tag digests every input
+  of the derivation (tik.derivation-cache/records), so an unchanged tag
+  means an unchanged answer. It is weak because gzip may encode the same
+  answer as other bytes."
+  [request tag make]
+  (let [etag (str "W/\"" tag "\"")]
+    (if (etag-matches? (get-in request [:headers "if-none-match"]) tag)
+      {:status 304 :headers {"ETag" etag "Vary" "Accept-Encoding"}}
+      (assoc-in (make) [:headers "ETag"] etag))))
+
+(defn board-data
+  "The board's data for a client that renders it itself: every ticket's
+  derived record (id, title, process, current and reached stages,
+  settled?, parked?, facts, what blocks each next stage, links, heads),
+  from the warm derivation cache."
+  [rows]
+  (mapv #(dissoc % :haystack) rows))
 
 (defn loopback-guard
   "The request guard of a server bound to `host` on `port`: a function of
@@ -48,9 +103,12 @@
         board (board-http/handler {:host host :port port} (board-http/state))]
   (fn [{:keys [uri] :as request}]
     (binding [*exit-fn* (fn [code]
-                          (throw (ex-info (str "tik exit " code) {:reason :tik/exit :code code})))]
+                          (throw (ex-info (str "tik exit " code) {:reason :tik/exit :code code})))
+              dc/*warm* (dc/request-scope)]
           (try
-            (cond
+            (gzipped
+             request
+             (cond
               (refusal request)
               (refusal request)
 
@@ -65,10 +123,20 @@
                (board request)
                (cond
               (= uri "/tickets.edn")
-              {:status 200
-               :headers {"Content-Type" "application/edn"}
-               :body (with-out-str
-                       (query/cmd-ls {:opts {:edn true :all true}}))}
+              (tagged request (:tag (dc/warm-records (the-store) (now)))
+                      (fn []
+                        {:status 200
+                         :headers {"Content-Type" "application/edn"}
+                         :body (with-out-str
+                                 (query/cmd-ls {:opts {:edn true :all true}}))}))
+
+              (= uri "/board.edn")
+              (let [{:keys [rows tag]} (dc/warm-records (the-store) (now))]
+                (tagged request tag
+                        (fn []
+                          {:status 200
+                           :headers {"Content-Type" "application/edn"}
+                           :body (with-out-str (prn (board-data rows)))})))
 
               (re-matches #"/explain/[0-9a-f-]+\.edn" uri)
               (let [prefix (second (re-matches #"/explain/([0-9a-f-]+)\.edn"
@@ -83,7 +151,7 @@
                    :body (str "tik: no unique ticket matching '" prefix
                               "'\n")}))
 
-              :else {:status 404 :body "tik: not found\n"})))
+              :else {:status 404 :body "tik: not found\n"}))))
             (catch Throwable e
               {:status 500
                :headers {"Content-Type" "text/plain; charset=utf-8"}
@@ -124,10 +192,14 @@
              :body "tik: not found; a store answers below /s/<store>/\n"}))))))
 
 (defn start-store-router!
-  "Serve `stores` on host:port; returns the function that stops it."
+  "Serve `stores` on host:port and start warming each board's records;
+  returns the function that stops it."
   [{:keys [host port] :as opts}]
-  (let [run-server (requiring-resolve 'org.httpkit.server/run-server)]
-    (run-server (store-router opts) {:port port :ip host})))
+  (let [run-server (requiring-resolve 'org.httpkit.server/run-server)
+        stop (run-server (store-router opts) {:port port :ip host})]
+    (doseq [{:keys [ctx board?]} (vals (:stores opts)) :when board?]
+      (context/with-store ctx (dc/warm-in-background!)))
+    stop))
 
 (defn cmd-serve
   "serve [--port N] [--host H] [--mcp-token-file F] [--surfaces http,mcp]:
@@ -136,10 +208,10 @@
   file is; a surface left out answers 404. --host is the address it
   listens on: 127.0.0.1 unless given when MCP is served, since /mcp writes
   over plain HTTP, else 0.0.0.0. GET / is the per-role inbox and
-  GET /board the same HTML as `tik board`, both freshly derived per
-  request, because derivation is cheap and caches lie eventually; on
-  loopback a passkey signs a browser in as its bound actor (ADR 0047). /tickets.edn and
-  /explain/<id>.edn expose the ADR 0016 data for tools. httpkit ships
+  GET /board the same HTML as `tik board`, both from records the warm derivation cache re-derives whenever
+  one of their inputs changed (ADR 0052); on
+  loopback a passkey signs a browser in as its bound actor (ADR 0047). /tickets.edn,
+  /board.edn and /explain/<id>.edn expose the ADR 0016 data for tools. httpkit ships
   inside babashka: zero new dependencies, and READ-ONLY on purpose —
   writes stay with the signed CLI/bridge/MCP surfaces where authorship
   is enforced. The MCP token is the first line of --mcp-token-file, a
@@ -171,6 +243,7 @@
     ;; resolved once every option is checked, so a refused option is
     ;; reported even where httpkit is not on the classpath (the JVM suite)
     ((requiring-resolve 'org.httpkit.server/run-server) handler {:port port :ip host})
+    (when board? (dc/warm-in-background!))
     (println (str "tik serves on http://" host ":" port ":"
                   (when board? " the board (read-only)")
                   (when (and board? mcp) " and")

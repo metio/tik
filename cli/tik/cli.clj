@@ -117,7 +117,7 @@
   tik board [<file.html>]                       the whole board as ONE dependency-free
                                                 HTML file — mail it, archive it
   tik serve [--port N] [--host H]               the live board over HTTP (read-only;
-            [--mcp-token-file F]                /tickets.edn + /explain/<id>.edn for tools),
+            [--mcp-token-file F]                /tickets.edn, /board.edn, /explain/<id>.edn),
             [--surfaces http,mcp]               and MCP on /mcp behind a bearer token
   tik mcp                                        MCP server over stdio: the frontier as an
                                                 agent's gated tool surface (TIK_ACTOR/TIK_KEY)

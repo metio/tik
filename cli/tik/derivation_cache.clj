@@ -1,0 +1,355 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+(ns tik.derivation-cache
+  "The warm derivation cache of a long-running server (ADR 0052): one
+  derived record per ticket, kept in memory across requests, so a board
+  or a listing re-derives only the tickets whose inputs changed.
+
+  Derivation is a pure function of four inputs, and the cache key names
+  every one of them:
+
+  - the ticket's event set: a digest of the names in its event directory
+    (event files are content-addressed, so a new event, a migration to a
+    reprocessed definition, a pack or a new signature is a new name),
+    with the size and modification time of the pack files, whose names
+    may be reused;
+  - the pinned definition: its content hash, and the size and
+    modification time of the archived file, so an archive edited in place
+    is noticed; a ticket whose pin is not archived derives under the
+    mutable named file and is never cached;
+  - the store salt: the digests of roles.edn, actors, signatures.edn and
+    pq-signers, which change who counts without touching any ticket;
+  - now: a record is valid from the instant it was derived until the next
+    instant at which a guard could change its verdict (see `horizon`).
+
+  The record is derived state and never authoritative (ADR 0013): it is
+  served only when every key part matches, `clear!` throws it away at no
+  cost but time, and nothing is written to disk. Derivation reads no
+  signature verdicts, so the cache cannot hold a stage that verification
+  would refuse and the derivation would not also produce."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.walk :as walk]
+            [tik.canonical :as canonical]
+            [tik.cli-core :as core]
+            [tik.explain :as explain]
+            [tik.guard :as guard]
+            [tik.next :as next-lens]
+            [tik.reduce :as red]
+            [tik.stage :as stage]
+            [tik.store.protocol :as store])
+  (:import (java.io File)
+           (java.nio.file Files)
+           (java.time Duration Instant)))
+
+(def ^:dynamic *warm*
+  "nil, or while a long-running server answers one request, the scope of
+  that request (`request-scope`): lenses with a disk-cached fast path for
+  one-shot commands read the warm records instead, and every lens of the
+  request reads the same records, derived at one instant."
+  nil)
+
+(def ^:private ^:dynamic *warming*
+  "True on the thread of the pass a server starts when it begins to
+  listen, which must not wait for itself."
+  false)
+
+(defonce ^{:doc "Every store's warm state, by canonical store root:
+  {root {:entries {ticket-id record} :definitions {path [stamp process]}}}.
+  Keyed by root because a multi-store backend serves several stores from
+  one process, and one store's records must never answer for another."}
+  state
+  (atom {}))
+
+(defn clear!
+  "Throw away every warm record of every store."
+  []
+  (reset! state {}))
+
+(defn- root-key
+  "The canonical root of the bound store, the key of its warm state."
+  []
+  (str (.getCanonicalFile (io/file (core/root)))))
+
+(defn- file-digest
+  "sha256 of `f`'s bytes, or \"absent\"."
+  [^File f]
+  (if (.isFile f)
+    (canonical/sha256-hex-bytes (Files/readAllBytes (.toPath f)))
+    "absent"))
+
+(def salt-files
+  "The store files every ticket's derivation or verification reads
+  besides its own log: the role register and the trust files."
+  ["roles.edn" "actors" "signatures.edn" "pq-signers"])
+
+(defn store-salt
+  "A digest of the files in `salt-files`. A change to any of them makes
+  every warm record of the store stale."
+  []
+  (canonical/sha256-hex
+   (str/join "\n" (map #(str % " " (file-digest (io/file (core/root) %))) salt-files))))
+
+(defn- stat
+  "The size and modification time of `f`, for files whose name may be
+  rewritten in place."
+  [^File f]
+  (str (.length f) "@" (.lastModified f)))
+
+(defn event-token
+  "The identity of ticket `id`'s event set. For a file store, whose event
+  directories lie under `tickets-dir`, every name in the ticket's event
+  directory, sorted, with the size and modification time of the pack
+  files (`events.*`), whose names a repack may reuse; it is kept as the
+  names themselves, since comparing them costs less than digesting
+  them. A store without event directories (SQLite, `tickets-dir` nil)
+  digests the event ids and sidecar names read through the store, which
+  spares the fold but not the read."
+  [s ^File tickets-dir id]
+  (let [d (when tickets-dir (io/file tickets-dir (str id) "events"))]
+    (if (and d (.isDirectory ^File d))
+      (str/join "\n"
+                (sort (for [^File f (.listFiles ^File d)
+                            :let [n (.getName f)]]
+                        (if (str/starts-with? n "events.") (str n " " (stat f)) n))))
+      (canonical/sha256-hex
+       (str/join "\n"
+                 (concat (sort (map (comp str :event/id) (store/events s id)))
+                         (sort (store/sidecar-names s id))))))))
+
+(defn- definition-stamp
+  "The size and modification time of the archived definition `hash`, or
+  nil when it is not archived."
+  [hash]
+  (when hash
+    (let [f (core/by-hash-file hash)]
+      (when (.isFile f) (stat f)))))
+
+(defn- load-definition
+  "The pinned definition of ticket state `ticket-state`, parsed once per
+  archived file and stamp; a ticket without an archived pin falls back to
+  core/load-pinned-process unmemoized."
+  [rk ticket-state]
+  (let [hash (:process-hash ticket-state)
+        stamp (definition-stamp hash)
+        path (some-> hash core/by-hash-file str)]
+    (if-not stamp
+      (core/load-pinned-process ticket-state)
+      (let [[cached-stamp proc] (get-in @state [rk :definitions path])]
+        (if (= stamp cached-stamp)
+          proc
+          (let [proc (core/load-pinned-process ticket-state)]
+            (swap! state assoc-in [rk :definitions path] [stamp proc])
+            proc))))))
+
+(defn time-durations
+  "Every duration a time guard of `process` names, parsed; nil when one
+  does not parse, which makes a record uncacheable rather than guessed."
+  [process]
+  (let [found (volatile! [])]
+    (walk/postwalk
+     (fn [x]
+       (when (and (vector? x) (#{:attested-within :elapsed-since} (first x)) (= 3 (count x)))
+         (vswap! found conj (nth x 2)))
+       x)
+     (:process/stages process))
+    (try (mapv #(Duration/parse (str %)) @found)
+         (catch Exception _ nil))))
+
+(defn horizon
+  "The first instant at or after `t` at which a derivation of `events`
+  under `process` might differ from its value at `t`, or nil when none
+  exists.
+
+  Time enters a derivation in three places only: the fold clamps an event
+  claimed after now to now (stage/evolve), :elapsed-since compares now
+  with the creation instant plus its duration, and :attested-within
+  compares now with an attestation's instant plus its duration. Each
+  verdict is therefore constant between the instants {at} and
+  {at + d}, for every event's claimed `at` and every duration `d` a time
+  guard names. This takes every such instant, over every event rather
+  than only the ones a guard reads, so the set is a superset of the real
+  change points and the horizon can only come early. An instant equal
+  to `t` counts, because :attested-within changes just after it; the
+  record is then valid for no later instant at all.
+
+  A process whose time-guard durations do not parse, or an event whose
+  instant is not an Instant, returns `t`: the record is then valid for
+  no later instant, rather than for a window guessed around a value the
+  guards would read differently."
+  ^Instant [process events ^Instant t]
+  (if-let [ds (when (every? #(instance? Instant (:event/at %)) events)
+                (time-durations process))]
+    (let [ats (map :event/at events)
+          points (concat ats (for [^Instant a ats, ^Duration d ds] (.plus a d)))]
+      (reduce (fn [^Instant best ^Instant p]
+                (if (and (not (.isBefore p t)) (or (nil? best) (.isBefore p best))) p best))
+              nil points))
+    t))
+
+(defn- derive-record
+  "The full derived record of ticket `id` at `t`: what the board and the
+  listing render, with no event kept."
+  [s t id ctx-opts]
+  (let [{:keys [events state process roles heads missing-parents]}
+        (core/ticket-ctx s id ctx-opts)
+        reached (stage/effective-reached process events t roles)
+        current (stage/current-stages process reached)
+        fm (guard/fact-map state)
+        title (core/display-title state)]
+    {:record (cond-> {:id id
+                      :title title
+                      :process (:process state)
+                      :process-id (or (:process/id process) (:process state))
+                      :process-hash (:process-hash state)
+                      :current (set current)
+                      :reached (set reached)
+                      :settled? (next-lens/settled-reached? process reached)
+                      :parked? (contains? (set current) :parked)
+                      :depth (if (seq current)
+                               (apply min (map #(count (stage/ancestor-closure process %)) current))
+                               -1)
+                      :repo (red/fact-value state [:repo])
+                      :describe (some fm [[:description] [:summary] [:statement]])
+                      :facts fm
+                      :blocks (vec (explain/explain process events t roles reached))
+                      :roles roles
+                      :contributions (next-lens/contributions id process events t roles)
+                      :links (vec (core/link-facts state))
+                      :heads (vec (sort (map str heads)))
+                      :last-event-ms (reduce (fn [acc e] (max acc (inst-ms (:event/at e)))) 0 events)
+                      :haystack (str/lower-case
+                                 (str title " " (str/join " " (map (comp str :value)
+                                                                   (vals (:facts state))))))}
+               (seq missing-parents) (assoc :missing-parents missing-parents))
+     :until (horizon process events t)}))
+
+(defn- fresh?
+  "Does the warm `entry` answer for ticket token `tok`, salt `salt`,
+  definition stamp `stamp` and instant `t`?"
+  [entry tok salt stamp ^Instant t]
+  (and entry
+       (some? stamp)
+       (= tok (:token entry))
+       (= salt (:salt entry))
+       (= stamp (:stamp entry))
+       (not (.isBefore t ^Instant (:from entry)))
+       (let [^Instant until (:until entry)]
+         (or (nil? until) (.isBefore t until)))))
+
+(defn- error-record
+  "A ticket that cannot derive, as a visible record: aggregate views show
+  it and keep going (core/error-row's shape plus :id)."
+  [id e]
+  (assoc (core/error-row id e) :id id :current #{:error} :reached #{} :facts {} :blocks []))
+
+(defn- record*
+  "[record tag-line]: the warm record of ticket `id` at `t` within one
+  pass (see `pass`), and the line the entity tag digests for it. A
+  record that cannot derive is an error record and is never cached, so a
+  transient failure does not outlive the request; neither is a record
+  whose definition is not archived, since the mutable named file can
+  change unseen."
+  [s ^Instant t id {:keys [rk tickets-dir salt ctx-opts stamp-of]}]
+  (let [tok (event-token s tickets-dir id)
+        entry (get-in @state [rk :entries id])
+        uncached (str id " uncached " t)]
+    (if (fresh? entry tok salt (stamp-of (:process-hash (:record entry))) t)
+      [(:record entry) (:tag-line entry)]
+      (try
+        (let [{:keys [record until]} (derive-record s t id @ctx-opts)
+              stamp (stamp-of (:process-hash record))]
+          (if stamp
+            (let [line (str id " " (canonical/sha256-hex tok) " " stamp " " t " " until)
+                  e {:token tok :salt salt :stamp stamp :from t :until until
+                     :record record :tag-line line}]
+              (swap! state assoc-in [rk :entries id] e)
+              [record (if (fresh? e tok salt stamp t) line uncached)])
+            [record uncached]))
+        (catch Exception e
+          [(error-record id e) uncached])))))
+
+(defn- pass
+  "What one pass over a store's tickets shares: the store's key in
+  `state`, its tickets directory (nil when it keeps none), its salt, a
+  delay of the ticket-ctx options (the definition memo and the role
+  register, read only when a record has to be derived; a register that
+  refuses to read is left for each ticket to report, as ticket-ctx
+  would), and the definition stamps, read once per definition."
+  []
+  (let [rk (root-key)
+        stamps (atom {})]
+    {:rk rk
+     :tickets-dir (when (nil? (core/db-path)) (io/file (core/root) "tickets"))
+     :salt (store-salt)
+     :ctx-opts (delay
+                 (merge {:load-process #(load-definition rk %)}
+                        (try {:register (core/role-register)}
+                             (catch clojure.lang.ExceptionInfo _ {}))))
+     :stamp-of (fn [hash]
+                 (if (contains? @stamps hash)
+                   (get @stamps hash)
+                   (get (swap! stamps assoc hash (definition-stamp hash)) hash)))}))
+
+(defn record
+  "The derived record of ticket `id` of store `s` at `t`, from the warm
+  cache when every input still matches."
+  [s t id]
+  (first (record* s t id (pass))))
+
+(defn records
+  "The derived record of every ticket of store `s` at `t`, in
+  store/ticket-ids order, plus :tag, a digest of every input those
+  records were derived from: the salt, each ticket's token and
+  definition stamp, and each record's validity. Two calls with the same
+  tag answered the same records, so it serves as an HTTP entity tag; a
+  record that is not cached digests `t` and so never repeats a tag.
+  Records of tickets that left the store are dropped from the cache."
+  [s t]
+  (when-let [warming (when-not *warming* (get-in @state [(root-key) :warming]))]
+    ;; a pass started at server start derives the same records; waiting
+    ;; for it turns this pass into cache hits instead of a second
+    ;; derivation of every ticket competing for the same cores
+    (deref warming))
+  (let [{:keys [rk salt] :as p} (pass)
+        ids (vec (store/ticket-ids s))
+        ;; tickets derive independently; pmap's futures carry the
+        ;; bound store context to their threads
+        pairs (vec (pmap #(record* s t % p) ids))]
+    (swap! state update-in [rk :entries] #(select-keys % ids))
+    {:rows (mapv first pairs)
+     :tag (canonical/sha256-hex (str salt "\n" (str/join "\n" (map second pairs))))}))
+
+(defn request-scope
+  "A fresh scope for one request, to bind to *warm*."
+  []
+  (atom {}))
+
+(defn warm-records
+  "`records` of store `s`, derived once per request and store: the first
+  call of a request derives at `t`, later ones answer the same rows and
+  tag, so every lens of one response agrees. Outside a request scope it
+  is `records`."
+  [s t]
+  (if-let [scope *warm*]
+    (let [rk (root-key)]
+      (or (get @scope rk)
+          (get (swap! scope #(if (contains? % rk) % (assoc % rk (records s t)))) rk)))
+    (records s t)))
+
+(defn warm-in-background!
+  "Derive every ticket of the bound store on another thread, so the first
+  request after a server starts finds its records warm. The thread
+  carries the caller's store context. A failure is dropped: the next
+  request derives again and reports it."
+  []
+  (let [rk (root-key)
+        done (promise)]
+    (swap! state assoc-in [rk :warming] done)
+    (future
+      (try (binding [*warm* nil *warming* true]
+             (records (core/the-store) (core/now)))
+           (catch Throwable _ nil)
+           (finally
+             (swap! state update rk dissoc :warming)
+             (deliver done true))))))

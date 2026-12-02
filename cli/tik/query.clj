@@ -13,6 +13,7 @@
                                   link-facts link-lines now open-ticket-rows
                                   resolve-id-soft signed-event-ids store-established?
                                   the-store ticket-row]]
+            [tik.derivation-cache :as dc]
             [tik.dupe :as dupe]
             [tik.explain :as explain]
             [tik.guard :as guard]
@@ -253,9 +254,11 @@
         t (now)
         rows (if-not (:where opts)
                ;; the cached fast path: one directory listing per
-               ;; unchanged ticket, zero event reads
-               (for [id (store/ticket-ids s)
-                     :let [row (ticket-row s t id)]]
+               ;; unchanged ticket, zero event reads; a server answers
+               ;; from its warm records (ADR 0052)
+               (for [[id row] (if dc/*warm*
+                                (map (juxt :id identity) (:rows (dc/warm-records s t)))
+                                (map (juxt identity #(ticket-row s t %)) (store/ticket-ids s)))]
                  (assoc row
                         :id id
                         :current (set (:current row))
@@ -407,15 +410,15 @@
   [{:keys [pos]}]
   (let [s (the-store)
         t (now)
-        rows (for [{:keys [id events state process roles]} (all-ticket-ctx s)
-                   :let [reached (stage/effective-reached process events t roles)
-                         current (stage/current-stages process reached)
-                         settled? (next-lens/settled-reached? process reached)]]
-               {:id id :title (display-title state) :process (:process state)
-                :current current :settled? settled?
-                :parked? (contains? current :parked)
-                :facts (sort-by (comp pr-str key) (guard/fact-map state))
-                :blocks (explain/explain process events t roles reached)})
+        ;; the warm derivation cache (ADR 0052); a ticket that cannot
+        ;; derive is named on stderr and left off the board, as
+        ;; all-ticket-ctx does for the other whole-store lenses
+        rows (for [{:keys [id error] :as row} (:rows (dc/warm-records s t))
+                   :let [_ (when error
+                             (binding [*out* *err*]
+                               (println (str "skipping " (sid id) ": " error))))]
+                   :when (not error)]
+               (update row :facts #(sort-by (comp pr-str key) %)))
         chip (fn [{:keys [settled? parked?]}]
                (cond settled? "chip done" parked? "chip parked" :else "chip live"))
         html
