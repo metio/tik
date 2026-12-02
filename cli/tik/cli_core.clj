@@ -530,16 +530,16 @@
   so, rather than presenting a mid-sync view with the confidence of a
   complete one.
 
-  `opts` lets a long-running caller share work across tickets:
+  `shared` lets a long-running caller share work across tickets:
   :load-process replaces load-pinned-process (a memo over immutable
   archived definitions), and :register, when the key is present, is the
   role register already read for this request instead of re-reading
   roles.edn per ticket."
   ([s id] (ticket-ctx s id {}))
-  ([s id opts]
+  ([s id shared]
   (let [evs (store/events s id)
         state (red/ticket-state evs)
-        proc ((:load-process opts load-pinned-process) state)
+        proc ((:load-process shared load-pinned-process) state)
         absent (dag/missing-parents evs)]
     (when (seq absent)
       (binding [*out* *err*]
@@ -551,8 +551,8 @@
              ;; who is in a role is store state, not a rule of the
              ;; pinned definition (tik.process/resolve-roles)
              :roles (process/resolve-roles (:process/roles proc {})
-                                           (if (contains? opts :register)
-                                             (:register opts)
+                                           (if (contains? shared :register)
+                                             (:register shared)
                                              (role-register)))
              :heads (dag/heads evs)}
       (seq absent) (assoc :missing-parents (vec (sort absent)))))))

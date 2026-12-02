@@ -183,14 +183,14 @@
               (fn [s]
                 (let [t (Instant/now)]
                   (dc/records s t)
-                  (is (= 0 (second (derivations #(dc/records s t))))))))))
+                  (is (zero? (second (derivations #(dc/records s t))))))))))
 
 (deftest a-server-warms-its-records-before-the-first-request
   (let [{:keys [root]} (timed-store!)]
     (in-store root
               (fn [s]
                 @(dc/warm-in-background!)
-                (is (= 0 (second (derivations #(dc/records s (Instant/now))))))))))
+                (is (zero? (second (derivations #(dc/records s (Instant/now))))))))))
 
 (deftest a-new-event-re-derives-its-ticket
   (let [{:keys [root id]} (timed-store!)]
@@ -227,7 +227,7 @@
                   (dc/records s t)
                   (spit (io/file root "actors") "# nobody yet\n" :append true)
                   (is (= 1 (second (derivations #(dc/records s t)))))
-                  (is (= 0 (second (derivations #(dc/records s t))))))))))
+                  (is (zero? (second (derivations #(dc/records s t))))))))))
 
 (deftest time-crossing-elapsed-since-re-derives
   (let [{:keys [root id]} (timed-store!)]
@@ -235,7 +235,7 @@
               (fn [s]
                 (let [c (created-at s id)]
                   (is (not (contains? (current s (plus c "PT30M") id) :waited)))
-                  (is (= 0 (second (derivations #(dc/records s (plus c "PT59M"))))))
+                  (is (zero? (second (derivations #(dc/records s (plus c "PT59M"))))))
                   (is (contains? (current s (plus c "PT1H") id) :waited)
                       "the record ends where the guard's verdict changes"))))))
 
