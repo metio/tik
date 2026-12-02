@@ -133,6 +133,7 @@
                     (assoc :not-actor (:by r))
                     hint (assoc :hint hint)))]
     {:ticket ticket-id
+     :current (stage/current-stages process reached)
      :actions (vec (distinct actions))
      ;; attention debt: how long this ticket has sat untouched. Events
      ;; are points; the inbox uses the last one as "someone last looked
@@ -185,6 +186,74 @@
     (run! action! (:actions c)))
   per-ticket)
 
+(defn admits?
+  "Whether contribution `action` is work for the selection `who`, a map
+  whose keys all have to hold: `:actor` an actor it is admissible? for,
+  `:role` the role it is restricted to, and `:unrestricted?` true for an
+  action no role restricts. An empty or nil selection admits every
+  action, which is the unfiltered inbox."
+  [action who]
+  (let [{:keys [actor role unrestricted?]} (shape/plain-map :who who)]
+    (and (admissible? action actor)
+         (or (nil? role) (= role (:role action)))
+         (or (not unrestricted?) (= :anyone (:who action))))))
+
+(defn work
+  "For a selection `who` (see `admits?`): the tickets holding at least
+  one action it admits, each with only those actions. The one per-ticket
+  filter behind the inbox (`inbox` groups its actions) and the board's
+  per-role view, so the two cannot list different work.
+
+  `per-ticket` is a coll of `contributions` results; an entry may carry
+  `:blocked-by`, the upstream tickets its `[:link :depends-on]` waits
+  on, and any keys a caller adds for display, which pass through.
+  Settled tickets are dropped unless `include-settled?`. A blocked ticket
+  goes to :blocked instead of :tickets, because its work cannot start.
+
+  Returns {:tickets [entry with :actions narrowed, :waiting dropped]
+           :blocked [the same, for blocked tickets]
+           :settled <count of settled tickets hidden>}, both lists in the
+  order of `per-ticket`."
+  ([per-ticket who] (work per-ticket who nil))
+  ([per-ticket who opts]
+   (contributions! per-ticket)
+   (shape/plain-map :who who)
+   (let [{:keys [include-settled?]} (shape/plain-map :opts opts)
+         narrowed (for [c per-ticket
+                        :when (or include-settled? (not (:settled? c)))
+                        :let [actions (filterv #(admits? % who) (:actions c))]
+                        :when (seq actions)]
+                    (-> c (dissoc :waiting) (assoc :actions actions)))
+         blocked? #(seq (:blocked-by %))]
+     {:tickets (vec (remove blocked? narrowed))
+      :blocked (filterv blocked? narrowed)
+      :settled (if include-settled? 0 (count (filter :settled? per-ticket)))})))
+
+(defn role-index
+  "Every role the live tickets of `per-ticket` derive under, with how
+  much work it has: role -> {:members #{actors} :tickets n :blocked n},
+  where :tickets counts the unblocked tickets holding an action
+  restricted to that role and :blocked the blocked ones. Each entry
+  carries its resolved roles under :roles (role -> {:members [...]});
+  members are the union over the tickets, since tickets pinned to
+  different definitions may resolve a role differently. A role with no
+  work still appears, with zero counts."
+  [per-ticket]
+  (contributions! per-ticket)
+  (let [live (remove :settled? per-ticket)
+        members (reduce (fn [acc c]
+                          (reduce-kv (fn [m role {ms :members}]
+                                       (update m role (fnil into #{}) ms))
+                                     acc (shape/roles (or (:roles c) {}))))
+                        {} live)
+        roles (into (set (keys members)) (keep :role) (mapcat :actions live))]
+    (into (sorted-map-by #(compare (str %1) (str %2)))
+          (for [role roles
+                :let [{:keys [tickets blocked]} (work live {:role role})]]
+            [role {:members (get members role #{})
+                   :tickets (count tickets)
+                   :blocked (count blocked)}]))))
+
 (defn inbox
   "Group contributions from many tickets into the inbox: items sorted by
   how much each action unlocks, optionally filtered to what `actor` may
@@ -192,6 +261,8 @@
 
   Settled tickets (sticky terminal reached) are dropped unless
   `include-settled?` — finished work's escape hatches are not next work.
+  A ticket carrying `:blocked-by` waits on an upstream ticket and is
+  left out, its waiting reasons too. The actions come from `work`.
 
   Items that would replace a settled fact (see `overwrites`) carry
   :overwrites? and sort after every item that only adds evidence.
@@ -205,15 +276,16 @@
   ([per-ticket actor opts]
    (contributions! per-ticket)
    (let [{:keys [include-settled? role]} (shape/plain-map :opts opts)
-         live (if include-settled?
-                per-ticket
-                (remove :settled? per-ticket))
+         live (remove #(seq (:blocked-by %))
+                      (if include-settled?
+                        per-ticket
+                        (remove :settled? per-ticket)))
          stale-of (into {} (map (juxt :ticket :stale-ms)) live)
          ;; four-eyes excludes its :by from the actor view (they can't
          ;; break the tie); the unfiltered inbox (actor nil) still lists it
-         actions (cond->> (filter #(admissible? % actor)
-                                  (mapcat :actions live))
-                   role (filter #(= role (:role %))))
+         actions (mapcat :actions
+                         (:tickets (work per-ticket (cond-> {:actor actor} role (assoc :role role))
+                                         {:include-settled? include-settled?})))
          ;; an action that adds evidence on one ticket and replaces a
          ;; settled fact on another is two items, so neither reads as
          ;; the other

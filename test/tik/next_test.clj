@@ -318,3 +318,69 @@
     (is (not-any? :overwrites (:unlocks (first decision-items))))
     (is (every? #(= {[:decision] :accepted} (:overwrites %))
                 (:unlocks (second decision-items))))))
+
+;; ------------------------------------------------- work and role-index
+
+(def ^:private t1 #uuid "018f2f6e-7c1a-7000-8000-000000000101")
+(def ^:private t2 #uuid "018f2f6e-7c1a-7000-8000-000000000102")
+(def ^:private t3 #uuid "018f2f6e-7c1a-7000-8000-000000000103")
+(def ^:private t4 #uuid "018f2f6e-7c1a-7000-8000-000000000104")
+
+(def ^:private register
+  {:maintainer {:members ["seb"]} :handlers {:members ["claude" "seb"]} :idle {:members ["nobody"]}})
+
+(def ^:private per-ticket
+  "Four tickets: t1 has maintainer work and anyone's work, t2 handlers'
+  work but waits on t3, t3 is settled, t4 is four-eyes work seb asserted."
+  [{:ticket t1 :roles register :stale-ms 10 :waiting [{:ticket t1 :stage :later :reason :time}]
+    :actions [{:ticket t1 :stage :approved :action [:set [:approval]] :who #{"seb"} :role :maintainer}
+              {:ticket t1 :stage :described :action [:set [:intent]] :who :anyone}]}
+   {:ticket t2 :roles register :stale-ms 20 :blocked-by [t3]
+    :actions [{:ticket t2 :stage :handled :action [:set [:handling]] :who #{"claude" "seb"} :role :handlers}]}
+   {:ticket t3 :roles register :settled? true
+    :actions [{:ticket t3 :stage :reopened :action [:set [:reopen]] :who :anyone}]}
+   {:ticket t4 :roles register
+    :actions [{:ticket t4 :stage :tie :action [:set [:verdict]] :who :anyone :not-actor "seb"}]}])
+
+(deftest admits-holds-every-key-of-the-selection
+  (let [[m a] (:actions (first per-ticket))]
+    (is (next-lens/admits? m {}))
+    (is (next-lens/admits? m {:actor "seb"}))
+    (is (not (next-lens/admits? m {:actor "claude"})))
+    (is (next-lens/admits? m {:role :maintainer}))
+    (is (not (next-lens/admits? m {:role :handlers})))
+    (is (not (next-lens/admits? m {:unrestricted? true})))
+    (is (next-lens/admits? a {:unrestricted? true :actor "claude"}))
+    (is (not (next-lens/admits? m {:actor "seb" :role :handlers})) "every key has to hold")))
+
+(deftest work-narrows-each-ticket-to-the-selections-actions
+  (let [{:keys [tickets blocked settled]} (next-lens/work per-ticket {:actor "seb"})]
+    (is (= [t1] (map :ticket tickets)) "t4 is seb's own tie, t3 settled, t2 blocked")
+    (is (= 2 (count (:actions (first tickets)))))
+    (is (not (contains? (first tickets) :waiting)))
+    (is (= [t2] (map :ticket blocked)) "blocked work is listed apart, never dropped")
+    (is (= 1 settled)))
+  (is (= [t1 t4] (map :ticket (:tickets (next-lens/work per-ticket {:actor "claude"})))))
+  (is (= [t1] (map :ticket (:tickets (next-lens/work per-ticket {:role :maintainer})))))
+  (is (= [t1 t4] (map :ticket (:tickets (next-lens/work per-ticket {:unrestricted? true})))))
+  (is (= [t1 t3 t4] (map :ticket (:tickets (next-lens/work per-ticket {} {:include-settled? true}))))))
+
+(deftest role-index-counts-every-role-the-register-names
+  (is (= {:handlers {:members #{"claude" "seb"} :tickets 0 :blocked 1}
+          :idle {:members #{"nobody"} :tickets 0 :blocked 0}
+          :maintainer {:members #{"seb"} :tickets 1 :blocked 0}}
+         (into {} (next-lens/role-index per-ticket)))))
+
+(deftest the-inbox-and-work-list-the-same-actions
+  ;; the inbox groups what work selects, so for every actor and role the
+  ;; set of [ticket action] pairs is the same through both
+  (doseq [actor [nil "seb" "claude" "nobody"]
+          role [nil :maintainer :handlers]]
+    (let [who (cond-> {:actor actor} role (assoc :role role))
+          via-work (set (for [c (:tickets (next-lens/work per-ticket who))
+                              a (:actions c)]
+                          [(:ticket a) (:action a)]))
+          via-inbox (set (for [item (:items (next-lens/inbox per-ticket actor {:role role}))
+                               u (:unlocks item)]
+                           [(:ticket u) (:action item)]))]
+      (is (= via-work via-inbox) (pr-str who)))))

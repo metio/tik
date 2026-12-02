@@ -63,7 +63,7 @@
         handler (serve/request-handler {:host "0.0.0.0" :port 7777 :board? true})]
     (binding [cli-core/*exit-fn* (fn [code] (reset! exited code) (throw (ex-info "exited" {})))]
       (with-redefs [query/cmd-board (fn [_] (cli-core/die "no process named 'gone'"))]
-        (let [r (handler {:uri "/" :headers {"host" "tik.example.org"}})]
+        (let [r (handler {:request-method :get :uri "/board" :headers {"host" "tik.example.org"}})]
           (is (= 500 (:status r)))
           (is (re-find #"tik exit 1" (:body r))))))
     (is (nil? @exited))))

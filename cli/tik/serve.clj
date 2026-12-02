@@ -1,15 +1,17 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.serve
-  "tik serve: the live board over HTTP, read-only. Serves the board HTML
-  (query/cmd-board), /tickets.edn (query/cmd-ls), and /explain/<id>.edn
-  (inspect/cmd-explain) for tools — every response is a rendering of the
+  "tik serve: the live board over HTTP, read-only. Serves the per-role
+  inbox and passkey sign-in (tik.board-http, ADR 0047), the full board at
+  /board (query/cmd-board), /tickets.edn (query/cmd-ls), and
+  /explain/<id>.edn (inspect/cmd-explain) for tools — every response is a rendering of the
   same derivation, so nothing here is authoritative. With
   --mcp-token-file it also speaks MCP on /mcp (tik.mcp/http-endpoint), the
   one writing surface, gated by the frontier like `tik mcp`. httpkit and
   tik.mcp are resolved lazily so the namespace loads on babashka."
   (:require [briko.loopback :as loopback]
             [clojure.string]
+            [tik.board-http :as board-http]
             [tik.cli-core :refer [*exit-fn* die resolve-id-soft the-store]]
             [tik.context :as context]
             [tik.inspect :as inspect]
@@ -39,9 +41,11 @@
   down for every client. So each request runs with *exit-fn* bound to a
   throw, ids resolve softly (404, not exit), and anything that raises
   answers 500 with words, request-scoped. `mcp`, when given, is the
-  ring handler of /mcp (tik.mcp/http-endpoint)."
+  ring handler of /mcp (tik.mcp/http-endpoint). The board's own routes
+  (tik.board-http) keep their sessions in memory, one set per handler."
   [{:keys [host port board? mcp]}]
-  (let [refusal (loopback-guard host port)]
+  (let [refusal (loopback-guard host port)
+        board (board-http/handler {:host host :port port} (board-http/state))]
   (fn [{:keys [uri] :as request}]
     (binding [*exit-fn* (fn [code]
                           (throw (ex-info (str "tik exit " code) {:reason :tik/exit :code code})))]
@@ -56,11 +60,10 @@
               (not board?)
               {:status 404 :body "tik: not found\n"}
 
-              (= uri "/")
-              {:status 200
-               :headers {"Content-Type" "text/html; charset=utf-8"}
-               :body (with-out-str (query/cmd-board {:pos []}))}
-
+              :else
+              (or
+               (board request)
+               (cond
               (= uri "/tickets.edn")
               {:status 200
                :headers {"Content-Type" "application/edn"}
@@ -80,7 +83,7 @@
                    :body (str "tik: no unique ticket matching '" prefix
                               "'\n")}))
 
-              :else {:status 404 :body "tik: not found\n"})
+              :else {:status 404 :body "tik: not found\n"})))
             (catch Throwable e
               {:status 500
                :headers {"Content-Type" "text/plain; charset=utf-8"}
@@ -109,7 +112,13 @@
         refusal
         (let [[_ n rest] (re-matches #"/s/([^/]+)(/.*)?" (str uri))]
           (if-let [{:keys [ctx handler]} (get handlers n)]
-            (context/with-store ctx (handler (assoc request :uri (or rest "/"))))
+            (if (nil? rest)
+              ;; the board's links are relative to the store's directory
+              {:status 308 :headers {"Location" (str "/s/" n "/")} :body ""}
+              (context/with-store ctx (handler (assoc request
+                                                    :uri (or rest "/")
+                                                    :tik/base (str "/s/" n "/")
+                                                    :tik/store n))))
             {:status 404
              :headers {"Content-Type" "text/plain; charset=utf-8"}
              :body "tik: not found; a store answers below /s/<store>/\n"}))))))
@@ -126,9 +135,10 @@
   serve: http (the board and its EDN) unless given, plus mcp when a token
   file is; a surface left out answers 404. --host is the address it
   listens on: 127.0.0.1 unless given when MCP is served, since /mcp writes
-  over plain HTTP, else 0.0.0.0. GET / renders
-  the same HTML as `tik board` — freshly derived per request, because
-  derivation is cheap and caches lie eventually. /tickets.edn and
+  over plain HTTP, else 0.0.0.0. GET / is the per-role inbox and
+  GET /board the same HTML as `tik board`, both freshly derived per
+  request, because derivation is cheap and caches lie eventually; on
+  loopback a passkey signs a browser in as its bound actor (ADR 0047). /tickets.edn and
   /explain/<id>.edn expose the ADR 0016 data for tools. httpkit ships
   inside babashka: zero new dependencies, and READ-ONLY on purpose —
   writes stay with the signed CLI/bridge/MCP surfaces where authorship

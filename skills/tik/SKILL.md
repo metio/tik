@@ -464,7 +464,11 @@ which admits exactly the actions its actor may take on a ticket right now.
   every later request must carry (400 without it, 404 once it has ended
   or `DELETE` closed it); a modern request carries no session. Bind it
   with `--host 127.0.0.1`, and pick what to serve with
-  `--surfaces http,mcp` (the read-only board, MCP, or both). When such a
+  `--surfaces http,mcp` (the read-only board, MCP, or both). Its `/` is
+  the inbox of every role (`/?role=<role>`, `/?who=anyone`), with the same
+  view as data at `/inbox.edn` and `/inbox.json`; it derives with
+  `tik next`'s code, so prefer `tik_board` or `tik next` over scraping it.
+  `/?who=me` needs a human's passkey sign-in, which no agent can perform. When such a
   server is registered in your session (its `tik_*` tools are listed), use
   it rather than shelling out: every call is signed as the server's actor.
 - Both servers also serve this skill over MCP (the Skills extension,

@@ -47,12 +47,44 @@ TIK_ROOT=~/work/.tik TIK_ACTOR=claude TIK_KEY=~/.config/tik/claude_ed25519 \
     --mcp-token-file ~/.local/state/tik/mcp-token --surfaces http,mcp
 ```
 
-`/` is the board, `/tickets.edn` and `/explain/<id>.edn` its data, and
-`/mcp` the MCP endpoint. Clients send the token as `Authorization: Bearer
+`/` is the inbox of every role, `/board` the full board, `/tickets.edn`
+and `/explain/<id>.edn` its data, and `/mcp` the MCP endpoint. Clients send the token as `Authorization: Bearer
 <token>`. `/mcp` answers both the `initialize` handshake and stateless
 2026-07-28 requests; see [MCP server](/integrations/mcp-server/). Calls
 on `/mcp` write as `TIK_ACTOR`, which is why the token is required and why
 `serve` listens on 127.0.0.1 unless `--host` says otherwise.
+
+## The inbox and passkey sign-in
+
+`/` lists the roles on the left, each with the number of tickets holding
+work that role can do now, and on the right those tickets with their stage,
+the actions open to the role and a link to their explanation. It reads the
+same derivation as `tik next`, so both list the same work. Each view is a
+link you can share: `/?role=maintainer`, `/?who=anyone`, `/?who=me`. Add
+`inbox.edn` or `inbox.json` in place of `/` for the same view as data, for
+example `/inbox.json?role=maintainer`. A ticket that waits on another
+ticket appears under "Blocked on another ticket" and counts for no role.
+
+On a server bound to 127.0.0.1, a passkey on a security key signs your
+browser in, and `/?who=me` then shows the work your actor can do. Open the
+board as `http://localhost:7777`: a passkey belongs to a host name, so it
+does not work through `127.0.0.1`. Create the passkey once on `/passkey`,
+which asks for the key's PIN and a touch and then prints a command. Run
+that command as your actor, with your own key:
+
+```sh
+tik passkey bind <registry-ticket> <credential-id> <public-key>
+tik passkey ls
+tik passkey revoke <registry-ticket> <credential-id>
+```
+
+The binding is an attestation on the store's identity-registry ticket,
+signed by your key, and only such a signed binding lets the passkey sign in
+as you. Every sign-in asks the key for its PIN, so a program on the same
+machine cannot sign in without it. A session lasts eight hours or until
+the server restarts, and it only selects whose work the board shows; the
+board stays read-only. The design and its threat model are
+[ADR 0047](/decisions/0047-the-board-is-a-per-role-inbox-and-a-passkey-signs-a-browser-in/).
 
 ## The bridges
 
