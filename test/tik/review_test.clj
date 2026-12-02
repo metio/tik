@@ -6,11 +6,13 @@
   recorded fact or a fact the reviewer passes, and the dry run lands the
   stage without losing one. The end-to-end cases run the command against
   a store with a real key."
-  (:require [briko.process.fake :as pfake]
+  (:require [briko.json :as json]
+            [briko.process.fake :as pfake]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.cli :as cli]
+            [tik.dag :as dag]
             [tik.delegation :as d]
             [tik.event :as event]
             [tik.harness :as h]
@@ -157,6 +159,33 @@
     (is (str/includes? (:out (run root "seb" "status" a)) "stage:   reviewed"))
     (is (str/includes? (:out (run root "seb" "status" b)) "stage:   merged")
         "the ticket the filter left out stays unsigned")))
+
+(deftest a_pin_signs_its_item_only_while_it_is_unchanged
+  (let [[root key] (store-with-key!)
+        mint (fn [title]
+               (let [id (str/trim (first (str/split-lines (:out (run root "claude" "new" "change" "--title" title)))))]
+                 (h/tik! {:root root :dir root :actor "claude"} "set" id "merge.commit=46db877")
+                 id))
+        a (mint "first change")
+        b (mint "second change")
+        pin-of (fn [id] (str id "@" (review/heads-pin (dag/heads (store/events (fstore/file-store root) id)))))
+        def-pin (fn [] (let [listed (json/parse-string (:out (run root "seb" "review" "--list" "--format" "json")))]
+                         (review/pin {:process "change"
+                                      :hash (get-in listed ["definitions" 0 "hash"])})))
+        pinned-a (pin-of a)
+        defp (def-pin)]
+    (testing "a definition pin lists the definition and none of its tickets"
+      (let [out (:out (run root "seb" "review" "review.verdict=approved" "--list" defp))]
+        (is (str/includes? out "definition change"))
+        (is (not (str/includes? out (subs a 0 8))))
+        (is (not (str/includes? out (subs b 0 8))))))
+    (h/tik! {:root root :dir root :actor "claude"} "set" a "merge.commit=46db878")
+    (testing "a ticket that moved after its pin was taken is not signed"
+      (let [r (run root "seb" "review" "review.verdict=approved" "--yes" "--key" key defp pinned-a (pin-of b))]
+        (is (zero? (:exit r)) (:err r))
+        (is (str/includes? (:out r) (str "approved change " (subs b 0 8) " → reviewed")))
+        (is (not (str/includes? (:out r) (subs a 0 8))))
+        (is (str/includes? (:out (run root "seb" "status" a)) "stage:   merged"))))))
 
 (deftest review_without_the_verdict_offers_only_the_definition
   (let [[root _] (store-with-key!)

@@ -7,6 +7,7 @@
   (:require [briko.process.fake :as pfake]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [tik.cli-core :as core]
             [tik.desktop :as d]
             [tik.desktop-notifier :as dn]
             [tik.review :as review]))
@@ -131,9 +132,13 @@
 ;; ------------------------------------------------------------ config
 
 (defn- refusal
-  "The message `f` dies with."
+  "What `f` printed to stderr when it died, or nil when it returned."
   [f]
-  (try (f) nil (catch clojure.lang.ExceptionInfo e (ex-message e))))
+  (let [err (java.io.StringWriter.)]
+    (binding [core/*exit-fn* (fn [code] (throw (ex-info "exit" {:code code})))
+              *err* err]
+      (try (f) nil
+           (catch clojure.lang.ExceptionInfo _ (str err))))))
 
 (deftest a_click_program_without_items_is_refused
   (is (str/includes? (str (refusal #(dn/config-from {:on-click :sign :sign ["tik-review" "--yes"]} {})))

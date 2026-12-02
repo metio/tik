@@ -240,13 +240,12 @@
   returned, else nil."
   [{:keys [st lock] :as ctx} id line]
   (when-let [sig (d/parse-action id line)]
-    (let [pins (locking lock
-                 (let [{:keys [state effect]} (d/on-signal @st sig)]
-                   (reset! st state)
-                   (:click effect)))]
-      (when pins
-        (future (try (click! ctx pins)
-                     (catch Exception e (log "click failed:" (ex-message e)))))))))
+    (when-let [pins (locking lock
+                      (let [{:keys [state effect]} (d/on-signal @st sig)]
+                        (reset! st state)
+                        (:click effect)))]
+      (future (try (click! ctx pins)
+                   (catch Exception e (log "click failed:" (ex-message e))))))))
 
 ;; ------------------------------------------------------------ loop
 
