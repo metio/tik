@@ -8,6 +8,12 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A push to a pull request cancels the run of its previous head, whose
+# verdict no longer decides anything. Merge-queue runs each have a ref of
+# their own, so none of them cancels another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   changes:
     # Pull requests run the jobs their changed files reach, as
