@@ -13,6 +13,7 @@
             [tik.cli-core :refer [cache-flush! display-title eval-instant link-facts
                                   link-lines link-row load-ticket now resolve-id-soft
                                   the-store ticket-ctx ticket-row]]
+            [tik.derivation-cache :as dc]
             [tik.explain :as explain]
             [tik.next :as next-lens]
             [tik.reduce :as red]
@@ -215,16 +216,9 @@
           (println (str at) "derived —"
                    (str "stage " stage-id " became reachable")))))))
 
-(defn inbox-tickets
-  "The per-ticket input of the inbox lenses (`tik next` and the board's
-  per-role view): the `contributions` of every live ticket, each with
-  its :title, its resolved :roles, and :blocked-by when an upstream
-  ticket it `[:link :depends-on]`s is not settled yet. With
-  `include-settled?` settled tickets are derived too. The cache answers
-  settled? from a directory listing, so only live tickets pay for the
-  full contributions fold. Returns {:per-ticket [...] :errors [{:ticket
-  :error}] :settled n}, :settled counting the settled tickets skipped (nil
-  when none were)."
+(defn- cold-inbox-tickets
+  "inbox-tickets for a one-shot command: settled? from the disk-cached
+  row, the full fold for every live ticket."
   [s t include-settled?]
   (let [rows (for [id (store/ticket-ids s)] [id (ticket-row s t id)])
         errors (vec (for [[id row] rows :when (:error row)]
@@ -247,6 +241,39 @@
      :errors errors
      :settled (when-not include-settled?
                 (count (filter (comp :settled? second) rows)))}))
+
+
+(defn- warm-inbox-tickets
+  "inbox-tickets inside a server request, from the warm records of the
+  request (ADR 0052). Each record carries its ticket's contributions and
+  roles; whether an upstream is settled is another ticket's state, so
+  :blocked-by is read per request."
+  [s t include-settled?]
+  (let [rows (:rows (dc/warm-records s t))
+        live (filter #(and (nil? (:error %)) (or include-settled? (not (:settled? %)))) rows)]
+    {:per-ticket (vec (for [{:keys [id title roles contributions]} live
+                            :let [blocked-by (mapv #(or (:tid %) (:target %))
+                                                   (unmet-deps s t id))]]
+                        (cond-> (assoc contributions :title title :roles roles)
+                          (seq blocked-by) (assoc :blocked-by blocked-by))))
+     :errors (vec (for [{:keys [id error]} rows :when error] {:ticket id :error error}))
+     :settled (when-not include-settled?
+                (count (filter #(and (nil? (:error %)) (:settled? %)) rows)))}))
+
+(defn inbox-tickets
+  "The per-ticket input of the inbox lenses (`tik next` and the board's
+  per-role view): the `contributions` of every live ticket, each with
+  its :title, its resolved :roles, and :blocked-by when an upstream
+  ticket it `[:link :depends-on]`s is not settled yet. With
+  `include-settled?` settled tickets are derived too. The cache answers
+  settled? from a directory listing, so only live tickets pay for the
+  full contributions fold. Returns {:per-ticket [...] :errors [{:ticket
+  :error}] :settled n}, :settled counting the settled tickets skipped (nil
+  when none were)."
+  [s t include-settled?]
+  (if dc/*warm*
+    (warm-inbox-tickets s t include-settled?)
+    (cold-inbox-tickets s t include-settled?)))
 
 (defn cmd-next
   "The inbox: frontier actions across every ticket, sorted by unlock

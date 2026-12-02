@@ -47,8 +47,16 @@ TIK_ROOT=~/work/.tik TIK_ACTOR=claude TIK_KEY=~/.config/tik/claude_ed25519 \
     --mcp-token-file ~/.local/state/tik/mcp-token --surfaces http,mcp
 ```
 
-`/` is the inbox of every role, `/board` the full board, `/tickets.edn`
-and `/explain/<id>.edn` its data, and `/mcp` the MCP endpoint. Clients send the token as `Authorization: Bearer
+`/` is the inbox of every role, `/board` the full board, `/tickets.edn`,
+`/board.edn` and `/explain/<id>.edn` its data, and `/mcp` the MCP endpoint. `/board.edn` holds every ticket's
+derived record: title, process, current and reached stages, facts, what
+blocks each next stage, links and heads. The server keeps each ticket's
+derived record in memory and derives a ticket again only when its events,
+its pinned definition, the role register, the actors or trust files
+change, or time crosses one of its guards' windows. `/tickets.edn` and
+`/board.edn` carry an `ETag` and answer `304 Not Modified` to an
+`If-None-Match` that names it, and a large answer is gzipped for a client
+that sends `Accept-Encoding: gzip`. Clients send the token as `Authorization: Bearer
 <token>`. `/mcp` answers both the `initialize` handshake and stateless
 2026-07-28 requests; see [MCP server](/integrations/mcp-server/). Calls
 on `/mcp` write as `TIK_ACTOR`, which is why the token is required and why
