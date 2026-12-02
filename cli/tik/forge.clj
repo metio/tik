@@ -299,16 +299,16 @@
 (defn- request-options
   "The briko.http.json options of a forge request: the forge limits, the
   JSON read with keyword keys within them, `headers` without blank
-  values, and `opts`, any of :transport, :clock and :retry-pauses-ms.
-  With :observe in `opts`, every response's {:status :headers} goes to
+  values, and `http-opts`, any of :transport, :clock and :retry-pauses-ms.
+  With :observe in `http-opts`, every response's {:status :headers} goes to
   that function as it arrives."
-  [headers opts]
+  [headers http-opts]
   (cond-> (merge limits
                  {:json {:keys :keyword}
                   :headers (into {} (filter (comp seq val)) headers)
                   :retry-pauses-ms retry-pauses-ms}
-                 (select-keys opts [:transport :clock :retry-pauses-ms]))
-    (:observe opts) (assoc :transport (observing (:transport opts) (:observe opts)))))
+                 (select-keys http-opts [:transport :clock :retry-pauses-ms]))
+    (:observe http-opts) (assoc :transport (observing (:transport http-opts) (:observe http-opts)))))
 
 (defn- header
   "The first value of the lower-case header `n` in `headers`, as
@@ -355,16 +355,16 @@
   for a 304 to a request that carried one; :rate is `rate` of the final
   response. A 304 GitHub answers this way does not count against the
   primary rate limit. Everything else, the refusals among them, as for
-  `json-getter`, whose `opts` it takes."
+  `json-getter`, whose options it takes as `http-opts`."
   ([label base headers] (conditional-getter label base headers nil))
-  ([label base headers opts]
+  ([label base headers http-opts]
    (fn [path q etag]
      (let [seen (atom nil)
            get-json (json-getter label base
                                  (cond-> headers etag (assoc "If-None-Match" etag))
-                                 (assoc opts :observe (fn [r]
+                                 (assoc http-opts :observe (fn [r]
                                                         (reset! seen r)
-                                                        (when-let [f (:observe opts)] (f r)))))]
+                                                        (when-let [f (:observe http-opts)] (f r)))))]
        (try
          (let [body (get-json path q)
                hs (:headers @seen)]
