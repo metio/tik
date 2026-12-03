@@ -5,7 +5,7 @@
 # Drive a built binary through everything a long-running local install
 # uses: `serve` answering the board and MCP in both protocol eras, one
 # sweep of each sync bridge (github, gitlab, redmine, odoo) and of
-# `bridge imap`, `backend` firing a scheduled bridge sweep, `notify`
+# `bridge imap`, `bridge pimdir`, `backend` firing a scheduled bridge sweep, `notify`
 # delivering one hint to `notify watch`, `notify channel` bounding its
 # stdin, one multi-store backend
 # serving two stores with their own keys and MCP tokens, and one running
@@ -272,6 +272,70 @@ PATH="${work}/bin:${PATH}" sweep gitlab-tunnel gitlab --config "${work}/gitlab-t
 sweep redmine redmine --config "${work}/redmine.edn"
 sweep odoo odoo --config "${work}/odoo.edn"
 sweep imap imap --config "${work}/imap.edn"
+
+# A pimdir store built from the vendored storage-v1 schema holding one
+# message under its BLAKE3 name, computed once and written here, since
+# neither sh nor python's standard library speaks BLAKE3. babashka has
+# no SQLite driver, so a tik run through bb says so and the check is
+# skipped; the binary must read the store.
+pimdir="${work}/pimdir"
+pimdir_name=7cosbtbn6b777fo2xcevxmthanpomb32sqxasgkaoqofmppxjj7q
+mkdir -p "${pimdir}/objects/7c"
+chmod 700 "${pimdir}" "${pimdir}/objects" "${pimdir}/objects/7c"
+printf 'From: smoke@example.org\r\nSubject: pimdir smoke\r\nMessage-ID: <pimdir-smoke@example.org>\r\n\r\nPlease help.\r\n' \
+  > "${pimdir}/objects/7c/${pimdir_name}"
+if python3 - "${pimdir}" "${pimdir_name}" test/pimdir/0001_init.sql > "${work}/pimdir-fixture.out" 2>&1 <<'EOF'
+import os, sqlite3, sys
+root, name, schema = sys.argv[1], sys.argv[2], sys.argv[3]
+db = os.path.join(root, "pimdir.db")
+c = sqlite3.connect(db)
+c.executescript(open(schema).read())
+c.execute("PRAGMA user_version = 1")
+c.execute("INSERT INTO store_meta (id, format_version, version, read_version, produce_version,"
+          " store_id, incarnation, hash_algo, created_at, derivation)"
+          " VALUES (1, 'storage-v1', 1, 1, 1, '0123456789abcdef0123456789abcdef', 1, 'blake3',"
+          " strftime('%Y-%m-%dT%H:%M:%fZ','now'), 3)")
+c.execute("INSERT INTO collections (id, account, kind, name) VALUES ('smoke/INBOX', 'smoke', 'message/rfc822', 'INBOX')")
+c.execute("INSERT INTO objects (hash, size, refcount) VALUES (?, 104, 1)", (name,))
+c.execute("INSERT INTO items (collection, link_id, seq, object, level)"
+          " VALUES ('smoke/INBOX', 'pimdir-smoke@example.org', 1, (SELECT id FROM objects WHERE hash = ?), 2)", (name,))
+c.commit()
+c.close()
+os.chmod(db, 0o600)
+EOF
+then
+  cat > "${work}/pimdir.edn" <<EOF
+{:pimdir {:root "${pimdir}" :account "smoke" :collections ["smoke/INBOX"]
+          :since "2026-01-01T00:00:00Z"}
+ :process :track :default-actor "bridge"}
+EOF
+  if as_bridge bridge pimdir --config "${work}/pimdir.edn" > "${work}/pimdir.probe" 2>&1 \
+     || ! grep -q "needs the tik binary or the JVM" "${work}/pimdir.probe"; then
+    # the probe sweep already ingested; a fresh cursor makes the shared
+    # sweep check see a first sweep again, and the ticket a duplicate
+    rm -rf "${XDG_STATE_HOME}/tik/bridge-pimdir"
+    sweep_dup() {
+      if ! grep -q "new ticket" "${work}/pimdir.probe"; then
+        fail "bridge pimdir: the first sweep minted no ticket" "${work}/pimdir.probe"
+      elif ! as_bridge bridge pimdir --config "${work}/pimdir.edn" > "${work}/pimdir.out" 2>&1; then
+        fail "bridge pimdir: a full sweep without a cursor exited non-zero" "${work}/pimdir.out"
+      elif ! grep -q ":dup 1" "${work}/pimdir.out"; then
+        fail "bridge pimdir: a full sweep without a cursor wrote again" "${work}/pimdir.out"
+      elif ! as_bridge bridge pimdir --config "${work}/pimdir.edn" > "${work}/pimdir.again" 2>&1 \
+           || ! grep -q "delta sweep, 0 item(s)" "${work}/pimdir.again"; then
+        fail "bridge pimdir: a second sweep did not follow the change feed" "${work}/pimdir.again"
+      else
+        ok "bridge pimdir: one ticket, a duplicate on a full re-read, an empty delta"
+      fi
+    }
+    sweep_dup
+  else
+    echo "skip bridge pimdir: this tik has no SQLite driver (babashka)"
+  fi
+else
+  fail "bridge pimdir: python3 could not build the fixture store" "${work}/pimdir-fixture.out"
+fi
+
 
 for remote in github gitlab redmine odoo; do
   if ! grep -q "^http [A-Z]* /${remote}/.* 200$" "${work}/requests.log"; then

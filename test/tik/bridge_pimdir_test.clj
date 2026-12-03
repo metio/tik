@@ -125,7 +125,7 @@
     (let [e (env)]
       (file! e "one@x" {:subject "one" :id "one@x"})
       (sweep e)
-      (doseq [f (.listFiles (io/file (:pdir e))) :when (str/starts-with? (.getName f) "pimdir.db")]
+      (doseq [^java.io.File f (.listFiles (io/file (:pdir e))) :when (str/starts-with? (.getName f) "pimdir.db")]
         (.delete f))
       (fx/create-store! (:pdir e) {:store-id "fedcba9876543210fedcba9876543210"})
       (fx/add-collection! (:pdir e) "work/INBOX" {:account "work"})
@@ -288,7 +288,7 @@
                           #"needs a later tik"]]]
     (let [{:keys [root cfile] :as e} (env)
           pdir (:pdir e)]
-      (doseq [f (.listFiles (io/file pdir)) :when (str/starts-with? (.getName f) "pimdir.db")] (.delete f))
+      (doseq [^java.io.File f (.listFiles (io/file pdir)) :when (str/starts-with? (.getName f) "pimdir.db")] (.delete f))
       (fx/create-store! pdir meta)
       (fx/add-collection! pdir "work/INBOX" {:account "work"})
       (let [r (h/with-cli-root root #(cli/run-argv ["bridge" "pimdir" "--config" (str cfile)]))]
