@@ -97,7 +97,7 @@ board stays read-only. The design and its threat model are
 ## The bridges
 
 Each sync bridge reads its config from the store root (`github.edn`,
-`gitlab.edn`, `redmine.edn`, `odoo.edn`, `imap.edn`), or from `--config`,
+`gitlab.edn`, `redmine.edn`, `odoo.edn`, `imap.edn`, `pimdir.edn`), or from `--config`,
 sweeps once and exits 0, or 1 when any unit of the sweep failed:
 
 ```sh
@@ -107,6 +107,7 @@ tik bridge gitlab                       # gitlab.edn: :token or GITLAB_TOKEN
 tik bridge redmine                      # redmine.edn: :key or REDMINE_API_KEY
 tik bridge odoo                         # odoo.edn: :password or ODOO_PASSWORD
 tik bridge imap                         # imap.edn: {:imap {:host … :user … :password …}}
+tik bridge pimdir                       # pimdir.edn: {:pimdir {:root … :collections […] :since …}}
 ```
 
 The actor of a sweep is the config's `:actor` (or `github`, `gitlab`,
@@ -407,6 +408,59 @@ Every IMAP and POP3 connection checks that the server's certificate is
 trusted and names the host, and plaintext (`:tls false`) is refused for
 any host that is not written as a loopback address (`localhost`,
 `127.x.x.x`, `::1`).
+
+### A local pimdir store
+
+`bridge pimdir` reads the mail a local [pimdir](https://github.com/pimalaya/pimdir)
+store holds, such as the one neverest syncs, and ingests it through the
+same routing, DKIM gate, sender block and loop guards as `bridge imap`.
+It reads the store as pimdir's reader profile (storage-v1.0.0) allows:
+`pimdir.db` read-only, no lock on `owner.lock` or `objects.lock`, and
+nothing of its own written under the store, so it runs beside neverest
+at any time.
+
+```clojure
+;; pimdir.edn at the store's root
+{:pimdir {:root "/home/me/.local/share/pimdir"
+          :account "example"
+          :collections ["example/INBOX"]
+          :since "2026-12-01T00:00:00Z"}
+ :process :support
+ :default-actor "mail"
+ :dkim {:require true :authserv-id "mx.example.org"}}
+```
+
+- `:collections` are collection ids as the store records them (neverest
+  prefixes each with its account, `example/INBOX`), all of the mail kind
+  and of `:account`; leave `:account` out for a store without accounts.
+  A collection that is missing, renamed or of another kind stops the
+  sweep with its name.
+- `:since` is required: mail dated before it is never read, so the
+  first sweep does not turn years of mail into tickets. Undated mail is
+  read.
+- `:max-bytes` (25 MiB by default) bounds a message; a larger one is
+  skipped and reported. `:poll-ms` (2000) sets how often `--watch` asks
+  the store whether it changed.
+
+Each sweep follows the store's change feed from a cursor kept in
+`$XDG_STATE_HOME/tik/bridge-pimdir` (or the `:state-dir` the `:pimdir`
+block names), and reads only the mail that arrived or changed since. A
+missing cursor, another store or a restored one, or a changed config
+reads the collections in full again. That costs time and nothing else:
+mail already on record is recognised and nothing is written for it, so no
+ticket moves and no reply goes out.
+
+Every message body is checked against the BLAKE3 name it is stored
+under before it is read. A body that fails, is missing, is a link or is
+too large is skipped with a line naming it, and the sweep goes on. A
+store whose directory or `pimdir.db` other users can read or write is
+refused, and so is a store written by a pimdir draft or by a later
+storage version this tik cannot read.
+
+`--watch` keeps sweeping whenever neverest commits; under a backend it
+is a `:watch true` pipeline with `:run ["bridge" "pimdir" "--watch"]`,
+held to the same rules as a mailbox list. The bridge needs the tik
+binary or the JVM; under babashka it says so.
 
 ### Under systemd
 

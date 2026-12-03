@@ -155,6 +155,10 @@
                                                 IDLE) and ingests the instant mail arrives
   tik bridge pop3 [--config pop3.edn]           same, for POP3 mailboxes (:delete false by
                                                 default — dedup makes a re-fetch harmless)
+  tik bridge pimdir [--config pimdir.edn]       same, from a local pimdir store (neverest's),
+                    [--watch]                   read-only and lock-free, following its change
+                                                feed from a cursor; --watch sweeps again
+                                                whenever the store changes
   tik reporter show <pseudonym>                 resolve a mail reporter's pseudonym through
                [--table DIR | --config F]       the local table outside the store
   tik reporter forget <address|pseudonym>       delete its rows (an erasure request); the

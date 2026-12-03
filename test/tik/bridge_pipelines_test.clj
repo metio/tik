@@ -217,6 +217,38 @@
     (is (re-find #"records mail as seb" (problems (cfg e (mail-pipeline ks))))
         "a From mapping would sign as seb with the mail key, which seb's grant does not cover")))
 
+;; ------------------------------------------------------------ pimdir
+
+(def ^:private pimdir-config
+  {:pimdir {:root "/home/me/.local/share/pimdir" :account "metio"
+            :collections ["metio/INBOX"] :since "2026-12-01T00:00:00Z"}
+   :process :support :default-actor "mail"
+   :dkim {:require true :authserv-id "mx.example.org"}})
+
+(defn- pimdir-pipeline
+  "A watching pimdir pipeline on the metio store, signed with the mail key of `ks`."
+  [ks]
+  {:id :pimdir-metio :store :metio :watch true :as "mail" :key (:key (ks "mail"))
+   :run ["bridge" "pimdir" "--watch"]})
+
+(deftest a_pimdir_pipeline_is_checked_before_the_backend_starts
+  (let [{:keys [ks metio] :as e} (estate!)
+        write! #(spit (io/file metio "pimdir.edn") (pr-str %))]
+    (testing "a strict config opens"
+      (write! pimdir-config)
+      (is (nil? (:problems (open (cfg e (pimdir-pipeline ks)))))))
+    (testing "without DKIM it refuses the backend"
+      (write! (dissoc pimdir-config :dkim))
+      (is (re-find #"pipeline :pimdir-metio: .*pimdir.edn: pimdir: needs :dkim"
+                   (problems (cfg e (pimdir-pipeline ks))))))
+    (testing "an actor the key is not granted to refuses it"
+      (write! (assoc pimdir-config :from->actor {"seb@example.org" "seb"}))
+      (is (re-find #"records mail as seb, but the pipeline's key is not granted to seb"
+                   (problems (cfg e (pimdir-pipeline ks))))))
+    (testing "no config at all"
+      (.delete (io/file metio "pimdir.edn"))
+      (is (re-find #"its pimdir config .*pimdir.edn does not exist" (problems (cfg e (pimdir-pipeline ks))))))))
+
 ;; ------------------------------------------------------------ the backend runs children
 
 (deftest a_backend_without_a_way_to_start_itself_refuses

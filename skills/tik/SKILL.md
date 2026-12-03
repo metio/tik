@@ -310,6 +310,22 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   content address; `:delete true` removes a message only after it ingests
   cleanly, so a mid-poll crash loses nothing (the next poll re-fetches,
   dedups, then deletes).
+- `tik bridge pimdir [--config pimdir.edn] [--watch]` — the same ingest
+  (one shared entry point, `ingest-isolated!` → `ingest-message!`) for
+  mail in a local pimdir store such as neverest's. Config `:pimdir {:root
+  <absolute path> :account … :collections ["acct/INBOX"] :since
+  "2026-12-01T00:00:00Z"}` (collection ids, not names; `:since` required,
+  older mail never read; `:max-bytes` 25 MiB, `:poll-ms`, `:state-dir`)
+  plus the `bridge email` keys. A pimdir storage-v1 reader: read-only,
+  never takes `owner.lock`/`objects.lock`, writes nothing under the
+  store, refuses a draft store, a later `read_version` and a store others
+  can read; every body must hash (BLAKE3) to its 52-character name and is
+  read without following links, else skipped and reported. A cursor in
+  `$XDG_STATE_HOME/tik/bridge-pimdir` follows the change feed; a lost
+  cursor, another store_id/incarnation or a changed config reads in full,
+  which only finds `:dup`s. An ingest `:error` holds the cursor so the
+  item is read again; refusals and body problems move past it. `--watch`
+  polls `PRAGMA data_version`. JVM/native only, not under bb.
 - A mailbox with `:reporter {:key <secret-spec> :table <dir>}` records the
   DKIM-authenticated sender of each NEW ticket as the fact `[:reporter
   :id]`, `hmac-sha256:<hex>` of the address under that key; the address

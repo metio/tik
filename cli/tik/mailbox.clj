@@ -77,6 +77,30 @@
                                (mail/authserv-id-problems (:authserv-id dkim))))]
       (str p ": " (str/join "; " ps)))))
 
+(defn routing-problems
+  "What is wrong with the keys that route a mail to a ticket and an actor,
+  shared by every mail bridge's config: `:process`, `:default-actor`,
+  `:from->actor` and `:dkim`. `p` prefixes each problem; `strict?` asks
+  for a default actor and a DKIM gate pinned to an authserv-id."
+  [strict? p mb]
+  (cond-> []
+        (not (or (keyword? (:process mb)) (and (string? (:process mb)) (not (str/blank? (:process mb))))))
+        (conj (str p ": needs :process, the process a new mail opens a ticket under"))
+
+        (and strict? (not (and (string? (:default-actor mb)) (not (str/blank? (:default-actor mb))))))
+        (conj (str p ": needs :default-actor, the actor unknown senders are recorded as"))
+
+        (and (contains? mb :from->actor)
+             (not (and (map? (:from->actor mb)) (every? string? (keys (:from->actor mb)))
+                       (every? string? (vals (:from->actor mb))))))
+        (conj (str p ": :from->actor must map addresses to actor names"))
+
+        (and strict? (dkim-problem p mb))
+        (conj (dkim-problem p mb))
+
+        (and (not strict?) (pattern-problem p mb))
+        (conj (pattern-problem p mb))))
+
 (defn mailbox-problems
   "What is wrong with one mailbox (merged with its defaults), as strings."
   [strict? mb]
@@ -118,22 +142,8 @@
         (and strict? (map? imap) (password-problem p (:password imap)))
         (conj (password-problem p (:password imap)))
 
-        (not (or (keyword? (:process mb)) (and (string? (:process mb)) (not (str/blank? (:process mb))))))
-        (conj (str p ": needs :process, the process a new mail opens a ticket under"))
-
-        (and strict? (not (and (string? (:default-actor mb)) (not (str/blank? (:default-actor mb))))))
-        (conj (str p ": needs :default-actor, the actor unknown senders are recorded as"))
-
-        (and (contains? mb :from->actor)
-             (not (and (map? (:from->actor mb)) (every? string? (keys (:from->actor mb)))
-                       (every? string? (vals (:from->actor mb))))))
-        (conj (str p ": :from->actor must map addresses to actor names"))
-
-        (and strict? (dkim-problem p mb))
-        (conj (dkim-problem p mb))
-
-        (and (not strict?) (pattern-problem p mb))
-        (conj (pattern-problem p mb))))))
+        true
+        (into (routing-problems strict? p mb))))))
 
 (defn problems
   "Every problem of a parsed `bridge imap` config, as strings; empty when
