@@ -1,7 +1,7 @@
 ---
 type: decision
-status: proposed
-date: 2026-12-02
+status: accepted
+date: 2026-12-03
 title: tik keeps one binary until the server stops linking the CLI's verbs, then ships tik and tik-server from one commit over one shared core
 supersedes: null
 ---
@@ -10,10 +10,11 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-12-02. Not accepted. This ADR, two measuring entry
-points (`tik.main.cli`, `tik.main.server`) and the tooling that measures
-them land under ticket 1d77dcda of the metio store; nothing is split for
-users. Choices are ranked by security first, then reusability, then
+Proposed on 2026-12-02 and accepted by the maintainer on 2026-12-03.
+This ADR, two measuring entry points (`tik.main.cli`, `tik.main.server`)
+and the tooling that measures them landed under ticket 1d77dcda of the
+metio store; nothing is split for users yet, and the order in which the
+split lands is under "Consequences". Choices are ranked by security first, then reusability, then
 performance.
 
 **tik is split into three modules, core, cli and server, defined by what
