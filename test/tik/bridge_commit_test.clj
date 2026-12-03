@@ -244,8 +244,8 @@
     (is (= 1 (count (store/events s (str t)))) "reads pass through")))
 
 (deftest the_flock_lock_excludes_a_shell_holding_the_same_lock
-  (if-not (zero? (long (:exit (proc/run ["sh" "-c" "command -v flock"] {:timeout-ms 5000}))))
-    (is true "flock is not installed here")
+  ;; flock(1) is util-linux; a host without it has nothing to exclude
+  (when (zero? (long (:exit (proc/run ["sh" "-c" "command -v flock"] {:timeout-ms 5000}))))
     (let [dir (h/temp-dir! "tik-lock")
           lf (io/file dir "claude-loops.lock")
           holder (proc/start ["flock" (str lf) "sh" "-c" "echo held && exec sleep 30"])]
