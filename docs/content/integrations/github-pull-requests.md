@@ -20,8 +20,61 @@ needs no loop against GitHub:
 
 ```sh
 tik notify watch --store metio --where 'fact:pr.url'   # one JSON hint per stage change
+tik notify watch --store metio --where 'fact:pr.url' --facts merge.queue
+                                                      # ... and per change of merge.queue
 tik status <id>                                       # re-derive before acting on a hint
 ```
+
+A fact the probe records without moving a stage, such as the pull request
+entering or leaving the merge queue, reaches a subscriber that names it
+with `--facts` (see [Claude Code](/integrations/claude-code/)).
+
+## Committing what the bridge wrote
+
+The probes' facts are events in the store. In a store that lives in git,
+a `:git` block makes the bridge commit the files it wrote at the end of
+each sweep, and push them with `:push true`, so other clones see the
+facts without anybody committing them by hand:
+
+```clojure
+{:orgs  ["metio"]
+ :pulls {}
+ :git   {:push         true                  ; default false: commit only
+         :remote       "origin"              ; the default
+         :branch       "main"                ; the default; another checked-out branch defers
+         :lock         "claude-loops.lock"   ; in the git directory; default tik-bridge.lock
+         :lock-timeout 120                   ; seconds to wait for the lock
+         :max-paths    2000}}                ; files per commit; the rest wait for the next sweep
+```
+
+- The commit names only the files the sweep wrote: each event, its
+  signature sidecars and the archived definition a new ticket pins. Files
+  others left in the working tree are not staged, and a change somebody
+  else staged stays staged and out of the commit. The message names the
+  tickets; git adds the sign-off and signs the commit as its own config
+  says.
+- Everything runs under an flock(2) on `:lock`, the same lock a shell
+  script takes with `flock .git/<name>`, so the bridge never commits,
+  fetches or rebases in the middle of somebody else's commit.
+- With `:push true` the bridge fetches, rebases onto the remote branch
+  and pushes whenever the branch holds commits the remote lacks. A
+  working tree with tracked changes that are not the bridge's defers the
+  push rather than stashing them.
+- Nothing is lost on a failure. A lock that is not free in time, or
+  another branch checked out, defers the commit: the paths are kept in
+  `$XDG_STATE_HOME/tik/bridge-github/commit-*.edn` and the next sweep
+  commits them. A failed push leaves the commit on the branch, and the
+  next sweep pushes it, also when it wrote nothing. A failed commit or
+  push counts as an error, so the sweep exits 1; a deferral does not.
+- `:git` applies to `bridge github`, `bridge gitlab`, `bridge redmine`
+  and `bridge odoo` polls; `--webhook` commits nothing. A SQLite store
+  refuses the block, and a store outside git reports the failure each
+  sweep.
+
+The commit and push run as the user the bridge runs as: a systemd unit
+needs the SSH agent (or whatever signs commits and reaches the remote) in
+its environment, and a git configuration that signs commits with a key it
+cannot reach makes every commit fail.
 
 ## Configuration
 

@@ -475,3 +475,147 @@
 (deftest the_channel_ends_with_its_input
   (is (= [] (channel-answers (java.io.StringReader. ""))))
   (is (= [] (channel-answers (java.io.StringReader. "\n\n")))))
+
+;; ------------------------------------------------------------ fact hints
+
+(defn- with-fact-sink
+  "State over one store with permanent fake subscribers, each [id facts sink]."
+  [st store subs]
+  (doseq [[id facts sink] subs]
+    (let [[reg why] (n/subscribe (:registry @st) id
+                                 (cond-> {:store store :selector "" :permanent? true}
+                                   facts (assoc :facts facts))
+                                 #{store} 0)]
+      (assert (nil? why) why)
+      (swap! st #(-> % (assoc :registry reg) (assoc-in [:sinks id] sink)))))
+  st)
+
+(deftest a_fact_change_wakes_only_a_subscriber_that_asked_for_it
+  (let [s (signed-store!)
+        id (new-ticket! s "waits on the queue")
+        [plain plain-sink] (fake-sink)
+        [queue queue-sink] (fake-sink)
+        [merge merge-sink] (fake-sink)
+        [other other-sink] (fake-sink)
+        st (with-fact-sink (notifier/new-state {}) "s"
+             [["plain" nil plain-sink]
+              ["queue" ["merge.queue"] queue-sink]
+              ["merge" ["merge"] merge-sink]
+              ["other" ["pr.head"] other-sink]])
+        c (assoc cfg :stores {"s" (str (:root s))})]
+    (quiet-tick! st c (at 0))
+    (tik! s "set" id "merge.queue=queued")
+    (quiet-tick! st c (at 100))
+    (quiet-tick! st c (at 2000))
+    (is (empty? @plain) "a subscriber that asked for no facts sees no change of facts alone")
+    (is (empty? @other) "nor does one that asked for other facts")
+    (is (= [{:store "s" :ticket id :title "waits on the queue" :from ["open"] :to ["open"]
+             :actor "seb" :facts ["merge.queue"]}]
+           @queue))
+    (is (= ["merge.queue"] (:facts (first @merge))) "a path covers the facts below it")
+    (testing "the value never travels, only the name"
+      (tik! s "set" id "merge.queue=\"SECRET-QUEUE-VALUE\"")
+      (quiet-tick! st c (at 3000))
+      (quiet-tick! st c (at 5000))
+      (is (= 2 (count @queue)))
+      (is (not (re-find #"SECRET-QUEUE-VALUE|queued" (pr-str @queue)))))
+    (testing "a retraction is a change too"
+      (tik! s "retract" id "merge.queue")
+      (quiet-tick! st c (at 6000))
+      (quiet-tick! st c (at 8000))
+      (is (= 3 (count @queue))))
+    (testing "a stage change still reaches everybody, facts only to who asked"
+      (tik! s "set" id "outcome=\"merged\"")
+      (quiet-tick! st c (at 9000))
+      (quiet-tick! st c (at 11000))
+      (is (= [{:store "s" :ticket id :title "waits on the queue" :from ["open"] :to ["done"]
+               :actor "seb"}]
+             @plain))
+      (is (= n/hint-keys (set (keys (last @plain)))))
+      (is (= 1 (count @other)))
+      (is (not (contains? (last @other) :facts)))
+      (is (= 4 (count @queue)))
+      (is (not (contains? (last @queue) :facts)) "outcome is not a fact the queue subscriber named"))))
+
+(deftest an_unverified_fact_change_sends_no_fact_hint
+  (let [s (signed-store!)
+        id (new-ticket! s "watched")
+        [got sink] (fake-sink)
+        st (with-fact-sink (notifier/new-state {}) "s" [["q" ["merge.queue"] sink]])
+        c (assoc cfg :stores {"s" (str (:root s))})]
+    (quiet-tick! st c (at 0))
+    (tik! (dissoc s :key) "set" id "merge.queue=queued")
+    (let [err (quiet-tick! st c (at 100))]
+      (quiet-tick! st c (at 5000))
+      (is (empty? @got))
+      (is (str/includes? err "carry no signature")))
+    (testing "a signed change after it does not launder the unsigned event"
+      (tik! s "set" id "merge.queue=removed")
+      (quiet-tick! st c (at 6000))
+      (quiet-tick! st c (at 9000))
+      (is (empty? @got) "the ticket still holds an unsigned event, so it stays refused"))))
+
+(deftest the_cursor_keeps_fact_digests_and_never_fact_values
+  (let [s (signed-store!)
+        cursor-file (io/file (h/temp-dir! "notify-state") "cursor.edn")
+        c (assoc cfg :stores {"s" (str (:root s))} :cursor-file (str cursor-file))
+        st (notifier/new-state {})
+        id (new-ticket! s "digests")]
+    (quiet-tick! st c (at 0))
+    (tik! s "set" id "merge.queue=\"VALUE-THAT-MUST-NOT-LEAK\"")
+    (quiet-tick! st c (at 100))
+    (let [text (slurp cursor-file)]
+      (is (str/includes? text "merge.queue"))
+      (is (not (str/includes? text "VALUE-THAT-MUST-NOT-LEAK"))))))
+
+(deftest a_fact_subscription_over_the_socket_is_acknowledged_with_its_facts
+  (let [s (signed-store!)
+        dir (short-dir!)
+        path (str (io/file dir "f.sock"))
+        c (assoc cfg :stores {"s" (str (:root s))})
+        st (notifier/new-state {})
+        ss (notifier/open-socket! path)
+        base (Instant/now)
+        at #(.plusMillis base (long %))]
+    (try
+      (notifier/accept-loop! st c ss)
+      (let [bad (client path)]
+        (send! bad {:op "subscribe" :store "s" :facts ["merge.queue\nforged"]})
+        (is (= "refused" (get (read-json bad) "op"))))
+      (let [id (new-ticket! s "socket facts")]
+        (quiet-tick! st c (at 0))
+        (let [sub (client path)]
+          (send! sub {:op "subscribe" :store "s" :facts ["merge.queue"] :ttl_seconds 60})
+          (let [ack (read-json sub)]
+            (is (= "subscribed" (get ack "op")))
+            (is (= ["merge.queue"] (get ack "facts"))))
+          (tik! s "set" id "merge.queue=queued")
+          (quiet-tick! st c (at 100))
+          (quiet-tick! st c (at 2000))
+          (is (= {"op" "hint" "store" "s" "ticket" id "title" "socket facts"
+                  "from" ["open"] "to" ["open"] "actor" "seb" "facts" ["merge.queue"]}
+                 (read-json sub)))))
+      (finally (.close ss) (h/delete-tree! dir)))))
+
+(deftest watch_refuses_facts_a_notifier_does_not_acknowledge
+  (let [dir (short-dir!)
+        path (str (io/file dir "o.sock"))
+        ss (doto (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
+             (.bind (UnixDomainSocketAddress/of ^String path)))
+        ;; an older notifier: acknowledges without naming facts
+        old (future (let [ch (.accept ss)
+                          in (BufferedReader. (InputStreamReader. (Channels/newInputStream ch) "UTF-8"))
+                          out (Channels/newOutputStream ch)]
+                      (.readLine in)
+                      (.write out (.getBytes "{\"op\":\"subscribed\",\"store\":\"s\"}\n" "UTF-8"))
+                      (.flush out)
+                      ch))]
+    (try
+      (let [r (no-exit #(notifier/cmd-watch {:socket path :store "s" :facts "merge.queue"}))]
+        (is (= 1 (:code r)))
+        (is (str/includes? (:err r) "does not route fact changes")))
+      (testing "a --facts value that is not a fact path is refused before connecting"
+        (let [r (no-exit #(notifier/cmd-watch {:socket path :store "s" :facts "a b"}))]
+          (is (= 1 (:code r)))
+          (is (str/includes? (:err r) "not a fact path"))))
+      (finally (future-cancel old) (.close ss) (h/delete-tree! dir)))))

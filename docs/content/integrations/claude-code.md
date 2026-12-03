@@ -91,7 +91,27 @@ tik notify watch --store metio --where "fact:request.from=infra.run"
 Each line is one JSON hint naming the store, the ticket, its title, the
 stages it left and entered, and the actor of the event that moved it. A
 hint holds no fact values and is never evidence: Claude re-derives with
-`tik status` before acting on it. `tik notify channel` delivers the same
+`tik status` before acting on it.
+
+A wait on a fact that moves without moving a stage, such as a pull request
+leaving the merge queue, names the fact with `--facts`:
+
+```sh
+tik notify watch --store metio --where "fact:pr.url" --facts merge.queue,merge.commit
+```
+
+The subscriber then also receives a hint when one of those facts changes
+(asserted, changed, retracted, disputed), with `"facts":
+["merge.queue"]` naming which of them did and `from` equal to `to` when no
+stage moved. A path covers the facts below it, so `--facts merge` wakes on
+`merge.queue` and `merge.commit` alike. The hint names the fact, never its
+value, and comes only from events whose signatures verify, like every other
+hint. A subscriber without `--facts` receives exactly the stage hints it
+always did. A notifier too old to route fact changes acknowledges the
+subscription without naming the facts, and `tik notify watch --facts`
+refuses to run against it. A configured sink takes the same list as
+`:facts ["merge.queue"]`, and `{facts}` in its command names the changed
+ones. The decision is [ADR 0049](/decisions/0049-a-bridge-commits-what-it-wrote-and-a-hint-may-name-changed-facts/). `tik notify channel` delivers the same
 hints as a Claude Code channel to a session started with
 `--dangerously-load-development-channels server:<name>`. The channel
 speaks only the legacy `initialize` handshake and answers `server/discover`
