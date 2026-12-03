@@ -10,17 +10,23 @@
   pure function of the remote history and appends the ones the store
   lacks, so a re-poll writes nothing and replicas converge by union
   (ADR 0021). The remote enters as an injected `get-json`, which keeps the
-  sync functions testable without a network."
+  sync functions testable without a network.
+
+  A config with a :git block commits the files the poll wrote to the
+  store's git repository, and pushes them with :push true
+  (tik.bridge-commit, ADR 0049)."
   (:require [briko.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
             [tik.bridge-actions :as actions]
+            [tik.bridge-commit :as commit]
             [tik.bridge-cursor :as cursor]
             [tik.bridge-pulls :as bp]
             [tik.cli-core :refer [all-ticket-ctx append!* archive-process! cache-flush! claimed-at
-                                  die exit! load-process now repo-key root store-holder
+                                  db-path die exit! load-process now repo-key root store-holder
                                   the-store]]
+            [tik.commit-plan :as commit-plan]
             [tik.forge :as forge]
             [tik.github :as gh]
             [tik.github-actions :as ga]
@@ -102,12 +108,48 @@
                (binding [*out* *err*]
                  (println (str "error " what ": " (ex-message e)))))}))
 
+(defn bridge-store
+  "[store commit!] for a bridge whose config is `cfg`: the store it
+  writes to, and a function (fn [source tally] tally') that commits what
+  the bridge wrote through that store when `cfg` has a :git block
+  (tik.bridge-commit) and returns the tally with the outcome added.
+  Without :git the store is the plain one and commit! returns the tally
+  as it was. Dies on a :git block it cannot read, and on one for a SQLite
+  store, which has no files to commit. git and `flock` run through the
+  briko.process Runner `runner` (the local one when nil)."
+  [cfg runner]
+  (let [gcfg (try (commit-plan/config cfg)
+                  (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
+        s (the-store)]
+    (cond
+      (nil? gcfg) [s (fn [_ tally] tally)]
+      (db-path) (die "the config's :git block commits a file store; this store is a tik.db")
+      :else
+      (let [[recording writes] (commit/recording-store s)]
+        [recording
+         (fn [source tally]
+           (let [r (root)
+                 git (commit/git-runner r (cond-> {} runner (assoc :runner runner)))
+                 lf (commit/lock-file git gcfg)
+                 outcome (if lf
+                           (commit/publish! r source gcfg
+                                            {:writes @writes
+                                             :git git
+                                             :lock (commit/flock-lock lf (:lock-timeout gcfg) runner)
+                                             :pending-file (commit/pending-file r)})
+                           {:outcome :failed
+                            :why (str r " lies in no git repository")})]
+             (merge-with + tally (commit/report source outcome))))]))))
+
 (defn- finish!
-  "Flush the derivation cache, print the sweep's tally under `label` and exit 1 when it counted an error."
-  [label tally]
+  "Flush the derivation cache, commit what the sweep wrote through
+  `commit!` (see bridge-store), print the sweep's tally under `label`
+  and exit 1 when it counted an error."
+  [label commit! tally]
   (cache-flush!)
-  (println (str label " sweep complete: " (into (sorted-map) tally)))
-  (exit! (if (:error tally) 1 0)))
+  (let [tally (commit! label tally)]
+    (println (str label " sweep complete: " (into (sorted-map) tally)))
+    (exit! (if (:error tally) 1 0))))
 
 (defn- outcome-line
   "The line printed for one streak-sync outcome."
@@ -378,7 +420,9 @@
   ([opts] (cmd-bridge-github opts nil))
   ([opts runner]
   (let [cfg (github-config opts)
-        s (the-store)
+        ;; a webhook server runs for weeks: it commits nothing, so it
+        ;; records nothing either
+        [s commit!] (if (:webhook opts) [(the-store) nil] (bridge-store cfg runner))
         token-for (github-token cfg runner)
         rates (atom {})
         get-json-for (memoize (github-getter cfg token-for gh/json-getter rates))
@@ -401,7 +445,7 @@
         @(promise))
       (let [graphql (or (get-in cfg [:pulls :graphql]) gh/graphql-url)
             post-for (memoize (fn [owner] (gh/graphql-poster graphql (token-for owner))))]
-        (finish! "github" (merge-with + (github-poll! s get-json-for read-for rates cfg ctxs opts)
+        (finish! "github" commit! (merge-with + (github-poll! s get-json-for read-for rates cfg ctxs opts)
                                       (pulls-poll! s post-for cfg opts runner))))))))
 
 ;; ---------------------------------------------------------------- gitlab
@@ -456,7 +500,7 @@
                               " or :groups […] or :projects […], and :pipelines {}}"))
         _ (when-not (:url cfg) (die "the gitlab config needs :url"))
         _ (when-not (:pipelines cfg) (die "the gitlab config enables no source: add :pipelines {}"))
-        s (the-store)
+        [s commit!] (bridge-store cfg runner)
         ctx (assoc (bridge-ctx (assoc (ci-defaults (:pipelines cfg))
                                       :actor (or (:actor cfg) "gitlab"))
                                opts)
@@ -465,7 +509,7 @@
         api (or (:api cfg) (str (str/replace (:url cfg) #"/+$" "") "/api/v4"))
         tally (forge/with-tunnel (:tunnel cfg) api runner
                 (fn [base] (gitlab-poll! s (gl/json-getter base token) cfg ctx opts)))]
-    (finish! "gitlab" tally))))
+    (finish! "gitlab" commit! tally))))
 
 ;; ---------------------------------------------------------------- redmine
 
@@ -535,14 +579,14 @@
   (let [cfg (read-config opts "redmine.edn"
                          "need {:url \"https://redmine.example\" :key <secret spec>}")
         _ (when-not (:url cfg) (die "the redmine config needs :url"))
-        s (the-store)
+        [s commit!] (bridge-store cfg runner)
         ctx (assoc (bridge-ctx {:process (or (:process cfg) :redmine-issue)
                                 :actor (or (:actor cfg) "redmine")}
                                opts)
                    :host (rm/host-of (:url cfg))
                    :url (:url cfg))
         key (secret/resolve1 "API key" (or (:key cfg) {:env "REDMINE_API_KEY"}) {:runner runner})]
-    (finish! "redmine" (redmine-poll! s (rm/json-getter (:url cfg) key) cfg ctx opts)))))
+    (finish! "redmine" commit! (redmine-poll! s (rm/json-getter (:url cfg) key) cfg ctx opts)))))
 
 ;; ---------------------------------------------------------------- odoo
 
@@ -620,7 +664,7 @@
                               " :password <secret spec> :closed-stages [\"Done\" …]}"))
         {:keys [profile stage-sets]} (try (odoo-config cfg)
                                           (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
-        s (the-store)
+        [s commit!] (bridge-store cfg runner)
         call (forge/json-rpc-caller "Odoo API" (str (str/replace (:url cfg) #"/+$" "") "/jsonrpc"))
         user (secret/resolve1 "user" (:user cfg) {:runner runner})
         password (secret/resolve1 "password" (or (:password cfg) {:env "ODOO_PASSWORD"}) {:runner runner})
@@ -640,7 +684,7 @@
                                          :let [n (get names id)]
                                          :when n]
                                      [n actor])))]
-    (finish! "odoo" (odoo-poll! s x cfg ctx opts)))))
+    (finish! "odoo" commit! (odoo-poll! s x cfg ctx opts)))))
 
 (defn odoo-describe-settings
   "The connection settings `tik bridge odoo describe` reads from an

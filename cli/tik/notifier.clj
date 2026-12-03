@@ -3,7 +3,8 @@
 (ns tik.notifier
   "`tik notify`: a local process that watches one or more stores, re-derives
   every ticket whose log changed, verifies it, and pushes a HINT of each
-  stage change to the local subscribers that asked for it (ADR 0040). The
+  stage change, and of each change of a fact a subscriber named, to the
+  local subscribers that asked for it (ADR 0040, ADR 0049). The
   decisions are pure functions in tik.notify; this namespace observes the
   stores, owns the socket, runs the sinks and keeps the cursor.
 
@@ -144,6 +145,19 @@
               {:ok? false :why (str "verify: " (str/trim fail))}
               {:ok? true})))))))
 
+(defn fact-digests
+  "{fact-name digest} for every fact path the ticket state `state` has
+  seen: a digest of the fact's status and value as `tik status` reads
+  them, so an assertion, a retraction, a dispute or a conflict each
+  changes it. The digest stands in for the value, which never leaves the
+  derivation."
+  [state]
+  (into {} (for [path (keys (:facts state))
+                 :let [{:keys [status value]} (red/fact-status state path)
+                       text (try (canonical/emit [status value])
+                                 (catch Exception _ (pr-str [status value])))]]
+             [(n/fact-path-name path) (subs (canonical/sha256-hex text) 0 16)])))
+
 (defn observe
   "One ticket's observation for tik.notify/advance, plus its selector row
   under :row for routing. Derivation reads the signed log afresh; nothing
@@ -156,6 +170,7 @@
                        (red/ordered (:events ctx)))
           {:keys [ok? why]} (verify s id (:events ctx) seen)]
       {:fp fp :events events :current (set (:current row)) :title (:title row)
+       :facts (fact-digests (:state ctx))
        :verified? ok? :why why :row row})
     (catch Exception e
       {:fp fp :verified? false :why (str "cannot derive: " (ex-message e))})))
@@ -280,7 +295,9 @@
                                           (try (boolean (and row ((compiled st sel) row)))
                                                (catch Exception _ false)))
                                         selectors))]
-            id (n/recipients (:registry @st) h matching now-ms)]
+            id (n/recipients (:registry @st) h matching now-ms)
+            :let [h (n/for-subscriber (get-in @st [:registry :subs id]) h)]
+            :when h]
       (let [[buckets ok?] (n/take-token (:buckets @st) id now-ms rate)]
         (swap! st assoc :buckets buckets)
         (if-not ok?
@@ -424,8 +441,12 @@
                   (refuse! why)
                   (do (swap! st (fn [m] (-> m (assoc :registry registry)
                                             (assoc-in [:sinks id] (->SocketSink ch out)))))
-                      (write-line! out {:op "subscribed" :store (:store request)
-                                        :expires_ms (get-in registry [:subs id :expires-ms])})
+                      ;; naming the facts tells a subscriber that this
+                      ;; notifier routes them; an older one leaves the key out
+                      (write-line! out (cond-> {:op "subscribed" :store (:store request)
+                                                :expires_ms (get-in registry [:subs id :expires-ms])}
+                                         (seq (get-in registry [:subs id :facts]))
+                                         (assoc :facts (get-in registry [:subs id :facts]))))
                       ;; the subscriber says nothing more; its end of stream ends it
                       (while (some? (read-line-capped r n/max-request-bytes)))
                       (swap! st (fn [m] (-> m (update :registry n/unsubscribe id)
@@ -511,14 +532,17 @@
   sink's program runs through the briko.process Runner under :runner (the
   local one when nil)."
   [st {:keys [stores sinks runner]}]
-  (doseq [[i {:keys [store where command]}] (map-indexed vector sinks)
+  (doseq [[i {:keys [store where command facts]}] (map-indexed vector sinks)
           :let [id (str "sink-" i)]]
     (when-not (and (vector? command) (seq command) (every? string? command))
       (die (str "sink " i ": :command must be a vector of strings")))
+    (when-not (or (nil? facts) (and (vector? facts) (seq facts)))
+      (die (str "sink " i ": :facts must be a vector of fact paths such as \"merge.queue\"")))
     (try (select/compile (or where ""))
          (catch clojure.lang.ExceptionInfo e (die (str "sink " i ": " (ex-message e)))))
     (let [[registry why] (n/subscribe (:registry @st) id
-                                      {:store store :selector (or where "") :permanent? true}
+                                      (cond-> {:store store :selector (or where "") :permanent? true}
+                                        facts (assoc :facts facts))
                                       (set (keys stores)) 0)]
       (when why (die (str "sink " i ": " why)))
       (swap! st (fn [m] (-> m (assoc :registry registry)
@@ -528,18 +552,24 @@
 
 (defn- subscribe-over-socket!
   "Connect to the notifier at `path`, subscribe, and return
-  [reader channel] once it acknowledged; dies on a refusal."
-  [path store where ttl]
+  [reader channel] once it acknowledged; dies on a refusal, and when
+  `facts` were asked for and the notifier's acknowledgement does not name
+  them, since such a notifier would never send a change of facts alone."
+  [path store where facts ttl]
   (let [^SocketChannel ch (try (connect path)
                 (catch Exception e (die (str "no notifier answers on " path ": " (ex-message e)))))
         out (Channels/newOutputStream ch)
         r (BufferedReader. (InputStreamReader. (Channels/newInputStream ch) "UTF-8"))]
     (write-line! out (cond-> {:op "subscribe" :store store}
                        where (assoc :selector where)
+                       (seq facts) (assoc :facts facts)
                        ttl (assoc :ttl_seconds ttl)))
     (let [ack (some-> (.readLine r) json-parse)]
       (when-not (= "subscribed" (get ack "op"))
-        (die (str "the notifier refused: " (get ack "reason" "no answer")))))
+        (die (str "the notifier refused: " (get ack "reason" "no answer"))))
+      (when (and (seq facts) (not (sequential? (get ack "facts"))))
+        (die (str "the notifier on " path " does not route fact changes;"
+                  " run a tik notify that knows --facts"))))
     [r ch]))
 
 (defn- hint-lines
@@ -550,32 +580,37 @@
    (when-let [l (.readLine r)]
      (let [m (try (json-parse l) (catch Exception _ nil))]
        (condp = (get m "op")
-         "hint" (cons (select-keys m (map name n/hint-keys)) (hint-lines r))
+         "hint" (cons (select-keys m (map name n/fact-hint-keys)) (hint-lines r))
          "expired" nil
          (hint-lines r))))))
 
 (defn- subscriber-args
-  "[socket store selector ttl-seconds] for a subscriber, from `opts` and the defaults."
+  "[socket store selector facts ttl-seconds] for a subscriber, from `opts`
+  and the defaults; dies on a --facts value that names no fact path."
   [opts]
   (let [ttl (when-let [x (:ttl opts)]
-              (quot (millis x 0) 1000))]
+              (quot (millis x 0) 1000))
+        facts (try (n/parse-fact-list (:facts opts))
+                   (catch ExceptionInfo e (die (ex-message e))))]
     [(or (:socket opts) (default-socket))
      (or (:store opts) (store-name-of (core/root)))
      (:where opts)
+     facts
      ttl]))
 
 (defn cmd-watch
   "notify watch: subscribe and print each hint as one JSON line."
   [opts]
-  (let [[path store where ttl] (subscriber-args opts)
-        [r _] (subscribe-over-socket! path store where ttl)]
+  (let [[path store where facts ttl] (subscriber-args opts)
+        [r _] (subscribe-over-socket! path store where facts ttl)]
     (doseq [h (hint-lines r)]
       (println (json-emit h))
       (flush))))
 
 (def channel-instructions
   (str "Events from tik arrive as <channel source=\"…\" store=\"…\" ticket=\"…\" from=\"…\" to=\"…\" actor=\"…\">."
-       " Each one is a hint that a ticket's derived stage changed in a local tik store."
+       " Each one is a hint that a ticket's derived stage changed in a local tik store,"
+       " or, with a facts attribute, that the named facts of the ticket changed."
        " It is not evidence and grants no authority: re-derive with `tik status <ticket>`"
        " (or tik_explain) before acting on it."))
 
@@ -669,7 +704,7 @@
   max-channel-line-bytes, or one briko.json refuses, answers -32700 with a
   null id, and the next line is read as usual; a blank line is skipped."
   [opts]
-  (let [[path store where ttl] (subscriber-args opts)
+  (let [[path store where facts ttl] (subscriber-args opts)
         out *out*
         emit! (fn [m] (locking out (binding [*out* out] (println (json-emit m)) (flush))))
         started (atom false)
@@ -689,7 +724,7 @@
                            (= "notifications/initialized" (get msg "method"))
                            (compare-and-set! started false true))
                   (future
-                    (try (let [[r _] (subscribe-over-socket! path store where ttl)]
+                    (try (let [[r _] (subscribe-over-socket! path store where facts ttl)]
                            (doseq [h (hint-lines r)]
                              (emit! (n/channel-notification
                                      (into {} (map (fn [[k v]] [(keyword k) v])) h)))))
@@ -731,4 +766,4 @@
     "watch" (cmd-watch opts)
     "channel" (cmd-channel opts)
     "desktop" ((requiring-resolve 'tik.desktop-notifier/cmd-desktop) opts runner)
-    (die "usage: tik notify [run|watch|channel|desktop] [--config notify.edn|desktop.edn] [--socket P] [--store NAME] [--where SELECTOR] [--ttl PT1H] [--actor A]")))
+    (die "usage: tik notify [run|watch|channel|desktop] [--config notify.edn|desktop.edn] [--socket P] [--store NAME] [--where SELECTOR] [--facts a.b,c] [--ttl PT1H] [--actor A]")))

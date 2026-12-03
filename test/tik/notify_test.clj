@@ -109,7 +109,8 @@
                  actor gen/string]
     (let [h (n/hint "metio" (merge extra {:ticket (first tickets) :title title
                                           :from #{:open} :to #{:done} :actor actor}))]
-      (and (= n/hint-keys (set (keys h)))
+      (and (every? (set (keys h)) n/hint-keys)
+           (every? n/fact-hint-keys (keys h))
            (every? #(or (string? %) (and (vector? %) (every? string? %))) (vals h))
            (not (re-find #"[\n\r‮]" (str (:title h) (:actor h))))))))
 
@@ -123,7 +124,7 @@
   (let [{:keys [cursor diffs refused]} (n/advance nil {"t1" (obs "f1" #{:open} [["e1" "seb"]])} true)]
     (is (empty? diffs))
     (is (empty? refused))
-    (is (= {"t1" {:fp "f1" :events ["e1"] :current #{:open}}} cursor))))
+    (is (= {"t1" {:fp "f1" :events ["e1"] :current #{:open} :facts {}}} cursor))))
 
 (deftest a_verified_change_diffs_against_the_cursor_and_names_the_newest_actor
   (let [cursor {"t1" {:fp "f1" :events ["e1"] :current #{:open}}}
@@ -271,3 +272,137 @@
   (is (some? (n/socket-dir-problem {:exists? true :owner "eve" :me "seb" :perms "rwx------"})))
   (is (some? (n/socket-dir-problem {:exists? true :owner "seb" :me "seb" :perms "rwxr-x---"})))
   (is (some? (n/socket-dir-problem {:exists? true :owner "seb" :me "seb" :perms "rwx-----x"}))))
+
+;; ------------------------------------------------------------ fact changes
+
+(defn- fobs
+  "An observation with fact digests `facts` and one event by seb."
+  [fp current facts & {:keys [verified? why] :or {verified? true}}]
+  (assoc (obs fp current [["e1" "seb"]] :verified? verified? :why why) :facts facts))
+
+(deftest a_fact_change_without_a_stage_change_is_a_diff_naming_the_fact
+  (let [cursor {"t1" {:fp "f1" :events ["e1"] :current #{:open} :facts {"pr.head" "a"}}}
+        {:keys [diffs cursor]} (n/advance cursor {"t1" (fobs "f2" #{:open} {"pr.head" "a"
+                                                                            "merge.queue" "q"})}
+                                          false)]
+    (is (= [{:ticket "t1" :title "t" :from #{:open} :to #{:open} :facts ["merge.queue"]
+             :actor nil}]
+           diffs))
+    (is (= {"pr.head" "a" "merge.queue" "q"} (get-in cursor ["t1" :facts])))))
+
+(deftest fact_changes_name_added_changed_and_gone_facts_and_nothing_else
+  (is (= ["a" "b" "c"] (n/fact-changes {"a" "1" "b" "2" "same" "x"} {"b" "3" "c" "4" "same" "x"})))
+  (is (= [] (n/fact-changes {"a" "1"} {"a" "1"}))))
+
+(deftest an_unverified_fact_change_is_no_diff_and_keeps_the_verified_facts
+  (let [cursor {"t1" {:fp "f1" :events ["e1"] :current #{:open} :facts {"merge.queue" "q"}}}
+        r (n/advance cursor {"t1" (fobs "f2" #{:open} {"merge.queue" "removed"}
+                                        :verified? false :why "bad signature")}
+                     false)]
+    (is (empty? (:diffs r)))
+    (is (= {"merge.queue" "q"} (get-in r [:cursor "t1" :facts])))
+    (testing "the next verified reading diffs against the verified facts"
+      (is (= [["merge.queue"]]
+             (map :facts (:diffs (n/advance (:cursor r)
+                                            {"t1" (fobs "f3" #{:open} {"merge.queue" "removed"})}
+                                            false))))))))
+
+(deftest an_unverified_first_reading_still_lets_facts_diff_later
+  (let [r (n/advance {} {"t9" (fobs "f1" #{:open} {"merge.queue" "q"} :verified? false :why "x")} false)
+        d (:diffs (n/advance (:cursor r) {"t9" (fobs "f2" #{:open} {"merge.queue" "q"})} false))]
+    (is (= [["merge.queue"]] (map :facts d)) "a new ticket's facts are all new")))
+
+(deftest a_cursor_entry_from_before_facts_names_no_fact_on_its_first_change
+  (let [legacy {"t1" {:fp "f1" :events ["e1"] :current #{:open}}}
+        r (n/advance legacy {"t1" (fobs "f2" #{:open} {"merge.queue" "q"})} false)]
+    (is (empty? (:diffs r)) "an upgrade does not announce every fact as changed")
+    (is (= {"merge.queue" "q"} (get-in r [:cursor "t1" :facts])))
+    (is (= [["merge.queue"]]
+           (map :facts (:diffs (n/advance (:cursor r) {"t1" (fobs "f3" #{:open} {"merge.queue" "r"})}
+                                          false)))))))
+
+(deftest a_baseline_names_no_facts
+  (is (empty? (:diffs (n/advance nil {"t1" (fobs "f" #{:open} {"merge.queue" "q"})} true)))))
+
+(deftest the_cursor_round_trips_fact_digests_and_drops_malformed_ones
+  (let [c {"metio" {"t1" {:fp "f" :events ["e1"] :current #{:open} :facts {"merge.queue" "ab"}}
+                    "t2" {:fp "g" :events [] :current #{}}}}]
+    (is (= c (n/edn->cursor (read-string (pr-str (n/cursor->edn c)))))))
+  (is (not (contains? (get-in (n/edn->cursor {:tik/notify-cursor 1
+                                              :stores {"s" {"t" {:fp "f" :facts {:k 1}}}}})
+                              ["s" "t"])
+                      :facts))))
+
+(defn- fh
+  "A hint naming the changed `facts`."
+  [ticket from to facts]
+  (assoc (h ticket from to) :facts facts))
+
+(deftest the_coalescer_unions_the_facts_of_a_window
+  (let [co (-> {}
+               (n/enqueue (fh "t1" ["open"] ["open"] ["merge.queue"]) 0)
+               (n/enqueue (fh "t1" ["open"] ["open"] ["merge.commit"]) 10)
+               (n/enqueue (h "t1" ["open"] ["merged"]) 20))
+        [_ due] (n/drain co 5000 1000)]
+    (is (= [(fh "t1" ["open"] ["merged"] ["merge.commit" "merge.queue"])] due))))
+
+(deftest a_fact_change_alone_leaves_the_coalescer
+  (let [co (-> {} (n/enqueue (fh "t1" ["open"] ["open"] ["merge.queue"]) 0))]
+    (is (= 1 (count (second (n/drain co 5000 1000))))))
+  (testing "a stage round trip with a fact change is still sent"
+    (let [co (-> {} (n/enqueue (fh "t1" ["open"] ["blocked"] ["x.y"]) 0)
+                 (n/enqueue (h "t1" ["blocked"] ["open"]) 10))]
+      (is (= [["x.y"]] (map :facts (second (n/drain co 5000 1000))))))))
+
+(deftest for_subscriber_hides_facts_from_who_did_not_ask
+  (let [stage (fh "t" ["open"] ["done"] ["merge.queue" "pr.head"])
+        facts-only (fh "t" ["open"] ["open"] ["merge.queue"])]
+    (is (= (h "t" ["open"] ["done"]) (n/for-subscriber {} stage)))
+    (is (nil? (n/for-subscriber {} facts-only)))
+    (is (nil? (n/for-subscriber {:facts ["pr.checks"]} facts-only)))
+    (is (= ["merge.queue"] (:facts (n/for-subscriber {:facts ["merge"]} stage))))
+    (is (= ["merge.queue"] (:facts (n/for-subscriber {:facts ["merge.queue"]} facts-only))))
+    (is (nil? (n/for-subscriber {:facts ["merge.q"]} facts-only))
+        "a path matches itself and what lies below it, not a prefix of a segment")
+    (is (not (contains? (n/for-subscriber {:facts ["x"]} stage) :facts)))))
+
+(deftest recipients_of_a_fact_change_are_the_subscribers_that_asked
+  (let [[reg] (n/subscribe {} "plain" {:store "s" :selector ""} #{"s"} 0)
+        [reg] (n/subscribe reg "q" {:store "s" :selector "" :facts ["merge.queue"]} #{"s"} 0)]
+    (is (= ["q"] (n/recipients reg (fh "t" ["open"] ["open"] ["merge.queue"]) #{""} 10)))
+    (is (= ["plain" "q"] (n/recipients reg (fh "t" ["open"] ["done"] ["pr.head"]) #{""} 10)))))
+
+(deftest a_subscription_names_only_valid_fact_paths
+  (doseq [bad [["a\nb"] ["a..b"] [".a"] [""] ["‮x"] "merge.queue" [1]
+               (vec (map #(str "f" %) (range (inc n/max-fact-paths))))]]
+    (is (some? (second (n/subscribe {} "a" {:store "s" :facts bad} #{"s"} 0))) (pr-str bad))
+    (is (:refused (n/parse-subscribe {"op" "subscribe" "store" "s" "facts" bad} select/compile))
+        (pr-str bad)))
+  (is (= ["merge.queue" "pr.head"]
+         (get-in (first (n/subscribe {} "a" {:store "s" :facts ["pr.head" "merge.queue" "pr.head"]}
+                                     #{"s"} 0))
+                 [:subs "a" :facts])))
+  (is (= {:store "s" :selector "" :ttl-ms nil :facts ["merge.queue"]}
+         (:request (n/parse-subscribe {"op" "subscribe" "store" "s" "facts" ["merge.queue"]}
+                                      select/compile))))
+  (is (not (contains? (:request (n/parse-subscribe {"op" "subscribe" "store" "s"} select/compile))
+                      :facts))
+      "a request without facts is the request it always was"))
+
+(deftest the_facts_flag_reads_a_comma_separated_list
+  (is (nil? (n/parse-fact-list nil)))
+  (is (= ["merge.queue" "merge.commit"] (n/parse-fact-list "merge.queue, merge.commit,merge.queue")))
+  (doseq [bad ["" "," "a b" "a/b"]]
+    (is (thrown? clojure.lang.ExceptionInfo (n/parse-fact-list bad)) bad)))
+
+(deftest a_hint_never_names_a_fact_path_that_could_forge_text
+  (let [hh (n/hint "s" {:ticket "t" :title "x" :from #{:a} :to #{:a}
+                        :facts ["ok.path" "bad\npath" "‮rtl" 42]})]
+    (is (= ["ok.path"] (:facts hh)))))
+
+(deftest a_fact_hint_renders_as_a_line_an_argument_and_a_channel_event
+  (let [hh (fh "t1" ["open"] ["open"] ["merge.queue"])]
+    (is (= "t1 \"t\": open, facts merge.queue changed (by seb)" (n/line hh)))
+    (is (= ["merge.queue"] (n/render-argv ["{facts}"] hh)))
+    (is (= "merge.queue" (get-in (n/channel-notification hh) [:params :meta :facts])))
+    (is (not (contains? (get-in (n/channel-notification (h "t1" [] ["open"])) [:params :meta]) :facts)))))

@@ -135,7 +135,8 @@
                                                 socket (no network); restarts resume from
                                                 a cursor instead of repeating old hints
   tik notify watch [--store S] [--where SEL]    subscribe: one JSON line per hint, for
-                   [--socket P] [--ttl PT1H]    Claude Code's Monitor tool or a script
+                   [--facts a.b,c]              Claude Code's Monitor tool or a script;
+                   [--socket P] [--ttl PT1H]    --facts also wakes on changes of those facts
   tik notify channel [--store S] [--where SEL]  subscribe as a Claude Code channel: a stdio
                                                 MCP server forwarding each hint
   tik notify desktop [--config desktop.edn]    one desktop notification of what waits for

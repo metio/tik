@@ -503,6 +503,7 @@ the sender's row was forgotten.
 ```sh
 tik notify --config ~/.config/tik/notify.edn          # the notifier
 tik notify watch --store work --where "stage=:asked"  # one JSON line per hint
+tik notify watch --store work --facts merge.queue     # ... and per change of merge.queue
 ```
 
 See [Claude Code](/integrations/claude-code/) for the notifier's config
