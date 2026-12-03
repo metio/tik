@@ -69,8 +69,14 @@
     (spit (io/file dir (str eid ".sig.ab12")) "sig")
     [[:event tid eid] [:sidecar tid (str eid ".sig.ab12")]]))
 
-(def ^:private free-lock (fn [thunk] (thunk)))
-(def ^:private busy-lock (fn [_] (throw (ex-info "busy" {::bc/unavailable "somebody holds it"}))))
+(defn- free-lock
+  "A lock that is always free."
+  [thunk]
+  (thunk))
+(defn- busy-lock
+  "A lock somebody else always holds."
+  [_]
+  (throw (ex-info "busy" {::bc/unavailable "somebody holds it"})))
 
 (defn- env
   "The publish! environment for `root` with `writes` and `lock`."
