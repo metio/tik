@@ -369,8 +369,8 @@
       (is (nil? (get-in plain [:headers "Content-Encoding"])))
       (is (= "gzip" (get-in zipped [:headers "Content-Encoding"])))
       (is (= "Accept-Encoding" (get-in zipped [:headers "Vary"])))
-      (is (= (str/replace (body-str plain) #"derived \S+" "")
-             (str/replace (body-str zipped) #"derived \S+" ""))
+      (is (= (str/replace (body-str plain) #"(?i)derived (?:at )?\S+" "")
+             (str/replace (body-str zipped) #"(?i)derived (?:at )?\S+" ""))
           "the same board, apart from the instant it was derived at"))))
 
 (deftest etag-comparison-is-weak-and-takes-a-list
