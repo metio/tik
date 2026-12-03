@@ -796,13 +796,15 @@
                   (cond-> {:outcome (if auto? :auto :ticket) :id id :msgid msgid :actor actor-name}
                     reporter-id (assoc :reporter reporter-id)))))))))))
 
-(defn- ingest-one!
-  "Ingest one FETCHED message in isolation: record its outcome in `tally`,
-  print a line, and return TRUE when it was handled (so a POP3 caller may
-  delete it) or FALSE on a skip/error (leave it on the server for retry or
-  an admin's eyes). NEVER throws — a refusal or crash is logged and
+(defn ingest-isolated!
+  "Ingest one FETCHED message in isolation through `ingest-message!`:
+  record its outcome in `tally`, print a line, and return the outcome —
+  one of `ingest-message!`'s, :skip for a refusal (an ex-info: DKIM,
+  a blocked or unknown sender, a reused Message-ID) or :error for any
+  other failure. NEVER throws — a refusal or crash is logged and
   swallowed so a batch poll continues past one bad message. This is the
-  atom-bomb-proof heart shared by every mailbox protocol."
+  atom-bomb-proof heart shared by every mail bridge, and `uid` is only
+  how its lines name the message."
   [s cfg opts uid raw tally]
   (let [bump #(swap! tally update % (fnil inc 0))
         pfx (some-> (::label cfg) (str ": "))]
@@ -818,15 +820,22 @@
                    :ticket (str "uid " uid ": new ticket " (sid id)
                                 (when reporter (str " from " (subs reporter 0 (+ 8 (count reporter/pseudonym-prefix))) "…")))
                    (str "uid " uid ": " outcome))))
-        true)
+        outcome)
       (catch clojure.lang.ExceptionInfo e
         (bump :skip)
         (binding [*out* *err*] (println (str pfx "skip uid " uid ": " (ex-message e))))
-        false)
+        :skip)
       (catch Throwable e
         (bump :error)
         (binding [*out* *err*] (println (str pfx "error uid " uid ": " (ex-message e))))
-        false))))
+        :error))))
+
+(defn- ingest-one!
+  "`ingest-isolated!`, answering TRUE when the message was handled (so a
+  POP3 caller may delete it) and FALSE on a skip or an error (leave it on
+  the server for retry or an admin's eyes)."
+  [s cfg opts uid raw tally]
+  (not (#{:skip :error} (ingest-isolated! s cfg opts uid raw tally))))
 
 (defn- report!
   "Flush the derivation cache, print the ingest tally and exit 0."
@@ -1009,6 +1018,15 @@
   (when (= "oid4vci" (first pos)) (cmd-bridge-oid4vci opts))
   (when (= "imap" (first pos)) (cmd-bridge-imap {:opts opts :runner runner}))
   (when (= "pop3" (first pos)) (cmd-bridge-pop3 {:opts opts :runner runner}))
+  (when (= "pimdir" (first pos))
+    ;; tik.bridge-pimdir reads SQLite through java.sql and hashes with
+    ;; commons-codec, neither of which babashka has, so it loads only
+    ;; when asked for and says why it cannot under bb
+    (let [cmd (try (requiring-resolve 'tik.bridge-pimdir/cmd-bridge-pimdir)
+                   (catch Throwable e
+                     (die (str "bridge pimdir needs the tik binary or the JVM, with a SQLite"
+                               " driver: " (ex-message e)))))]
+      (cmd {:opts opts :runner runner})))
   (when (= "github" (first pos)) (sync/cmd-bridge-github opts runner))
   (when (= "gitlab" (first pos)) (sync/cmd-bridge-gitlab opts runner))
   (when (= "redmine" (first pos)) (sync/cmd-bridge-redmine opts runner))
@@ -1020,6 +1038,7 @@
     (die (str "usage: tik bridge email [--config bridge.edn] < message\n"
               "       tik bridge imap [--config imap.edn]\n"
               "       tik bridge pop3 [--config pop3.edn]\n"
+              "       tik bridge pimdir [--config pimdir.edn] [--watch]\n"
               "       tik bridge github [--config github.edn] [--webhook [--port N]]\n"
               "       tik bridge gitlab [--config gitlab.edn]\n"
               "       tik bridge redmine [--config redmine.edn]\n"

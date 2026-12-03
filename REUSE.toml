@@ -13,3 +13,12 @@ path = ["cli/tik/audit.clj", "cli/tik/author.clj", "cli/tik/authoring.clj", "doc
 precedence = "override"
 SPDX-FileCopyrightText = "The tik Authors"
 SPDX-License-Identifier = "0BSD"
+
+# The pimdir storage schema and test vectors, vendored unchanged from
+# https://github.com/pimalaya/pimdir at tag storage-v1.0.0 (dual-licensed
+# MIT or Apache-2.0; taken here under MIT) for bridge pimdir's tests.
+[[annotations]]
+path = ["test/pimdir/0001_init.sql", "test/pimdir/objects.json", "test/pimdir/versions.json"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Clément DOUIN (soywod) <pimalaya.org@posteo.net>"
+SPDX-License-Identifier = "MIT"

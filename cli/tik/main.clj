@@ -13,6 +13,7 @@
             [cheshire.factory]
             [org.httpkit.server]
             [tik.backend]
+            [tik.bridge-pimdir]
             [tik.cli :as cli]
             [tik.cli-core :refer [process-exit!]]
             [tik.desktop-notifier]

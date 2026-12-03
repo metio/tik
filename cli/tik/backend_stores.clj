@@ -35,6 +35,7 @@
             [tik.context :as context]
             [tik.identity :as identity]
             [tik.mailbox :as mailbox]
+            [tik.pimdir :as pimdir]
             [tik.pipeline-run :as run]
             [tik.schedule :as schedule]
             [briko.secret :as secret]
@@ -433,11 +434,12 @@
           f (io/file e)]
       (str (if (.isAbsolute f) f (io/file root e))))))
 
-(defn- imap-pipeline?
-  "Whether the pipeline runs the IMAP bridge."
+(defn- bridge-of
+  "The mail bridge a pipeline runs, \"imap\" or \"pimdir\", or nil."
   [{:keys [run]}]
-  (let [pos (:pos (args/parse-args (mapv str run)))]
-    (= ["bridge" "imap"] (take 2 pos))))
+  (let [[verb bridge] (:pos (args/parse-args (mapv str run)))]
+    (when (and (= "bridge" verb) (#{"imap" "pimdir"} bridge))
+      bridge)))
 
 (defn- mailbox-problems
   "What keeps an IMAP pipeline's mailboxes from running under this
@@ -458,6 +460,26 @@
                          a (mailbox/attributed-actors mb)
                          :when (not (signs-as? root key-path a))]
                      (str p ": mailbox " (:id mb) " records mail as " a
+                          ", but the pipeline's key is not granted to " a " in " (io/file root "actors")))))))))))
+
+(defn- pimdir-problems
+  "What keeps a pimdir pipeline from running under this backend: its
+  config must exist and hold to the strict rules (DKIM pinned, a default
+  actor), and the pipeline's key must sign as every actor it may record
+  mail as."
+  [p root cfg-path key-path]
+  (let [f (io/file (or cfg-path (str (io/file root "pimdir.edn"))))]
+    (if-not (.isFile f)
+      [(str p ": its pimdir config " f " does not exist")]
+      (let [cfg (try (args/read-edn-file f) (catch Exception e {::unreadable (ex-message e)}))]
+        (if (::unreadable cfg)
+          [(str p ": cannot read " f ": " (::unreadable cfg))]
+          (let [problems (pimdir/problems cfg true)]
+            (if (seq problems)
+              (mapv #(str p ": " f ": " %) problems)
+              (vec (for [a (mailbox/attributed-actors cfg)
+                         :when (not (signs-as? root key-path a))]
+                     (str p ": " f " records mail as " a
                           ", but the pipeline's key is not granted to " a " in " (io/file root "actors")))))))))))
 
 (defn schedule-settings
@@ -506,7 +528,10 @@
       (and cfg-path (not (.isFile (io/file cfg-path))))
       {:problems [(str p ": its :config " cfg-path " does not exist")]}
       :else
-      (let [mail (when (imap-pipeline? pl) (mailbox-problems p (:root ctx) cfg-path key-path))]
+      (let [mail (case (bridge-of pl)
+                   "imap" (mailbox-problems p (:root ctx) cfg-path key-path)
+                   "pimdir" (pimdir-problems p (:root ctx) cfg-path key-path)
+                   nil)]
         (if (seq mail)
           {:problems mail}
           {:pipeline (merge (assoc pl :as actor
