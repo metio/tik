@@ -430,7 +430,7 @@
   in the store has earned the stricter reading of its arguments."
   #{"actor" "all" "anchor" "apply" "assets" "at" "audience" "batch" "body" "by" "changed"
     "as" "client-id" "command" "config" "credential" "derived-from" "dry-run" "edn"
-    "expect-bindings" "expect-definition" "expect-stage" "force"
+    "expect-bindings" "expect-definition" "expect-stage" "facts" "force"
     "format" "from" "github" "help" "hidden" "host" "intro" "issuer" "jwks" "jwks-url"
     "key"
     "links" "list" "long" "mailbox" "mcp-token-file" "model" "name" "no-repo" "out" "params" "parent" "parent-title"
