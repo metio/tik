@@ -59,9 +59,9 @@
     (nil? v) [:none]
     (not (string? v)) [:unknown]
     :else (if-let [[_ n] (re-matches #"storage-draft-([0-9]+)" v)]
-            [:draft (bigint n)]
+            [:draft (BigInteger. ^String n)]
             (if-let [[_ n] (re-matches #"storage-v([1-9][0-9]*)" v)]
-              [:release (bigint n)]
+              [:release (BigInteger. ^String n)]
               [:unknown]))))
 
 (def ^:private rank {:none 0 :draft 1 :release 2})
@@ -126,7 +126,7 @@
                     own-format-version "; sync it with the engine that wrote it until nothing is queued,"
                     " then move its directory aside and sync a new store"))
 
-      (not (and (int? version) (= (bigint version) major)))
+      (not (and (int? version) (= (BigInteger/valueOf (long version)) major)))
       (refusal :pimdir/corrupt
                (str "the store is corrupt: format_version " fv " but store_meta.version " (pr-str version)))
 

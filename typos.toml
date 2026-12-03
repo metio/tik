@@ -28,6 +28,11 @@ Titel = "Titel"
 # credentials carry (RFC 9052)
 cose = "cose"
 
+[default.extend-identifiers]
+# the BLAKE3 name of the native smoke's pimdir message, base32 where a run
+# of letters is coincidence rather than prose
+7cosbtbn6b777fo2xcevxmthanpomb32sqxasgkaoqofmppxjj7q = "7cosbtbn6b777fo2xcevxmthanpomb32sqxasgkaoqofmppxjj7q"
+
 [files]
 # content-addressed stores and sidecars: filenames and bodies are
 # hashes / base64 signatures / EDN, not prose. docs/themes/ is the shared
