@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-12-03
 title: One tik CLI speaks a local store or a remote one through a verified local replica, and the server verifies, gates and stores what clients sign, behind the EventStore seam
 supersedes: null
@@ -10,12 +10,13 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-12-03 under ticket 227ad759 of the metio store. Not
-accepted and not implemented. It was written against tik origin/main
-cd406e4b. Each choice names the alternatives, ranked by security first,
-then extensibility and re-use, then performance. The choices that need
-the maintainer are collected under "Open choices", each with a
-recommendation, and what this record could not check is listed under
+Proposed on 2026-12-03 under ticket 227ad759 of the metio store and
+accepted by the maintainer on 2026-12-03, together with the
+recommendation of every choice under "Resolved choices". Nothing is
+implemented yet; the order in which it lands is part 10. It was written
+against tik origin/main cd406e4b. Each choice names the alternatives,
+ranked by security first, then extensibility and re-use, then
+performance, and what this record could not check is listed under
 "Unverified".
 
 **The tik server becomes a product that serves stores over HTTPS, and the
@@ -515,50 +516,51 @@ idea cf765422, the cloud-portal idea a7704797, ADR 0038's idea
 ADR 0047's record bdb33042, ADR 0040's record 844df082 and the
 horizontal scaling idea 94153ff5.
 
-## Open choices
+## Resolved choices
 
-Each needs the maintainer; the recommendation comes first.
+The maintainer took the recommendation of each choice on 2026-12-03;
+the alternatives stay recorded as rejected.
 
-1. **How a remote store is named.** Recommended: a replica directory
+1. **How a remote store is named.** Decided: a replica directory
    with `remote.edn`, plus a URL in `TIK_ROOT` as shorthand (part 1).
    The alternative is the directory form only, which keeps one way to
    do it at the cost of a clone step in every script.
-2. **Who is gated.** Recommended: the class of each actor comes from the
+2. **Who is gated.** Decided: the class of each actor comes from the
    role register once ADR 0039 lands: actors it declares human are open,
    pipeline actors name the fact paths they write, every other actor is
    gated. Until then, a `write-policy.edn` in the store, edited by the
    maintainer. The alternative, gating every actor not in a fixed list,
    breaks probes and bridges (part 3).
-3. **The envelope on the wire.** Recommended: CBOR (RFC 8949), whose
+3. **The envelope on the wire.** Decided: CBOR (RFC 8949), whose
    byte strings carry exact bytes without base64; ADR 0048 plans to move
    tik's CBOR parser into core. Alternatives: the evidence bundle's tar
    format (ADR 0025), already parsed defensively by `tik.bundle`, which
    suits a clone better than an incremental pull; or JSON with base64,
    a third larger.
-4. **Signed heads.** Recommended: no server key; withholding is exposed
+4. **Signed heads.** Decided: no server key; withholding is exposed
    by witnesses and by clients comparing heads (part 4). The
    alternative, a server key that signs the heads it serves in the
    manner of a transparency log, would make withholding provable from
    one response, at the price of the first key a server holds since
    ADR 0038.
-5. **Hosted bridges.** Recommended: none in the first hosted release;
+5. **Hosted bridges.** Decided: none in the first hosted release;
    tenants run bridges on their own machines as clients. Later, if
    wanted, a per-tenant pipeline actor whose key the service holds,
    limited by the write policy to its declared facts and named as
    custody in the tenant's terms.
-6. **Freshness.** Recommended: pull when the last pull is older than two
+6. **Freshness.** Decided: pull when the last pull is older than two
    seconds, and always before a command that acts on a stage. The
    alternative, a pull before every read, costs a round trip per
    command.
-7. **Reads of a hosted store.** Recommended: authenticated, as part 5
+7. **Reads of a hosted store.** Decided: authenticated, as part 5
    says. A loopback board answers every request that passes its
    loopback guard (`loopback-guard`, `cli/tik/serve.clj`); a hosted
    tenant expects privacy.
-8. **The assertion's namespace.** Recommended: keep `tik-mcp-auth` for
+8. **The assertion's namespace.** Decided: keep `tik-mcp-auth` for
    the sync API, since it authenticates a connection to the same server.
    The alternative is a namespace per API, which only matters if an
    assertion for one API should not open the other.
-9. **Git for a hosted store.** Recommended: export and backup only
+9. **Git for a hosted store.** Decided: export and backup only
    (part 7). The alternative keeps git as the live backend, which ties
    every write to a lock and a push.
 
