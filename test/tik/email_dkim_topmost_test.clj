@@ -337,7 +337,7 @@
     (let [{:keys [root store]} (h/temp-store!)
           cfg-file (io/file (str root) "pop3.edn")
           handled (atom [])]
-      (spit cfg-file (pr-str migadu-cfg))
+      (spit cfg-file (pr-str (assoc migadu-cfg :pop3 {:host "pop.example.org" :user "u" :password "p"})))
       (with-redefs [pop3/process-mailbox (fn [_ handle]
                                            (swap! handled conj (handle "A" forged-lower))
                                            (swap! handled conj (handle "B" migadu-inbound)))]

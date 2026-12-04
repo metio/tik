@@ -222,7 +222,8 @@
                      :msgid "<b@x>" :body "boom"})
         results (atom [])]
     (spit (io/file (str root) "pop3.edn")
-          (pr-str {:process :track :default-actor "inbound"
+          (pr-str {:pop3 {:host "pop.example.org" :user "u" :password "p"}
+                   :process :track :default-actor "inbound"
                    :dkim {:require true :authserv-id "mx.example"}}))
     (with-redefs [tik.pop3/process-mailbox
                   (fn [_conn handle]
