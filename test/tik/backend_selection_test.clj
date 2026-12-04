@@ -75,6 +75,7 @@
         keyf (io/file root "id_ed25519")
         pub (h/keygen! keyf)]
     (spit (io/file root "actors") (str "seb namespaces=\"tik-*\" " pub "\n"))
+    (h/signs-no-definitions! root)
     (h/with-cli-root root
       (fn []
         (tik.cli/run-argv ["new" "track" "--title" "e" "--actor" "seb" "--key" (str keyf)])
@@ -120,6 +121,7 @@
         keyf (io/file root "id_ed25519")
         pub (h/keygen! keyf)]
     (spit (io/file root "actors") (str "seb namespaces=\"tik-*\" " pub "\n"))
+    (h/signs-no-definitions! root)
     (h/with-cli-root root
       (fn []
         (tik.cli/run-argv ["new" "track" "--title" "signed"

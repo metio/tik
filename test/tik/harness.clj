@@ -120,6 +120,13 @@
   (let [root (temp-dir! "tik-store")]
     {:root root :store (fstore/file-store (str root))}))
 
+(defn signs-no-definitions!
+  "Declare in definitions.edn that the store at `root` pins unsigned
+  process definitions ({:pin :any}, ADR 0054), for a fixture that
+  registers actors and is about something other than publication."
+  [root]
+  (spit (io/file root "definitions.edn") "{:pin :any}\n"))
+
 (defn seed-ticket!
   "Append a create event (and nothing else) for a new ticket; returns
   the created event. `opts` may carry :ticket :actor :at :title :process."

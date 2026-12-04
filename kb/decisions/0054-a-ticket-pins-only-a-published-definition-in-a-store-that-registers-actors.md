@@ -16,9 +16,9 @@ first, then extensibility and re-use, then simplicity.
 
 **A write that pins a process definition (a `:ticket/create` or a
 `:process/migrate` event) is refused, before anything is stored, unless
-the definition is published as the store requires. A store with an
-`actors` file requires a tik-process signature by a registered actor
-(`tik process sign`) by default; `definitions.edn` in the store root
+the definition is published as the store requires. A store whose
+`actors` file registers an actor requires a tik-process signature by a
+registered actor (`tik process sign`) by default; `definitions.edn` in the store root
 states the requirement explicitly as `{:pin :any}`, `{:pin :published}`
 or `{:pin :published-by-another}`.**
 
@@ -37,20 +37,21 @@ or `{:pin :published-by-another}`.**
    rather than mint, write below `append!*` and are unaffected.
 
 2. **Without `definitions.edn`, the default follows the `actors` file.**
-   A store with an `actors` file requires `:published`; a store without
-   one requires nothing. Publication is defined as a signature by an
-   actor the `actors` file registers (`definition-publishers`), so in a
-   store without that file no definition can be published and a
-   required publication could never be met. Requiring it everywhere
-   would force every such store - each fresh `tik init`, every
-   unsigned personal store and most test fixtures - to write the
-   opt-out, and an opt-out everybody writes protects nobody. The
+   A store whose `actors` file registers an actor (a line that is
+   neither blank nor a comment) requires `:published`; any other store
+   requires nothing. Publication is defined as a signature by an actor
+   the `actors` file registers (`definition-publishers`), so in a store
+   without one no definition can be published and a required
+   publication could never be met. Requiring it everywhere would force
+   every such store - each fresh `tik init` and every unsigned personal
+   store - to write the opt-out, and an opt-out everybody writes
+   protects nobody. The
    alternative of keying the default on whether any definition is
    already signed was declined: one signature, or one deleted sidecar,
    would silently switch the rule, whereas registering an actor is the
    deliberate act by which a store starts to rely on signatures.
-   `tik actor add` prints a note when it creates the first `actors`
-   file of a store without `definitions.edn`.
+   `tik actor add` prints a note when it registers the first actor of
+   a store without `definitions.edn`.
 
 3. **`definitions.edn` is the explicit, documented setting.** `:any`
    is the opt-out for a store that registers actors and does not sign
@@ -95,12 +96,15 @@ decided that `tik new` must refuse such a mint.
 
 ## Consequences
 
-- In a store with an `actors` file, a definition must be signed before
-  the first ticket pins it, and again after every edit, since signing
-  covers one content hash. That includes the built-in `track`, which
+- In a store whose `actors` file registers an actor, a definition must
+  be signed before the first ticket pins it, and again after every
+  edit, since signing covers one content hash. That includes the built-in `track`, which
   `rollout` uses for its parent.
 - A store that registers actors and does not sign definitions writes
   `{:pin :any}` to `definitions.edn` once.
+- Test fixtures that register actors and are about something other
+  than publication declare `{:pin :any}` through
+  `tik.harness/signs-no-definitions!`.
 - Bridges that open tickets stop with the refusal when their configured
   process is unpublished, as they stop when a write breaks the signature
   policy.

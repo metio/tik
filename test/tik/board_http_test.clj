@@ -30,6 +30,7 @@
     (spit (io/file root "actors")
           (str/join (for [[who k] keys*]
                       (str who " namespaces=\"tik-*\" " (h/keygen! k {:comment who}) "\n"))))
+    (h/signs-no-definitions! root)
     (let [as (fn [who & args]
                (apply h/tik! {:root root :dir root :actor who
                               :env {"NO_COLOR" "1" "TIK_KEY" (str (keys* who))}}

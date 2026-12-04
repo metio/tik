@@ -44,6 +44,7 @@
                          (str (name process) ".edn"))
                 definition)
         _ (run "actor" "add" "seb" (str key ".pub"))
+        _ (h/signs-no-definitions! root)
         ;; the definitions ship their roles empty — who is in one lives in
         ;; the store's register, so a store that means to reach a signature
         ;; stage has to say who is in the role

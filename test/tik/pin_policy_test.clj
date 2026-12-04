@@ -130,6 +130,17 @@
     (is (zero? (:exit r)) (:err r))
     (is (not (no-tickets? root)))))
 
+(deftest an-actors-file-that-registers-nobody-requires-nothing
+  (doseq [text ["" "\n\n" "# nobody yet\n   \n"]]
+    (let [{:keys [root]} (store!)]
+      (spit (io/file root "actors") text)
+      (is (zero? (:exit (run root "new" "track" "--title" "x" "--no-repo"))) (pr-str text))))
+  (testing "one registered line among comments is enough"
+    (let [{:keys [holder root]} (store!)
+          seb (key! holder "seb")]
+      (spit (io/file root "actors") (str "# the maintainer\n\nseb namespaces=\"tik-*\" " (:pub seb) "\n"))
+      (is (= 1 (:exit (run root "new" "track" "--title" "x" "--no-repo" "--actor" "seb")))))))
+
 (deftest a-store-with-actors-refuses-an-unpublished-definition
   (let [{:keys [holder root]} (store!)
         seb (key! holder "seb")
@@ -323,6 +334,12 @@
       (is (str/includes? (:err r) "tickets pin only published definitions")))
     (let [r (run root "actor" "add" "ana" (pub ana))]
       (is (not (str/includes? (:err r) "published definitions")) "only the first actor changes it")))
+  (let [{:keys [holder root]} (store!)
+        seb (key! holder "seb")]
+    (spit (io/file root "actors") "# registered below\n")
+    (is (str/includes? (:err (run root "actor" "add" "seb" (str (:key seb) ".pub")))
+                       "tickets pin only published definitions")
+        "a file of comments registered nobody, so the first actor still changes it"))
   (let [{:keys [holder root]} (store!)
         seb (key! holder "seb")]
     (policy! root "{:pin :any}")

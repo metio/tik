@@ -40,6 +40,7 @@
         _ (io/copy (io/file repo "processes/support-request.edn")
                    (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
         _ (run "actor" "add" "seb" (str key ".pub"))
+        _ (h/signs-no-definitions! root)
         kp (keypair)
         _ (spit (io/file root "pq-signers")
                 (str "seb namespaces=\"tik-*\" ml-dsa-65 "

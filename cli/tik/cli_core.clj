@@ -805,6 +805,16 @@
   (let [f (io/file (root) "definitions.edn")]
     (when (.isFile f) (pin/parse (slurp f)))))
 
+(defn registers-actors?
+  "Whether the store's actors file registers anybody: a line that is
+  neither blank nor a comment. Publication is a signature by a registered
+  actor, so a store without one can publish nothing."
+  []
+  (let [f (io/file (root) "actors")]
+    (boolean (and (.isFile f)
+                  (some #(let [l (str/trim %)] (and (seq l) (not (str/starts-with? l "#"))))
+                        (str/split-lines (slurp f)))))))
+
 (defn pin-refusal
   "Why `actor-name` may not pin the definition `hash` in this store, as
   {:reason kw :message text}, or nil when it may. `opts` carrying
@@ -812,7 +822,7 @@
   :published-by-another for this write."
   [hash actor-name opts]
   (pin/refusal {:policy (pin-policy)
-                :actors? (.isFile (io/file (root) "actors"))
+                :actors? (registers-actors?)
                 :floor (when (:published-only opts) :published-by-another)
                 :hash hash
                 :actor actor-name

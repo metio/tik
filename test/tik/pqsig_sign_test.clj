@@ -26,6 +26,7 @@
              (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
     (h/tik! {:root root :actor "seb" :env {"TIK_KEY" (str key)}}
             "actor" "add" "seb" (str key ".pub"))
+    (h/signs-no-definitions! root)
     {:root root :pq-key pq-key :env {"TIK_KEY" (str key) "TIK_PQ_KEY" (str pq)}}))
 
 (defn- registry!

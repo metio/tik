@@ -108,6 +108,7 @@
                          :process/purpose "one change, merged and reviewed")))
     (spit (io/file root "actors")
           (str "seb namespaces=\"tik-*\" " (h/keygen! key {:comment "seb"}) "\n"))
+    (h/signs-no-definitions! root)
     [root key]))
 
 (defn- run
