@@ -280,12 +280,14 @@
                                                 Run it from cron/a timer — the schedule
                                                 lives outside the log; tik just derives
                                                 \"does this period exist yet?\" (§19)
-  tik probe [<id>] [--command C]                auto-derive facts from the world: run
+  tik probe [<id> | --where SEL] [--command C]  auto-derive facts from the world: run
                                                 each repo ticket's probe (the :probe
                                                 script of its process; any executable
                                                 printing key=value) with cwd in that
                                                 repo; changed values land as signed
-                                                facts and stages derive. Idempotent
+                                                facts and stages derive. Idempotent.
+                                                --where limits the sweep to the tickets
+                                                an ls selector picks (process=<name>)
   tik next [--actor A] [--role :r] [--all]      the inbox: what unlocks the most work,
                                                 quiet tickets rising; --actor = what I
                                                 can do, --role = what a role is being

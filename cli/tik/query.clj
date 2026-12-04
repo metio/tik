@@ -210,6 +210,7 @@
      ;; --- fields tik.select predicates read ---
      :facts facts
      :actors (into #{} (map :event/actor) events)
+     :process (:process state)
      :derived-from (into #{} (keep #(get-in % [:event/body
                                                :artifact/derived-from]))
                          events)

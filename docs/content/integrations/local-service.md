@@ -215,6 +215,17 @@ role of each process (`roles.edn`) has to include it. Put
 TIK_ROOT=~/work/.tik TIK_KEY=~/.config/tik/backend_ed25519 tik backend
 ```
 
+A probe pipeline for one process passes a selector, so it runs no other
+process's probe:
+
+```clojure
+{:id :tls-chain :every "PT6H" :as "tik-backend"
+ :run ["probe" "--where" "process=tls-chain"]}
+```
+
+The backend refuses to start when such a selector does not parse or is
+blank.
+
 A failing pipeline logs and the others carry on; a `:watch` pipeline is
 restarted with backoff when it exits.
 

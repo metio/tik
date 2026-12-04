@@ -38,6 +38,7 @@
             [tik.pimdir :as pimdir]
             [tik.pipeline-run :as run]
             [tik.schedule :as schedule]
+            [tik.select :as select]
             [briko.secret :as secret]
             [tik.sign :as sign])
   (:import (java.io File)))
@@ -79,12 +80,32 @@
 
 (def period-kinds #{:iso-week :month :quarter :day :year})
 
+(defn- probe-selector-problem
+  "What is wrong with the --where selector of a pipeline running
+  `probe`, or nil when it runs no probe, passes no selector or a sound
+  one. Checked when the backend starts, so a typo stops it there rather
+  than failing every scheduled run, and a blank selector, which matches
+  every ticket, cannot quietly widen a one-process schedule to the whole
+  store."
+  [run]
+  (when (and (sequential? run) (every? string? run))
+    (let [{:keys [pos opts]} (args/parse-args run)
+          where (:where opts)]
+      (when (and (= "probe" (first pos)) (contains? opts :where))
+        (if (or (not (string? where)) (str/blank? where))
+          "runs probe --where with a blank selector, which would probe every open ticket"
+          (try (select/compile where)
+               nil
+               (catch clojure.lang.ExceptionInfo e
+                 (str "runs probe --where " where ": " (ex-message e)))))))))
+
 (defn pipeline-problems
   "What is wrong with one pipeline's schedule and verb, as strings; empty
   when it may run. Shared by the single-store and the multi-store
   backend."
   [{:keys [id run watch every period]}]
-  (cond-> []
+  (let [selector-problem (probe-selector-problem run)]
+   (cond-> []
     (not id) (conj "missing :id")
     (not (and (sequential? run) (seq run))) (conj "needs a non-empty :run vector")
     (not (or watch every)) (conj "needs :every <ISO-8601 duration> or :watch true")
@@ -96,7 +117,9 @@
     ;; rollout mints tickets; without a period each replica claims its own
     ;; wall clock, and concurrent backends mint duplicate children (ADR 0021)
     (and (sequential? run) (= "rollout" (str (first run))) (not watch) (not period))
-    (conj "runs rollout, which needs a :period so every replica mints the same events")))
+    (conj "runs rollout, which needs a :period so every replica mints the same events")
+
+    selector-problem (conj selector-problem))))
 
 (defn multi-store?
   "Does this parsed backend config name several stores?"

@@ -8,6 +8,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.backend :as backend]
+            [tik.backend-stores :as stores]
             [tik.cli :as cli]
             [tik.cli-core]
             [tik.harness :as h]
@@ -83,6 +84,12 @@
       (let [r (run-backend root)]
         (is (= 1 (:exit r)))
         (is (str/includes? (str (:out r) (:err r)) "needs a :period"))))
+    (testing "a probe pipeline whose --where does not parse is refused before it runs"
+      (spit (io/file root "pipelines.edn")
+            (pr-str {:pipelines [{:id :x :every "PT1H" :run ["probe" "--where" "bogus=1"]}]}))
+      (let [r (run-backend root)]
+        (is (= 1 (:exit r)))
+        (is (str/includes? (str (:out r) (:err r)) "unknown selector term: bogus=1"))))
     (testing "no config file at all is a clean error"
       (.delete (io/file root "pipelines.edn"))
       (is (= 1 (:exit (run-backend root)))))))
@@ -98,3 +105,18 @@
         "the verb's own message reaches the backend's stream")
     (is (re-find #"\[inbox\].*exited with code 1" (str err))
         "and the backend names the pipeline and its exit")))
+
+(deftest a-probe-pipeline-names-its-selector-or-none
+  (let [problems #(stores/pipeline-problems {:id :x :every "PT1H" :run %})]
+    (is (= [] (problems ["probe" "--where" "process=tls-chain"])))
+    (is (= [] (problems ["probe" "--where=fact:tls.subject"])))
+    (is (= [] (problems ["probe"])) "a pipeline without --where sweeps the store")
+    (is (= [] (problems ["ls" "--where" "bogus=1"]))
+        "only a probe pipeline's selector is checked")
+    (is (= ["runs probe --where bogus=1: unknown selector term: bogus=1"]
+           (problems ["probe" "--where" "bogus=1"])))
+    (is (= ["runs probe --where with a blank selector, which would probe every open ticket"]
+           (problems ["probe" "--where" ""])))
+    (is (= ["runs probe --where with a blank selector, which would probe every open ticket"]
+           (problems ["probe" "--where"]))
+        "a --where without a value is refused as well")))

@@ -146,6 +146,22 @@ started are killed and the probe counts as failed, and longer output is
 refused rather than cut. Scope scripts and population commands get the same
 ten minutes.
 
+Without an id, `tik probe` sweeps every open ticket that has a repository or
+a declared subject, and counts the tickets it had nothing to probe for.
+`--where` narrows that sweep to the tickets a selector picks, in the grammar
+of `tik ls --where` (see [Reading a store](/cli/reading-a-store/)):
+
+```sh
+tik probe --where 'process=tls-chain'
+tik probe --where 'fact:tls.subject and not stage=:parked'
+```
+
+Only the matching tickets' probes run, so a schedule for one process makes no
+GitHub lookups for another. Settled tickets stay out of the sweep, as without
+`--where`. A selector that matches nothing prints `no ticket matches --where
+…` and exits 0. A blank selector is refused, since it would match every
+ticket, and so is a selector together with an id.
+
 ## Recurring and bulk work
 
 ```sh
