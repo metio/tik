@@ -28,6 +28,7 @@
             [tik.process :as process]
             [tik.reduce :as red]
             [tik.render :refer [paint-stage sid]]
+            [tik.pin-policy :as pin]
             [tik.pqsig :as pqsig]
             [tik.sigpolicy :as sigpolicy]
             [tik.sign :as sign]
@@ -476,14 +477,18 @@
         (die (str "signatures.edn requires an ml-dsa-65 signature from " (:from policy)
                   " on: set TIK_PQ_KEY"))))))
 
+(declare check-pin-policy!)
+
 (defn append!*
   "Append, then sign the stored bytes when a key is configured (--key or
   TIK_KEY): authorship travels with the write (ADR 0010). With TIK_PQ_KEY
   the ML-DSA-65 sidecar is made first, so a key the store would not
   credit refuses the write instead of leaving an unverifiable one, and a
-  write signatures.edn would reject is refused the same way."
+  write signatures.edn would reject is refused the same way, as is one
+  pinning a definition definitions.edn does not admit (ADR 0054)."
   [s event opts]
   (check-signature-policy! event opts)
+  (check-pin-policy! event opts)
   (let [bytes (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8")
         pq (when-let [k (pq-signing-key opts)]
              (pq-sidecar k (:event/actor event) (:event/id event) bytes))]
@@ -793,6 +798,49 @@
                   :when (sign/verify signers f sig who sign/namespace-process)]
               who))
       (sorted-set))))
+
+(defn pin-policy
+  "The store's definitions.edn, parsed (ADR 0054), or nil."
+  []
+  (let [f (io/file (root) "definitions.edn")]
+    (when (.isFile f) (pin/parse (slurp f)))))
+
+(defn pin-refusal
+  "Why `actor-name` may not pin the definition `hash` in this store, as
+  {:reason kw :message text}, or nil when it may. `opts` carrying
+  :published-only raises the store's requirement to
+  :published-by-another for this write."
+  [hash actor-name opts]
+  (pin/refusal {:policy (pin-policy)
+                :actors? (.isFile (io/file (root) "actors"))
+                :floor (when (:published-only opts) :published-by-another)
+                :hash hash
+                :actor actor-name
+                :publishers (if (string? hash) (definition-publishers hash) #{})}))
+
+(defn require-pinnable!
+  "Dies, before anything is stored, unless `actor-name` may pin the
+  definition `hash` (named `proc-name` when known) in this store."
+  [proc-name hash actor-name opts]
+  (when-let [{:keys [reason message]} (pin-refusal hash actor-name opts)]
+    (let [label (when (or (keyword? proc-name) (string? proc-name)) (name proc-name))]
+      (die (str "refused: " (when label (str label " @ ")) message
+                (when-not (= :pin/malformed-policy reason)
+                  (str " - the maintainer publishes it with `tik process sign "
+                       (or label "<name>") "`")))))))
+
+(defn- check-pin-policy!
+  "Dies when `event` creates a ticket or re-pins one to a definition the
+  store does not admit: a ticket is judged by the rules it pins, and a
+  log never deletes the event that pinned them."
+  [event opts]
+  (case (:event/type event)
+    :ticket/create (require-pinnable! (get-in event [:event/body :ticket/process])
+                                      (get-in event [:event/body :ticket/process-hash])
+                                      (:event/actor event) opts)
+    :process/migrate (require-pinnable! nil (get-in event [:event/body :process/hash])
+                                        (:event/actor event) opts)
+    nil))
 
 (defn context-facts
   "Facts a ticket created HERE inherits, as [path value] pairs:

@@ -13,7 +13,7 @@
             [tik.args :refer [actor read-edn-file slurp-existing]]
             [tik.canonical :as canonical]
             [tik.cli-core :refer [append!* archive-process! by-hash-file die load-process
-                                  now pq-sidecar pq-signing-key put-signature! resolve-id role-register roles-file
+                                  now pin-refusal pq-sidecar pq-signing-key put-signature! resolve-id role-register roles-file
                                   root signing-key stage-delta the-store
                                   ticket-ctx]]
             [tik.dag :as dag]
@@ -71,6 +71,8 @@
       (println (str "  new blockers for " stage ":"))
       (doseq [r missing]
         (println (str "    ✗ " (explain/reason->text r)))))
+    (when-let [{:keys [message]} (pin-refusal new-hash (actor opts) opts)]
+      (println (str "  --apply would be refused: " message)))
     (if-not (:apply opts)
       (println "dry run — nothing recorded. Re-run with --apply to migrate.")
       (do (archive-process! new-proc)
@@ -140,10 +142,16 @@
               (die (str pubkey-file " is not one OpenSSH public key"
                         " (type, base64 blob, optional comment, one line)")))
           line (sign/allowed-signers-line actor-name pubkey)
-          f (io/file (root) "actors")]
+          f (io/file (root) "actors")
+          first-actor? (not (.isFile f))]
       (spit f (str line "
 ") :append true)
-      (println "ok" (sign/fingerprint pubkey)))))
+      (println "ok" (sign/fingerprint pubkey))
+      (when (and first-actor? (not (.isFile (io/file (root) "definitions.edn"))))
+        (binding [*out* *err*]
+          (println (str "note: with an actors file, tickets pin only published definitions"
+                        " - publish each with `tik process sign <name>`, or declare"
+                        " {:pin :any} in definitions.edn if this store does not sign them")))))))
 
 (defn cmd-role
   "roles add <role> <actor> | roles remove <role> <actor>: the store's

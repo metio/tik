@@ -461,6 +461,10 @@
   [{:keys [s t who base heads-at all child-of episodes proc-name proc path
            noun members opts scope-note]}]
   (let [parent-title (or (:parent-title opts) (str proc-name " rollout"))
+        ;; refused before the parent is minted, so a definition the
+        ;; store does not admit leaves no childless parent behind
+        _ (when (some #(nil? (child-of (:subject %))) members)
+            (cli-core/require-pinnable! proc-name (archive-process! proc) who opts))
         parent-id
         (or (when-let [p (:parent opts)] (resolve-id s p))
             (some (fn [{:keys [id state events process roles]}]

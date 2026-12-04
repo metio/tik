@@ -11,7 +11,7 @@
             [tik.args :refer [actor parse-key typed-value]]
             [tik.canonical :as canonical]
             [tik.cli-core :refer [append!* archive-process! blob-dir cache-flush! context-facts
-                                  definition-publishers die load-process load-ticket now
+                                  die load-process load-ticket now
                                   open-ticket-rows repo-dir resolve-id stage-delta store-holder
                                   the-store ticket-ctx]]
             [tik.dag :as dag]
@@ -23,24 +23,15 @@
             [tik.stage :as stage]
             [tik.store.protocol :as store]))
 
-(defn- refuse-unpublished!
-  "Dies unless the definition carries a tik-process signature by a
-  registered actor other than `minter`: an actor that could publish the
-  rules it then mints under would approve its own work."
-  [proc-name hash minter]
-  (let [others (disj (definition-publishers hash) minter)]
-    (when (empty? others)
-      (die (str "refused: " proc-name " @ " hash " is not published by anyone but "
-                minter " - the maintainer signs it with `tik process sign " proc-name "`")))))
-
 (defn cmd-new
   "new <process> [--title T] [--repo R | --no-repo] [--published-only]:
   mint a ticket. --repo collects context as if run from the git
   repository R directly below the store holder, and --no-repo as if run
   from the holder itself, so the ticket has no repository - both for a
   caller whose working directory says nothing about the ticket (a shared
-  server). --published-only refuses a
-  definition nobody but the minting actor has signed."
+  server). The store's definitions.edn decides which definitions a
+  ticket may pin (ADR 0054); --published-only raises that to a
+  definition some actor other than the minter has signed."
   [{:keys [pos opts]}]
   (let [[proc-name] pos
         proc (load-process proc-name)
@@ -54,8 +45,6 @@
 
                 (:no-repo opts) (store-holder)
                 :else (io/file "."))
-        _ (when (:published-only opts)
-            (refuse-unpublished! proc-name (archive-process! proc) (actor opts)))
         ctx (context-facts start)
         s (the-store)
         t (now)

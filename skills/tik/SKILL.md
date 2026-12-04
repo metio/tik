@@ -57,7 +57,19 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   (`replacing [:decision] = :accepted`), the branch the ticket did not
   take; it ranks after the forward steps and is rarely the next work.
 - `tik new <process> --title "…"` — mint a ticket against a process
-  (pins the process definition's hash).
+  (pins the process definition's hash). In a store with an `actors`
+  file the definition must be **published** first: a registered actor
+  signed it with `tik process sign <process>`. Otherwise the mint is
+  refused (`refused: <process> @ <hash> is not published`) and nothing
+  is written. `rollout`, `recur`, `reprocess --apply` and the bridges
+  that open tickets meet the same rule, and an edited definition is a
+  new hash that needs signing again. `definitions.edn` in the store
+  root sets it: `{:pin :published}` (the default with `actors`),
+  `{:pin :published-by-another}` (a publisher other than the minter),
+  or `{:pin :any}` for a store that does not sign definitions, the
+  default without `actors`. A refusal is the maintainer's to resolve:
+  ask them to sign the definition, never edit `definitions.edn` to
+  get past it.
 - `tik set <id> k=v [k=v …]` — **record facts**; the stage re-derives
   itself. Dotted keys nest (`parked.reason="…"`). This is the verb you
   use most. You do not advance a stage — you make a fact true and the
@@ -528,8 +540,9 @@ which admits exactly the actions its actor may take on a ticket right now.
   server's own working directory says nothing about your ticket and is
   never read, so a ticket can never inherit the wrong repository. It
   refuses a process definition that nobody other than the agent has
-  signed (`tik process sign`), so an agent cannot publish the rules it
-  then mints under. The answer carries the new id, the context facts the
+  signed (`tik process sign`), whatever the store's `definitions.edn`
+  says, so an agent cannot publish the rules it then mints under. The
+  answer carries the new id, the context facts the
   ticket inherited and similar open tickets — read those before carrying
   on, in case the ticket already existed. The same checks are on the CLI
   as `tik new --repo R | --no-repo --published-only`.

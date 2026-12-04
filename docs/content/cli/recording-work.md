@@ -14,7 +14,9 @@ tik new support-request --title "login fails on Firefox"
 
 The ticket pins the process definition's content hash at creation, so it is
 judged by the rules it was minted under until somebody deliberately moves
-it with `tik reprocess`.
+it with `tik reprocess`. In a store with an `actors` file, the definition
+must be published with `tik process sign` before a ticket can pin it; see
+[Published definitions](/cli/administration/#published-definitions).
 
 Created beneath a store, a ticket inherits its context as signed facts:
 `repo=<name>` from the enclosing git repository, plus any `.tik-facts.edn`
