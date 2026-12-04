@@ -242,24 +242,24 @@
   (let [{:keys [status lines literals] :as r} (cmd s "LIST \"\" \"*\"")]
     (when-not (= :ok status)
       (throw (ex-info "imap: LIST failed" {:reason :imap/list :response (last (:lines r))})))
-    (loop [[l & more] lines lits literals acc []]
+    (loop [[l & more] lines unread literals acc []]
       (if (nil? l)
         acc
         (let [literal? (re-find #"\{\d+\}$" l)
-              lit (when literal? (first lits))
-              lits' (if literal? (rest lits) lits)]
+              lit (when literal? (first unread))
+              unread' (if literal? (rest unread) unread)]
           (if-let [body (second (re-matches #"(?i)\* LIST (.*)" l))]
             (let [[flags _delim name] (parse-items body)
                   raw (cond
                         (and literal? (:a name) (re-matches #"\{\d+\}" (:a name))) lit
                         (:q name) (:q name)
                         (:a name) (:a name))]
-              (recur more lits'
+              (recur more unread'
                      (cond-> acc
                        (and (string? raw) (vector? flags))
                        (conj {:raw raw
                               :flags (into #{} (keep #(some-> (:a %) str/lower-case)) flags)}))))
-            (recur more lits' acc)))))))
+            (recur more unread' acc)))))))
 
 (defn pattern?
   "Whether a `:folders` entry is a prefix pattern, a string ending in `*`,
