@@ -24,23 +24,48 @@
   "The smallest body worth compressing, in characters."
   8192)
 
+(defn- gzip-bytes
+  "`body`'s UTF-8 bytes compressed with gzip."
+  ^bytes [^String body]
+  (let [out (ByteArrayOutputStream.)]
+    (with-open [z (GZIPOutputStream. out)]
+      (.write z (.getBytes body "UTF-8")))
+    (.toByteArray out)))
+
 (defn gzipped
   "`response` compressed with gzip when `request` accepts it and the body
   is a string of at least gzip-threshold characters; otherwise unchanged.
   The board's HTML and EDN repeat stage and fact names on every card, so
-  they shrink to a small fraction for a client that is not on loopback."
+  they shrink to a small fraction for a client that is not on loopback.
+  A response carrying ::gzip (a delay of the compressed body, see
+  `memo-body`) is compressed once for every request that shares it."
   [request {:keys [body] :as response}]
-  (if (and (string? body)
-           (>= (count body) gzip-threshold)
-           (re-find #"\bgzip\b" (str (get-in request [:headers "accept-encoding"]))))
-    (let [out (ByteArrayOutputStream.)]
-      (with-open [z (GZIPOutputStream. out)]
-        (.write z (.getBytes ^String body "UTF-8")))
-      (-> response
-          (assoc :body (ByteArrayInputStream. (.toByteArray out)))
+  (let [response' (dissoc response ::gzip)]
+    (if (and (string? body)
+             (>= (count body) gzip-threshold)
+             (re-find #"\bgzip\b" (str (get-in request [:headers "accept-encoding"]))))
+      (-> response'
+          (assoc :body (ByteArrayInputStream. (if-let [z (::gzip response)] @z (gzip-bytes body))))
           (assoc-in [:headers "Content-Encoding"] "gzip")
-          (assoc-in [:headers "Vary"] "Accept-Encoding")))
-    response))
+          (assoc-in [:headers "Vary"] "Accept-Encoding"))
+      response')))
+
+(defn memo-body
+  "The response `make` builds for entity tag `tag` at `uri`, kept in the
+  atom `bodies` and answered again while the tag stays the same. The tag
+  digests every input the body is rendered from (`tagged`), so an
+  unchanged tag means the same bytes, and serializing a board of
+  thousands of tickets once per change is enough. Only the last tag per
+  uri is kept; a tag naming an uncached record never repeats, so such a
+  body is simply replaced by the next one."
+  [bodies uri tag make]
+  (let [hit (get @bodies uri)]
+    (if (= tag (:tag hit))
+      (:response hit)
+      (let [{:keys [body] :as r} (make)
+            r (cond-> r (string? body) (assoc ::gzip (delay (gzip-bytes body))))]
+        (swap! bodies assoc uri {:tag tag :response r})
+        r))))
 
 (defn etag-matches?
   "Does If-None-Match header value `header` name entity tag `tag`? The
@@ -100,7 +125,8 @@
   (tik.board-http) keep their sessions in memory, one set per handler."
   [{:keys [host port board? mcp]}]
   (let [refusal (loopback-guard host port)
-        board (board-http/handler {:host host :port port} (board-http/state))]
+        board (board-http/handler {:host host :port port} (board-http/state))
+        bodies (atom {})]
   (fn [{:keys [uri] :as request}]
     (binding [*exit-fn* (fn [code]
                           (throw (ex-info (str "tik exit " code) {:reason :tik/exit :code code})))
@@ -123,20 +149,23 @@
                (board request)
                (cond
               (= uri "/tickets.edn")
-              (tagged request (:tag (dc/warm-records (the-store) (now)))
-                      (fn []
-                        {:status 200
-                         :headers {"Content-Type" "application/edn"}
-                         :body (with-out-str
-                                 (query/cmd-ls {:opts {:edn true :all true}}))}))
+              (let [{:keys [tag]} (dc/warm-records (the-store) (now))]
+                (tagged request tag
+                        #(memo-body bodies uri tag
+                                    (fn []
+                                      {:status 200
+                                       :headers {"Content-Type" "application/edn"}
+                                       :body (with-out-str
+                                               (query/cmd-ls {:opts {:edn true :all true}}))}))))
 
               (= uri "/board.edn")
               (let [{:keys [rows tag]} (dc/warm-records (the-store) (now))]
                 (tagged request tag
-                        (fn []
-                          {:status 200
-                           :headers {"Content-Type" "application/edn"}
-                           :body (with-out-str (prn (board-data rows)))})))
+                        #(memo-body bodies uri tag
+                                    (fn []
+                                      {:status 200
+                                       :headers {"Content-Type" "application/edn"}
+                                       :body (with-out-str (prn (board-data rows)))}))))
 
               (re-matches #"/explain/[0-9a-f-]+\.edn" uri)
               (let [prefix (second (re-matches #"/explain/([0-9a-f-]+)\.edn"

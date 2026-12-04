@@ -21,21 +21,42 @@
             [tik.stage :as stage]
             [tik.store.protocol :as store]))
 
+(defn unmet-links
+  "The `[:link :depends-on]` facts among `links` whose upstream is not
+  settled, as {:target :tid}: `resolve-target` maps a target to its ticket id
+  or nil, `settled?` answers for a resolved id. An unresolvable target
+  counts as unmet; never call a ticket ready on an unknown dependency."
+  [links resolve-target settled?]
+  (for [{:keys [rel target]} links
+        :when (= :depends-on rel)
+        :let [tid (resolve-target target)]
+        :when (not (and tid (settled? tid)))]
+    {:target target :tid tid}))
+
 (defn unmet-deps
   "The tickets this one `[:link :depends-on]`s that are NOT yet settled —
   the cross-ticket blockers `next` respects. Pure derivation over the
   store; the per-ticket kernel is untouched (dependency-readiness needs
-  many logs, so it lives in porcelain). An unresolvable target counts as
-  unmet — never call a ticket ready on an unknown dependency."
+  many logs, so it lives in porcelain)."
   [s t id]
-  (for [{:keys [rel target]} (link-facts (:state (ticket-ctx s id)))
-        :when (= :depends-on rel)
-        :let [tid (resolve-id-soft s target)
-              done? (when tid
-                      (let [{:keys [process events roles]} (ticket-ctx s tid)]
-                        (next-lens/settled? process events t roles)))]
-        :when (not done?)]
-    {:target target :tid tid}))
+  (unmet-links (link-facts (:state (ticket-ctx s id)))
+               #(resolve-id-soft s %)
+               #(let [{:keys [process events roles]} (ticket-ctx s %)]
+                  (next-lens/settled? process events t roles))))
+
+(defn rows-resolver
+  "resolve-id-soft over the ids of derived `rows` instead of the store:
+  the uuid a full id or a unique prefix names, or nil. The rows of one
+  pass list every ticket of the store, so both answer alike."
+  [rows]
+  (let [ids (mapv (comp str :id) rows)
+        full (into {} (map (juxt (comp str :id) :id)) rows)]
+    (fn [target]
+      (let [p (str target)]
+        (or (when (= 36 (count p)) (get full p))
+            (when-not (str/blank? p)
+              (let [hits (into [] (comp (filter #(str/starts-with? % p)) (take 2)) ids)]
+                (when (= 1 (count hits)) (get full (first hits))))))))))
 
 (defn cmd-status [{:keys [pos opts]}]
   (let [s (the-store)
@@ -245,16 +266,23 @@
 
 (defn- warm-inbox-tickets
   "inbox-tickets inside a server request, from the warm records of the
-  request (ADR 0052). Each record carries its ticket's contributions and
-  roles; whether an upstream is settled is another ticket's state, so
-  :blocked-by is read per request."
+  request (ADR 0052). Each record carries its ticket's contributions,
+  roles and links; whether an upstream is settled is another ticket's
+  record, so :blocked-by is read from the same rows per request, and an
+  unchanged ticket's log is never read."
   [s t include-settled?]
   (let [rows (:rows (dc/warm-records s t))
-        live (filter #(and (nil? (:error %)) (or include-settled? (not (:settled? %)))) rows)]
-    {:per-ticket (vec (for [{:keys [id title roles contributions]} live
+        live (filter #(and (nil? (:error %)) (or include-settled? (not (:settled? %)))) rows)
+        resolve-target (rows-resolver rows)
+        settled (into #{} (comp (filter :settled?) (map :id)) rows)]
+    {:per-ticket (vec (for [{:keys [title roles contributions links last-event-ms]} live
                             :let [blocked-by (mapv #(or (:tid %) (:target %))
-                                                   (unmet-deps s t id))]]
-                        (cond-> (assoc contributions :title title :roles roles)
+                                                   (unmet-links links resolve-target settled))]]
+                        ;; a record outlives the instant it was derived
+                        ;; at, so how long its ticket has been quiet is
+                        ;; measured again at `t`
+                        (cond-> (assoc contributions :title title :roles roles
+                                       :stale-ms (max 0 (- (inst-ms t) (or last-event-ms 0))))
                           (seq blocked-by) (assoc :blocked-by blocked-by))))
      :errors (vec (for [{:keys [id error]} rows :when error] {:ticket id :error error}))
      :settled (when-not include-settled?

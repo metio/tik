@@ -198,6 +198,21 @@
          (or (nil? role) (= role (:role action)))
          (or (not unrestricted?) (= :anyone (:who action))))))
 
+(defn- work*
+  "`work` over a `per-ticket` and a `who` its caller has already
+  checked, so a caller asking for many selections over one list checks
+  that list once."
+  [per-ticket who {:keys [include-settled?]}]
+  (let [narrowed (for [c per-ticket
+                       :when (or include-settled? (not (:settled? c)))
+                       :let [actions (filterv #(admits? % who) (:actions c))]
+                       :when (seq actions)]
+                   (-> c (dissoc :waiting) (assoc :actions actions)))
+        blocked? #(seq (:blocked-by %))]
+    {:tickets (vec (remove blocked? narrowed))
+     :blocked (filterv blocked? narrowed)
+     :settled (if include-settled? 0 (count (filter :settled? per-ticket)))}))
+
 (defn work
   "For a selection `who` (see `admits?`): the tickets holding at least
   one action it admits, each with only those actions. The one per-ticket
@@ -217,17 +232,7 @@
   ([per-ticket who] (work per-ticket who nil))
   ([per-ticket who opts]
    (contributions! per-ticket)
-   (shape/plain-map :who who)
-   (let [{:keys [include-settled?]} (shape/plain-map :opts opts)
-         narrowed (for [c per-ticket
-                        :when (or include-settled? (not (:settled? c)))
-                        :let [actions (filterv #(admits? % who) (:actions c))]
-                        :when (seq actions)]
-                    (-> c (dissoc :waiting) (assoc :actions actions)))
-         blocked? #(seq (:blocked-by %))]
-     {:tickets (vec (remove blocked? narrowed))
-      :blocked (filterv blocked? narrowed)
-      :settled (if include-settled? 0 (count (filter :settled? per-ticket)))})))
+   (work* per-ticket (shape/plain-map :who who) (shape/plain-map :opts opts))))
 
 (defn role-index
   "Every role the live tickets of `per-ticket` derive under, with how
@@ -249,7 +254,7 @@
         roles (into (set (keys members)) (keep :role) (mapcat :actions live))]
     (into (sorted-map-by #(compare (str %1) (str %2)))
           (for [role roles
-                :let [{:keys [tickets blocked]} (work live {:role role})]]
+                :let [{:keys [tickets blocked]} (work* live {:role role} nil)]]
             [role {:members (get members role #{})
                    :tickets (count tickets)
                    :blocked (count blocked)}]))))
