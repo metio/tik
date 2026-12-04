@@ -51,30 +51,45 @@
   path needs a judgment about the other claim, so it never qualifies."
   #{:fact/missing :fact/mismatch :fact/invalid :role/unsatisfied})
 
-(defn- step-for
-  "The fact that discharges reason `r` for `who`, as [path value], or nil
-  when the reviewer cannot discharge it."
-  [r state roles who given]
-  (let [{:keys [reason role path]} r]
-    (cond
-      (and path (contains? given path) (contains? settable reason)
-           (or (not= :role/unsatisfied reason)
-               (contains? (set (get-in roles [role :members])) who)))
-      [path (get given path)]
+(declare reasons-steps)
 
-      (and (= :role/unsatisfied reason)
-           (contains? (set (get-in roles [role :members])) who))
+(defn- step-for
+  "The facts that discharge reason `r` for `who`, as a vector of
+  [path value], or nil when the reviewer cannot discharge it. A passed
+  value discharges a reason only when it is the value the guard expects.
+  Alternatives, the reason an unmet `:or` gives, are discharged by their
+  first option the reviewer completes alone; the dry run in `plan`
+  confirms the choice."
+  [r state roles who given]
+  (let [{:keys [reason role path options]} r
+        member? (contains? (set (get-in roles [role :members])) who)]
+    (cond
+      (= :alternatives reason)
+      (some #(reasons-steps % state roles who given) options)
+
+      (and path (contains? given path) (contains? settable reason)
+           (or (not (contains? r :expected)) (= (:expected r) (get given path)))
+           (or (not= :role/unsatisfied reason) member?))
+      [[path (get given path)]]
+
+      (and (= :role/unsatisfied reason) member?)
       (let [{:keys [status value]} (red/fact-status state path)]
-        (when (= :present status) [path value])))))
+        (when (= :present status) [[path value]])))))
+
+(defn- reasons-steps
+  "Every fact the reasons `rs` need from `who`, in first-mention order, or
+  nil when some reason is not the reviewer's to discharge."
+  [rs state roles who given]
+  (let [steps (map #(step-for % state roles who given) rs)]
+    (when (every? some? steps)
+      (vec (distinct (apply concat steps))))))
 
 (defn- block-steps
   "Every fact one frontier block needs from `who`, in first-mention order,
   or nil when some reason is not the reviewer's to discharge."
   [{:keys [missing]} state roles who given]
   (when (seq missing)
-    (let [steps (map #(step-for % state roles who given) missing)]
-      (when (every? some? steps)
-        (vec (distinct steps))))))
+    (reasons-steps missing state roles who given)))
 
 (defn plan
   "What `who` would sign on one ticket: {:stage :steps [[path value] …]}

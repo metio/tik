@@ -93,6 +93,72 @@
                   ["seb" :set [:review :verdict] :approved])]
     (is (nil? (review/plan change done t roles "seb" verdict)))))
 
+;; ------------------------------------------------- nested alternatives
+
+(def ^:private booking
+  "A process shaped like a booking's approval: the signatures a kind needs
+  sit inside :or branches chosen by [:entry :kind], one of them nested a
+  level deeper, and one signs a vector value."
+  {:process/id :booking :process/version 1
+   :process/roles {:maintainer {:members ["seb"]}}
+   :process/facts {[:entry :kind] [:enum :advance :expense :settlement]
+                   [:receipt :sha256] :string
+                   [:supporting :sha256] [:vector {:min 1} :string]
+                   [:invoice :link] :string
+                   [:amount :net] :string
+                   [:payment :mode] [:enum :private :payable]
+                   [:review :verdict] [:enum :approved :changes-requested]}
+   :process/stages
+   [{:stage/id :declared :guards [[:fact [:entry :kind]]]}
+    {:stage/id :approved :after [:declared]
+     :guards [[:fact= [:review :verdict] :approved]
+              [:signed-by :maintainer [:review :verdict]]
+              [:or [:fact= [:entry :kind] :settlement]
+                   [:and [:signed-by :maintainer [:receipt :sha256]]
+                         [:signed-by :maintainer [:payment :mode]]
+                         [:or [:not [:fact [:supporting :sha256]]]
+                              [:signed-by :maintainer [:supporting :sha256]]]
+                         [:or [:fact= [:payment :mode] :private]
+                              [:and [:fact= [:payment :mode] :payable]
+                                    [:signed-by :maintainer [:invoice :link]]]]]]
+              [:or [:and [:fact= [:entry :kind] :expense]
+                         [:signed-by :maintainer [:amount :net]]]
+                   [:and [:fact= [:entry :kind] :advance]
+                         [:signed-by :maintainer [:invoice :link]]]
+                   [:and [:fact= [:entry :kind] :settlement]
+                         [:signed-by :maintainer [:invoice :link]]]]]}]})
+
+(def ^:private supporting ["f72554dc" "0a1b2c3d"])
+
+(defn- declared
+  "A booking of `kind` paid privately, as claude declared it."
+  [kind]
+  (log ["claude" :set [:entry :kind] kind]
+       ["claude" :set [:receipt :sha256] "76fe5ea0"]
+       ["claude" :set [:supporting :sha256] supporting]
+       ["claude" :set [:invoice :link] "inv-apple-1"]
+       ["claude" :set [:payment :mode] :private]))
+
+(deftest the_reviewer_re_signs_facts_named_inside_alternatives
+  (let [{:keys [stage steps]} (review/plan booking (declared :advance) t roles "seb" verdict)]
+    (is (= :approved stage))
+    (is (= #{[[:review :verdict] :approved]
+             [[:receipt :sha256] "76fe5ea0"]
+             [[:payment :mode] :private]
+             [[:supporting :sha256] supporting]
+             [[:invoice :link] "inv-apple-1"]}
+           (set steps)))
+    (testing "a fact two alternatives name is signed once"
+      (is (= 1 (count (filter #(= [:invoice :link] (first %)) steps)))))))
+
+(deftest an_alternative_that_needs_a_fact_nobody_recorded_is_not_offered
+  (testing "an expense needs a net amount that is not on record"
+    (is (nil? (review/plan booking (declared :expense) t roles "seb" verdict))))
+  (testing "the same booking is offered once the reviewer passes the amount"
+    (let [{:keys [steps]} (review/plan booking (declared :expense) t roles "seb"
+                                       (assoc verdict [:amount :net] "1713.45"))]
+      (is (some #{[[:amount :net] "1713.45"]} steps)))))
+
 ;; ------------------------------------------------------------ end to end
 
 (defn- store-with-key!

@@ -101,6 +101,12 @@ reached stage lost, otherwise the ticket is left for a manual `tik set`.
 A fact the ticket's process does not declare is ignored, so one verdict
 can serve several processes at once.
 
+A guard of alternatives, such as an `:or` whose branches each name the
+signatures one kind of ticket needs, is covered by its first branch that
+asks only for your signatures and the facts you pass. A branch that needs
+a fact nobody recorded, or a passed value other than the one it expects,
+keeps the ticket back unless another branch is complete.
+
 Arguments without `=` narrow the batch to a process name or a ticket id
 prefix. Publishing a definition needs a key, given with `--key` or
 `TIK_KEY`.
