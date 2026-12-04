@@ -294,7 +294,17 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   :process …} …]`, the other top-level keys serving as defaults for each;
   such a list must require DKIM at a pinned `:authserv-id` and take its
   password from `{:command …}`, `{:credential …}` or `{:file …}` (no
-  literal, no `{:env …}`), and `--mailbox <id>` reads one of them. Atom-bomb proof:
+  literal, no `{:env …}`), and `--mailbox <id>` reads one of them.
+  `:imap {:folders ["INBOX" "suppliers/*"]}` reads several folders of the
+  account instead of one `:mailbox`: an entry is a folder name (strict: a
+  folder the server will not select fails the poll) or a prefix pattern
+  ending in `*` (only as the last character), matched against decoded
+  names of the account's own namespace on every poll and every watch wake,
+  never against other users' or shared folders; a pattern matching
+  nothing is reported, not an error. Names are written as text; tik
+  encodes them to modified UTF-7 and quotes them. Output names a message
+  `"<folder>":<uid>`. POP3 has no folders and refuses `:folders`/`:mailbox`.
+  Atom-bomb proof:
   every message is ingested in isolation (a refusal/error skips one with a
   clean stderr line, the poll continues), idempotent (content-addressed, so
   re-polling dedups), and loop-safe — our own returned mail is dropped and
@@ -303,7 +313,11 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   the connection open and uses IMAP IDLE (RFC 2177) to ingest the instant
   mail arrives, re-issuing IDLE before the ~29-min server drop and
   reconnecting with backoff on failure — the delivery timing changes, the
-  isolated/idempotent/loop-safe ingest does not.
+  isolated/idempotent/loop-safe ingest does not. IDLE watches the first
+  folder; the other folders are re-listed and read from their UID cursors
+  on every wake, at least every `:poll-ms` (25 min for one folder, 5 min
+  for several or a pattern; ADR 0053). A second pushed folder needs its
+  own `:mailboxes` entry.
 - `tik bridge pop3 [--config pop3.edn]` — the same for POP3 mailboxes
   (config under a `:pop3` key). `:delete false` (default) leaves mail on
   the server and re-fetches each poll — harmless because dedup is by

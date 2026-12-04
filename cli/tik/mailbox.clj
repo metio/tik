@@ -37,7 +37,48 @@
   #{:id :imap :process :default-actor :from->actor :dkim :reporter :block})
 
 (def ^:private imap-keys
-  #{:host :port :tls :user :password :mailbox :search :poll-ms})
+  #{:host :port :tls :user :password :mailbox :folders :search :poll-ms})
+
+(defn folders-problems
+  "What is wrong with an `:imap` block's folder settings, as strings.
+  `:folders` is a non-empty vector of folder names and prefix patterns
+  such as \"suppliers/*\", each holding a `*` only as its last
+  character, none named twice; it replaces `:mailbox`. A control
+  character in a name is refused, so a folder name never carries a
+  terminal escape into the bridge's output."
+  [p {:keys [folders] :as imap}]
+  (when (contains? imap :folders)
+    (cond-> []
+      (contains? imap :mailbox)
+      (conj (str p ": give either :mailbox (one folder) or :folders (a list), not both"))
+
+      (not (and (vector? folders) (seq folders)
+                (every? #(and (string? %) (not (str/blank? %))) folders)))
+      (conj (str p ": :folders must be a non-empty vector of folder names such as \"INBOX\""
+                 " or prefix patterns such as \"suppliers/*\""))
+
+      (and (vector? folders) (some #(and (string? %) (not (re-matches #"[^*]*\*?" %))) folders))
+      (conj (str p ": :folders entries may hold a * only as their last character, as in \"suppliers/*\""))
+
+      (and (vector? folders) (some #(and (string? %) (re-find #"[\x00-\x1f\x7f]" %)) folders))
+      (conj (str p ": :folders entries may not hold control characters"))
+
+      (and (vector? folders) (not= (count folders) (count (distinct folders))))
+      (conj (str p ": :folders names a folder twice")))))
+
+(defn pop3-problems
+  "What is wrong with a `bridge pop3` config, as strings. POP3 knows one
+  mailbox per account and no folders, so folder names and patterns are
+  refused instead of being ignored."
+  [cfg]
+  (let [pop (:pop3 cfg)]
+    (cond-> []
+      (not (map? pop))
+      (conj "needs :pop3 {:host … :user … :password …}")
+
+      (and (map? pop) (some #(contains? pop %) [:folders :mailbox]))
+      (conj (str ":pop3 cannot take :folders or :mailbox: POP3 has no folders and reads the"
+                 " account's one mailbox; read folders with bridge imap")))))
 
 (defn mailboxes
   "The mailboxes of a parsed config, each a complete single-mailbox
@@ -131,6 +172,9 @@
 
         (and (map? imap) plaintext? (string? host) (not (loopback-host? host)))
         (conj (str p ": plaintext IMAP (:tls false) is refused for " host "; only a loopback address may skip TLS"))
+
+        (and (map? imap) (seq (folders-problems p imap)))
+        (into (folders-problems p imap))
 
         (and (map? imap) (contains? imap :port)
              (not (and (int? (:port imap)) (< 0 (:port imap) 65536))))

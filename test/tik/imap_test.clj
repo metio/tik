@@ -95,12 +95,6 @@
                           (imap/fetch-messages {:host "127.0.0.1" :port port :tls false
                                                 :user "u" :password "p"})))))
 
-(deftest select_count_reads_the_exists_baseline
-  (let [script (str "* OK ready\r\n"
-                    "* 42 EXISTS\r\n* 0 RECENT\r\na1 OK [READ-WRITE] SELECT\r\n")
-        [n _] (run script #(imap/select-count! % "INBOX"))]
-    (is (= 42 n))))
-
 (deftest idle_returns_the_pushed_exists_count
   (let [script (str "* OK ready\r\n"
                     "+ idling\r\n* 3 EXISTS\r\na1 OK IDLE terminated\r\n")
@@ -114,28 +108,19 @@
         [n _] (run script imap/idle!)]
     (is (nil? n) "a drop/idle-with-no-activity yields nil (a refresh signal)")))
 
-(deftest fetch_seq_range_pairs_uid_with_body
-  ;; one FETCH response carrying two messages, each with its UID + literal
-  (let [m1 "From: a@b\r\n\r\none"
-        m2 "From: c@d\r\n\r\ntwo"
-        script (str "* OK ready\r\n"
-                    "* 5 FETCH (UID 5 BODY[] {" (count m1) "}\r\n" m1 ")\r\n"
-                    "* 6 FETCH (UID 6 BODY[] {" (count m2) "}\r\n" m2 ")\r\n"
-                    "a1 OK FETCH\r\n")
-        [msgs _] (run script #(imap/fetch-seq-range % 5 6))]
-    (is (= [{:uid 5 :raw m1} {:uid 6 :raw m2}] msgs))))
-
-(deftest watch_sweeps_backlog_then_delivers_on_idle_push
+(deftest watch_sweeps_backlog_then_reads_from_the_uid_cursor_on_each_wake
   ;; one full watch iteration (capped by *watch-cycles*): connect, login,
-  ;; SELECT baseline, an empty backlog sweep, then IDLE reports one new
-  ;; message which is fetched and handed to the callback.
+  ;; SELECT with its UIDNEXT, an empty backlog sweep, IDLE wakes on a push,
+  ;; and the next read fetches the UIDs from the cursor on.
   (let [msg "From: alice@x\r\nSubject: new\r\n\r\nhello"
-        script (str "* OK ready\r\n"                       ; greeting
-                    "a1 OK LOGIN\r\n"                       ; login
-                    "* 0 EXISTS\r\na2 OK [READ-WRITE]\r\n"  ; select-count! -> 0
-                    "* SEARCH\r\na3 OK\r\n"                 ; backlog UNSEEN -> empty
-                    "+ idling\r\n* 1 EXISTS\r\na4 OK\r\n"   ; idle! -> 1
-                    "* 1 FETCH (UID 9 BODY[] {" (count msg) "}\r\n" msg ")\r\na5 OK\r\n")
+        script (str "* OK ready\r\n"                                   ; greeting
+                    "a1 OK LOGIN\r\n"                                   ; login
+                    "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] v\r\n* OK [UIDNEXT 9] n\r\na2 OK\r\n"
+                    "* SEARCH\r\na3 OK\r\n"                             ; backlog UNSEEN -> empty
+                    "+ idling\r\n* 1 EXISTS\r\na4 OK\r\n"               ; idle! wakes
+                    "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] v\r\n* OK [UIDNEXT 10] n\r\na5 OK\r\n"
+                    "* SEARCH 9\r\na6 OK\r\n"                           ; UID 9:*
+                    (fetch-response "a7" 1 9 msg))
         in (ByteArrayInputStream. (.getBytes ^String script StandardCharsets/ISO_8859_1))
         out (ByteArrayOutputStream.)
         got (atom [])]
@@ -146,4 +131,80 @@
       (binding [imap/*watch-cycles* 1]
         (imap/watch {:host "mx" :user "u" :password "p"}
                     (fn [uid raw] (swap! got conj [uid raw])))))
-    (is (= [[9 msg]] @got) "the pushed message is fetched by sequence range and delivered")))
+    (is (= [[9 msg]] @got) "the pushed message is fetched from the UID cursor and delivered")
+    (let [cmds (String. (.toByteArray out) StandardCharsets/ISO_8859_1)]
+      (is (str/includes? cmds "a6 UID SEARCH UID 9:*\r\n"))
+      (is (not (str/includes? cmds "LIST")) "a mailbox without patterns never lists folders"))))
+
+;; ------------------------------------------------------------ folder names
+
+(deftest mailbox_names_round_trip_through_modified_utf7
+  (doseq [[name wire] [["INBOX" "INBOX"]
+                       ["a&b" "a&-b"]
+                       ["~peter/mail/台北/日本語" "~peter/mail/&U,BTFw-/&ZeVnLIqe-"]
+                       ["Größe" "Gr&APYA3w-e"]
+                       ["tab\there" "tab&AAk-here"]]]
+    (is (= wire (imap/encode-name name)))
+    (is (= name (imap/decode-name wire)))))
+
+(deftest a_name_that_is_not_modified_utf7_does_not_decode
+  (doseq [raw ["Gr\u00f6\u00dfe" "a&b" "a&U,BTFw" "a&U-" "a&!!!-" "line\r\nbreak"]]
+    (is (nil? (imap/decode-name raw)) raw)))
+
+(deftest quote_name_escapes_and_refuses_what_cannot_be_quoted
+  (is (= "\"a \\\"b\\\" \\\\ c\"" (imap/quote-name "a \"b\" \\ c")))
+  (is (= "\"tab&AAk-x\"" (imap/quote-name "tab\tx")) "a control character is encoded, never sent raw"))
+
+(deftest list_and_namespace_responses_are_parsed
+  (let [script (str "* OK ready\r\n"
+                    "* NAMESPACE ((\"\" \"/\")) ((\"Other Users/\" \"/\")) ((\"Shared/\" \"/\" \"X-EXT\" (\"v\")))\r\n"
+                    "a1 OK NAMESPACE\r\n"
+                    "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n"
+                    "* LIST (\\Noselect \\HasChildren) \"/\" suppliers\r\n"
+                    "* LIST (\\HasNoChildren) \"/\" {9}\r\nsup/\"a\" b\r\n"
+                    "* LIST () NIL \"x\\\\y\"\r\n"
+                    "a2 OK LIST\r\n")
+        [[ns listing] cmds] (run script (fn [s] [(imap/namespaces s) (imap/list-folders s)]))]
+    (is (= {:personal [""] :other ["Other Users/"] :shared ["Shared/"]} ns))
+    (is (= [{:raw "INBOX" :flags #{"\\hasnochildren"}}
+            {:raw "suppliers" :flags #{"\\noselect" "\\haschildren"}}
+            {:raw "sup/\"a\" b" :flags #{"\\hasnochildren"}}
+            {:raw "x\\y" :flags #{}}]
+           listing))
+    (is (str/includes? cmds "a2 LIST \"\" \"*\"\r\n"))))
+
+(deftest a_server_without_namespace_has_only_the_personal_namespace
+  (let [[ns _] (run "* OK ready\r\na1 BAD unknown command\r\n" imap/namespaces)]
+    (is (= {:personal [""] :other [] :shared []} ns))))
+
+(deftest resolve_folders_keeps_to_the_prefix_and_the_accounts_namespace
+  (let [ns {:personal ["INBOX."] :other ["user."] :shared ["shared."]}
+        row (fn [raw & flags] {:raw raw :flags (set flags)})
+        listing [(row "INBOX") (row "INBOX.suppliers.apple") (row "INBOX.suppliers.b&AOQ-r")
+                 (row "INBOX.suppliersX") (row "INBOX.suppliers" "\\noselect")
+                 (row "INBOX.suppliers.gone" "\\nonexistent")
+                 (row "user.bob.suppliers.x") (row "shared.suppliers.y") (row "orphan.suppliers.z")
+                 (row "INBOX.suppliers.bad&-x&Zz")]
+        r (imap/resolve-folders ["INBOX" "INBOX.suppliers.*" "user.*" "shared.*"] listing ns)]
+    (is (= [{:name "INBOX" :raw "INBOX"}
+            {:name "INBOX.suppliers.apple" :raw "INBOX.suppliers.apple"}
+            {:name "INBOX.suppliers.bär" :raw "INBOX.suppliers.b&AOQ-r"}]
+           (:folders r))
+        "explicit first; matches sorted; no Noselect, NonExistent, other user, shared or un-namespaced folder")
+    (is (= ["shared.*" "user.*"] (:unmatched r)))
+    (is (= ["INBOX.suppliers.bad&-x&Zz"] (:undecodable r)))
+    (testing "an explicit name a pattern also matches is read once"
+      (is (= ["INBOX.suppliers.apple" "INBOX.suppliers.bär"]
+             (map :name (:folders (imap/resolve-folders ["INBOX.suppliers.apple" "INBOX.suppliers.*"] listing ns)))))))
+  (testing "an empty personal prefix still loses to a longer shared one"
+    (is (imap/personal? {:personal [""] :shared ["Shared/"]} "suppliers/x"))
+    (is (not (imap/personal? {:personal [""] :shared ["Shared/"]} "Shared/x")))
+    (is (not (imap/personal? {:personal ["INBOX."] :other ["user."]} "elsewhere")) "no namespace claims it")
+    (is (imap/personal? {:personal ["INBOX."]} "inbox") "INBOX in any case is the account's own")))
+
+(deftest the_idle_wait_is_shorter_when_several_folders_are_read
+  (is (= imap/single-folder-poll-ms (imap/poll-ms {})))
+  (is (= imap/single-folder-poll-ms (imap/poll-ms {:folders ["INBOX"]})))
+  (is (= imap/several-folders-poll-ms (imap/poll-ms {:folders ["INBOX" "Archive"]})))
+  (is (= imap/several-folders-poll-ms (imap/poll-ms {:folders ["suppliers/*"]})))
+  (is (= 1000 (imap/poll-ms {:folders ["suppliers/*"] :poll-ms 1000}))))

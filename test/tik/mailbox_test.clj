@@ -139,3 +139,26 @@
     (is (= mbs (mailbox/select mbs nil)))
     (is (= ["support-app"] (mapv :id (mailbox/select mbs "support-app"))))
     (is (nil? (mailbox/select mbs "nope")))))
+
+(deftest folders_take_names_and_prefix_patterns
+  (is (empty? (problems (assoc-in good [:mailboxes 0 :imap :folders] ["INBOX" "suppliers/*" "*"])))))
+
+(deftest folders_are_refused_when_malformed
+  (let [with (fn [v] (assoc-in good [:mailboxes 0 :imap :folders] v))]
+    (is (refused? (with []) #":folders must be a non-empty vector"))
+    (is (refused? (with "INBOX") #":folders must be a non-empty vector"))
+    (is (refused? (with ["INBOX" " "]) #":folders must be a non-empty vector"))
+    (is (refused? (with ["sup*pliers/*"]) #"a \* only as their last character"))
+    (is (refused? (with ["**"]) #"a \* only as their last character"))
+    (is (refused? (with ["in\nbox"]) #"may not hold control characters"))
+    (is (refused? (with ["INBOX" "INBOX"]) #"names a folder twice"))
+    (is (refused? (assoc-in (with ["INBOX"]) [:mailboxes 0 :imap :mailbox] "INBOX")
+                  #"either :mailbox \(one folder\) or :folders \(a list\)"))))
+
+(deftest pop3_has_no_folders
+  (is (empty? (mailbox/pop3-problems {:pop3 {:host "pop.example.org"}})))
+  (is (some #(str/includes? % "POP3 has no folders")
+            (mailbox/pop3-problems {:pop3 {:host "pop.example.org" :folders ["suppliers/*"]}})))
+  (is (some #(str/includes? % "POP3 has no folders")
+            (mailbox/pop3-problems {:pop3 {:host "pop.example.org" :mailbox "INBOX"}})))
+  (is (= ["needs :pop3 {:host … :user … :password …}"] (mailbox/pop3-problems {}))))
