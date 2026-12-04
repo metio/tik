@@ -355,6 +355,48 @@ mailbox a backend watches, must:
 - under a backend, be signed by a key the store grants to every actor a
   mailbox records mail as: `:default-actor` and each `:from->actor` value.
 
+#### Folders
+
+A mailbox reads INBOX unless its `:imap` names another folder as
+`:mailbox`, or several as `:folders`. Each `:folders` entry is a folder
+name or a prefix pattern ending in `*`:
+
+```clojure
+:imap {:host "imap.migadu.com" :user "suppliers@example.org"
+       :password {:command ["pass" "show" "mail/suppliers"]}
+       :folders ["INBOX" "suppliers/*"]}
+```
+
+Migadu files `suppliers+apple@example.org` into a folder it creates for
+the tag, so a pattern such as `"suppliers/*"`, or `"*"` for every folder,
+reads each new tag folder without a config change. Write names as they
+read, `"Größe"` rather than its modified UTF-7 form; tik encodes and
+quotes them for the server.
+
+- A folder named explicitly must exist: if the server refuses to select
+  it, the poll of that mailbox fails, and a watch says why and reconnects.
+- A pattern is matched again on every poll and every wake of a watch, so
+  a folder created in between is read from then on. A pattern that
+  matches nothing is reported on stdout and is no error.
+- A pattern matches only selectable folders of the account's own
+  namespace. Folders the server lists under other users' or shared
+  namespaces (`Other Users/…`, `Shared/…` on Dovecot) are never read.
+- `*` may appear only as the last character, an entry may not repeat,
+  and `:folders` replaces `:mailbox`. POP3 has no folders, so
+  `bridge pop3` refuses both keys.
+- With `:folders`, output names a message `"<folder>":<uid>`, since a UID
+  is unique only within its folder.
+
+`--watch` holds one connection per mailbox and IDLEs on its first folder,
+so mail there is ingested the moment it arrives. On every wake, and at
+least every `:poll-ms`, it lists the folders again and reads every folder
+from where it last stopped, read or unread. `:poll-ms` defaults to 25
+minutes for one folder and to 5 minutes for several folders or a pattern,
+which bounds how late mail in the other folders, and a new folder, is
+seen. To have a second folder pushed too, give it its own `:mailboxes`
+entry with the same account; each entry has its own connection. ADR
+0053 records why one connection is the default.
+
 #### The DKIM verdict
 
 tik reads only the topmost `Authentication-Results` header of a message,

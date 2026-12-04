@@ -902,6 +902,10 @@
 
   or several under :mailboxes, each with an :id and its own :imap and
   :process, the other top-level keys serving as defaults (tik.mailbox).
+  :imap reads one :mailbox (INBOX by default) or a vector of :folders,
+  each a folder name or a prefix pattern such as \"suppliers/*\" that is
+  resolved against the account's own folders on every poll and every
+  IDLE wake; a pattern matching nothing is reported, never an error.
   :authserv-id is a string, an anchored {:pattern \"mx[0-9]+\\\\.example\\\\.org\"}
   or a list of both; only the topmost Authentication-Results header counts.
   A :mailboxes list must require DKIM against a pinned :authserv-id and
@@ -916,7 +920,9 @@
   With --watch it does NOT return: it holds one connection per mailbox
   open and uses IMAP IDLE (RFC 2177) to ingest mail the instant it
   arrives, reconnecting with backoff on any drop — the long-running mode
-  for a backend pipeline or a service unit.
+  for a backend pipeline or a service unit. IDLE watches the first of a
+  mailbox's folders; the others are read on every wake, at least every
+  :poll-ms (ADR 0053).
 
   Every {:command} secret runs through the briko.process Runner `runner`
   (the local one when nil)."
@@ -988,7 +994,10 @@
         _ (when-not (.exists (io/file cfg-file))
             (die (str "no pop3 config at " cfg-file
                       " (need {:pop3 {:host … :user … :password …} :process … :default-actor …})")))
-        cfg (prepare-reporter (read-edn-file (io/file cfg-file)) (root) (atom {}) runner)
+        raw-cfg (read-edn-file (io/file cfg-file))
+        _ (when-let [problems (seq (mailbox/pop3-problems raw-cfg))]
+            (die (str "refusing " cfg-file ":\n  " (str/join "\n  " problems))))
+        cfg (prepare-reporter raw-cfg (root) (atom {}) runner)
         s (the-store)
         tally (atom {})]
     (pop3/process-mailbox (secret/resolve-secrets nil (:pop3 cfg) {:runner runner})

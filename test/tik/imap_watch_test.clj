@@ -43,6 +43,15 @@
                 :imap {:host "127.0.0.1" :port port :tls false :user "klimpi" :poll-ms 1000
                        :password {:command ["printf" "%s" "pw-klimpi"]}}}]})
 
+(defn- await-log
+  "Wait up to 20 s for the fake server's log to hold `entry`; true when it did."
+  [log entry]
+  (loop [n 0]
+    (cond
+      (some #{entry} @log) true
+      (< n 400) (do (Thread/sleep 50) (recur (inc n)))
+      :else false)))
+
 (deftest a_list_of_mailboxes_is_watched_each_mailbox_on_its_own
   (let [{:keys [port deliver! log stop!]} (fake/start! {:users {"support" "pw-support" "klimpi" "pw-klimpi"}})
         {:keys [root store]} (h/temp-store!)
@@ -57,7 +66,7 @@
                                 :authserv "mx.test" :d "example.org"}))
       (let [run (future (binding [imap/*watch-cycles* 3]
                           (h/with-cli-root root #(cli/run-argv ["bridge" "imap" "--watch" "--config" (str f)]))))]
-        (Thread/sleep 600)
+        (is (await-log log "IDLE support INBOX") "the support mailbox reached IDLE")
         (deliver! "support" (mail {:from "carol@example.org" :subject "pushed while idling" :id "m4"
                                    :authserv "mx.test" :d "example.org"}))
         (let [{:keys [exit out err]} (deref run 30000 {:exit :timeout})]
@@ -96,6 +105,127 @@
     (let [r (h/with-cli-root root #(cli/run-argv ["bridge" "imap" "--watch" "--config" (str f)]))]
       (is (= 1 (:exit r)))
       (is (str/includes? (:err r) "needs :dkim {:require true :authserv-id …}")))))
+
+;; ------------------------------------------------------------ folders
+
+(def ^:private namespaces
+  "A Dovecot-like account: its own folders at the root, other users' and
+  shared folders under their own prefixes."
+  "((\"\" \"/\")) ((\"Other Users/\" \"/\")) ((\"Shared/\" \"/\"))")
+
+(defn- folder-config [port folders & {:as imap}]
+  {:dkim {:require true :authserv-id "mx.test"}
+   :default-actor "mail"
+   :mailboxes [{:id "suppliers" :process :track
+                :imap (merge {:host "127.0.0.1" :port port :tls false :user "suppliers"
+                              :password {:command ["printf" "%s" "pw"]}
+                              :folders folders}
+                             imap)}]})
+
+(defn- signed [id subject]
+  (mail {:from (str id "@example.org") :subject subject :id id :authserv "mx.test" :d "example.org"}))
+
+(defn- poll! [root cfg]
+  (let [f (io/file root "imap.edn")]
+    (spit f (pr-str cfg))
+    (h/with-cli-root root #(cli/run-argv ["bridge" "imap" "--config" (str f)]))))
+
+(defn- selected [log]
+  (set (keep #(second (re-matches #"SELECT (.*)" %)) @log)))
+
+(deftest a_pattern_reads_only_folders_under_its_prefix_in_the_accounts_own_namespace
+  (let [{:keys [port deliver! deliver-to! log stop!]}
+        (fake/start! {:users {"suppliers" "pw"} :namespace namespaces
+                      :extra {"suppliers" [["(\\Noselect \\HasChildren)" "suppliers"]]}})
+        {:keys [root store]} (h/temp-store!)]
+    (try
+      (deliver! "suppliers" (signed "inbox" "in the inbox"))
+      (deliver-to! "suppliers" "suppliers/apple" (signed "apple" "apple invoice"))
+      (deliver-to! "suppliers" "suppliers-evil" (signed "evil" "outside the prefix"))
+      (deliver-to! "suppliers" "Shared/suppliers/x" (signed "shared" "a shared folder"))
+      (deliver-to! "suppliers" "Other Users/bob/suppliers/y" (signed "bob" "another user's folder"))
+      (let [{:keys [exit out err]} (poll! root (folder-config port ["INBOX" "suppliers/*" "Shared/*" "Other Users/*"]))]
+        (is (zero? exit) err)
+        (is (re-find #"uid \"INBOX\":1: new ticket" out) out)
+        (is (re-find #"uid \"suppliers/apple\":2: new ticket" out) out)
+        (is (= 2 (count (store/ticket-ids store))) "only the inbox and the folder under the prefix")
+        (is (= #{"\"INBOX\"" "\"suppliers/apple\""} (selected log))
+            "a folder outside the prefix, the Noselect parent and other namespaces are never selected")
+        (is (str/includes? out "folder pattern \"Shared/*\" matches no folder") out)
+        (is (str/includes? out "folder pattern \"Other Users/*\" matches no folder") out))
+      (testing "the bare pattern * names every folder of the account, still none of another namespace"
+        (let [{:keys [exit err]} (poll! root (folder-config port ["*"]))]
+          (is (zero? exit) err)
+          (is (= #{"\"INBOX\"" "\"suppliers/apple\"" "\"suppliers-evil\""} (selected log)))
+          (is (= 3 (count (store/ticket-ids store))))))
+      (finally (stop!)))))
+
+(deftest a_pattern_matching_nothing_is_reported_and_is_no_error
+  (let [{:keys [port deliver! stop!]} (fake/start! {:users {"suppliers" "pw"}})
+        {:keys [root store]} (h/temp-store!)]
+    (try
+      (deliver! "suppliers" (signed "only" "the inbox"))
+      (let [{:keys [exit out err]} (poll! root (folder-config port ["INBOX" "suppliers/*"]))]
+        (is (zero? exit) err)
+        (is (str/includes? out "imap: suppliers: folder pattern \"suppliers/*\" matches no folder") out)
+        (is (= 1 (count (store/ticket-ids store)))))
+      (testing "an explicit folder that does not exist keeps its strict error"
+        (let [{:keys [exit err]} (poll! root (folder-config port ["INBOX" "Archive"]))]
+          (is (= 1 exit))
+          (is (str/includes? err "suppliers: imap: cannot SELECT \"Archive\"") err)))
+      (finally (stop!)))))
+
+(deftest a_folder_name_needing_quoting_and_encoding_is_read
+  (let [name "Lieferanten/\"Größe\" \\ 台北"
+        wire (imap/encode-name name)
+        {:keys [port deliver-to! log stop!]} (fake/start! {:users {"suppliers" "pw"}})
+        {:keys [root store]} (h/temp-store!)]
+    (try
+      (is (= "Lieferanten/\"Gr&APYA3w-e\" \\ &U,BTFw-" wire) "modified UTF-7, RFC 3501 5.1.3")
+      (deliver-to! "suppliers" wire (signed "q1" "quoted folder"))
+      (testing "matched by a pattern, its name read from a LIST literal"
+        (let [{:keys [exit out err]} (poll! root (folder-config port ["Lieferanten/*"]))]
+          (is (zero? exit) err)
+          (is (str/includes? out "new ticket") out)
+          (is (contains? (selected log) "\"Lieferanten/\\\"Gr&APYA3w-e\\\" \\\\ &U,BTFw-\"")
+              "SELECT sends the wire name as an escaped quoted string")))
+      (testing "named explicitly"
+        (let [{:keys [exit out err]} (poll! root (folder-config port [name]))]
+          (is (zero? exit) err)
+          (is (str/includes? out "already ingested") out)))
+      (is (= 1 (count (store/ticket-ids store))))
+      (finally (stop!)))))
+
+(deftest a_folder_created_between_polls_is_watched_from_then_on
+  (let [{:keys [port deliver-to! log stop!]} (fake/start! {:users {"suppliers" "pw"}})
+        {:keys [root store]} (h/temp-store!)
+        f (io/file root "imap.edn")]
+    (try
+      (spit f (pr-str (folder-config port ["INBOX" "suppliers/*"] :poll-ms 300)))
+      (let [run (future (binding [imap/*watch-cycles* 8]
+                          (h/with-cli-root root #(cli/run-argv ["bridge" "imap" "--watch" "--config" (str f)]))))]
+        (is (await-log log "IDLE suppliers INBOX"))
+        (deliver-to! "suppliers" "suppliers/apple" (signed "late" "a folder Migadu just created"))
+        (let [{:keys [exit out err]} (deref run 30000 {:exit :timeout})]
+          (is (zero? exit) err)
+          (is (str/includes? out "folder pattern \"suppliers/*\" matches no folder") out)
+          (is (str/includes? out "imap: suppliers: reading folder \"suppliers/apple\"") out)
+          (is (re-find #"uid \"suppliers/apple\":1: new ticket" out) out)
+          (is (= 1 (count (store/ticket-ids store))))
+          (is (every? #(= "IDLE suppliers INBOX" %) (filter #(str/starts-with? % "IDLE ") @log))
+              "IDLE stays on the first folder; the others are read on each wake")))
+      (finally (stop!)))))
+
+(deftest pop3_refuses_folders_with_a_clear_error
+  (let [{:keys [root]} (h/temp-store!)
+        f (io/file root "pop3.edn")]
+    (doseq [k [:folders :mailbox]]
+      (spit f (pr-str {:pop3 {:host "127.0.0.1" :tls false :user "u" :password {:file "/nonexistent"}
+                              k (if (= k :folders) ["suppliers/*"] "INBOX")}
+                       :process :track :default-actor "mail"}))
+      (let [r (h/with-cli-root root #(cli/run-argv ["bridge" "pop3" "--config" (str f)]))]
+        (is (= 1 (:exit r)))
+        (is (str/includes? (:err r) ":pop3 cannot take :folders or :mailbox: POP3 has no folders") (:err r))))))
 
 ;; ------------------------------------------------------------ TLS
 
