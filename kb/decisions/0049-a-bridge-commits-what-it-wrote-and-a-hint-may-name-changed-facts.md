@@ -1,7 +1,7 @@
 ---
 type: decision
-status: proposed
-date: 2026-12-03
+status: accepted
+date: 2026-12-04
 title: A polling bridge commits exactly the files it wrote to a git-backed store, and a hint may name the facts a subscriber asked about
 supersedes: null
 ---
@@ -10,10 +10,12 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-12-03. Not accepted. It is implemented under ticket
-80097d00 of the metio store, as `tik.commit-plan` and `tik.bridge-commit`
-for the commit and as changes to `tik.notify` and `tik.notifier` for the
-hints. It closes two gaps that kept agents polling GitHub after ADR 0045:
+Proposed on 2026-12-03 and accepted on 2026-12-04, once its
+implementation had merged as 07f9888 under ticket 80097d00 of the metio
+store and the maintainer had approved that ticket's review. The commit
+lives in `tik.commit-plan` and `tik.bridge-commit`, wired in
+`tik.bridge-sync`; the hints are changes to `tik.notify` and
+`tik.notifier`. It closes two gaps that kept agents polling GitHub after ADR 0045:
 the facts a bridge writes reached other clones of a git-backed store only
 when somebody committed them by hand, and a waiter on a fact that moves no
 stage (a pull request leaving the merge queue) was never woken. Each
@@ -35,14 +37,14 @@ its sweep, exactly the files it wrote, under the store's flock, and with
    (`tickets/<id>/events/sha256-<hex>.edn`, a `.sig.`/`.pqsig.`/
    `.witness.`/`.pqwitness.` sidecar of one, `processes/by-hash/
    sha256-<hex>.edn`). They are staged by name and committed with
-   `git commit --only`, so an untracked file another agent left is never
+   `git commit --only --signoff`, so an untracked file another agent left is never
    staged and a change somebody else staged stays staged and out of the
    commit. Declined: `git add -A tickets/`, or committing what `git
    status` shows. Both would commit an agent's half-done work under the
    bridge's name, and a bridge is an actor whose writes must stay its own.
 2. **The store's lock, as flock(2).** The steps run while a child
-   `flock --timeout N <git-dir>/<lock> sh -c 'echo locked; exec sleep …'`
-   holds the lock, the same lock the store's scripts take with `flock`,
+   `flock --exclusive --timeout N <git-dir>/<lock> sh -c 'echo locked &&
+   exec sleep …'` holds the lock, the same lock the store's scripts take with `flock`,
    so a bridge never commits, fetches or rebases inside an agent's commit.
    Declined: a JVM `FileChannel.lock`, which on Linux is an fcntl lock
    that flock(2) does not see, so it would exclude nothing. The holder's
@@ -51,7 +53,9 @@ its sweep, exactly the files it wrote, under the store's flock, and with
    branch other than `:branch`, defers the commit; the paths go to a
    pending list beside the bridge cursors, outside the store, and the
    next sweep commits them. Paths read back from that list are checked
-   against the same shapes, so a tampered list names nothing else. A
+   against the same shapes, so a tampered list names nothing else, and
+   paths whose file is gone are dropped. One commit names at most
+   `:max-paths` files (2000 by default); the rest stay pending. A
    failed push leaves the commit on the branch; the next sweep pushes
    whenever the branch is ahead of the remote, also when it wrote
    nothing. A working tree with tracked changes that are not the bridge's
@@ -68,9 +72,11 @@ its sweep, exactly the files it wrote, under the store's flock, and with
    another. Declined: committing from the backend after a pipeline. The
    backend would have to tell the bridge's files from everybody else's
    without the record the bridge itself keeps.
-5. **One step for every polling bridge.** `bridge github`, `gitlab`,
+5. **One step for the API bridges.** `bridge github`, `gitlab`,
    `redmine` and `odoo` share it through `tik.bridge-sync/bridge-store`.
-   The GitHub webhook server commits nothing, so it records nothing.
+   The GitHub webhook server commits nothing, so it records nothing. The
+   mail bridges (`email`, `imap`, `pop3`, `pimdir`) do not read a `:git`
+   block and commit nothing.
 
 ### Fact hints
 
