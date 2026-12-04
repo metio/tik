@@ -32,7 +32,17 @@ commands keep the `.derived-cache.json` path they had.
      event, a new signature sidecar, a migration to another definition
      or a pack is a new name. Pack files (`events.*`) may keep their
      name across a repack, so their size and modification time are
-     digested too;
+     digested too. The names are listed again only when the directory
+     may have changed: a directory whose modification time equals the
+     one read just before its last listing, which was then already
+     older than two seconds, and which holds no pack, keeps its token
+     without a listing. Adding, removing or renaming a name sets the
+     directory's time to the moment of the change, so only a change in
+     the same timestamp tick as the recorded time could hide, and that
+     tick lies at least two seconds before the listing (git's
+     racy-clean rule). A pack is rewritten under its own name, which
+     leaves the directory's time alone, so a directory holding one is
+     always listed;
    - the *definition stamp*: the size and modification time of the
      archived definition the ticket pins. The archive is
      content-addressed, but a file edited in place keeps its name, and
@@ -93,10 +103,18 @@ commands keep the `.derived-cache.json` path they had.
    instant, and the role register is read once per pass and only when a
    record has to be derived. Definitions are parsed once per archived
    file and stamp, and each definition's stamp is read once per pass.
-   Tickets derive independently, so a pass checks and derives them in
-   parallel (`pmap`, whose threads carry the bound store context); on a
-   copy of the metio store this halved a cold pass, from about 6.5 s to
-   about 3.2 s in process.
+   Tickets derive independently, so a pass first probes every ticket's
+   entry in chunks of 64 (a stat and a comparison each), then derives
+   only the misses in parallel (`pmap`, whose threads carry the bound
+   store context); on a copy of the metio store parallel derivation
+   halved a cold pass, from about 6.5 s to about 3.2 s in process, and
+   probing in chunks instead of one task per ticket keeps a warm pass
+   over 1546 tickets at about 20 ms.
+   Every view of a request reads only these records. Whether a
+   `[:link :depends-on]` upstream is settled is read from the
+   upstream's record in the same pass, never from its log, so a warm
+   inbox reads no ticket's events, and how long a ticket has been quiet
+   is measured from its record's last event at the request's instant.
    A server starts one pass per store in the background as soon as it
    listens, so the first request usually finds the records warm; a
    request that arrives earlier derives what it needs itself.
@@ -114,7 +132,10 @@ commands keep the `.derived-cache.json` path they had.
    its tag never repeats; a restarted server derives at new instants, so
    tags do not survive a restart or a code change. The tag is weak
    because gzip may encode the same answer as other bytes. A body of at
-   least 8192 characters is gzipped for a client that accepts it. The
+   least 8192 characters is gzipped for a client that accepts it. Since
+   an unchanged tag means the same bytes, the server keeps the last
+   body of each tagged endpoint and its gzip encoding, and renders and
+   compresses again only for a new tag. The
    HTML board `/` carries no tag: its rendering is the board's concern.
    - *A strong tag per encoding* was declined as needless: no client
      here ranges over these bodies.
@@ -150,8 +171,14 @@ decision follows it.
 
 ## Consequences
 
-- A warm request costs one listing of each ticket's `events/` directory,
-  four small file digests and the rendering.
+- A warm request costs one stat of each ticket's `events/` directory
+  (a listing for one changed within two seconds of its last listing, or
+  holding a pack), a listing of `tickets/`, four small file digests and
+  the rendering; the tagged data endpoints skip the rendering while
+  their tag holds. On a copy of the metio store (1546 tickets) a warm
+  `/` took about 60 ms and `/board.edn` about 20 ms in process on the
+  JVM, against about 1 s and 0.2 s before (kajero, under the ticket
+  67e1d224 of the metio store).
 - Memory grows with the number of tickets: one record each, without the
   events.
 - The SQLite backend has no event directories; its token digests the

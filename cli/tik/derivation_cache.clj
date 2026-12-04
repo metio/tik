@@ -12,7 +12,8 @@
     (event files are content-addressed, so a new event, a migration to a
     reprocessed definition, a pack or a new signature is a new name),
     with the size and modification time of the pack files, whose names
-    may be reused;
+    may be reused; the names are listed again only when the directory's
+    modification time says they may have changed (see `quiet-listing?`);
   - the pinned definition: its content hash, and the size and
     modification time of the archived file, so an archive edited in place
     is noticed; a ticket whose pin is not archived derives under the
@@ -116,6 +117,56 @@
        (str/join "\n"
                  (concat (sort (map (comp str :event/id) (store/events s id)))
                          (sort (store/sidecar-names s id))))))))
+
+(def racy-ms
+  "How old a directory's modification time must be, at the moment its
+  names are listed, before that time alone may vouch for the listing.
+  It exceeds the timestamp granularity of every filesystem tik stores
+  live on (two seconds on FAT, a clock tick on ext4 and btrfs)."
+  2000)
+
+(defn quiet-listing?
+  "Can the modification time `mtime` of an event directory, read at
+  `listed-at` (epoch ms, read before `mtime`) just before its `names`
+  were listed, stand in for listing it again while it stays the same?
+
+  Adding, removing or renaming a name sets the directory's modification
+  time to the moment of the change, so an unchanged time means unchanged
+  names, unless the change fell in the same timestamp tick as `mtime`.
+  That can only happen to a directory changed shortly before it was
+  listed, so a time younger than `racy-ms` at `listed-at` never vouches
+  (git's racy-clean rule). Pack files (`events.*`) are rewritten under
+  their own names, which leaves the directory's time alone, so a
+  directory holding one is always listed."
+  [names mtime listed-at]
+  (and (pos? mtime)
+       (< (+ mtime racy-ms) listed-at)
+       (not-any? #(str/starts-with? % "events.") names)))
+
+(defn- listing
+  "{:token :mtime :quiet?}: ticket `id`'s `event-token`, with the
+  modification time of its event directory read just before the token
+  and whether that time may vouch for the token later (`quiet-listing?`).
+  A store without event directories has no :mtime and is never quiet."
+  [s ^File tickets-dir id]
+  (let [d (when tickets-dir (io/file tickets-dir (str id) "events"))
+        listed-at (System/currentTimeMillis)
+        mtime (if d (.lastModified ^File d) 0)
+        tok (event-token s tickets-dir id)]
+    {:token tok
+     :mtime mtime
+     :quiet? (quiet-listing? (when (pos? mtime) (str/split-lines tok)) mtime listed-at)}))
+
+(defn- current-token
+  "[listing listed?]: ticket `id`'s listing, taken from the warm `entry`
+  without touching its event names when its directory is quiet and its
+  modification time unchanged, else listed afresh."
+  [s ^File tickets-dir id entry]
+  (if (and (:quiet? entry)
+           tickets-dir
+           (= (:mtime entry) (.lastModified (io/file tickets-dir (str id) "events"))))
+    [(select-keys entry [:token :mtime :quiet?]) false]
+    [(listing s tickets-dir id) true]))
 
 (defn- definition-stamp
   "The size and modification time of the archived definition `hash`, or
@@ -243,31 +294,53 @@
   [id e]
   (assoc (core/error-row id e) :id id :current #{:error} :reached #{} :facts {} :blocks []))
 
+(defn- probe
+  "{:hit [record tag-line]} when the warm entry of ticket `id` answers
+  for `t` within one pass (see `pass`), else {:miss listing}: the cheap
+  half of a record, which reads no event."
+  [s ^Instant t id {:keys [rk tickets-dir salt stamp-of]}]
+  (let [entry (get-in @state [rk :entries id])
+        [{tok :token :as lst} listed?] (current-token s tickets-dir id entry)]
+    (if (fresh? entry tok salt (stamp-of (:process-hash (:record entry))) t)
+      (do (when (and listed? (not= (select-keys entry [:mtime :quiet?]) (dissoc lst :token)))
+            ;; the same names, listed at a later time that may vouch
+            ;; for them from now on
+            (swap! state update-in [rk :entries id] #(if (= tok (:token %)) (merge % lst) %)))
+          {:hit [(:record entry) (:tag-line entry)]})
+      {:miss lst})))
+
+(defn- derive-entry
+  "[record tag-line]: ticket `id` derived at `t` from its `listing`, and
+  cached. A record that cannot derive is an error record and is never
+  cached, so a transient failure does not outlive the request; neither
+  is a record whose definition is not archived, since the mutable named
+  file can change unseen."
+  [s ^Instant t id {tok :token :as listing} {:keys [rk salt ctx-opts stamp-of]}]
+  (let [uncached (str id " uncached " t)]
+    (try
+      (let [{:keys [record until]} (derive-record s t id @ctx-opts)
+            stamp (stamp-of (:process-hash record))]
+        (if stamp
+          (let [line (str id " " (canonical/sha256-hex tok) " " stamp " " t " " until)
+                e (merge listing {:salt salt :stamp stamp :from t :until until
+                                  :record record :tag-line line})]
+            (swap! state assoc-in [rk :entries id] e)
+            [record (if (fresh? e tok salt stamp t) line uncached)])
+          [record uncached]))
+      (catch Exception e
+        [(error-record id e) uncached]))))
+
 (defn- record*
   "[record tag-line]: the warm record of ticket `id` at `t` within one
-  pass (see `pass`), and the line the entity tag digests for it. A
-  record that cannot derive is an error record and is never cached, so a
-  transient failure does not outlive the request; neither is a record
-  whose definition is not archived, since the mutable named file can
-  change unseen."
-  [s ^Instant t id {:keys [rk tickets-dir salt ctx-opts stamp-of]}]
-  (let [tok (event-token s tickets-dir id)
-        entry (get-in @state [rk :entries id])
-        uncached (str id " uncached " t)]
-    (if (fresh? entry tok salt (stamp-of (:process-hash (:record entry))) t)
-      [(:record entry) (:tag-line entry)]
-      (try
-        (let [{:keys [record until]} (derive-record s t id @ctx-opts)
-              stamp (stamp-of (:process-hash record))]
-          (if stamp
-            (let [line (str id " " (canonical/sha256-hex tok) " " stamp " " t " " until)
-                  e {:token tok :salt salt :stamp stamp :from t :until until
-                     :record record :tag-line line}]
-              (swap! state assoc-in [rk :entries id] e)
-              [record (if (fresh? e tok salt stamp t) line uncached)])
-            [record uncached]))
-        (catch Exception e
-          [(error-record id e) uncached])))))
+  pass, and the line the entity tag digests for it."
+  [s t id p]
+  (let [{:keys [hit miss]} (probe s t id p)]
+    (or hit (derive-entry s t id miss p))))
+
+(def ^:private probe-chunk
+  "Tickets probed per task: enough that a pass over thousands of warm
+  tickets spawns tens of tasks rather than one per ticket."
+  64)
 
 (defn- pass
   "What one pass over a store's tickets shares: the store's key in
@@ -313,9 +386,15 @@
     (deref warming))
   (let [{:keys [rk salt] :as p} (pass)
         ids (vec (store/ticket-ids s))
-        ;; tickets derive independently; pmap's futures carry the
-        ;; bound store context to their threads
-        pairs (vec (pmap #(record* s t % p) ids))]
+        ;; tickets probe and derive independently; pmap's futures
+        ;; carry the bound store context to their threads. Probing is a
+        ;; stat per ticket, so it runs in chunks; only the misses pay
+        ;; for a derivation, each on its own task
+        probes (into [] cat (pmap (fn [chunk] (mapv #(probe s t % p) chunk))
+                                  (partition-all probe-chunk ids)))
+        derived (into {} (pmap (fn [[id {:keys [miss]}]] [id (derive-entry s t id miss p)])
+                               (remove (comp :hit second) (map vector ids probes))))
+        pairs (mapv (fn [id {:keys [hit]}] (or hit (get derived id))) ids probes)]
     (swap! state update-in [rk :entries] #(select-keys % ids))
     {:rows (mapv first pairs)
      :tag (canonical/sha256-hex (str salt "\n" (str/join "\n" (map second pairs))))}))

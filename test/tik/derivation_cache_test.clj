@@ -15,6 +15,7 @@
             [tik.explain :as explain]
             [tik.harness :as h]
             [tik.inspect :as inspect]
+            [tik.query :as query]
             [tik.serve :as serve]
             [tik.stage :as stage]
             [tik.store.protocol :as store])
@@ -320,6 +321,170 @@
         "a duration that does not parse makes the record uncacheable")
     (is (= c (dc/horizon timed-process [{:event/at "2031-01-01T00:00:00Z"}] c))
         "so does an instant that is not an Instant")))
+
+(defn- counting
+  "[result counts]: f's result and how often each of `vars` was called
+  meanwhile, by var name."
+  [vars f]
+  (let [counts (atom (zipmap (map #(symbol %) vars) (repeat 0)))]
+    (with-redefs-fn (into {} (for [v vars
+                                   :let [real @v]]
+                               [v (fn [& args] (swap! counts update (symbol v) inc) (apply real args))]))
+      (fn [] [(f) @counts]))))
+
+;; ------------------------------------------------------ event listings
+
+(deftest a-directory-time-vouches-only-when-old-and-without-packs
+  (let [now 1000000]
+    (is (dc/quiet-listing? ["a.edn" "b.edn"] (- now dc/racy-ms 1) now))
+    (is (not (dc/quiet-listing? ["a.edn"] (- now dc/racy-ms) now))
+        "a time within the racy window may share its tick with a later change")
+    (is (not (dc/quiet-listing? ["a.edn"] (- now 10) now)))
+    (is (not (dc/quiet-listing? ["a.edn" "events.pack 10@5"] 5 now))
+        "a pack is rewritten under its own name")
+    (is (not (dc/quiet-listing? ["a.edn"] 0 now)) "no directory, no time")))
+
+(defn- age-events-dir!
+  "Set ticket `id`'s event directory time an hour back."
+  [root id]
+  (let [d (io/file root "tickets" id "events")]
+    (.setLastModified d (- (System/currentTimeMillis) 3600000))))
+
+(deftest a-quiet-event-directory-is-not-listed-again
+  (let [{:keys [root id]} (timed-store!)]
+    (age-events-dir! root id)
+    (in-store root
+              (fn [s]
+                (dc/records s (Instant/now))
+                (let [[_ counts] (counting [#'dc/event-token #'dc/derive-record]
+                                           #(dc/records s (Instant/now)))]
+                  (is (= {'tik.derivation-cache/event-token 0 'tik.derivation-cache/derive-record 0}
+                         counts)))
+                (tik! root "set" id "ok=true" "--actor" "seb")
+                (let [t (plus (last-at s id) "PT1S")
+                      [_ counts] (counting [#'dc/event-token #'dc/derive-record]
+                                           #(dc/records s t))]
+                  (is (= {'tik.derivation-cache/event-token 1 'tik.derivation-cache/derive-record 1}
+                         counts)
+                      "a new event changes the directory's time, so it is listed and derived again")
+                  (is (contains? (current s t id) :approved)))))))
+
+(deftest a-recently-changed-event-directory-is-listed-every-time
+  (let [{:keys [root]} (timed-store!)]
+    (in-store root
+              (fn [s]
+                (dc/records s (Instant/now))
+                (let [[_ counts] (counting [#'dc/event-token #'dc/derive-record]
+                                           #(dc/records s (Instant/now)))]
+                  (is (= {'tik.derivation-cache/event-token 1 'tik.derivation-cache/derive-record 0}
+                         counts)
+                      "listed, because its time is too young to vouch, and answered warm"))))))
+
+;; ---------------------------------------------------------- dependencies
+
+(def ^:private task-process
+  "A ticket settles once it records a result."
+  {:process/id :task
+   :process/version 1
+   :process/guard-vocab 1
+   :process/facts {[:result] [:string {:min 1}]}
+   :process/stages [{:stage/id :open :guards []}
+                    {:stage/id :done :after [:open] :stage/sticky? true
+                     :guards [[:fact [:result]]]}]})
+
+(defn- dependency-store!
+  "A store of `task-process` tickets: :up unsettled, :done settled, and
+  downstream tickets naming :up by full id (:full) and by prefix
+  (:prefix), a ticket no store holds (:dangling), and :done (:ready)."
+  []
+  (let [root (h/temp-dir! "tik-dc-dep")
+        mk #(new-ticket! root "task" "--title" % "--actor" "seb")]
+    (io/make-parents (io/file root "processes" "x"))
+    (spit (io/file root "processes" "task.edn") (pr-str task-process))
+    (.mkdirs (io/file root "tickets"))
+    (let [ids (into {} (for [k [:up :done :full :prefix :dangling :ready]] [k (mk (name k))]))]
+      (tik! root "set" (:done ids) "result=shipped" "--actor" "seb")
+      (doseq [[k target] {:full (:up ids)
+                          :prefix (subs (:up ids) 0 8)
+                          :dangling "deadbeef-0000-0000-0000-000000000000"
+                          :ready (:done ids)}]
+        (tik! root "set" (get ids k) (str "link.depends-on=" target) "--actor" "seb"))
+      (assoc ids :root root))))
+
+(defn- blocked-titles
+  "The titles of the tickets inbox-tickets holds back on an upstream."
+  [{:keys [per-ticket]}]
+  (set (keep #(when (seq (:blocked-by %)) (:title %)) per-ticket)))
+
+(deftest the-warm-inbox-blocks-on-dependencies-as-the-cold-inbox-does
+  (let [{:keys [root up]} (dependency-store!)]
+    (in-store
+     root
+     (fn [s]
+       (let [t (Instant/now)
+             warm #(binding [dc/*warm* (dc/request-scope)] (inspect/inbox-tickets s %1 %2))]
+         (doseq [settled? [false true]]
+           (is (= (inspect/inbox-tickets s t settled?) (warm t settled?))
+               (str "include-settled? " settled?)))
+         (is (= #{"full" "prefix" "dangling"} (blocked-titles (warm t false)))
+             "an unsettled, a prefix-named and an unknown upstream all block; a settled one does not")
+         (tik! root "set" up "result=shipped" "--actor" "seb")
+         (let [t (plus (last-at s up) "PT1S")
+               [inbox n] (derivations #(warm t false))]
+           (is (= 1 n) "only the upstream that changed is derived again")
+           (is (= #{"dangling"} (blocked-titles inbox))
+               "its downstream tickets read its new record in the same request")
+           (is (= (inspect/inbox-tickets s t false) inbox))))))))
+
+;; ------------------------------------------------------- warm requests
+
+(def ^:private reads
+  "What a request costs per ticket when it does not answer from the warm
+  records: deriving a record, reading a ticket's log and definition, and
+  rendering a data body."
+  [#'dc/derive-record #'core/ticket-ctx #'core/load-pinned-process
+   #'query/cmd-ls #'query/cmd-board])
+
+(deftest a-warm-request-reads-no-unchanged-ticket
+  (let [{:keys [root up]} (dependency-store!)
+        h (serve/request-handler {:host "127.0.0.1" :port 7777 :board? true})
+        uris ["/" "/inbox.edn" "/board.edn" "/tickets.edn"]
+        get-all! #(in-store root
+                            (fn [_]
+                              (mapv (fn [uri]
+                                      [uri (:status (h {:uri uri :request-method :get
+                                                        :headers {"host" "127.0.0.1:7777"
+                                                                  "accept-encoding" "gzip"}}))])
+                                    uris)))]
+    (get-all!)
+    (testing "an unchanged store"
+      (let [[statuses counts] (counting reads get-all!)]
+        (is (every? #(= 200 (second %)) statuses) (pr-str statuses))
+        (is (= (zipmap (map symbol reads) (repeat 0)) counts)
+            "no ticket is derived or read and no data body is rendered again")))
+    (testing "one new event"
+      (tik! root "set" up "result=shipped" "--actor" "seb")
+      (let [[_ counts] (counting reads get-all!)]
+        (is (= 1 (get counts 'tik.derivation-cache/derive-record))
+            "only the changed ticket is derived")
+        (is (= 1 (get counts 'tik.cli-core/ticket-ctx)) "and only its log is read")
+        (is (= 1 (get counts 'tik.query/cmd-ls)) "the listing is rendered once for its new tag")))))
+
+(deftest a-memoized-body-is-answered-until-its-tag-changes
+  (let [bodies (atom {})
+        made (atom 0)
+        make (fn [] (swap! made inc) {:status 200 :body (str/join (repeat 9000 "x"))})
+        zipped #(serve/gzipped {:headers {"accept-encoding" "gzip"}} %)]
+    (is (= (serve/memo-body bodies "/a" "t1" make) (serve/memo-body bodies "/a" "t1" make)))
+    (is (= 1 @made))
+    (is (= (str/join (repeat 9000 "x"))
+           (slurp (GZIPInputStream. (:body (zipped (serve/memo-body bodies "/a" "t1" make)))))))
+    (is (not (contains? (zipped (serve/memo-body bodies "/a" "t1" make)) ::serve/gzip))
+        "the cached compression stays inside the server")
+    (serve/memo-body bodies "/a" "t2" make)
+    (is (= 2 @made) "a new tag renders again")
+    (serve/memo-body bodies "/b" "t2" make)
+    (is (= 3 @made) "each uri keeps its own body")))
 
 ;; ------------------------------------------------------------------ HTTP
 
