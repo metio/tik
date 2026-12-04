@@ -18,10 +18,11 @@
     other than the one writing the event, so nobody mints under rules
     only they vouch for.
 
-  Without the file, a store with an `actors` file requires `:published`,
-  and a store without one requires nothing: publication is a signature by
-  an actor `actors` registers, so without that file no definition could
-  ever be published and the rule could never be met. A caller may raise
+  Without the file, a store whose `actors` file registers an actor
+  requires `:published`, and any other store requires nothing:
+  publication is a signature by an actor `actors` registers, so without
+  one no definition could ever be published and the rule could never be
+  met. A caller may raise
   the requirement for one write (`tik new --published-only`, and every
   mint over MCP) but never lower it. A file that does not read as exactly
   this shape is malformed and refuses every pin, because a store whose
@@ -73,14 +74,13 @@
   "The stricter of two requirements; nil stands for none."
   [a b]
   (cond (nil? a) b
-        (nil? b) a
-        (>= (rank a) (rank b)) a
+        (or (nil? b) (>= (rank a) (rank b))) a
         :else b))
 
 (defn requirement
   "What a pinned definition needs in a store whose parsed `policy` is
-  this (nil without definitions.edn) and which has an `actors` file when
-  `actors?`, raised to `floor` (nil, or a requirement the caller asks
+  this (nil without definitions.edn) and whose `actors` file registers
+  an actor when `actors?`, raised to `floor` (nil, or a requirement the caller asks
   for). A malformed policy has no requirement; `refusal` refuses it."
   [policy actors? floor]
   (when-not (malformed policy)

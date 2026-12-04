@@ -13,7 +13,7 @@
             [tik.args :refer [actor read-edn-file slurp-existing]]
             [tik.canonical :as canonical]
             [tik.cli-core :refer [append!* archive-process! by-hash-file die load-process
-                                  now pin-refusal pq-sidecar pq-signing-key put-signature! resolve-id role-register roles-file
+                                  now pin-refusal pq-sidecar registers-actors? pq-signing-key put-signature! resolve-id role-register roles-file
                                   root signing-key stage-delta the-store
                                   ticket-ctx]]
             [tik.dag :as dag]
@@ -143,7 +143,7 @@
                         " (type, base64 blob, optional comment, one line)")))
           line (sign/allowed-signers-line actor-name pubkey)
           f (io/file (root) "actors")
-          first-actor? (not (.isFile f))]
+          first-actor? (not (registers-actors?))]
       (spit f (str line "
 ") :append true)
       (println "ok" (sign/fingerprint pubkey))

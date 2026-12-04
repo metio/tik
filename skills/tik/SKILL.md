@@ -57,17 +57,17 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   (`replacing [:decision] = :accepted`), the branch the ticket did not
   take; it ranks after the forward steps and is rarely the next work.
 - `tik new <process> --title "…"` — mint a ticket against a process
-  (pins the process definition's hash). In a store with an `actors`
-  file the definition must be **published** first: a registered actor
+  (pins the process definition's hash). In a store whose `actors`
+  file registers an actor, the definition must be **published** first: a registered actor
   signed it with `tik process sign <process>`. Otherwise the mint is
   refused (`refused: <process> @ <hash> is not published`) and nothing
   is written. `rollout`, `recur`, `reprocess --apply` and the bridges
   that open tickets meet the same rule, and an edited definition is a
   new hash that needs signing again. `definitions.edn` in the store
-  root sets it: `{:pin :published}` (the default with `actors`),
+  root sets it: `{:pin :published}` (the default once `actors` registers anyone),
   `{:pin :published-by-another}` (a publisher other than the minter),
   or `{:pin :any}` for a store that does not sign definitions, the
-  default without `actors`. A refusal is the maintainer's to resolve:
+  default while `actors` registers nobody. A refusal is the maintainer's to resolve:
   ask them to sign the definition, never edit `definitions.edn` to
   get past it.
 - `tik set <id> k=v [k=v …]` — **record facts**; the stage re-derives

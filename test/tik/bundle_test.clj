@@ -38,6 +38,7 @@
                    (io/file (doto (io/file root "processes") (.mkdirs))
                             "identity-registry.edn"))
         _ (tik! root env "actor" "add" "seb" (str key ".pub"))
+        _ (h/signs-no-definitions! root)
         id (str/trim (tik! root env "new" "identity-registry"
                            "--title" "registry"))
         out (io/file root "evidence.tgz")
@@ -61,6 +62,7 @@
                    (io/file (doto (io/file root "processes") (.mkdirs))
                             "support-request.edn"))
         _ (tik! root env "actor" "add" "seb" (str key ".pub"))
+        _ (h/signs-no-definitions! root)
         id (str/trim (tik! root env "new" "support-request"
                            "--title" "bundled evidence"))
         _ (tik! root env "set" id "category=:billing" "severity=:low")

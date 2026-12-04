@@ -59,6 +59,7 @@
        (io/copy (io/file repo "processes" (str p ".edn"))
                 (io/file (doto (io/file root "processes") (.mkdirs)) (str p ".edn"))))
      (run "actor" "add" "seb" (str seb ".pub"))
+     (h/signs-no-definitions! root)
      (let [registry (java.util.UUID/fromString (str/trim (run "new" "identity-registry" "--title" "registry")))
            ticket (java.util.UUID/fromString (str/trim (run "new" "support-request" "--title" "review me")))
            s (fstore/file-store (str root))]

@@ -40,6 +40,7 @@
     (io/copy (io/file repo "processes/support-request.edn")
              (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
     (h/tik! {:root root :actor "seb" :env {"TIK_KEY" (str key)}} "actor" "add" "seb" (str key ".pub"))
+    (h/signs-no-definitions! root)
     (spit (io/file root "pq-signers")
           (str "seb namespaces=\"tik-*\" ml-dsa-65 " (:public-key-b64 pq-key) "\n"))
     {:root root :env {"TIK_KEY" (str key) "TIK_PQ_KEY" (str pq)}}))

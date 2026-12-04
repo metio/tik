@@ -86,6 +86,6 @@ tik process sign support-request
 
 Signing archives the definition by content hash and signs those canonical
 bytes. The hash stays the identity; the signature is the authority behind
-it. In a store with an `actors` file, no ticket can pin the definition
+it. In a store whose `actors` file registers an actor, no ticket can pin the definition
 until it is signed, and each edit needs a new signature; see
 [Published definitions](/cli/administration/#published-definitions).

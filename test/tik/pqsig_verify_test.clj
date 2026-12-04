@@ -61,6 +61,7 @@
         _ (io/copy (io/file repo "processes/support-request.edn")
                    (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
         _ (h/tik! {:root root :actor "seb" :env env} "actor" "add" "seb" (str key ".pub"))
+        _ (h/signs-no-definitions! root)
         id (str/trim (:out (h/tik! {:root root :actor "seb" :env env}
                                    "new" "support-request" "--title" "pq")))]
     {:root root :id id}))

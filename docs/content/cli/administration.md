@@ -73,8 +73,8 @@ tik process sign support-request
 echo '{:pin :published-by-another}' > definitions.edn
 ```
 
-A ticket is judged by the definition it pins, so a store with an `actors`
-file pins only published definitions: `tik new`, `tik_new` over MCP,
+A ticket is judged by the definition it pins, so a store whose `actors`
+file registers an actor pins only published definitions: `tik new`, `tik_new` over MCP,
 `rollout`, `recur`, `reprocess --apply` and the bridges that open tickets
 refuse a definition that no registered actor has signed with
 `tik process sign`, and write nothing. Signing covers one content hash, so
@@ -88,9 +88,10 @@ an edited definition is unpublished until it is signed again.
 | `:published` | a registered actor has signed |
 | `:published-by-another` | a registered actor other than the one minting has signed |
 
-Without the file, a store with an `actors` file requires `:published`, and
-a store without one requires nothing, since no signature could be credited
-there. `tik actor add` says so when it creates the first `actors` file.
+Without the file, a store whose `actors` file registers an actor requires
+`:published`, and any other store requires nothing, since no signature could
+be credited there. `tik actor add` says so when it registers the store's
+first actor.
 `tik new --published-only`, and every mint over MCP, raise the requirement
 to `:published-by-another` for that call; nothing lowers it. A
 `definitions.edn` that is not exactly this map refuses every mint until it

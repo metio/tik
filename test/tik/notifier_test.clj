@@ -34,6 +34,7 @@
         keyf (io/file root "id_ed25519")]
     (spit (io/file root "actors")
           (str "seb namespaces=\"tik-*\" " (h/keygen! keyf) "\n"))
+    (h/signs-no-definitions! root)
     {:root root :key (str keyf)}))
 
 (defn- tik!

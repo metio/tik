@@ -77,6 +77,7 @@
              (io/file root "processes" "support-request.edn"))
     (.mkdirs (io/file root "tickets"))
     (tik! root "actor" "add" "seb" (str seb ".pub"))
+    (h/signs-no-definitions! root)
     (let [a (apply new-ticket! root "support-request" "--title" "first" signed)
           b (apply new-ticket! root "track" "--title" "second" signed)]
       (apply tik! root "set" a "severity=high" signed)

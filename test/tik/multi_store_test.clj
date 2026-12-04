@@ -40,7 +40,8 @@
   "The actors file of root, registering each key."
   [root & grants]
   (spit (io/file root "actors")
-        (str/join (for [[actor {:keys [pub]}] grants] (str actor " namespaces=\"tik-*\" " pub "\n")))))
+        (str/join (for [[actor {:keys [pub]}] grants] (str actor " namespaces=\"tik-*\" " pub "\n"))))
+  (h/signs-no-definitions! root))
 
 (defn- token-file!
   "The path of the file name in dir holding token, readable by its owner only."
