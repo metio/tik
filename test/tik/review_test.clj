@@ -114,19 +114,19 @@
      :guards [[:fact= [:review :verdict] :approved]
               [:signed-by :maintainer [:review :verdict]]
               [:or [:fact= [:entry :kind] :settlement]
-                   [:and [:signed-by :maintainer [:receipt :sha256]]
-                         [:signed-by :maintainer [:payment :mode]]
-                         [:or [:not [:fact [:supporting :sha256]]]
-                              [:signed-by :maintainer [:supporting :sha256]]]
-                         [:or [:fact= [:payment :mode] :private]
-                              [:and [:fact= [:payment :mode] :payable]
-                                    [:signed-by :maintainer [:invoice :link]]]]]]
+               [:and [:signed-by :maintainer [:receipt :sha256]]
+                [:signed-by :maintainer [:payment :mode]]
+                [:or [:not [:fact [:supporting :sha256]]]
+                 [:signed-by :maintainer [:supporting :sha256]]]
+                [:or [:fact= [:payment :mode] :private]
+                 [:and [:fact= [:payment :mode] :payable]
+                  [:signed-by :maintainer [:invoice :link]]]]]]
               [:or [:and [:fact= [:entry :kind] :expense]
-                         [:signed-by :maintainer [:amount :net]]]
-                   [:and [:fact= [:entry :kind] :advance]
-                         [:signed-by :maintainer [:invoice :link]]]
-                   [:and [:fact= [:entry :kind] :settlement]
-                         [:signed-by :maintainer [:invoice :link]]]]]}]})
+                    [:signed-by :maintainer [:amount :net]]]
+               [:and [:fact= [:entry :kind] :advance]
+                [:signed-by :maintainer [:invoice :link]]]
+               [:and [:fact= [:entry :kind] :settlement]
+                [:signed-by :maintainer [:invoice :link]]]]]}]})
 
 (def ^:private supporting ["f72554dc" "0a1b2c3d"])
 
