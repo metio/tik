@@ -268,7 +268,10 @@
   [entry]
   (and (string? entry) (str/ends-with? entry "*")))
 
-(defn- inbox? [^String raw] (= "INBOX" (str/upper-case raw)))
+(defn- inbox?
+  "Whether `raw` names the INBOX, which IMAP spells case-insensitively."
+  [^String raw]
+  (= "INBOX" (str/upper-case raw)))
 
 (defn personal?
   "Whether the folder spelt `raw` lies in the account's own namespace: the
