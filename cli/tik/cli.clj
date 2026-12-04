@@ -65,8 +65,11 @@
                                                 (nearest wins; explicit beats auto);
                                                 --repo R / --no-repo name the context
                                                 instead of the working directory;
-                                                --published-only refuses a definition
-                                                no other actor has signed
+                                                refused when definitions.edn does not
+                                                admit the definition (an actors file
+                                                means a registered actor must have
+                                                signed it); --published-only needs an
+                                                actor other than the minter
   tik set <id> k=v [k=v ...] [--actor A]        assert facts (dotted keys nest)
   tik retract <id> <k> [--reason R]             withdraw a fact (no replacement)
   tik dispute <id> <k> [--reason R]             reject a fact; stage regresses by derivation

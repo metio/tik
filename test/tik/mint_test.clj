@@ -3,7 +3,7 @@
 (ns tik.mint-test
   "Minting from somewhere other than the ticket's repository: tik new
   --repo and --no-repo name the context, --published-only refuses a
-  definition nobody but the minter signed, and tik_new speaks both over
+  definition nobody but the minter signed (ADR 0054), and tik_new speaks both over
   MCP for a shared server whose working directory means nothing."
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
@@ -79,14 +79,15 @@
         maintainer (key! holder "maintainer")
         agent (key! holder "agent")]
     (actors! root maintainer agent)
-    (is (zero? (:exit (run root "new" "track" "--title" "materialise" "--no-repo"))))
     (testing "an unsigned definition is refused"
       (let [r (run root "new" "track" "--title" "x" "--no-repo" "--published-only" "--actor" "agent")]
         (is (= 1 (:exit r)))
         (is (str/includes? (:err r) "is not published by anyone but agent"))))
     (testing "the minter's own signature does not count"
       (is (zero? (:exit (run root "process" "sign" "track" "--key" (:key agent)))))
-      (is (= 1 (:exit (run root "new" "track" "--title" "x" "--no-repo" "--published-only" "--actor" "agent")))))
+      (is (= 1 (:exit (run root "new" "track" "--title" "x" "--no-repo" "--published-only" "--actor" "agent"))))
+      (is (zero? (:exit (run root "new" "track" "--title" "x" "--no-repo" "--actor" "agent")))
+          "though without the flag the store asks only for a registered publisher"))
     (testing "another registered actor's signature publishes it"
       (is (zero? (:exit (run root "process" "sign" "track" "--key" (:key maintainer)))))
       (is (zero? (:exit (run root "new" "track" "--title" "ok" "--no-repo" "--published-only" "--actor" "agent")))))
