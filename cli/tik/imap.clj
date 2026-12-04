@@ -133,10 +133,9 @@
   "The bytes of an unpadded modified-base64 run, or nil when it is not one."
   ^bytes [^String b64]
   (when (re-matches #"[A-Za-z0-9+,]+" b64)
-    (let [padded (case (int (mod (count b64) 4)) 0 b64 2 (str b64 "==") 3 (str b64 "=") nil)]
-      (when padded
-        (try (.decode (Base64/getDecoder) (str/replace padded "," "/"))
-             (catch IllegalArgumentException _ nil))))))
+    (when-let [padded (case (int (mod (count b64) 4)) 0 b64 2 (str b64 "==") 3 (str b64 "=") nil)]
+      (try (.decode (Base64/getDecoder) (str/replace padded "," "/"))
+           (catch IllegalArgumentException _ nil)))))
 
 (defn decode-name
   "A mailbox name the server sent, decoded from modified UTF-7; nil when
