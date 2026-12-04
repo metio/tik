@@ -12,6 +12,8 @@
     fact:severity=:high           …present and equal (keyword/string
                                   spellings of a name match)
     actor=seb                     some event authored by seb
+    process=change                the ticket was minted against the
+                                  process `change`
     disputed | conflicted         some fact is disputed / conflicted
     unsigned                      some event carries no signature
     derived-from=<hash>           some event derives from <hash>
@@ -31,6 +33,7 @@
      :facts        {fact-path value}      ; effective values
      :actors       #{actor-strings}
      :derived-from #{hash-strings}
+     :process      process-keyword        ; the name the ticket pins
      :haystack     \"lowercased searchable text\"
      :disputed?    bool
      :conflicted?  bool
@@ -82,6 +85,12 @@
                     (fn [row] (boolean (some #(name= want %) (:current row)))))
           "actor" (fn [row] (contains? (:actors row) v))
           "derived-from" (fn [row] (contains? (:derived-from row) v))
+          ;; the process name lives in the create event, not in a fact,
+          ;; so no fact: term can select by it
+          "process" (if (str/blank? v)
+                      (bad!)
+                      (fn [row] (let [p (:process row)]
+                                  (and (some? p) (name= v p)))))
           (bad!)))
 
       ;; a bare word is a haystack search — the ergonomic default

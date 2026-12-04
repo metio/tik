@@ -196,3 +196,94 @@
         r (in root "probe" "--command" "echo seen=yes")]
     (is (zero? (:exit r)) (str (:out r) (:err r)))
     (is (re-find #"seen" (:out r)) "the healthy ticket was probed")))
+
+(deftest where-selection-keeps-matching-tickets-and-names-the-ones-it-cannot-read
+  (let [select #'tik.storeops/where-selection
+        pred #(= :keep (:mark %))
+        rows {"a" {:mark :keep} "b" {:mark :drop} "c" {:mark :keep}}
+        row-of (fn [{:keys [id]}]
+                 (if (= "poison" id)
+                   (throw (ex-info "cannot derive" {}))
+                   (rows id)))
+        ctxs (for [id ["a" "b" "poison" "c"]] {:id id})
+        {:keys [matched unreadable]} (select pred row-of ctxs)]
+    (is (= ["a" "c"] (mapv :id matched))
+        "only the tickets the selector picks are probed, in store order")
+    (is (= [["poison" "cannot derive"]] unreadable)
+        "a ticket whose row cannot be built is named, never silently dropped")
+    (is (= {:matched [] :unreadable []}
+           (select (constantly false) row-of (for [id ["a" "b"]] {:id id})))
+        "an empty match is an empty result, not an error")))
+
+(defn- two-repo-tickets!
+  "A store holding two `track` tickets in the repositories `left` and
+  `right`, the left one carrying the fact lane=tls."
+  [prefix]
+  (let [{:keys [root id]} (store-with-ticket! prefix "repo=left" "lane=tls")
+        _ (in root "new" "track" "--title" "other subject")
+        other (->> (str/split (:out (in root "ls" "--edn")) #"[^0-9a-f-]")
+                   (filter #(= 36 (count %))) (remove #{id}) first)]
+    (in root "set" other "repo=right")
+    (.mkdirs (io/file (str root) "left"))
+    (.mkdirs (io/file (str root) "right"))
+    {:root root :left id :right other}))
+
+(deftest probe-where-runs-only-the-probes-of-matching-tickets
+  (let [{:keys [root left right]} (two-repo-tickets! "tik-probe-where")
+        marker (io/file (str root) "right" "probed")
+        ;; the probe leaves a file in its working directory, so a probe
+        ;; that ran for the non-matching ticket shows up even if it
+        ;; asserted nothing
+        r (in root "probe" "--where" "fact:lane=tls"
+              "--command" "touch probed; echo seen=$TIK_REPO")]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (re-find (re-pattern (str (subs left 0 8) " left: seen = :left")) (:out r)))
+    (is (not (re-find #"right" (:out r))) "the non-matching ticket is not reported")
+    (is (.exists (io/file (str root) "left" "probed")))
+    (is (not (.exists marker)) "the non-matching ticket's probe never ran")
+    (is (re-find #"1 probe\(s\) ran" (:out r)))
+    (is (re-find #"1 ticket\(s\) matched --where" (:out r)))
+    (testing "the non-matching ticket gained no fact"
+      (is (not (re-find #"seen" (:out (in root "status" right))))))))
+
+(deftest probe-where-selects-by-process
+  (let [{:keys [root]} (two-repo-tickets! "tik-probe-where-process")
+        r (in root "probe" "--where" "process=track" "--command" "echo seen=yes")]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (re-find #"2 probe\(s\) ran" (:out r)))))
+
+(deftest probe-where-with-no-match-says-so-and-succeeds
+  (let [{:keys [root]} (two-repo-tickets! "tik-probe-where-none")
+        r (in root "probe" "--where" "process=tls-chain" "--command" "touch probed")]
+    (is (zero? (:exit r)) "an empty match is not an error")
+    (is (re-find #"no ticket matches --where process=tls-chain" (:out r)))
+    (is (not (.exists (io/file (str root) "left" "probed"))))
+    (is (not (.exists (io/file (str root) "right" "probed"))))))
+
+(deftest probe-where-refuses-a-malformed-selector-before-probing
+  (let [{:keys [root]} (two-repo-tickets! "tik-probe-where-bad")
+        r (in root "probe" "--where" "bogus=1" "--command" "touch probed")]
+    (is (= 1 (:exit r)))
+    (is (re-find #"unknown selector term: bogus=1" (str (:out r) (:err r))))
+    (is (not (.exists (io/file (str root) "left" "probed"))))
+    (is (not (.exists (io/file (str root) "right" "probed"))))))
+
+(deftest probe-where-without-a-value-is-refused
+  (let [{:keys [root]} (two-repo-tickets! "tik-probe-where-bare")
+        r (in root "probe" "--where")]
+    (is (= 1 (:exit r)))
+    (is (re-find #"--where needs a value" (str (:out r) (:err r))))))
+
+(deftest probe-where-refuses-a-blank-selector-instead-of-sweeping-everything
+  (let [{:keys [root]} (two-repo-tickets! "tik-probe-where-blank")
+        r (in root "probe" "--where=" "--command" "touch probed")]
+    (is (= 1 (:exit r)))
+    (is (re-find #"needs a selector" (str (:out r) (:err r))))
+    (is (not (.exists (io/file (str root) "left" "probed"))))))
+
+(deftest probe-refuses-an-id-together-with-where
+  (let [{:keys [root left]} (two-repo-tickets! "tik-probe-where-id")
+        r (in root "probe" left "--where" "fact:lane=tls" "--command" "touch probed")]
+    (is (= 1 (:exit r)))
+    (is (re-find #"either a ticket id or --where" (str (:out r) (:err r))))
+    (is (not (.exists (io/file (str root) "left" "probed"))))))

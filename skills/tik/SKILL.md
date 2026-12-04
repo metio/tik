@@ -43,7 +43,8 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
 - `tik ls [--all] [--long] [--where SELECTOR]` — the board of tickets with
   their **derived** stages (open by default; `--all` includes settled). Start
   here. A SELECTOR is space-separated terms, all ANDed, each optionally `not`:
-  `stage=:blocked`, `fact:severity=:high`, `actor=seb`, `disputed`, `~text`,
+  `stage=:blocked`, `fact:severity=:high`, `actor=seb`, `process=change`,
+  `disputed`, `~text`,
   e.g. `tik ls --where 'stage=:blocked and not disputed'`, or
   `tik ls --all --where 'fact:repo=:beta'` to select across the whole store.
   The same grammar drives `tik search <words>` (sugar for `--all --where '~w
@@ -104,7 +105,7 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
 - `tik plan [<file.html>]` — the dependency-link roadmap: ready / blocked /
   done / cyclic, the critical path, and each item's unlock impact — all
   derived, never stale. A `.html` argument writes a fancy self-contained page.
-- `tik probe [<id>] [--command C]` — re-derive facts from the world instead of
+- `tik probe [<id> | --where SELECTOR] [--command C]` — re-derive facts from the world instead of
   remembering them: run the process's `:probe` (an executable printing
   `key=value` lines) with cwd in the ticket's `[:repo]` repository (or the
   store's holder for a ticket that has only its definition's `:subject`
@@ -118,6 +119,12 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   subjects, a package or tenant or workload per ticket, each probe told which
   subject it is running for. Naming an id refuses with a reason when that
   ticket cannot be probed; the whole-store sweep skips and counts instead.
+  `--where SELECTOR` (the `ls --where` grammar) restricts the sweep to the
+  tickets it picks, so a schedule for one process runs only that process's
+  probes: `tik probe --where 'process=tls-chain'`, or `:run ["probe"
+  "--where" "process=tls-chain"]` in a backend pipeline. A selector that
+  picks nothing says so and exits 0; a blank selector, and a selector
+  together with an id, are refused.
   A probe, a scope script and a population command each have ten minutes;
   past that the script and its process tree are killed and it counts as
   failed. A probe printing more than 1 MiB fails instead of being cut.

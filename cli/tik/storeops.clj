@@ -23,6 +23,7 @@
             [tik.event :as event]
             [tik.next :as next-lens]
             [tik.process :as process]
+            [tik.query :as query]
             [tik.reduce :as red]
             [tik.render :refer [shash sid tint]]
             [tik.sign :as sign]
@@ -777,8 +778,25 @@
             (assoc base :outcome :ran :facts asserted
                    :gained (vec (sort-by str (remove before after))))))))))
 
+(defn- where-selection
+  "The ticket contexts of `ctxs` whose row (`row-of` applied to the
+  context) satisfies the selector predicate `pred`, in their order, as
+  :matched, and [id message] for every context whose row could not be
+  built, as :unreadable. One ticket whose derivation throws never hides
+  the others, and is named rather than dropped, because a sweep that
+  quietly loses a ticket reads as one that probed it."
+  [pred row-of ctxs]
+  (reduce (fn [acc ctx]
+            (try (if (pred (row-of ctx))
+                   (update acc :matched conj ctx)
+                   acc)
+                 (catch clojure.lang.ExceptionInfo e
+                   (update acc :unreadable conj [(:id ctx) (ex-message e)]))))
+          {:matched [] :unreadable []}
+          ctxs))
+
 (defn cmd-probe
-  "probe [<id>] [--command C]
+  "probe [<id> | --where SELECTOR] [--command C]
   Auto-derive facts from the world: for every open ticket carrying a
   [:repo] fact or the :subject fact its definition declares (or just
   <id>), run the probe — an executable printing key=value lines — with
@@ -800,21 +818,50 @@
   purpose: a change minted with --no-repo has nowhere its probe means
   anything.
 
+  `--where SELECTOR` restricts the sweep to the tickets the selector
+  picks, in the grammar of `tik ls --where` (tik.select), so a schedule
+  for one process (`--where process=tls-chain`) runs no other process's
+  probe. Everything else stays as in the whole-store sweep: settled
+  tickets are left alone, unprobeable ones are skipped and counted. A
+  selector that picks nothing is a clean run that says so. A blank
+  selector is refused, because it would match every ticket, and so is a
+  selector together with an id, since the id already chooses the one
+  ticket.
+
   The probe's environment carries TIK_TICKET, TIK_REPO when the ticket
   has a repository, TIK_SUBJECT when it has a declared subject, and every
   present fact as TIK_FACT_<PATH> (see `fact-env`) — the facts are the
   ergonomic path, the id the escape hatch for a probe that needs more
   than them (`tik status \"$TIK_TICKET\" --format json`)."
   [{:keys [pos opts runner]}]
-  (let [s (the-store)
+  (let [named (first pos)
+        where (:where opts)
+        _ (when (and named where)
+            (die (str "probe takes either a ticket id or --where, not both"
+                      " — the id already chooses the ticket")))
+        ;; the empty selector matches everything, so a blank value (an
+        ;; unset variable in a schedule) would quietly widen the run to
+        ;; the whole store
+        _ (when (and (string? where) (str/blank? where))
+            (die "probe --where needs a selector; omit --where to probe every open ticket"))
+        ;; compiled before the store is read, so a malformed selector
+        ;; refuses with nothing probed
+        pred (when where (query/compiled-selector where))
+        s (the-store)
         t (now)
         holder (store-holder)
-        named (first pos)
         ;; a named ticket derives strictly (die if it cannot); the whole
         ;; store isolates per ticket, so one poison never aborts the sweep
-        ctxs (if named
-               [(load-ticket s named)]
-               (all-ticket-ctx s))
+        {selected :matched unreadable :unreadable}
+        (when pred
+          (where-selection pred #(query/selector-row t %) (all-ticket-ctx s)))
+        _ (doseq [[id message] unreadable]
+            (binding [*out* *err*]
+              (println (str "skipping " (sid id) ": " message))))
+        ctxs (cond
+               named [(load-ticket s named)]
+               pred selected
+               :else (all-ticket-ctx s))
         changed (atom 0)
         ran (atom 0)
         skipped (atom 0)]
@@ -853,12 +900,16 @@
     ;; the count of facts alone cannot separate "every probe ran and the
     ;; world had not moved" from "no probe ran"; both are 0, and only one
     ;; of them measured anything
-    (println (str @changed " fact(s) derived from the world — signed like"
-                  " any other claim"
-                  " (" @ran " probe(s) ran"
-                  (when (pos? @skipped)
-                    (str ", " @skipped " ticket(s) had nothing to probe"))
-                  ")"))))
+    (if (and pred (empty? ctxs))
+      (println (str "no ticket matches --where " where " — nothing probed"))
+      (println (str @changed " fact(s) derived from the world — signed like"
+                    " any other claim"
+                    " (" @ran " probe(s) ran"
+                    (when (pos? @skipped)
+                      (str ", " @skipped " ticket(s) had nothing to probe"))
+                    (when pred
+                      (str ", " (count ctxs) " ticket(s) matched --where"))
+                    ")")))))
 
 (defn cmd-pack
   "pack [<id>]: consolidate settled tickets' loose event files into

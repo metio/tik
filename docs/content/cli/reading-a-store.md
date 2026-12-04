@@ -42,9 +42,10 @@ tik search firefox login
 
 A selector is space-separated terms, all ANDed, each optionally negated:
 `stage=:blocked`, `fact:severity`, `fact:severity=:high`, `actor=seb`,
-`disputed`, `conflicted`, `unsigned`, `derived-from=<hash>`, `~text`. The
-same grammar drives `search`, and `tik dupes` reports near-title
-lookalikes.
+`process=change` (the process the ticket was minted against), `disputed`,
+`conflicted`, `unsigned`, `derived-from=<hash>`, `~text`. The same grammar
+drives `search`, `stats --where`, `notify watch --where` and
+`probe --where`, and `tik dupes` reports near-title lookalikes.
 
 ## One ticket
 

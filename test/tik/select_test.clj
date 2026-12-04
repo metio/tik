@@ -15,6 +15,7 @@
    :facts {[:severity] :high [:customer :ack] "yes"}
    :actors #{"seb" "alice"}
    :derived-from #{"sha256-abc"}
+   :process :bug
    :haystack "login fails on firefox"
    :disputed? true
    :conflicted? false
@@ -35,6 +36,11 @@
   (is (match? "actor=seb" row))
   (is (not (match? "actor=carol" row)))
   (is (match? "derived-from=sha256-abc" row))
+  (is (match? "process=bug" row))
+  (is (match? "process=:bug" row))                  ; keyword spelling too
+  (is (not (match? "process=change" row)))
+  (is (not (match? "process=bug" (dissoc row :process)))
+      "a row without a process name matches no process term")
   (is (match? "disputed" row))
   (is (not (match? "conflicted" row)))
   (is (match? "~firefox" row))
@@ -51,7 +57,9 @@
 
 (deftest bad_terms_fail_well
   (is (thrown? clojure.lang.ExceptionInfo (select/compile "bogus=nope")))
-  (is (thrown? clojure.lang.ExceptionInfo (select/compile "stage=:blocked and not"))))
+  (is (thrown? clojure.lang.ExceptionInfo (select/compile "stage=:blocked and not")))
+  (is (thrown? clojure.lang.ExceptionInfo (select/compile "process="))
+      "a process term names a process"))
 
 (defspec compile_is_total_over_hostile_expressions 200
   ;; a selector comes from the command line; whatever a user types, it
@@ -62,7 +70,7 @@
                         (gen/fmap #(str/join " " %)
                                   (gen/vector
                                    (gen/elements
-                                    ["stage=:x" "fact:a" "fact:a=b" "actor=x"
+                                    ["stage=:x" "fact:a" "fact:a=b" "actor=x" "process=x" "process="
                                      "disputed" "not" "and" "~z" "bogus=1"
                                      "=" ":" "~" "fact:" "stage="])
                                    0 6))])]
