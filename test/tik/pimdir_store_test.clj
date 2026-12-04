@@ -234,7 +234,7 @@
         (let [snap (ps/snapshot c pd p/judge-meta p/resolve-collections
                                 (fn [_ _] {:mode :delta :after (:changed b1) :known ["s/a"] :new ["s/b"]}))]
           (is (= [["s/b" (:seq b1)] ["s/a" (:seq a2)]] (mapv (juxt :collection :seq) (:items snap))))
-          (is (not (some #{(:seq a1)} (map :seq (filter #(= "s/a" (:collection %)) (:items snap))))))))
+          (is (not-any? #{(:seq a1)} (map :seq (filter #(= "s/a" (:collection %)) (:items snap)))))))
       (with-open [c (ps/open dir)]
         (is (= [] (:items (ps/snapshot c pd p/judge-meta p/resolve-collections
                                        (fn [_ _] {:mode :delta :after 99 :known [] :new []}))))
