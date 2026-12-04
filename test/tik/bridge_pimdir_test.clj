@@ -350,3 +350,79 @@
         (is (some? r) "the watch returns after its cycles")
         (is (zero? (:exit r)) (:err r))
         (is (str/includes? (:out r) "watching"))))))
+
+(defn- supplier-env
+  "An env whose config reads the folders of account suppliers under the
+  pattern suppliers/*, with suppliers/INBOX present."
+  []
+  (let [e (env {:pimdir {:account "suppliers" :collections ["suppliers/*"]}})]
+    (fx/add-collection! (:pdir e) "suppliers/INBOX" {:account "suppliers"})
+    e))
+
+(defn- file-in!
+  "File the mail `m` in `collection` of the env's pimdir store, dated in scope."
+  [{:keys [pdir]} collection link-id m & [opts]]
+  (fx/add-mail! pdir collection link-id (mail m) (merge {:date "2026-12-02T10:00:00Z"} opts)))
+
+(deftest a_folder_appearing_between_sweeps_is_read_from_since
+  (let [e (supplier-env)]
+    (file-in! e "suppliers/INBOX" "i@x" {:subject "inbox" :id "i@x"})
+    (let [r (sweep e)]
+      (is (zero? (:exit r)) (:err r))
+      (is (str/includes? (:out r) "full sweep (no cursor), 1 item(s)")))
+    (is (= ["suppliers/INBOX"] (:read (cursor-of e))))
+    ;; the mail server files suppliers+acme@ into a folder it creates;
+    ;; mail older than the folder's arrival in the store is still in scope
+    (fx/add-collection! (:pdir e) "suppliers/acme" {:account "suppliers"})
+    (file-in! e "suppliers/acme" "a@x" {:subject "acme" :id "a@x"} {:date "2026-12-01T00:00:00Z"})
+    (file-in! e "suppliers/INBOX" "j@x" {:subject "inbox two" :id "j@x"})
+    (let [r (sweep e)]
+      (is (zero? (:exit r)) (:err r))
+      (is (str/includes? (:out r) "reading suppliers/acme from :since"))
+      (is (str/includes? (:out r) "delta sweep, 2 item(s)") "the known folder reads only what is new")
+      (is (= 3 (count (store/ticket-ids (:store e))))))
+    (is (= ["suppliers/INBOX" "suppliers/acme"] (:read (cursor-of e))))
+    (let [n (event-count (:store e))
+          r (sweep e)]
+      (is (str/includes? (:out r) "delta sweep, 0 item(s)"))
+      (is (not (str/includes? (:out r) "from :since")))
+      (is (= n (event-count (:store e)))))))
+
+(deftest a_pattern_never_reads_another_accounts_folder_or_a_non_mail_one
+  (let [e (supplier-env)]
+    (fx/add-collection! (:pdir e) "suppliers/rogue" {:account "other"})
+    (fx/add-collection! (:pdir e) "suppliers/cards" {:account "suppliers" :kind "text/vcard"})
+    (file-in! e "suppliers/rogue" "r@x" {:subject "rogue" :id "r@x"})
+    (fx/add-mail! (:pdir e) "suppliers/cards" "c@x" "BEGIN:VCARD\r\nEND:VCARD\r\n" {})
+    (file-in! e "suppliers/INBOX" "i@x" {:subject "inbox" :id "i@x"})
+    (let [r (sweep e)]
+      (is (zero? (:exit r)) (:err r))
+      (is (str/includes? (:out r) "1 item(s)"))
+      (is (= 1 (count (store/ticket-ids (:store e))))))
+    (is (= ["suppliers/INBOX"] (:read (cursor-of e))))))
+
+(deftest a_pattern_matching_nothing_is_reported_and_the_sweep_goes_on
+  (let [e (env {:pimdir {:collections ["work/INBOX" "work/suppliers-*"]}})]
+    (file! e "one@x" {:subject "one" :id "one@x"})
+    (let [r (sweep e)]
+      (is (zero? (:exit r)) (:err r))
+      (is (str/includes? (:err r) "\"work/suppliers-*\" matches no mail collection of account \"work\""))
+      (is (= 1 (count (store/ticket-ids (:store e))))))
+    (testing "an explicit id that does not exist stays an error"
+      (spit (:cfile e) (pr-str (assoc-in (:config e) [:pimdir :collections] ["work/Gone" "work/*"])))
+      (let [r (sweep e)]
+        (is (not (zero? (:exit r))))
+        (is (str/includes? (str (:out r) (:err r)) "\"work/Gone\" is not in the store"))))))
+
+(deftest an_error_in_a_new_folder_reads_that_folder_again
+  (let [e (supplier-env)]
+    (sweep e)
+    (fx/add-collection! (:pdir e) "suppliers/acme" {:account "suppliers"})
+    (file-in! e "suppliers/acme" "a@x" {:subject "acme" :id "a@x"})
+    (with-redefs [tik.bridge/ingest-message! (fn [& _] (throw (RuntimeException. "disk full")))]
+      (let [r (sweep e)]
+        (is (str/includes? (:out r) "1 error(s), read again next sweep"))))
+    (is (= ["suppliers/INBOX"] (:read (cursor-of e))) "the failed folder is left out of the cursor")
+    (let [r (sweep e)]
+      (is (str/includes? (:out r) "reading suppliers/acme from :since"))
+      (is (= 1 (count (store/ticket-ids (:store e))))))))

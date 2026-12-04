@@ -168,50 +168,103 @@
    :stamp (dec (long (:next_change meta)))
    :purges (:purges meta)})
 
+(defn pattern?
+  "Whether a `:collections` entry is a prefix pattern, a string ending in
+  `*`, such as \"suppliers/*\": it names every mail collection of the
+  account whose id starts with what comes before the `*`."
+  [entry]
+  (and (string? entry) (str/ends-with? entry "*")))
+
+(defn- pattern-prefix
+  "What a collection id of `pattern` starts with."
+  [pattern]
+  (subs pattern 0 (dec (count pattern))))
+
+(defn explicit-ids
+  "The `:collections` entries that name one collection each, which must
+  exist, hold mail and belong to the account."
+  [entries]
+  (vec (remove pattern? entries)))
+
+(defn resolve-collections
+  "The collections a sweep reads, from the configured `entries` and the
+  `rows` {:id :kind} of every collection of the configured account: each
+  explicit id as named (tik.pimdir-store checked it before), and every
+  `message/rfc822` collection whose id starts with a pattern's prefix.
+  Returns {:ids <sorted vector> :unmatched <patterns matching nothing>}.
+  A pattern is matched again on every sweep, so a folder that appears
+  later is read from then on; one that matches nothing is reported and
+  is no error, since its folders may not exist yet."
+  [entries rows]
+  (let [mail (sort (keep #(when (= "message/rfc822" (:kind %)) (:id %)) rows))
+        patterns (filter pattern? entries)
+        matches (into {} (for [pat patterns
+                               :let [prefix (pattern-prefix pat)]]
+                           [pat (filterv #(str/starts-with? % prefix) mail)]))]
+    {:ids (vec (sort (into (set (explicit-ids entries)) (mapcat val matches))))
+     :unmatched (vec (sort (keep (fn [[pat ids]] (when (empty? ids) pat)) matches)))}))
+
 (defn scope
   "What a cursor was recorded for: the pimdir root, the account, the
-  collections (sorted) and the date floor. A cursor recorded for another
-  scope says nothing about this one."
+  configured collection entries (sorted, patterns as written) and the
+  date floor. A cursor recorded for another scope says nothing about
+  this one. The collections a pattern resolves to are no part of the
+  scope: they are recorded beside it, as `:read`."
   [{:keys [root account collections since]}]
   {:root root :account account :collections (vec (sort collections)) :since since})
 
 (defn plan
   "Which part of the feed a sweep reads, from the `cursor` recorded after
   the last sweep (nil when there is none), the `position` the store
-  states now and the `scope` of the config.
+  states now, the `scope` of the config and the collection ids
+  `resolved` for this sweep.
 
-  {:mode :full :reason …} reads every item of the collections, which a
-  missing cursor, another scope, another store_id or incarnation, or a
-  recorded stamp above the store's own ask for (§4.5 \"a reset\").
-  {:mode :delta :after n} reads the items stamped above n. `:purged`
-  counts the purges since the cursor: purged items and renamed or
-  deleted collections leave no stamp, and since ingested mail is never
+  {:mode :full :reason … :new <every resolved id>} reads every item of
+  the collections, which a missing cursor, another scope, another
+  store_id or incarnation, or a recorded stamp above the store's own ask
+  for (§4.5 \"a reset\").
+  {:mode :delta :after n :known [...] :new [...]} reads the items of the
+  `:known` collections stamped above n, and every item of the `:new`
+  ones: collections the cursor's `:read` does not hold, such as a folder
+  a pattern matched for the first time, start from `:since` like a first
+  sweep. A collection that stopped resolving is simply no longer read.
+  `:purged` counts the purges since the cursor: purged items and renamed
+  or deleted collections leave no stamp, and since ingested mail is never
   removed from the ticket store, they ask for nothing but a report."
-  [cursor position scope]
-  (let [full (fn [reason] {:mode :full :reason reason})]
+  [cursor position scope resolved]
+  (let [full (fn [reason] {:mode :full :reason reason :known [] :new (vec resolved)})]
     (cond
       (not (map? cursor)) (full "no cursor")
       (not= scope (:scope cursor)) (full "the config's scope changed")
       (not= (:store-id position) (:store-id cursor)) (full "another store_id")
       (not= (:incarnation position) (:incarnation cursor)) (full "another incarnation (the store was restored)")
       (not (int? (:stamp cursor))) (full "the cursor holds no stamp")
+      (not (vector? (:read cursor))) (full "the cursor names no collections")
       (> (long (:stamp cursor)) (long (:stamp position))) (full "the cursor's stamp is above the store's")
-      :else (cond-> {:mode :delta :after (:stamp cursor)}
-              (and (int? (:purges cursor)) (not= (:purges cursor) (:purges position)))
-              (assoc :purged (- (long (:purges position)) (long (:purges cursor))))))))
+      :else (let [read (set (:read cursor))]
+              (cond-> {:mode :delta :after (:stamp cursor)
+                       :known (filterv read resolved)
+                       :new (filterv (complement read) resolved)}
+                (and (int? (:purges cursor)) (not= (:purges cursor) (:purges position)))
+                (assoc :purged (- (long (:purges position)) (long (:purges cursor)))))))))
 
 (defn next-cursor
   "The cursor to record after a sweep that read the feed up to
-  `position`: the sweep's own position, except that the stamp stays
-  below the first item whose ingest failed with an error (not a
-  refusal), so the next sweep reads it again. `failed-stamps` are the
-  `changed` stamps of those items. A full sweep that failed reads the
-  store again in full."
-  [plan position scope failed-stamps]
-  (if (seq failed-stamps)
-    (when-not (= :full (:mode plan))
-      (assoc position :scope scope :stamp (dec (long (apply min failed-stamps)))))
-    (assoc position :scope scope)))
+  `position` along `plan`: the sweep's own position, its scope and, as
+  `:read`, the collections it read. `failed` are the items {:collection
+  :changed} whose ingest failed with an error (not a refusal), and each
+  is read again next sweep: a failure in a `:known` collection holds the
+  stamp below the first such item, and a failure in a `:new` collection
+  leaves that collection out of `:read`, so the next sweep reads it from
+  `:since` again. Re-reading is harmless, since ingestion recognizes
+  mail it already holds."
+  [plan position scope failed]
+  (let [fresh (set (:new plan))
+        failed-fresh (set (keep #(when (fresh (:collection %)) (:collection %)) failed))
+        failed-known (keep #(when-not (fresh (:collection %)) (:changed %)) failed)]
+    (cond-> (assoc position :scope scope
+                   :read (vec (sort (remove failed-fresh (concat (:known plan) (:new plan))))))
+      (seq failed-known) (assoc :stamp (dec (long (apply min failed-known)))))))
 
 ;; ---------------------------------------------------------------- config
 
@@ -256,7 +309,10 @@
         (conj (str p " :account must be a non-empty string (leave it out for a store without accounts)"))
 
         (not (and (vector? collections) (seq collections) (every? non-blank? collections)))
-        (conj (str p " needs :collections, a non-empty vector of collection ids such as \"work/INBOX\""))
+        (conj (str p " needs :collections, a non-empty vector of collection ids such as \"work/INBOX\" or prefix patterns such as \"suppliers/*\""))
+
+        (and (vector? collections) (some #(and (string? %) (not (re-matches #"[^*]*\*?" %))) collections))
+        (conj (str p " :collections entries may hold a * only as their last character, as in \"suppliers/*\""))
 
         (and (vector? collections) (not= (count collections) (count (distinct collections))))
         (conj (str p " :collections names a collection twice"))

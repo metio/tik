@@ -314,7 +314,10 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   (one shared entry point, `ingest-isolated!` → `ingest-message!`) for
   mail in a local pimdir store such as neverest's. Config `:pimdir {:root
   <absolute path> :account … :collections ["acct/INBOX"] :since
-  "2026-12-01T00:00:00Z"}` (collection ids, not names; `:since` required,
+  "2026-12-01T00:00:00Z"}` (collection ids, not names, or a prefix
+  pattern such as `"suppliers/*"` matched each sweep against the
+  account's mail collections only, a new folder read from `:since`, an
+  empty match reported, not an error; `:since` required,
   older mail never read; `:max-bytes` 25 MiB, `:poll-ms`, `:state-dir`)
   plus the `bridge email` keys. A pimdir storage-v1 reader: read-only,
   never takes `owner.lock`/`objects.lock`, writes nothing under the
