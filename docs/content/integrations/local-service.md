@@ -435,6 +435,14 @@ at any time.
   and of `:account`; leave `:account` out for a store without accounts.
   A collection that is missing, renamed or of another kind stops the
   sweep with its name.
+- An entry ending in `*`, such as `"suppliers/*"`, names every mail
+  collection of `:account` whose id starts with what comes before the
+  `*`. It is matched again on every sweep, so a folder the mail server
+  creates later, as Migadu does for each `suppliers+<company>@` tag, is
+  read from `:since` on the next sweep while the other folders keep
+  their place. Collections of another account or of another kind never
+  match. A pattern that matches nothing yet is reported and the sweep
+  goes on.
 - `:since` is required: mail dated before it is never read, so the
   first sweep does not turn years of mail into tickets. Undated mail is
   read.

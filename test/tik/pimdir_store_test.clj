@@ -135,6 +135,16 @@
       (is (thrown? java.sql.SQLException (.executeUpdate st "UPDATE store_meta SET purges = 99"))))
     (is (zero? (fx/query dir "SELECT purges FROM store_meta")))))
 
+(defn- full-plan
+  "A plan reading every resolved collection from the start."
+  [_meta ids]
+  {:mode :full :known [] :new ids})
+
+(defn- delta-plan
+  "A plan reading every resolved collection above `after`."
+  [after]
+  (fn [_meta ids] {:mode :delta :after after :known ids :new []}))
+
 (deftest reading_takes_no_lock_and_writes_no_file_of_ours
   (let [dir (fx/create-store!)
         _ (fx/add-collection! dir "INBOX")
@@ -143,7 +153,7 @@
         before (names)]
     (with-open [c (ps/open dir)]
       (let [snap (ps/snapshot c {:collections ["INBOX"] :since "2026-01-01T00:00:00Z"}
-                              p/judge-meta (constantly {:mode :full}))]
+                              p/judge-meta p/resolve-collections full-plan)]
         (is (= 1 (count (:items snap))))))
     (is (not (Files/exists (.toPath (io/file dir "owner.lock")) (make-array LinkOption 0))))
     (is (not (Files/exists (.toPath (io/file dir "objects.lock")) (make-array LinkOption 0))))
@@ -162,14 +172,14 @@
           _ (fx/add-mail! dir "work/Other" "other@x" "Subject: o\r\n\r\n" {:date "2026-12-02T00:00:00Z"})
           _ (fx/exec! dir "UPDATE items SET deleted = 1 WHERE link_id = 'gone@x'")
           pd {:account "work" :collections ["work/INBOX"] :since "2026-12-01T00:00:00Z"}
-          seqs (fn [plan] (with-open [c (ps/open dir)]
-                            (set (map :seq (:items (ps/snapshot c pd p/judge-meta (constantly plan)))))))]
-      (is (= #{(:seq new) (:seq undated)} (seqs {:mode :full}))
+          seqs (fn [plan-of] (with-open [c (ps/open dir)]
+                               (set (map :seq (:items (ps/snapshot c pd p/judge-meta p/resolve-collections plan-of))))))]
+      (is (= #{(:seq new) (:seq undated)} (seqs full-plan))
           "old mail, a body not yet fetched, a tombstone and other collections are left out")
-      (is (not (contains? (seqs {:mode :full}) (:seq meta))))
-      (is (not (contains? (seqs {:mode :full}) (:seq old))))
-      (is (not (contains? (seqs {:mode :full}) (:seq gone))))
-      (is (= #{(:seq undated)} (seqs {:mode :delta :after (:changed new)})) "a delta reads above its stamp"))))
+      (is (not (contains? (seqs full-plan) (:seq meta))))
+      (is (not (contains? (seqs full-plan) (:seq old))))
+      (is (not (contains? (seqs full-plan) (:seq gone))))
+      (is (= #{(:seq undated)} (seqs (delta-plan (:changed new)))) "a delta reads above its stamp"))))
 
 (deftest a_wrong_collection_is_named
   (let [dir (fx/create-store!)]
@@ -180,7 +190,7 @@
                        [{:account "work" :collections ["work/Contacts"]} #"text/vcard.*not mail"]
                        [{:account "home" :collections ["work/INBOX"]} #"belongs to account \"work\""]
                        [{:collections ["work/INBOX"]} #"belongs to account \"work\", not nil"]]]
-        (let [snap (ps/snapshot c (assoc pd :since "2026-01-01T00:00:00Z") p/judge-meta (constantly {:mode :full}))]
+        (let [snap (ps/snapshot c (assoc pd :since "2026-01-01T00:00:00Z") p/judge-meta p/resolve-collections full-plan)]
           (is (re-find re (first (:problems snap))) (pr-str pd))
           (is (nil? (:items snap))))))))
 
@@ -188,6 +198,44 @@
   (let [dir (fx/create-store! (fx/temp-store-dir) {:format-version "storage-draft-19"})]
     (with-open [c (ps/open dir)]
       (let [snap (ps/snapshot c {:collections ["INBOX"] :since "2026-01-01T00:00:00Z"} p/judge-meta
-                              (fn [_] (throw (ex-info "planned a refused store" {}))))]
+                              p/resolve-collections
+                              (fn [_ _] (throw (ex-info "planned a refused store" {}))))]
         (is (= :pimdir/draft (:reason (:refusal snap))))
         (is (nil? (:items snap)))))))
+
+(deftest a_pattern_reads_only_the_accounts_mail_folders_under_its_prefix
+  (let [dir (fx/create-store!)]
+    (fx/add-collection! dir "suppliers/INBOX" {:account "suppliers"})
+    (fx/add-collection! dir "suppliers/acme" {:account "suppliers"})
+    (fx/add-collection! dir "suppliers/cards" {:account "suppliers" :kind "text/vcard"})
+    ;; another account whose ids happen to start with the same prefix
+    (fx/add-collection! dir "suppliers/rogue" {:account "other"})
+    (fx/add-mail! dir "suppliers/INBOX" "i@x" "Subject: i\r\n\r\n" {:date "2026-12-02T00:00:00Z"})
+    (fx/add-mail! dir "suppliers/acme" "a@x" "Subject: a\r\n\r\n" {:date "2026-12-02T00:00:00Z"})
+    (fx/add-mail! dir "suppliers/rogue" "r@x" "Subject: r\r\n\r\n" {:date "2026-12-02T00:00:00Z"})
+    (with-open [c (ps/open dir)]
+      (let [pd {:account "suppliers" :collections ["suppliers/*" "none/*"] :since "2026-01-01T00:00:00Z"}
+            snap (ps/snapshot c pd p/judge-meta p/resolve-collections full-plan)]
+        (is (= ["suppliers/INBOX" "suppliers/acme"] (:new (:plan snap)))
+            "the vcard folder and the other account's folder are not resolved")
+        (is (= #{"suppliers/INBOX" "suppliers/acme"} (set (map :collection (:items snap)))))
+        (is (= ["none/*"] (:unmatched snap)))
+        (is (nil? (:problems snap)) "a pattern matching nothing is no problem")))))
+
+(deftest a_delta_reads_known_folders_above_the_stamp_and_new_ones_in_full
+  (let [dir (fx/create-store!)]
+    (fx/add-collection! dir "s/a" {:account "s"})
+    (fx/add-collection! dir "s/b" {:account "s"})
+    (let [a1 (fx/add-mail! dir "s/a" "a1@x" "Subject: a1\r\n\r\n" {:date "2026-12-02T00:00:00Z"})
+          b1 (fx/add-mail! dir "s/b" "b1@x" "Subject: b1\r\n\r\n" {:date "2026-12-02T00:00:00Z"})
+          a2 (fx/add-mail! dir "s/a" "a2@x" "Subject: a2\r\n\r\n" {:date "2026-12-02T00:00:00Z"})
+          pd {:account "s" :collections ["s/*"] :since "2026-01-01T00:00:00Z"}]
+      (with-open [c (ps/open dir)]
+        (let [snap (ps/snapshot c pd p/judge-meta p/resolve-collections
+                                (fn [_ _] {:mode :delta :after (:changed b1) :known ["s/a"] :new ["s/b"]}))]
+          (is (= [["s/b" (:seq b1)] ["s/a" (:seq a2)]] (mapv (juxt :collection :seq) (:items snap))))
+          (is (not (some #{(:seq a1)} (map :seq (filter #(= "s/a" (:collection %)) (:items snap))))))))
+      (with-open [c (ps/open dir)]
+        (is (= [] (:items (ps/snapshot c pd p/judge-meta p/resolve-collections
+                                       (fn [_ _] {:mode :delta :after 99 :known [] :new []}))))
+            "a plan with nothing to read reads nothing")))))

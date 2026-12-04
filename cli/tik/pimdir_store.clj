@@ -146,13 +146,16 @@
 ;; ---------------------------------------------------------------- reading
 
 (defn- collection-problems
-  "Why a configured collection cannot be read: it must exist, hold mail
-  and belong to the configured account (no account: none)."
+  "Why an explicitly configured collection cannot be read: it must
+  exist, hold mail and belong to the configured account (no account:
+  none)."
   [^Connection c account ids]
-  (let [found (into {} (map (juxt :id identity))
-                    (rows c (str "SELECT id, account, kind FROM collections WHERE id IN ("
-                                 (str/join ", " (repeat (count ids) "?")) ")")
-                          ids))]
+  (let [found (if (seq ids)
+                (into {} (map (juxt :id identity))
+                      (rows c (str "SELECT id, account, kind FROM collections WHERE id IN ("
+                                   (str/join ", " (repeat (count ids) "?")) ")")
+                            ids))
+                {})]
     (vec
      (for [id ids
            :let [{:keys [kind] :as row} (get found id)]
@@ -163,18 +166,30 @@
          :else (str "collection " (pr-str id) " belongs to account " (pr-str (:account row))
                     ", not " (pr-str account)))))))
 
+(defn- account-collections
+  "Every collection {:id :kind} of `account`, or of no account when it is
+  nil: the only collections a pattern is matched against."
+  [^Connection c account]
+  (if (some? account)
+    (rows c "SELECT id, kind FROM collections WHERE account = ? ORDER BY id" [account])
+    (rows c "SELECT id, kind FROM collections WHERE account IS NULL ORDER BY id" [])))
+
 (defn snapshot
   "Read, inside one read transaction (one WAL snapshot), the store's
   `store_meta`, the configured collections and the items a sweep looks
   at: live (`deleted` 0, not retained), holding a body, dated at or
-  after `since` or undated (§13), stamped at most the last stamp drawn
-  and, for a delta, above the plan's `:after`, in stamp order.
+  after `since` or undated (§13), stamped at most the last stamp drawn,
+  in stamp order. Items of the plan's `:known` collections are read
+  above its `:after`, items of its `:new` collections from the start.
 
   `judge` is the pure judgement of the meta row, so a refused store is
-  read no further than `store_meta`; `plan-of` turns the meta row into
-  the sweep's plan (tik.pimdir/plan). Returns {:meta :plan :items}, or
-  {:meta :refusal} or {:meta :problems} with no items."
-  [^Connection c {:keys [account collections since]} judge plan-of]
+  read no further than `store_meta`; `resolve-of` turns the configured
+  entries and the account's collections into {:ids :unmatched}
+  (tik.pimdir/resolve-collections); `plan-of` turns the meta row and the
+  resolved ids into the sweep's plan (tik.pimdir/plan). Returns {:meta
+  :plan :items :unmatched}, or {:meta :refusal} or {:meta :problems}
+  with no items."
+  [^Connection c {:keys [account collections since]} judge resolve-of plan-of]
   (.setAutoCommit c false)
   (try
     (let [[meta user-version] (read-meta c)
@@ -183,27 +198,35 @@
                     {:reason :pimdir/not-a-store :message "not a pimdir store: store_meta holds no row"})]
       (if refused
         {:meta meta :refusal refused}
-        (let [problems (collection-problems c account collections)]
+        (let [problems (collection-problems c account (pimdir/explicit-ids collections))]
           (if (seq problems)
             {:meta meta :problems problems}
-            (let [plan (plan-of meta)
-                  after (when (= :delta (:mode plan)) (:after plan))
-                  in (str/join ", " (repeat (count collections) "?"))]
+            (let [{:keys [ids unmatched]} (resolve-of collections (account-collections c account))
+                  {known :known fresh :new :as plan} (plan-of meta ids)
+                  after (:after plan)
+                  marks (fn [xs] (str/join ", " (repeat (count xs) "?")))
+                  clauses (cond-> []
+                            (and (seq known) after) (conj (str "(i.collection IN (" (marks known) ") AND i.changed > ?)"))
+                            (seq fresh) (conj (str "i.collection IN (" (marks fresh) ")")))
+                  params (cond-> []
+                           (and (seq known) after) (-> (into known) (conj after))
+                           (seq fresh) (into fresh))]
               {:meta meta
                :plan plan
-               :items (mapv long-values (rows c (str "SELECT i.collection AS collection, i.seq AS seq, i.changed AS changed,"
-                                   " o.hash AS hash, o.size AS size"
-                                   " FROM items i JOIN objects o ON o.id = i.object"
-                                   " LEFT JOIN summary s ON s.item = i.id"
-                                   " WHERE i.collection IN (" in ")"
-                                   " AND i.deleted = 0 AND i.retained_at IS NULL"
-                                   " AND (s.date IS NULL OR s.date >= ?)"
-                                   (when after " AND i.changed > ?")
-                                   " AND i.changed <= ?"
-                                   " ORDER BY i.changed, i.collection, i.seq")
-                            (cond-> (conj (vec collections) since)
-                              after (conj after)
-                              true (conj (dec (long (:next_change meta)))))))})))))
+               :unmatched unmatched
+               :items (if (empty? clauses)
+                        []
+                        (mapv long-values
+                              (rows c (str "SELECT i.collection AS collection, i.seq AS seq, i.changed AS changed,"
+                                           " o.hash AS hash, o.size AS size"
+                                           " FROM items i JOIN objects o ON o.id = i.object"
+                                           " LEFT JOIN summary s ON s.item = i.id"
+                                           " WHERE (" (str/join " OR " clauses) ")"
+                                           " AND i.deleted = 0 AND i.retained_at IS NULL"
+                                           " AND (s.date IS NULL OR s.date >= ?)"
+                                           " AND i.changed <= ?"
+                                           " ORDER BY i.changed, i.collection, i.seq")
+                                    (conj params since (dec (long (:next_change meta)))))))})))))
     (finally
       (.rollback c)
       (.setAutoCommit c true))))

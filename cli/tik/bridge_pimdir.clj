@@ -84,8 +84,8 @@
   (let [pd (pimdir/settings cfg)
         scope (pimdir/scope pd)
         prior (cursor/read-cursor cursor-f "reading the collections in full")
-        snap (pstore/snapshot conn pd pimdir/judge-meta
-                              #(pimdir/plan prior (pimdir/feed-position %) scope))]
+        snap (pstore/snapshot conn pd pimdir/judge-meta pimdir/resolve-collections
+                              #(pimdir/plan prior (pimdir/feed-position %1) scope %2))]
     (cond
       (:refusal snap)
       {:ok? false :message (str "refusing the pimdir store at " (:root pd) ": "
@@ -96,14 +96,19 @@
                                 (str/join "; " (:problems snap)))}
 
       :else
-      (let [{:keys [plan items meta]} snap
+      (let [{:keys [plan items meta unmatched]} snap
             position (pimdir/feed-position meta)
+            _ (doseq [pat unmatched]
+                (err! "pimdir: " (pr-str pat) " matches no mail collection of account "
+                      (pr-str (:account pd)) " yet"))
+            _ (when (and (= :delta (:mode plan)) (seq (:new plan)))
+                (println (str "pimdir: reading " (str/join ", " (:new plan)) " from :since, new to this cursor")))
             failed (vec (for [item items
                               :when (= :error (ingest-item! s cfg opts item pd tally))]
-                          (:changed item)))
+                          (select-keys item [:collection :changed])))
             next-c (pimdir/next-cursor plan position scope failed)]
         (cache-flush!)
-        (when next-c (cursor/write-cursor! cursor-f next-c))
+        (cursor/write-cursor! cursor-f next-c)
         (println (str "pimdir: " (name (:mode plan)) " sweep"
                       (when-let [r (:reason plan)] (str " (" r ")"))
                       ", " (count items) " item(s) up to stamp " (:stamp position)
@@ -111,7 +116,7 @@
                         (str "; " n " purge(s) or collection rename(s) since the last sweep, tickets kept"))
                       (when (seq failed)
                         (str "; " (count failed) " error(s), read again next sweep"))))
-        {:ok? true :plan plan :read (count items) :failed (count failed)}))))
+        {:ok? true :plan plan :read (count items) :failed (count failed) :unmatched unmatched}))))
 
 (defn- open!
   "A read-only connection to the configured store, or the process ends
