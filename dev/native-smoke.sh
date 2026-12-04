@@ -129,6 +129,18 @@ chmod 700 "${XDG_RUNTIME_DIR}"
 as_smoke() { TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" "${bin}" "$@"; }
 as_bridge() { TIK_ACTOR=bridge TIK_KEY="${work}/bridge_key" "${bin}" "$@"; }
 
+# A store that registers actors pins only published definitions (ADR
+# 0054), so the unsigned sample definitions are refused until the store
+# says it does not sign them.
+if as_smoke new ci-failure --title "unpublished" --no-repo > "${work}/pin.out" 2>&1; then
+  fail "pin policy: an unpublished definition was minted" "${work}/pin.out"
+elif grep -q "is not published" "${work}/pin.out"; then
+  ok "pin policy: an unpublished definition is refused"
+else
+  fail "pin policy: the refusal does not say why" "${work}/pin.out"
+fi
+echo '{:pin :any}' > "${store}/definitions.edn"
+
 if "${bin}" --help > "${work}/help.out" 2>&1; then
   ok "--help"
 else
@@ -548,9 +560,9 @@ for s in alpha beta; do
     echo "smoke namespaces=\"tik-*\" $(cat "${work}/smoke_key.pub")"
   } > "${work}/ms/${s}/actors"
   # the maintainer (smoke) publishes track, so claude may mint it over MCP
-  TIK_ROOT="${work}/ms/${s}" as_smoke new track --title "seed ${s}" --no-repo > /dev/null 2>&1 || true
   TIK_ROOT="${work}/ms/${s}" as_smoke process sign track > "${work}/ms-sign-${s}.out" 2>&1 \
     || fail "multi-store: publish track in ${s}" "${work}/ms-sign-${s}.out"
+  TIK_ROOT="${work}/ms/${s}" as_smoke new track --title "seed ${s}" --no-repo > /dev/null 2>&1 || true
   openssl rand -hex 32 > "${work}/ms-${s}-token"
   chmod 600 "${work}/ms-${s}-token"
 done
@@ -660,6 +672,7 @@ ssh-keygen -q -t ed25519 -N "" -C bp-mail -f "${work}/bp-mail"
   echo "bridge namespaces=\"tik-*\" $(cat "${work}/bridge_key.pub")"
   echo "mail namespaces=\"tik-*\" $(cat "${work}/bp-mail.pub")"
 } > "${bp}/actors"
+echo '{:pin :any}' > "${bp}/definitions.edn"
 cp "${store}/roles.edn" "${bp}/roles.edn"
 for p in ci-failure redmine-issue; do
   mkdir -p "${bp}/processes"
