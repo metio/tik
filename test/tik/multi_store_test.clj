@@ -18,8 +18,9 @@
             [tik.args]
             [tik.harness :as h]
             [tik.notifier :as notifier]
+            [tik.composite-key]
+            [tik.event-signature :as es]
             [tik.serve :as serve]
-            [tik.sign :as sign]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store])
   (:import (java.nio.file Files LinkOption)
@@ -30,17 +31,22 @@
 ;; ------------------------------------------------------------ fixtures
 
 (defn- key!
-  "A fresh ed25519 key name in dir: its private key file and public key."
+  "The keys of `name` in dir: a composite key that signs its writes, as
+  :key, and an ed25519 key that publishes definitions, as :ssh."
   [dir name]
-  (let [k (io/file dir name)
-        pub (h/keygen! k {:comment name})]
-    {:name name :key (str k) :pub pub :fpr (sign/fingerprint pub)}))
+  (let [k (io/file dir (str name "_ssh"))
+        pub (h/keygen! k {:comment name})
+        c (h/composite-key! (str (.getName (io/file dir)) "-" name))]
+    {:name name :key (:file c) :public-key (:public-key c) :ssh (str k) :pub pub
+     :fpr (tik.composite-key/fingerprint (:public-key c))}))
 
 (defn- actors!
-  "The actors file of root, registering each key."
+  "The actors file of root, registering both keys of each grant."
   [root & grants]
   (spit (io/file root "actors")
-        (str/join (for [[actor {:keys [pub]}] grants] (str actor " namespaces=\"tik-*\" " pub "\n"))))
+        (str/join (for [[actor {:keys [pub public-key]}] grants]
+                    (str actor " namespaces=\"tik-*\" " pub "\n"
+                         (tik.composite-key/actors-line actor ["tik-event"] public-key) "\n"))))
   (h/signs-no-definitions! root))
 
 (defn- token-file!
@@ -69,7 +75,7 @@
     (actors! root ["claude" claude] ["maintainer" maint])
     (let [m {:name sname :root (str (.getCanonicalFile root)) :key (:key maint) :actor "maintainer"}]
       (in m "new" "track" "--title" (str "seed " sname) "--no-repo")
-      (in m "process" "sign" "track"))
+      (in (assoc m :key (:ssh maint)) "process" "sign" "track"))
     {:name sname :root (.getCanonicalFile root) :claude claude :maint maint
      :token (apply str sname "-" (repeat 40 "t"))}))
 
@@ -85,18 +91,21 @@
     {:base base :a (fixture-store! base "alpha") :b (fixture-store! base "beta")}))
 
 (defn- every-signature
-  "{:type :actor :fpr :ok?} for every authorship sidecar in the store at
-  `root`, verified against that store's own actors file over the exact
-  stored bytes."
+  "{:type :actor :fpr :ok?} for every composite authorship sidecar in the
+  store at `root`, judged against that store's own actors file over the
+  exact stored bytes."
   [root]
-  (let [s (fstore/file-store (str root))]
+  (let [s (fstore/file-store (str root))
+        reg (es/registry (slurp (io/file root "actors")))]
     (vec (for [id (store/ticket-ids s)
                e (store/events s id)
                :let [bytes (store/event-bytes s id (:event/id e))]
-               n (core/sidecar-names-for s id (:event/id e) "sig")
-               :let [sig (store/read-sidecar s id n)]]
-           {:type (:event/type e) :actor (:event/actor e) :fpr (last (str/split n #"\."))
-            :ok? (boolean (sign/verify-bytes (io/file root "actors") bytes sig (:event/actor e)))}))))
+               n (core/sidecar-names-for s id (:event/id e) "csig")
+               :let [sig (store/read-sidecar s id n)
+                     {:keys [verdict fingerprint]} (es/judge reg {:actor (:event/actor e) :event-id (:event/id e)
+                                                                  :event-bytes bytes :name n :signature sig})]]
+           {:type (:event/type e) :actor (:event/actor e) :fpr fingerprint
+            :ok? (= :verified verdict)}))))
 
 (defn- creates-by
   "The ticket creations among sigs signed by actor."
@@ -214,6 +223,30 @@
       (.delete (io/file (:root a) "actors"))
       (is (str/includes? (problems-of (cfg-for fx)) "has no actors file")))))
 
+(deftest a-store-key-signs-as-its-actor-only-when-actors-grants-it-tik-event
+  (let [root (h/temp-dir! "tik-signs-as")
+        k (h/composite-key! "signs-as")
+        ssh (io/file root "ssh")
+        pub (h/keygen! ssh {:comment "ssh"})
+        grant! (fn [actor nss]
+                 (spit (io/file root "actors")
+                       (str (tik.composite-key/actors-line actor nss (:public-key k)) "\n")))]
+    (testing "granted tik-event for the actor"
+      (grant! "claude" ["tik-event"])
+      (is (true? (stores/signs-as? (str root) (:file k) "claude"))))
+    (testing "registered for another actor"
+      (grant! "bob" ["tik-event"])
+      (is (false? (stores/signs-as? (str root) (:file k) "claude"))))
+    (testing "registered without tik-event"
+      (grant! "claude" ["tik-process" "tik-witness"])
+      (is (false? (stores/signs-as? (str root) (:file k) "claude"))))
+    (testing "not registered"
+      (spit (io/file root "actors") "")
+      (is (false? (stores/signs-as? (str root) (:file k) "claude"))))
+    (testing "an OpenSSH key, even one actors grants"
+      (spit (io/file root "actors") (str "claude namespaces=\"tik-*\" " pub "\n"))
+      (is (false? (stores/signs-as? (str root) (str ssh) "claude"))))))
+
 (deftest a-root-that-is-not-a-store-is-refused
   (let [fx (two-stores!)
         nowhere (h/temp-dir! "not-a-store")]
@@ -225,7 +258,7 @@
         junk (h/temp-file! "junk" ".key")]
     (spit junk "secret-material-that-must-not-leak")
     (let [p (problems-of (assoc-in (cfg-for fx) [:stores :alpha :key] (str junk)))]
-      (is (str/includes? p "its :key is not an OpenSSH private key"))
+      (is (str/includes? p "its :key is not a composite key"))
       (is (not (str/includes? p "secret-material"))))
     (testing "a failing command names the program and its exit, never its output"
       ;; the command's stderr reaches the operator's terminal, not the problem
@@ -369,12 +402,13 @@
       (is (str/includes? (:body (get* "/s/beta/")) "seed beta")))
     (testing "a rebinding host is refused before routing"
       (is (= 421 (:status (handler {:uri "/s/alpha/" :request-method :get :headers {"host" "evil.example"}})))))
-    (testing "the skill manifest is signed by the store's own actor and key"
+    (testing "the skill manifest says why the store's composite key leaves it unsigned"
+      ;; manifests are SSHSIG signatures until ADR 0055 ticket 5
       (let [skills (get-in (rpc handler "beta" (:token b) "skills/list" {}) [:body :result :skills])
             meta (some-> skills first :_meta vals first)]
         (is (seq skills))
-        (is (= "claude" (:actor meta)))
-        (is (true? (:signed meta)))))))
+        (is (false? (:signed meta)) (pr-str meta))
+        (is (str/includes? (str (:reason meta)) "signing with TIK_KEY failed") (pr-str meta))))))
 
 (deftest an-mcp-write-signs-with-its-stores-key
   (let [{:keys [a b] :as fx} (two-stores!)

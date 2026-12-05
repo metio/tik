@@ -18,7 +18,7 @@ IMAP mailbox.
 |---|---|---|
 | `TIK_ROOT` | every verb | The store. Without it, tik uses the nearest ancestor holding `.tik/`, `tickets/` or `tik.db`. |
 | `TIK_ACTOR` | every write | The actor events are signed as. `--actor` overrides it. |
-| `TIK_KEY` | every write | The ed25519 private key that signs. `--key` overrides it. |
+| `TIK_KEY` | every write | The composite key file (`tik key generate`) that signs. `--key` overrides it. A write without one is refused. |
 | `GITHUB_TOKEN` | `bridge github` | The token when `github.edn` names neither `:token` nor `:tokens`. |
 | `GITHUB_WEBHOOK_SECRET` | `bridge github --webhook` | The HMAC secret when `github.edn` has no `:webhook {:secret …}`. |
 | `GITLAB_TOKEN` | `bridge gitlab` | The token when `gitlab.edn` has no `:token`. |
@@ -255,8 +255,10 @@ tik backend --config ~/.config/tik/backend.edn
   A command's whole output is written to an owner-only file below
   `XDG_RUNTIME_DIR` for as long as the backend runs. `{:env …}` is
   refused.
-- At start, each key must sign as the store's `:actor` according to that
-  store's own `actors` file. Two stores with different `:org` may not
+- At start, each key must be a composite key that the store's own
+  `actors` file grants to the store's `:actor` with `tik-event`; the
+  backend proves it holds the key by signing a challenge under
+  `tik-actor-proof`, which no event signature can stand in for. Two stores with different `:org` may not
   resolve to the same key unless `:allow-shared-keys [[:work :home]]`
   says so.
 - An MCP token file must hold at least 32 characters and be readable by

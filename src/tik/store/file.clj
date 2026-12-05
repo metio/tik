@@ -308,7 +308,7 @@
                  (pack-slice dir)))))
   (put-sidecar! [_ ticket-id name bytes]
     ;; a sidecar lives beside the event it endorses, exactly as before —
-    ;; sha256sum(<id>.edn) still auditable, the .sig./.pqsig./.witness./.pqwitness. sidecar
+    ;; sha256sum(<id>.edn) still auditable, the .csig./.sig./.pqsig./.witness./.pqwitness. sidecar
     ;; alongside; the store seam simply names the operation.
     (let [dir (ticket-dir root ticket-id)]
       (.mkdirs dir)
@@ -322,6 +322,7 @@
                        (remove #(bfs/staged? (str %)))
                        (map #(.getName ^File %))
                        (filter #(or (str/includes? % ".sig.")
+                                    (str/includes? % ".csig.")
                                     (str/includes? % ".pqsig.")
                                     (str/includes? % ".witness.")
                                     (str/includes? % ".pqwitness."))))

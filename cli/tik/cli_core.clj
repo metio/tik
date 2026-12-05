@@ -17,11 +17,11 @@
             [clojure.walk :as walk]
             [tik.args :refer [read-edn-file]]
             [tik.canonical :as canonical]
-            [tik.composite-key :as composite-key]
             [tik.context :as context]
             [tik.store.sqlite :as sqlite]
             [tik.templates :as templates]
             [tik.dag :as dag]
+            [tik.event-signature :as event-signature]
             [tik.link :as link]
             [tik.explain :as explain]
             [tik.guard :as guard]
@@ -423,11 +423,14 @@
   (verify/sidecar-names-for s ticket-id target-id kind))
 
 (defn signed-event-ids
-  "The set of event ids in a ticket that carry ≥1 authorship signature —
-  computed once from the sidecar names, so an unsigned check is O(events)."
+  "The set of event ids in a ticket that carry ≥1 authorship signature, a
+  composite `.csig.` or an SSHSIG `.sig.` sidecar, computed once from the
+  sidecar names, so an unsigned check is O(events)."
   [s ticket-id]
-  (into #{} (keep #(when-let [i (str/index-of % ".sig.")] (subs % 0 i)))
-        (store/sidecar-names s ticket-id)))
+  (let [names (store/sidecar-names s ticket-id)]
+    (into (event-signature/event-ids names)
+          (keep #(when-let [i (str/index-of % ".sig.")] (subs % 0 i)))
+          names)))
 
 (defn pq-signing-key
   "The ML-DSA-65 key file TIK_PQ_KEY names (ADR 0036 point 5). `opts` is
@@ -480,31 +483,43 @@
 
 (declare check-pin-policy!)
 
+(defn event-signature
+  "The composite signature of `event`, whose stored bytes are `bytes`,
+  made with the key --key or TIK_KEY names (ADR 0055 point 3):
+  {:name :signature …}. Dies, before anything is stored, when no key is
+  named, when the file holds no composite key (an OpenSSH key included)
+  or others may read it, and when signing fails."
+  [event ^bytes bytes opts]
+  (let [k (or (signing-key opts)
+              (die (str "no signing key: every event is signed with a composite key;"
+                        " make one with `tik key generate <file>` and name it with"
+                        " TIK_KEY or --key - nothing was written")))]
+    (try (event-signature/signed k (:event/id event) bytes)
+         (catch clojure.lang.ExceptionInfo e
+           (die (str (ex-message e) " - nothing was written"))))))
+
 (defn append!*
-  "Append, then sign the stored bytes when a key is configured (--key or
-  TIK_KEY): authorship travels with the write (ADR 0010). With TIK_PQ_KEY
-  the ML-DSA-65 sidecar is made first, so a key the store would not
-  credit refuses the write instead of leaving an unverifiable one, and a
-  write signatures.edn would reject is refused the same way, as is one
-  pinning a definition definitions.edn does not admit (ADR 0054)."
+  "Sign the event's stored bytes with the composite key (--key or
+  TIK_KEY), then store the signature and the event: authorship travels
+  with the write (ADR 0010, ADR 0055). Everything that can refuse runs
+  first, so a refused write stores nothing: a missing or unusable key, a
+  failed signature, the ML-DSA-65 sidecar of TIK_PQ_KEY that the store
+  would not credit, a write signatures.edn would reject, and one pinning
+  a definition definitions.edn does not admit (ADR 0054). The sidecar is
+  stored before the event, so no event is ever stored without its
+  signature; a sidecar whose event a failed write never stored credits
+  nothing."
   [s event opts]
   (check-signature-policy! event opts)
   (check-pin-policy! event opts)
-  (when-let [k (signing-key opts)]
-    ;; SSHSIG signs after the event is stored, so a key ssh-keygen cannot
-    ;; read would leave an unsigned event behind
-    (when (composite-key/composite-key-file? k)
-      (die (str k " is a composite key, and writes do not sign with one yet;"
-                " point TIK_KEY or --key at your OpenSSH key - nothing was written"))))
   (let [bytes (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8")
+        {:keys [name signature]} (event-signature event bytes opts)
         pq (when-let [k (pq-signing-key opts)]
              (pq-sidecar k (:event/actor event) (:event/id event) bytes))]
-    (store/append! s event)
-    (when-let [key (signing-key opts)]
-      (put-signature! s key (:event/ticket event) (:event/id event)
-                      "sig" sign/namespace-event bytes))
+    (store/put-sidecar! s (:event/ticket event) name signature)
     (when pq
-      (store/put-sidecar! s (:event/ticket event) (:name pq) (:signature pq))))
+      (store/put-sidecar! s (:event/ticket event) (:name pq) (:signature pq)))
+    (store/append! s event))
   event)
 
 (defn matching-ticket-ids

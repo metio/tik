@@ -471,6 +471,66 @@ A write refuses it before storing anything: SSHSIG signs after the event
 is stored, and `ssh-keygen` cannot read a composite key, so without that
 check the write would leave an unsigned event behind.
 
+### Ticket 4: every write signs its event (2026-12-05)
+
+Every write signs the event's stored bytes with the composite key in
+`--key` or `TIK_KEY` under `tik-event` (`tik.event-signature`) and stores
+the signature as `<event-id>.csig.<fingerprint>`. No SSHSIG `.sig.`
+sidecar is written for an event any more. A write without a key, with a
+file that holds no composite key (an OpenSSH key of any type included),
+with a key file others may read, or whose signature fails is refused
+before anything is stored. The signature is made first and checked
+against the key's own public key, then the sidecar is stored, then the
+event, so no event is ever stored without its signature. A failed event
+write can leave a sidecar without its event, which credits nothing.
+
+`tik verify`, `tik.api`, delegations and passkey bindings judge a `.csig.`
+sidecar against the composite keys of `actors`: the key the name names
+must be registered once, for the event's own actor, with `tik-event`, and
+the signature must verify under it. Each broken rule has its own verdict
+(`:unknown-key`, `:other-actor`, `:not-granted`, `:bad-signature`,
+`:bad-name`). `tik import` checks every event it adds the same way, against
+the importing store's `actors` only, and imports nothing when one event
+carries no composite signature or one composite signature fails. A multi-store
+backend starts a store only when its key is a composite key that the
+store's `actors` grants to its actor with `tik-event`; it proves holding
+the key by signing a challenge under `tik-actor-proof`, so the proof can
+never pass as an event signature.
+
+`tik review --batch` makes its throwaway key as a composite key in a
+private directory removed when the batch ends or the process exits, and
+the delegation names `mldsa87-p384 <base64>`. A delegation is trusted
+through a composite signature by the delegator as well as through an
+SSHSIG one; `{:delegation {:require-touch true}}` still needs a security
+key's SSHSIG over the delegation, which a composite key cannot give, so
+until ticket 5 adds the touch signature beside the composite such a store
+trusts no new batch.
+
+Decided in this ticket, most secure first:
+
+- A write does not ask whether `actors` registers its key. A write by an
+  unregistered key stores an event no verifier credits, which costs the
+  writer and grants nobody anything, while a registration check would
+  need the delegation logic at write time and would refuse the first
+  write of a store whose `actors` does not exist yet.
+- The sidecar is stored before the event, so a crash between the two
+  leaves a signature without an event instead of an event without a
+  signature.
+- An import refuses an event without a composite signature, since it is
+  a write, and an event signed by a key outside the importing store's
+  `actors`, since a bundle's own `actors` would let it vouch for itself.
+  Events covered only by a delegation are refused for now, because the
+  delegation's trust is judged against the importing store.
+
+What still makes SSHSIG signatures with an OpenSSH key until ticket 5:
+definition publication (`tik process sign`, `tik review` for unsigned
+definitions), witness marks, skill manifests, `tik sign`, and the key an
+identity binding binds (`bridge oidc`, `bridge workload`). The release workflow records the release with a
+workload-bound OpenSSH key, so it cannot record a release once this
+ticket ships until ticket 5 lets a binding bind a composite key. The
+bundle's `verify.sh` and `tik rederive` count only SSHSIG signatures
+until ticket 6. Derivation still reads no signature (ticket 10).
+
 ### The ECDSA nonce
 
 The P-384 half keeps the JDK's ECDSA, which draws each nonce from a
