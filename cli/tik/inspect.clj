@@ -11,7 +11,7 @@
             [tik.args :refer [parse-value]]
             [tik.causal :as causal]
             [tik.cli-core :refer [cache-flush! display-title eval-instant link-facts
-                                  link-lines link-row load-ticket now resolve-id-soft
+                                  link-row link-row-lines load-ticket now resolve-id-soft
                                   the-store ticket-ctx ticket-row]]
             [tik.derivation-cache :as dc]
             [tik.explain :as explain]
@@ -38,11 +38,14 @@
   the cross-ticket blockers `next` respects. Pure derivation over the
   store; the per-ticket kernel is untouched (dependency-readiness needs
   many logs, so it lives in porcelain). A caller that already folded the
-  ticket passes its `state`, which holds the link facts."
+  ticket passes its `state`, which holds the link facts, and one that
+  resolves the same targets again passes `resolve-target`, a memo of
+  resolve-id-soft over `s`."
   ([s t id] (unmet-deps s t id (:state (ticket-ctx s id))))
-  ([s t _id state]
+  ([s t id state] (unmet-deps s t id state #(resolve-id-soft s %)))
+  ([s t _id state resolve-target]
    (unmet-links (link-facts state)
-                #(resolve-id-soft s %)
+                resolve-target
                 #(let [{:keys [process events roles]} (ticket-ctx s %)]
                    (next-lens/settled? process events t roles)))))
 
@@ -67,7 +70,13 @@
         t (eval-instant opts)
         reached (stage/effective-reached process events t roles)
         current (stage/current-stages process reached)
-        blocked (vec (unmet-deps s t id state))
+        ;; the dependencies and every link row name targets, as a uuid
+        ;; or as text; each is resolved once for the whole command
+        resolve-text (memoize #(resolve-id-soft s %))
+        resolve-target #(resolve-text (str %))
+        blocked (vec (unmet-deps s t id state resolve-target))
+        link-rows (vec (sort-by :sort (map #(link-row s t % resolve-target)
+                                           (link-facts state))))
         blocks (explain/explain process events t roles reached state)
         fact-entry (fn [path]
                      (select-keys (red/fact-status state path)
@@ -85,8 +94,7 @@
                                     :when (not (or (= :link (first path))
                                                    (= [:title] path)))]
                                 [path (fact-entry path)]))
-              :links (vec (sort-by :sort (map #(link-row s t %)
-                                              (link-facts state))))
+              :links link-rows
               :blocks blocks
               ;; the qualifier travels with the answer: a machine reader
               ;; must be able to tell a complete derivation from a
@@ -132,15 +140,14 @@
                  :retracted (str "[retracted by " by "]")
                  :conflicted "[CONFLICTED]"
                  "")))
-    (when-let [links (seq (link-facts state))]
-      (let [rows (sort-by :sort (map #(link-row s t %) links))
-            counts (->> rows (map :stage) (partition-by identity)
+    (when-let [rows (seq link-rows)]
+      (let [counts (->> rows (map :stage) (partition-by identity)
                         (map #(str (str/replace (first %) #"[()]" "")
                                    " " (count %))))]
         (println (str "links:  (" (str/join " · " counts) ")"))
-        (doseq [line (link-lines s t state
-                                 (when (string? (:links opts))
-                                   (parse-value (:links opts))))]
+        (doseq [line (link-row-lines rows
+                                     (when (string? (:links opts))
+                                       (parse-value (:links opts))))]
           (println "  " line))))
     (when (:at opts)
       (println (tint "33" (str "as of:   " t "  (time travel — nothing is stored)"))))

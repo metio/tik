@@ -507,7 +507,7 @@
   [s prefix]
   (if (str/blank? (str prefix))
     []
-    (filter #(str/starts-with? % (str prefix)) (map str (store/ticket-ids s)))))
+    (mapv str (store/ticket-ids-with-prefix s (str prefix)))))
 
 (defn resolve-id
   "The ticket id `ticket-str` names in store `s`, a full id or a unique prefix; dies on none or several."
@@ -694,6 +694,29 @@
                   (parse (slurp (cache-file))))))
         (catch Exception _ nil))
       {}))
+
+(def ^:private cache-entry-reader
+  "tik.cache-row/read-entry where Jackson's streaming parser is on hand
+  (the JVM and the native binary); nil under babashka, which carries
+  cheshire without Jackson's classes."
+  (delay (try (requiring-resolve 'tik.cache-row/read-entry)
+              (catch Exception _ nil))))
+
+(defn- cache-row
+  "The derivation cache entry of ticket `id` in the current store, read
+  alone while the cache is not loaded: parsing every entry of a store's
+  cache costs more than deriving the handful of tickets a single-ticket
+  lens shows. nil when the entry is absent or cannot be read alone; the
+  caller then reads the whole cache, as every lookup did before."
+  [id]
+  (let [k (cache-key)]
+    (if-let [loaded (get @cache-state k)]
+      (get (:entries loaded) (str id))
+      (when-let [read-entry @cache-entry-reader]
+        (try
+          (when (and (.isFile (cache-file)) (<= (.length (cache-file)) max-cache-bytes))
+            (some-> (read-entry (cache-file) (str id)) cache-decode))
+          (catch Exception _ nil))))))
 
 (defn cache-entries
   "The derivation cache entries of the current store, read from its cache file on first use."
@@ -1003,15 +1026,14 @@
                            (str/join " " (map (comp str :value)
                                               (vals (:facts state))))))}}))
 
-(defn ticket-row
-  "The board row for one ticket, cached when the store is file-backed:
-  a hit costs one directory listing, a miss folds and remembers.
-  Failures isolate into an error row (cached under the same
-  fingerprint, so a fixed ticket recovers on its next event)."
-  [s t id]
+(defn- ticket-row*
+  "ticket-row, which with `alone?` reads the ticket's cache entry alone
+  while the cache is not loaded, and the whole cache only on a miss."
+  [s t id alone?]
   (try
     (if-let [fp (event-ids-fingerprint id)]
-      (let [entry (get (cache-entries) (str id))]
+      (let [entry (or (when alone? (cache-row id))
+                      (get (cache-entries) (str id)))]
         (if (and entry
                  (= fp (:fp entry))
                  (let [vu (:valid-until entry)]
@@ -1019,6 +1041,9 @@
                         (or (nil? vu) (< (inst-ms t) vu)))))
           (:row entry)
           (let [{:keys [valid-until row]} (compute-row s t id)]
+            ;; the row joins the whole cache, which a lookup that read
+            ;; one entry alone has not loaded yet
+            (cache-entries)
             (let [k (cache-key)]
               (swap! cache-state #(-> %
                                       (assoc-in [k :entries (str id)]
@@ -1030,6 +1055,21 @@
     (catch Exception e
       (error-row id e))))
 
+(defn ticket-row
+  "The board row for one ticket, cached when the store is file-backed:
+  a hit costs one directory listing, a miss folds and remembers.
+  Failures isolate into an error row (cached under the same
+  fingerprint, so a fixed ticket recovers on its next event)."
+  [s t id]
+  (ticket-row* s t id false))
+
+(defn ticket-row-alone
+  "ticket-row for a lens that shows a few tickets rather than the store:
+  while the cache is not loaded it reads only this ticket's entry, and
+  the whole cache only when that entry misses."
+  [s t id]
+  (ticket-row* s t id true))
+
 ;; ---------------------------------------------------------------- commands
 
 (defn link-row
@@ -1037,15 +1077,18 @@
   rel shows only when the title does not already say it, and :sort
   orders by the TARGET process\u2019s own stage depth (ancestor count) —
   parallel branches tie and fall back to names. Unresolved links sink
-  to the end instead of crashing a lens."
-  [s t {:keys [rel target]}]
+  to the end instead of crashing a lens. `resolve-target` names the ticket a
+  target names, resolve-id-soft over `s` unless a caller that resolves
+  the same targets again passes a memo of it."
+  ([s t link] (link-row s t link #(resolve-id-soft s %)))
+  ([s t {:keys [rel target]} resolve-target]
   ;; a link value names its referent, and since ADR 0024 that may be a
   ;; map carrying the head observed and the store to find it in — the
   ;; bare uuid is still the short form for a link in this store
   (let [ref (link/ref-of target)
         target (or (:ticket ref) target)]
-    (if-let [target-id (resolve-id-soft s target)]
-    (let [{:keys [current title depth settled?]} (ticket-row s t target-id)
+    (if-let [target-id (resolve-target target)]
+    (let [{:keys [current title depth settled?]} (ticket-row-alone s t target-id)
           stages (str/join ", " (map name current))]
       {:sort [0 depth stages title]
        :stage (str "(" stages ")")
@@ -1066,7 +1109,20 @@
        :stage (if (and ref (:store ref)) "(elsewhere)" "(unresolved)")
        :stage-kws #{}
        :rest (str (or (link/describe ref) target)
-                  "  [" (safe-name rel) "]")})))
+                  "  [" (safe-name rel) "]")}))))
+
+(defn link-row-lines
+  "Link rows of link-row, already sorted, rendered for humans; `only`
+  narrows to rows whose current stages include it. The stage column
+  pads to the widest stage on THIS list and paints like ls does."
+  [rows only]
+  (let [rows (cond->> rows
+               only (filter #(contains? (:stage-kws %) only)))
+        width (transduce (map (comp count :stage)) max 0 rows)]
+    (for [{:keys [stage rest settled? parked?]} rows]
+      (str (paint-stage (format (str "%-" (max 1 width) "s") stage)
+                        settled? parked?)
+           "  " rest))))
 
 (defn link-lines
   "Every link of `state`, rendered and ordered for humans: least
@@ -1075,14 +1131,8 @@
   pads to the widest stage on THIS list and paints like ls does."
   ([s t state] (link-lines s t state nil))
   ([s t state only]
-   (let [links (if (map? state) (link-facts state) state)
-         rows (cond->> (sort-by :sort (map #(link-row s t %) links))
-                only (filter #(contains? (:stage-kws %) only)))
-         width (transduce (map (comp count :stage)) max 0 rows)]
-     (for [{:keys [stage rest settled? parked?]} rows]
-       (str (paint-stage (format (str "%-" (max 1 width) "s") stage)
-                         settled? parked?)
-            "  " rest)))))
+   (let [links (if (map? state) (link-facts state) state)]
+     (link-row-lines (sort-by :sort (map #(link-row s t %) links)) only))))
 
 (defn resolve-file
   "A file argument as given, else relative to the store root — so

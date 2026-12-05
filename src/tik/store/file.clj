@@ -212,6 +212,31 @@
          (doseq [^File f (pack-files dir) :when (not= f current)] (.delete f))
          {:packed (count events) :pack address})))))
 
+(defn- ticket-dir?
+  "Whether `f`, an entry of the tickets directory, is a directory. The one
+  stat a listing makes per ticket it reports."
+  [^File f]
+  (.isDirectory f))
+
+(defn- ticket-entries
+  "The ticket ids below `root` whose id satisfies `keep-id?`, in listing
+  order. A ticket directory's name IS its uuid identity, so only a uuid
+  names a ticket; a stray non-uuid entry (.gitkeep, an editor tmp dir)
+  is simply not a ticket and is skipped, never a crash. The name decides
+  before the directory is stat'ed, so an id `keep-id?` refuses costs no
+  stat."
+  [root keep-id?]
+  (let [dir (io/file root "tickets")]
+    (if (.isDirectory dir)
+      (into []
+            (keep (fn [^File f]
+                    (when-let [id (try (java.util.UUID/fromString (.getName f))
+                                       (catch IllegalArgumentException _ nil))]
+                      (when (and (keep-id? id) (ticket-dir? f))
+                        id))))
+            (.listFiles dir))
+      [])))
+
 (defrecord FileStore [root ops]
   p/EventStore
   (append! [_ event]
@@ -245,18 +270,7 @@
                         (read-packed-events dir))))
         [])))
   (ticket-ids [_]
-    (let [dir (io/file root "tickets")]
-      (if (.isDirectory dir)
-        ;; a ticket directory's name IS its uuid identity, so only a uuid
-        ;; names a ticket; a stray non-uuid entry (.gitkeep, an editor tmp
-        ;; dir) is simply not a ticket and is skipped, never a crash.
-        (into []
-              (keep (fn [^File f]
-                      (when (.isDirectory f)
-                        (try (java.util.UUID/fromString (.getName f))
-                             (catch IllegalArgumentException _ nil)))))
-              (.listFiles dir))
-        [])))
+    (ticket-entries root (constantly true)))
   (has-event? [_ event-id]
     (let [dir (io/file root "tickets")]
       (boolean
@@ -301,7 +315,14 @@
               (.listFiles dir))
         [])))
   (read-sidecar [_ ticket-id name]
-    (file-bytes (io/file (ticket-dir root ticket-id) name))))
+    (file-bytes (io/file (ticket-dir root ticket-id) name)))
+
+  p/TicketLookup
+  ;; the id a prefix is matched against is the directory's name, so only
+  ;; a directory whose name matches is stat'ed
+  (ticket-ids-with-prefix [_ prefix]
+    (let [p (str prefix)]
+      (ticket-entries root #(str/starts-with? (str %) p)))))
 
 (defn file-store
   "The file store at `root`. `opts` takes :ops, the briko.fs FileOps its
