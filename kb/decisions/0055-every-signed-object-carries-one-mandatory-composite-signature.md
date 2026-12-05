@@ -342,14 +342,17 @@ In this order, each its own ticket; none is minted by this record.
 
 The ML-DSA-87 half runs on BouncyCastle (`bcprov-jdk18on` 1.87) on the
 JVM and in the native image, and on the `openssl` program (3.5 or later)
-under babashka. Ed448 and SHAKE256 stay on the JDK in every runtime, so
-the two halves of a signature run on separate implementations and one
-library's defect cannot forge both. `tik.composite` implements the
-construction, `tik.composite.bc` and `tik.composite.openssl` the two
-ML-DSA backends, and `tik.composite-check` runs one set of
-expectations over the RFC 10073 vectors (`test/rfc10073/`, pinned by
-SHA-256 in `SOURCE.edn`) on all three runtimes. Nothing writes or
-derives through it yet; ticket 2 moves it into briko.
+under babashka. The classical half and the pre-hash stay on the JDK in
+every runtime, so the two halves of a signature run on separate
+implementations and one library's defect cannot forge both. The classical
+half is a parameter of the scheme: `tik.composite` implements both
+`id-MLDSA87-Ed448-SHAKE256` and `id-MLDSA87-ECDSA-P384-SHA512` (OID
+1.3.6.1.5.5.7.6.49), the pairing pasejo adopted on 2026-12-05, each as a
+value the caller names. `tik.composite.bc` and `tik.composite.openssl`
+are the two ML-DSA backends, and `tik.composite-check` runs one set of
+expectations per scheme over the RFC 10073 vectors (`test/rfc10073/`,
+pinned by SHA-256 in `SOURCE.edn`) on all three runtimes. Nothing writes
+or derives through it yet; ticket 2 moves it into briko.
 
 What was checked, with GraalVM 25.0.4, babashka 1.13.229 and OpenSSL
 3.5.8 on the development host:
@@ -367,6 +370,18 @@ What was checked, with GraalVM 25.0.4, babashka 1.13.229 and OpenSSL
   context as `-pkeyopt hexcontext-string:` and the key on stdin, so the
   composite signs and verifies under babashka, and the two backends
   verify each other's signatures.
+- Both schemes pass every expectation on all three runtimes. For P-384
+  the JDK's `SHA384withECDSA` produces and checks the DER Ecdsa-Sig-Value
+  RFC 10073 requires, and takes the RFC 5915 private key once it is
+  wrapped in PKCS#8. The JDK draws each ECDSA nonce at random (two
+  signatures over the same input with the same key differ, also under
+  babashka) and offers no RFC 6979 derivation. BouncyCastle derives the
+  nonce by RFC 6979 through `HMacDSAKCalculator` (two signatures equal)
+  and draws it at random by default; a hedged nonce (RFC 6979 with added
+  randomness) was not checked in either. Ed448 is deterministic by
+  construction and has no nonce to get wrong. Moving the P-384 half to
+  BouncyCastle for RFC 6979 would put both halves on one library and
+  leave babashka on the JDK's random nonce.
 - No FIPS-validated module offers ML-DSA on the JVM: the approved
   algorithms of BC-FJA 2.1.1 (CMVP certificate 4943, read 2026-12-05)
   do not include ML-DSA, and its tested environments are Java 8 to 21,
@@ -375,15 +390,16 @@ What was checked, with GraalVM 25.0.4, babashka 1.13.229 and OpenSSL
 The alternatives, ranked most secure first, then most reusable, then
 fastest:
 
-- BouncyCastle for the ML-DSA half, the JDK for Ed448 and SHAKE256,
-  `openssl` under babashka, chosen: a maintained public API with the
+- BouncyCastle for the ML-DSA half, the JDK for the classical half and
+  the pre-hash, `openssl` under babashka, chosen: a maintained public API with the
   context string, independent implementations for the two halves, and
   one construction that runs in all three runtimes.
 - BouncyCastle for both halves: one library fewer to reason about, but a
   single defect could then affect both halves, and babashka would still
-  need the JDK's Ed448.
+  need the JDK's classical half. For P-384 it would buy RFC 6979 nonces.
 - BouncyCastle's own composite signature (JCA, OID
-  1.3.6.1.5.5.7.6.51): verifies both RFC vector signatures in 1.87, but
+  1.3.6.1.5.5.7.6.51, checked for the Ed448 row only): verifies both RFC
+  vector signatures in 1.87, but
   runs both halves on BouncyCastle and is reached through a registered
   JCA provider; it can serve as a second verifier in briko's tests.
 - The JDK's internal `signInternal`: an unsupported API that can change
