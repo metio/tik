@@ -54,25 +54,35 @@
          (and (or (keyword? p) (string? p))
               (= "identity-registry" (name p))))))
 
-(defn registry-events
-  "Every event of every identity-registry ticket in store `s`.
+(defn registry-tickets
+  "Every identity-registry ticket in store `s` with its whole log, as
+  [id events] pairs in the store's ticket order.
 
   The registry is DERIVED, not configured: a ticket pinned to the
   :identity-registry process is one, so a store cannot have a trust base
   that some config file forgot to mention, and adding a second registry
   needs no setting. A ticket that cannot be read is skipped rather than
   fatal: a corrupt unrelated ticket must not make every signature
-  unverifiable, and leaving a registry out only ever grants fewer keys."
+  unverifiable, and leaving a registry out only ever grants fewer keys.
+
+  Only the create event names the process, so a ticket's whole log is
+  read once one of its `fstore/create-candidates` is an identity-registry
+  create. The candidates are a superset of the create events, which keeps
+  the selection exact: a missed registry would drop its passkey
+  revocations as well as its grants."
   [s]
   (into []
-        (mapcat (fn [id]
-                  (try (let [evs (store/events s id)]
-                         ;; the create event names the process, so this
-                         ;; costs a scan rather than a fold
-                         (when (some identity-registry-create? evs)
-                           evs))
-                       (catch Exception _ nil))))
+        (keep (fn [id]
+                (try (when (some identity-registry-create? (fstore/create-candidates s id))
+                       [id (store/events s id)])
+                     (catch Exception _ nil))))
         (store/ticket-ids s)))
+
+(defn registry-events
+  "Every event of every identity-registry ticket in store `s`
+  (`registry-tickets`)."
+  [s]
+  (into [] (mapcat second) (registry-tickets s)))
 
 (defn trust
   "The part of the ladder that is the same for every ticket of a store:
