@@ -10,6 +10,7 @@
             [briko.json]
             [cheshire.core]
             [cheshire.factory]
+            [tik.cache-row]
             [tik.cli :as cli]
             [tik.cli-core :refer [process-exit!]]
             [tik.skill-verify]

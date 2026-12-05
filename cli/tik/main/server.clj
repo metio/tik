@@ -12,6 +12,7 @@
             [cheshire.factory]
             [org.httpkit.server]
             [tik.backend]
+            [tik.cache-row]
             [tik.cli :as cli]
             [tik.cli-core :refer [process-exit!]]
             [tik.mcp]

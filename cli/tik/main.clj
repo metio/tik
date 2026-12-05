@@ -2,8 +2,8 @@
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.main
   "The AOT entry point for the native binary. Its one job is closing
-  the dynamic seams: the CLI reaches cheshire and httpkit,
-  and briko.json reaches cheshire.core and cheshire.factory, via
+  the dynamic seams: the CLI reaches cheshire, httpkit and the
+  derivation cache's one-entry reader tik.cache-row, and briko.json reaches cheshire.core and cheshire.factory, via
   requiring-resolve (so babashka loads them lazily from its builtins),
   but GraalVM's closed world needs every namespace on the table at build
   time — required here, resolvable there."
@@ -13,6 +13,7 @@
             [cheshire.factory]
             [org.httpkit.server]
             [tik.backend]
+            [tik.cache-row]
             [tik.bridge-pimdir]
             [tik.cli :as cli]
             [tik.cli-core :refer [process-exit!]]
