@@ -150,7 +150,7 @@
       (is (str/includes? (:message r) phrase) (:message r)))))
 
 (deftest a-key-file-may-not-grow-past-64-kib
-  (let [r (reason #(ck/load-private-key (private-file! (apply str (repeat 70000 "A")))))]
+  (let [r (reason #(ck/load-private-key (private-file! (str/join (repeat 70000 "A")))))]
     (is (= :composite-key/unreadable (:reason r)))))
 
 ;; public key lines

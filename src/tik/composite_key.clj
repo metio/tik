@@ -67,7 +67,10 @@
   ^String [public-key]
   (composite/fingerprint scheme public-key))
 
-(defn- encode ^String [^bytes b] (.encodeToString (Base64/getEncoder) b))
+(defn- encode
+  "The standard base64 text of the bytes b."
+  ^String [^bytes b]
+  (.encodeToString (Base64/getEncoder) b))
 
 (defn- decode-public-key
   "The composite public key encoded as canonical base64 in `b64`, or nil
@@ -216,7 +219,10 @@
 
 ;; Private key files
 
-(defn- path-of [path] (Paths/get (str path) (make-array String 0)))
+(defn- path-of
+  "The Path of `path`, a string or a File."
+  [path]
+  (Paths/get (str path) (make-array String 0)))
 
 (defn- head-text
   "The first 64 KiB of the file at `path` as ASCII, or nil when it
