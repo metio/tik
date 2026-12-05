@@ -209,8 +209,9 @@
 
 (deftest a-directory-named-like-an-event-hides-no-registry
   (let [{:keys [root store]} (h/temp-store!)
-        reg (h/seed-ticket! store {:process :identity-registry :title "registry"})
-        plain (h/seed-ticket! store {:process :task :title "plain"})]
+        at (java.time.Instant/parse "2026-12-05T00:00:00Z")
+        reg (h/seed-ticket! store {:process :identity-registry :title "registry" :at at})
+        plain (h/seed-ticket! store {:process :task :title "plain" :at at})]
     (doseq [e [reg plain]]
       (.mkdirs (io/file (h/events-dir root (:event/ticket e)) "not-an-event.edn")))
     (is (= [(:event/ticket reg)] (mapv first (verify/registry-tickets store))))
