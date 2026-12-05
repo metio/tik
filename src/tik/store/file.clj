@@ -237,6 +237,19 @@
             (.listFiles dir))
       [])))
 
+;; A canonical uuid names at most one directory, so its lookup is one stat.
+;; Every other spelling - a prefix, an id in upper case - and an id whose
+;; directory is missing go to the listing, which answers them as it always has.
+(defn- full-id-entry
+  "[id] when `p` is a canonical uuid whose ticket directory exists below
+  `root`, else nil."
+  [root ^String p]
+  (when (= 36 (count p))
+    (when-let [id (try (java.util.UUID/fromString p)
+                       (catch IllegalArgumentException _ nil))]
+      (when (and (= p (str id)) (ticket-dir? (io/file root "tickets" p)))
+        [id]))))
+
 (defrecord FileStore [root ops]
   p/EventStore
   (append! [_ event]
@@ -319,10 +332,12 @@
 
   p/TicketLookup
   ;; the id a prefix is matched against is the directory's name, so only
-  ;; a directory whose name matches is stat'ed
+  ;; a directory whose name matches is stat'ed, and a full id is stat'ed
+  ;; without listing the directory
   (ticket-ids-with-prefix [_ prefix]
     (let [p (str prefix)]
-      (ticket-entries root #(str/starts-with? (str %) p)))))
+      (or (full-id-entry root p)
+          (ticket-entries root #(str/starts-with? (str %) p))))))
 
 (defn file-store
   "The file store at `root`. `opts` takes :ops, the briko.fs FileOps its

@@ -703,27 +703,61 @@
       {}))
 
 (def ^:private cache-entry-reader
-  "tik.cache-row/read-entry where Jackson's streaming parser is on hand
+  "tik.cache-row/read-entries where Jackson's streaming parser is on hand
   (the JVM and the native binary); nil under babashka, which carries
   cheshire without Jackson's classes."
-  (delay (try (requiring-resolve 'tik.cache-row/read-entry)
+  (delay (try (requiring-resolve 'tik.cache-row/read-entries)
               (catch Exception _ nil))))
+
+(def ^:dynamic *cache-rows*
+  "The derivation cache entries one command read together for the tickets
+  it is about to show, as {:ids #{id} :entries {id entry}} with ids as
+  strings; nil outside call-with-cache-rows. It is bound for the extent of
+  that one command, so a long-running process (the MCP server, tik serve)
+  never answers a later command from an earlier command's reading."
+  nil)
+
+(defn- read-cache-rows
+  "The decoded cache entries of tickets `ids` (strings), read in one pass
+  over the cache file, by id; an id without an entry is absent. nil when
+  they cannot be read without parsing the whole file."
+  [ids]
+  (when-let [read-entries @cache-entry-reader]
+    (try
+      (when (and (.isFile (cache-file)) (<= (.length (cache-file)) max-cache-bytes))
+        (update-vals (read-entries (cache-file) ids) cache-decode))
+      (catch Exception _ nil))))
 
 (defn- cache-row
   "The derivation cache entry of ticket `id` in the current store, read
   alone while the cache is not loaded: parsing every entry of a store's
   cache costs more than deriving the handful of tickets a single-ticket
-  lens shows. nil when the entry is absent or cannot be read alone; the
-  caller then reads the whole cache, as every lookup did before."
+  lens shows. An id among those call-with-cache-rows read is answered
+  from that reading. nil when the entry is absent or cannot be read
+  alone; the caller then reads the whole cache, as every lookup did
+  before."
   [id]
-  (let [k (cache-key)]
-    (if-let [loaded (get @cache-state k)]
-      (get (:entries loaded) (str id))
-      (when-let [read-entry @cache-entry-reader]
-        (try
-          (when (and (.isFile (cache-file)) (<= (.length (cache-file)) max-cache-bytes))
-            (some-> (read-entry (cache-file) (str id)) cache-decode))
-          (catch Exception _ nil))))))
+  (let [id (str id)]
+    (if-let [loaded (get @cache-state (cache-key))]
+      (get (:entries loaded) id)
+      (if (contains? (:ids *cache-rows*) id)
+        (get (:entries *cache-rows*) id)
+        (get (read-cache-rows [id]) id)))))
+
+(defn call-with-cache-rows
+  "Calls `f` with the derivation cache entries of tickets `ids` read in one
+  pass over the cache file, for a command that shows several tickets alone:
+  each such entry otherwise costs a scan of the whole file. A loaded cache,
+  fewer than two ids, or a file that cannot be read in one pass leave `f`
+  to read as it would alone."
+  [ids f]
+  (let [ids (into #{} (map str) ids)]
+    (if-let [entries (when (and (< 1 (count ids))
+                                (not (get @cache-state (cache-key))))
+                       (read-cache-rows ids))]
+      (binding [*cache-rows* {:ids ids :entries entries}]
+        (f))
+      (f))))
 
 (defn cache-entries
   "The derivation cache entries of the current store, read from its cache file on first use."
@@ -1079,6 +1113,14 @@
 
 ;; ---------------------------------------------------------------- commands
 
+;; a link value names its referent, and since ADR 0024 that may be a
+;; map carrying the head observed and the store to find it in — the
+;; bare uuid is still the short form for a link in this store
+(defn- link-target
+  "The ticket a link value names, as text or uuid, for resolution."
+  [target]
+  (or (:ticket (link/ref-of target)) target))
+
 (defn link-row
   "One link as data for sorted display: the derived stage leads, the
   rel shows only when the title does not already say it, and :sort
@@ -1089,11 +1131,8 @@
   the same targets again passes a memo of it."
   ([s t link] (link-row s t link #(resolve-id-soft s %)))
   ([s t {:keys [rel target]} resolve-target]
-  ;; a link value names its referent, and since ADR 0024 that may be a
-  ;; map carrying the head observed and the store to find it in — the
-  ;; bare uuid is still the short form for a link in this store
   (let [ref (link/ref-of target)
-        target (or (:ticket ref) target)]
+        target (link-target target)]
     (if-let [target-id (resolve-target target)]
     (let [{:keys [current title depth settled?]} (ticket-row-alone s t target-id)
           stages (str/join ", " (map name current))]
@@ -1118,6 +1157,17 @@
        :rest (str (or (link/describe ref) target)
                   "  [" (safe-name rel) "]")}))))
 
+(defn link-rows
+  "link-row of each of `links`, in order. Every target is resolved before
+  any row is derived, so the targets' derivation cache entries are read in
+  one pass over the cache file rather than one pass each.
+  `resolve-target` is as for link-row; without it, each distinct target
+  is resolved once."
+  ([s t links] (link-rows s t links (memoize #(resolve-id-soft s %))))
+  ([s t links resolve-target]
+   (let [ids (keep (comp resolve-target link-target :target) links)]
+     (call-with-cache-rows ids #(mapv (fn [l] (link-row s t l resolve-target)) links)))))
+
 (defn link-row-lines
   "Link rows of link-row, already sorted, rendered for humans; `only`
   narrows to rows whose current stages include it. The stage column
@@ -1139,7 +1189,7 @@
   ([s t state] (link-lines s t state nil))
   ([s t state only]
    (let [links (if (map? state) (link-facts state) state)]
-     (link-row-lines (sort-by :sort (map #(link-row s t %) links)) only))))
+     (link-row-lines (sort-by :sort (link-rows s t links)) only))))
 
 (defn resolve-file
   "A file argument as given, else relative to the store root — so

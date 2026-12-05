@@ -3,7 +3,7 @@
 (ns tik.main
   "The AOT entry point for the native binary. Its one job is closing
   the dynamic seams: the CLI reaches cheshire, httpkit and the
-  derivation cache's one-entry reader tik.cache-row, briko.json reaches cheshire.core and cheshire.factory, and
+  derivation cache's entry reader tik.cache-row, briko.json reaches cheshire.core and cheshire.factory, and
   briko.composite reaches its BouncyCastle backend briko.composite.bc, via
   requiring-resolve (so babashka loads them lazily from its builtins),
   but GraalVM's closed world needs every namespace on the table at build

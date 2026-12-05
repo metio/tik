@@ -8,7 +8,8 @@
   instead of the whole cache file. The tests count calls rather than
   time, so they hold on any host, and compare output with and without
   the shortcuts."
-  (:require [clojure.java.io :as io]
+  (:require [cheshire.core :as json]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [tik.cache-row :as cache-row]
@@ -69,7 +70,9 @@
   (let [{:keys [store]} (seeded-store! ids)
         listed (store/ticket-ids store)]
     (is (= (set ids) (set (map str listed))) "the stray entries are no tickets")
-    (doseq [p (concat ["" "a" "aaaa" "aaaa0000" "aaaa1" "b" "0" "0b0b" "z" "AAAA" "aaaa0000-0000-4000-8000-00000000000"]
+    (doseq [p (concat ["" "a" "aaaa" "aaaa0000" "aaaa1" "b" "0" "0b0b" "z" "AAAA" "aaaa0000-0000-4000-8000-00000000000"
+                       "0b0b0b0b-0000-4000-8000-000000000000" "AAAA0000-0000-4000-8000-000000000001"
+                       "dddd0000-0000-4000-8000-000000000009"]
                       ids)]
       (testing (pr-str p)
         (is (= (filterv #(str/starts-with? (str %) p) listed)
@@ -86,6 +89,31 @@
     (is (= 2 (stats #(store/ticket-ids-with-prefix store "aaaa0"))))
     (is (= 1 (stats #(store/ticket-ids-with-prefix store "0b0b"))) "a file named like a ticket")
     (is (zero? (stats #(store/ticket-ids-with-prefix store "zzzz"))))))
+
+(def ^:private absent-id "dddd0000-0000-4000-8000-000000000009")
+
+(deftest a-full-id-is-answered-by-one-stat-without-listing
+  (let [{:keys [store]} (seeded-store! ids)
+        lookup (fn [p]
+                 (let [[r counts] (counting [#'file/ticket-entries #'file/ticket-dir?]
+                                            #(store/ticket-ids-with-prefix store p))]
+                   {:ids (mapv str r)
+                    :listings (get counts #'file/ticket-entries)
+                    :stats (get counts #'file/ticket-dir?)}))]
+    (doseq [id ids]
+      (testing id
+        (is (= {:ids [id] :listings 0 :stats 1} (lookup id))
+            "its own ticket and no other, from one stat")))
+    (testing "a full id without a directory falls back to the listing"
+      (is (= {:ids [] :listings 1 :stats 1} (lookup absent-id)))
+      (is (= {:ids [] :listings 1 :stats 2} (lookup "0b0b0b0b-0000-4000-8000-000000000000"))
+          "a file named like a ticket is no ticket on either path"))
+    (testing "every other spelling goes to the listing as before"
+      (is (= {:ids [(nth ids 3)] :listings 1 :stats 1} (lookup "b0")) "a prefix")
+      (is (= {:ids [] :listings 1 :stats 0} (lookup (str/upper-case (first ids))))
+          "an id in upper case names no directory")
+      (is (= {:ids [(nth ids 3)] :listings 1 :stats 1} (lookup (subs (nth ids 3) 0 35)))
+          "an id one character short is a prefix"))))
 
 (defn- resolve-in
   "{:id :exit :err} of resolve-id over `s` for `ref`, its die trapped."
@@ -163,10 +191,19 @@
                  (sort refs))
               "its own id and each distinct link target, once each"))))))
 
-(deftest status-reads-one-cache-entry-per-link-instead-of-the-cache-file
-  (let [{:keys [root down up]} (linked-store!)
+(defn- plant-title!
+  "Rewrites the title of ticket `id`'s row in the cache file at `root`,
+  keeping its fingerprint, so a status that shows `title` read that entry."
+  [root id title]
+  (let [f (io/file root ".derived-cache.json")
+        cache (json/parse-string (slurp f))]
+    (is (contains? cache id) "the entry to plant into exists")
+    (spit f (json/generate-string (assoc-in cache [id ":row" ":title"] title)))))
+
+(deftest status-reads-the-cache-entries-of-its-links-in-one-pass
+  (let [{:keys [root down up done]} (linked-store!)
         cache (io/file root ".derived-cache.json")
-        reads [#'core/read-cache-file #'cache-row/read-entry]]
+        reads [#'core/read-cache-file #'cache-row/read-entries]]
     (doseq [fmt [[] ["--format=json"]]]
       (testing (pr-str fmt)
         (io/delete-file cache true)
@@ -174,21 +211,59 @@
           (is (zero? (:exit cold)) (:err cold))
           (is (.isFile cache) "the rows a cold status derived are written back")
           (is (= 1 (get counts #'core/read-cache-file)) "a miss reads the whole cache once")
-          (is (zero? (get counts #'cache-row/read-entry)) "there is no file to read an entry of")
+          (is (zero? (get counts #'cache-row/read-entries)) "there is no file to read entries of")
           (let [[warm counts] (counting reads #(status root down fmt))]
             (is (= cold warm) "the cached rows show the same status")
             (is (zero? (get counts #'core/read-cache-file)) "every link's entry hits")
-            (is (= 3 (get counts #'cache-row/read-entry))
-                "one entry read for each link that resolves: :up by id and by prefix, :done")))))
+            (is (= 1 (get counts #'cache-row/read-entries)) "one pass over the cache file")
+            (is (= #{up done}
+                   (set (second (first (get-in counts [::args #'cache-row/read-entries])))))
+                "for the tickets the links resolve to: :up by id and by prefix, :done")))))
+    (testing "the rows come from that pass"
+      (plant-title! root up "planted upstream")
+      (let [r (status root down [])]
+        (is (zero? (:exit r)) (:err r))
+        (is (str/includes? (:out r) "planted upstream") "the entry read in one pass is shown")
+        (is (nil? core/*cache-rows*) "the reading ends with the command")))
     (testing "an entry outdated by a later event is a miss"
-      (status root down [])
       (tik! root "set" up "result=shipped" "--actor" "seb")
       (let [[stale counts] (counting reads #(status root down []))
             fresh (do (io/delete-file cache true) (status root down []))]
         (is (zero? (:exit stale)) (:err stale))
+        (is (= 1 (get counts #'cache-row/read-entries)) "the pass still runs")
         (is (= 1 (get counts #'core/read-cache-file)) "the miss reads the whole cache")
+        (is (not (str/includes? (:out stale) "planted upstream")) "the stale row is not served")
         (is (str/includes? (:out stale) "(done)") "the upstream shows its new stage")
         (is (= fresh stale) "as a status derived without a cache shows it")))))
+
+(deftest a-status-of-one-link-reads-its-entry-alone
+  (let [{:keys [root up]} (linked-store!)
+        reads [#'core/read-cache-file #'cache-row/read-entries]
+        mid (str/trim (first (str/split-lines
+                              (tik! root "new" "task" "--title" "mid" "--actor" "seb"))))]
+    (tik! root "set" mid (str "link.depends-on=" up) "--actor" "seb")
+    (status root mid [])
+    (let [[r counts] (counting reads #(status root mid []))]
+      (is (zero? (:exit r)) (:err r))
+      (is (zero? (get counts #'core/read-cache-file)))
+      (is (= [[up]] (mapv (comp vec second) (get-in counts [::args #'cache-row/read-entries])))
+          "one entry, read as before"))))
+
+(deftest cache-rows-are-read-per-command
+  (let [{:keys [root down up]} (linked-store!)]
+    (status root down [])
+    (testing "a second command in the same process reads the file again"
+      (h/with-cli-root root
+        (fn []
+          (reset! core/cache-state {})
+          (let [seen (atom [])]
+            (core/call-with-cache-rows [up down]
+                                       #(swap! seen conj (get-in core/*cache-rows* [:entries up :row :title])))
+            (plant-title! root up "second reading")
+            (core/call-with-cache-rows [up down]
+                                       #(swap! seen conj (get-in core/*cache-rows* [:entries up :row :title])))
+            (is (= ["up" "second reading"] @seen))
+            (is (nil? core/*cache-rows*))))))))
 
 (deftest a-cache-entry-reads-like-the-whole-file
   (let [f (h/temp-file! "cache" ".json")]

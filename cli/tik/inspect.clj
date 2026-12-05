@@ -11,7 +11,7 @@
             [tik.args :refer [parse-value]]
             [tik.causal :as causal]
             [tik.cli-core :refer [cache-flush! display-title eval-instant link-facts
-                                  link-row link-row-lines load-ticket now resolve-id-soft
+                                  link-row-lines link-rows load-ticket now resolve-id-soft
                                   the-store ticket-ctx ticket-row]]
             [tik.derivation-cache :as dc]
             [tik.explain :as explain]
@@ -75,8 +75,7 @@
         resolve-text (memoize #(resolve-id-soft s %))
         resolve-target #(resolve-text (str %))
         blocked (vec (unmet-deps s t id state resolve-target))
-        link-rows (vec (sort-by :sort (map #(link-row s t % resolve-target)
-                                           (link-facts state))))
+        shown-links (vec (sort-by :sort (link-rows s t (link-facts state) resolve-target)))
         blocks (explain/explain process events t roles reached state)
         fact-entry (fn [path]
                      (select-keys (red/fact-status state path)
@@ -94,7 +93,7 @@
                                     :when (not (or (= :link (first path))
                                                    (= [:title] path)))]
                                 [path (fact-entry path)]))
-              :links link-rows
+              :links shown-links
               :blocks blocks
               ;; the qualifier travels with the answer: a machine reader
               ;; must be able to tell a complete derivation from a
@@ -140,7 +139,7 @@
                  :retracted (str "[retracted by " by "]")
                  :conflicted "[CONFLICTED]"
                  "")))
-    (when-let [rows (seq link-rows)]
+    (when-let [rows (seq shown-links)]
       (let [counts (->> rows (map :stage) (partition-by identity)
                         (map #(str (str/replace (first %) #"[()]" "")
                                    " " (count %))))]
