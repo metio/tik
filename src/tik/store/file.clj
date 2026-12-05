@@ -308,3 +308,31 @@
   files are written through (the real ones when nil)."
   ([root] (file-store root nil))
   ([root {:keys [ops]}] (->FileStore root ops)))
+
+(def ^:private create-marker
+  "The bytes every :ticket/create event holds. An EDN keyword has no
+  escape syntax and the canonical readers make no keyword, so an event
+  whose :event/type is :ticket/create spells it out literally."
+  ":ticket/create")
+
+(defn create-candidates
+  "A superset of the :ticket/create events of ticket `ticket-id` in store
+  `s`, read without parsing the rest of its log. On a file store that is
+  every loose event file whose bytes hold :ticket/create, parsed, plus
+  every packed event; any other store returns the whole log. Throws when
+  a candidate cannot be read, as `events` does for any file it reads."
+  [s ticket-id]
+  (if (instance? FileStore s)
+    (let [dir (ticket-dir (:root s) ticket-id)]
+      (if (.isDirectory dir)
+        (into (read-packed-events dir)
+              (keep (fn [^File f]
+                      (when (and (.isFile f) (str/ends-with? (.getName f) ".edn"))
+                        (let [text (String. (file-bytes f) "UTF-8")]
+                          (when (str/includes? text create-marker)
+                            (parse-event text
+                                         (str/replace (.getName f) #"\.edn$" "")
+                                         {:file (str f)}))))))
+              (.listFiles dir))
+        []))
+    (p/events s ticket-id)))

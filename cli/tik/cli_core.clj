@@ -563,43 +563,35 @@
       (seq absent) (assoc :missing-parents (vec (sort absent)))))))
 
 (def ^:dynamic *registry-events*
-  "A delay holding one run's registry events. The verify ladder runs
-  per ticket, so a whole-store audit binds this once and the rung-2
-  lookup costs one scan instead of one per ticket. Left unbound, every
-  call recomputes — which is what a single-ticket command wants, since
-  it must not read a trust base some earlier command cached."
+  "A delay holding one run's identity-registry tickets, as
+  `tik.verify/registry-tickets` returns them. The verify ladder runs per
+  ticket, so a whole-store audit binds this once and the rung-2 lookup
+  costs one scan instead of one per ticket. Left unbound, every call
+  recomputes — which is what a single-ticket command wants, since it must
+  not read a trust base some earlier command cached."
   nil)
 
-(defn- compute-registry-events
-  "Every event of every identity-registry ticket in the store
-  (tik.verify/registry-events)."
-  [s]
-  (verify/registry-events s))
-
 (defn registry-ticket-ids
-  "Ticket ids pinned to the identity-registry process."
+  "Ticket ids pinned to the identity-registry process, read now."
   [s]
-  (into []
-        (filter (fn [id]
-                  (try (some (fn [e]
-                               (and (= :ticket/create (:event/type e))
-                                    (let [p (get-in e [:event/body :ticket/process])]
-                                      (and (or (keyword? p) (string? p))
-                                           (= "identity-registry" (name p))))))
-                             (store/events s id))
-                       (catch Exception _ false))))
-        (store/ticket-ids s)))
+  (mapv first (verify/registry-tickets s)))
+
+(defn registry-tickets
+  "This run's identity-registry tickets as [id events] pairs, computed
+  once when a caller has bound `*registry-events*`."
+  [s]
+  (if *registry-events* @*registry-events* (verify/registry-tickets s)))
 
 (defn registry-events
   "This run's registry events, computed once when a caller has bound
   `*registry-events*`."
   [s]
-  (if *registry-events* @*registry-events* (compute-registry-events s)))
+  (into [] (mapcat second) (registry-tickets s)))
 
 (defn with-registry-events
-  "Run `f` with the store's registry events computed at most once."
+  "Run `f` with the store's registry tickets read at most once."
   [s f]
-  (binding [*registry-events* (delay (compute-registry-events s))] (f)))
+  (binding [*registry-events* (delay (verify/registry-tickets s))] (f)))
 
 (defn display-title
   "The title a lens shows: a [:title] fact supersedes the created

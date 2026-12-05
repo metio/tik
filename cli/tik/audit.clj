@@ -15,7 +15,7 @@
             [tik.canonical :as canonical]
             [tik.cli-core :refer [blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket
                                   cache-flush! now pq-signing-key put-signature! registry-events
-                                  registry-ticket-ids resolve-id
+                                  registry-tickets resolve-id
                                   role-register root root-dir-roots
                                   with-registry-events
                                   signing-key sidecar-names-for store-root-doc
@@ -983,7 +983,8 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
     ;; travel too (below), so a recipient re-earns the rung-2 lines from
     ;; the issuer's own signature rather than taking them on our word.
     (let [authors (into #{} (map :event/actor) (store/events s id))
-          reg (registry-events s)
+          regs (registry-tickets s)
+          reg (into [] (mapcat second) regs)
           granting (filterv #(contains? authors (:actor %))
                             (identity-trust/verified-bindings (root) reg))
           actors-file (io/file (root) "actors")
@@ -1015,11 +1016,10 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
           ;; nothing about them rests on this bundler being honest
           (doseq [b granting
                   :let [ev (:event b)
-                        rid (some (fn [rid]
-                                    (when (some #(= ev (:event/id %))
-                                                (store/events s rid))
+                        rid (some (fn [[rid evs]]
+                                    (when (some #(= ev (:event/id %)) evs)
                                       rid))
-                                  (registry-ticket-ids s))]
+                                  regs)]
                   :when rid]
             (io/copy (store/event-bytes s rid ev)
                      (io/file idir (str ev ".edn")))
@@ -1094,7 +1094,8 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
         {:keys [id state]} (load-ticket s ticket)
         phash (:process-hash state)
         out (io/file (or (:out opts) (str "tik-bundle-" (sid id) ".tgz")))]
-    (call-with-temp-dir "tik-bundle" #(write-bundle! s id state phash out runner %))))
+    (with-registry-events s
+      (fn [] (call-with-temp-dir "tik-bundle" #(write-bundle! s id state phash out runner %))))))
 
 (defn verify-definitions
   "Audit processes/by-hash/: every archived definition's bytes hash to
