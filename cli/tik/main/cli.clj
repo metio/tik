@@ -6,7 +6,8 @@
   seams as tik.main except the long-running verbs: serve, backend,
   notify and mcp are not on the table, so the image carries neither
   http-kit's server nor the board's HTTP, WebAuthn or MCP parsing."
-  (:require [briko.http]
+  (:require [briko.composite.bc]
+            [briko.http]
             [briko.json]
             [cheshire.core]
             [cheshire.factory]

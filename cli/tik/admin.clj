@@ -16,6 +16,7 @@
                                   now pin-refusal pq-sidecar registers-actors? pq-signing-key put-signature! resolve-id role-register roles-file
                                   root signing-key stage-delta the-store
                                   ticket-ctx]]
+            [tik.composite-key :as ck]
             [tik.dag :as dag]
             [tik.event :as event]
             [tik.explain :as explain]
@@ -120,38 +121,100 @@
               opts)
     (println "attested" (pr-str claim) "as" (actor opts))))
 
+(defn- invalid-actor-name!
+  "Refuse `actor-name` unless it is one plain principal."
+  [actor-name]
+  ;; the name is written verbatim into the actors registry
+  ;; (`<name> namespaces="…" <key>`); whitespace, a quote, or a newline
+  ;; would split it into a second, attacker-shaped line (binding a victim
+  ;; principal to a stray key) or widen the namespace restriction —
+  ;; reject it rather than corrupt the trust base
+  (when-not (identity/principal? actor-name)
+    (die (str "invalid actor name " (pr-str actor-name)
+              ": letters, digits and ._@+- only (the name is written"
+              " verbatim into the allowed-signers registry, where *, ?,"
+              " ! and , are principal patterns)"))))
+
+(defn- composite-registration
+  "The actors line registering the composite public key line `pubkey`
+  read from `pubkey-file` for `actor-name` in the namespaces `nss` (the
+  --namespaces text), refusing a key the registry already names."
+  [actor-name pubkey pubkey-file nss]
+  (let [pk (or (ck/parse-public-key-line pubkey)
+               (die (str pubkey-file " is not one " ck/key-type " public key line ("
+                         ck/key-type ", base64 of " (:public-key-bytes ck/scheme)
+                         " bytes, optional comment) - `tik key generate` prints one")))
+        _ (when-not (string? nss)
+            (die (str "a composite key is granted namespaces exactly: pass --namespaces"
+                      " with one or more of " (str/join "," (sort ck/contexts)))))
+        listed (str/split nss #"," -1)
+        line (try (ck/actors-line actor-name listed pk)
+                  (catch clojure.lang.ExceptionInfo e (die (str "tik actor add: " (ex-message e)))))
+        f (io/file (root) "actors")
+        fpr (ck/fingerprint pk)]
+    (when-let [r (and (.isFile f)
+                      (some #(when (= fpr (:fingerprint %)) %)
+                            (keep ck/parse-actors-line (str/split-lines (slurp f)))))]
+      (die (str "the key " (subs fpr 0 16) " is already registered"
+                (when (:actor r) (str " for " (:actor r))) "; a key is registered once")))
+    {:line line :fingerprint fpr}))
+
+(defn- add-actor!
+  "actor add <name> <pubkey-file> [--namespaces a,b]: append one
+  registration to the actors file."
+  [actor-name pubkey-file opts]
+  (invalid-actor-name! actor-name)
+  (let [pubkey (str/trim (slurp-existing "public key" pubkey-file))
+        composite? (str/starts-with? pubkey "mldsa")
+        {:keys [line fingerprint]}
+        (if composite?
+          (composite-registration actor-name pubkey pubkey-file (:namespaces opts))
+          (do (when (str/includes? pubkey "PRIVATE KEY-----")
+                (die (str pubkey-file " holds a private key; register its public key line,"
+                          " which `tik key public " pubkey-file "` prints")))
+              (when-not (identity/public-key-line? pubkey)
+                (die (str pubkey-file " is not one OpenSSH public key"
+                          " (type, base64 blob, optional comment, one line)")))
+              (when (contains? opts :namespaces)
+                (die (str "--namespaces is for composite keys; an OpenSSH key is"
+                          " registered for tik-* as before")))
+              {:line (sign/allowed-signers-line actor-name pubkey)
+               :fingerprint (sign/fingerprint pubkey)}))
+        f (io/file (root) "actors")
+        first-actor? (not (registers-actors?))]
+    (spit f (str line "\n") :append true)
+    (println "ok" fingerprint)
+    (when (and first-actor? (not (.isFile (io/file (root) "definitions.edn"))))
+      (binding [*out* *err*]
+        (println (str "note: with an actors file, tickets pin only published definitions"
+                      " - publish each with `tik process sign <name>`, or declare"
+                      " {:pin :any} in definitions.edn if this store does not sign them"))))))
+
+(defn- check-actors!
+  "actor check: report every composite key line of the actors file that
+  grants nothing, and exit 1 when there is one."
+  []
+  (let [f (io/file (root) "actors")
+        {:keys [keys errors]} (ck/read-actors (when (.isFile f) (slurp f)))]
+    (doseq [{:keys [line error]} errors]
+      (println (str "actors:" line ": " error)))
+    (if (seq errors)
+      (die (str (count errors) " composite key line" (when (< 1 (count errors)) "s")
+                " grant nothing"))
+      (println "ok" (count keys) (str "composite key" (when (not= 1 (count keys)) "s"))))))
+
 (defn cmd-actor
-  "actor add <name> <pubkey-file>: bind an actor to a key in the store's
-  allowed-signers registry (identity ladder rung 1, PLAN §9)."
-  [{:keys [pos]}]
-  (let [[sub actor-name pubkey-file] pos]
-    (when-not (and (= "add" sub) actor-name pubkey-file)
-      (die "usage: tik actor add <name> <pubkey-file>"))
-    ;; the name is written verbatim into the OpenSSH allowed-signers
-    ;; registry (`<name> namespaces="tik-*" <key>`); whitespace, a quote,
-    ;; or a newline would split it into a second, attacker-shaped line
-    ;; (binding a victim principal to a stray key) or widen the namespace
-    ;; restriction — reject it rather than corrupt the trust base
-    (when-not (identity/principal? actor-name)
-      (die (str "invalid actor name " (pr-str actor-name)
-                ": letters, digits and ._@+- only (the name is written"
-                " verbatim into the allowed-signers registry, where *, ?,"
-                " ! and , are principal patterns)")))
-    (let [pubkey (str/trim (slurp-existing "public key" pubkey-file))
-          _ (when-not (identity/public-key-line? pubkey)
-              (die (str pubkey-file " is not one OpenSSH public key"
-                        " (type, base64 blob, optional comment, one line)")))
-          line (sign/allowed-signers-line actor-name pubkey)
-          f (io/file (root) "actors")
-          first-actor? (not (registers-actors?))]
-      (spit f (str line "
-") :append true)
-      (println "ok" (sign/fingerprint pubkey))
-      (when (and first-actor? (not (.isFile (io/file (root) "definitions.edn"))))
-        (binding [*out* *err*]
-          (println (str "note: with an actors file, tickets pin only published definitions"
-                        " - publish each with `tik process sign <name>`, or declare"
-                        " {:pin :any} in definitions.edn if this store does not sign them")))))))
+  "actor add <name> <pubkey-file> [--namespaces a,b] | actor check: bind
+  an actor to a key in the store's actors registry (identity ladder rung
+  1, PLAN §9), or check its composite key lines (ADR 0055, point 5). An
+  OpenSSH key is registered for tik-*; a composite key only for the
+  namespaces --namespaces lists."
+  [{:keys [pos opts]}]
+  (let [[sub actor-name pubkey-file & more] pos]
+    (cond
+      (and (= "check" sub) (nil? actor-name)) (check-actors!)
+      (and (= "add" sub) actor-name pubkey-file (empty? more)) (add-actor! actor-name pubkey-file opts)
+      :else (die "usage: tik actor add <name> <pubkey-file> [--namespaces a,b] | tik actor check"))))
 
 (defn cmd-role
   "roles add <role> <actor> | roles remove <role> <actor>: the store's

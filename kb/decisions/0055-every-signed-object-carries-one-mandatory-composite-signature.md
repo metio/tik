@@ -438,6 +438,39 @@ What was checked, with GraalVM 25.0.4, babashka 1.13.229 and OpenSSL
   do not include ML-DSA, and its tested environments are Java 8 to 21,
   without GraalVM native-image.
 
+### Ticket 3: keys and their registration (2026-12-05)
+
+tik consumes `briko.composite` (briko 2026.12.5170227), and the
+prototype of ticket 1 (`tik.composite`, its two backends,
+`tik.composite-check` and tik's copy of the RFC vectors) is gone; briko's
+tests run the vectors now. `tik.composite-key` adds what is tik's: the key
+type `mldsa87-p384`, the closed set of context strings of point 2, the
+`actors` grammar of point 5 and refusals that name what a key file holds
+instead (an OpenSSH key of any type, a classical PKCS#8 key, a public key
+line). `tik key generate <file>` writes one key file through briko and
+prints the public key line; `tik key public` reads one from a file,
+`--key` or `TIK_KEY`. `tik actor add … --namespaces` registers a composite
+key and `tik actor check` reports composite lines that grant nothing.
+
+Decided in this ticket, most secure first:
+
+- A namespace outside the closed set is refused, like a pattern, so a
+  typo cannot leave a key silently without the grant its owner meant.
+- A key named on more than one line grants nothing on any of them,
+  rather than the first line winning, so an appended line can neither
+  hand a key to another actor nor widen its namespaces.
+- `actor add` takes no default namespaces for a composite key, so no key
+  gains a context its registrar did not type.
+- `key generate` prints the public key line instead of writing a `.pub`
+  file beside the key, so it writes exactly one file as point 4 says.
+
+Writes, the server and derivation still sign and verify with SSHSIG and
+the OpenSSH key in `TIK_KEY`; ticket 4 switches writes to the composite.
+Until then a composite key in `TIK_KEY` is read by `tik key public` only.
+A write refuses it before storing anything: SSHSIG signs after the event
+is stored, and `ssh-keygen` cannot read a composite key, so without that
+check the write would leave an unsigned event behind.
+
 ### The ECDSA nonce
 
 The P-384 half keeps the JDK's ECDSA, which draws each nonce from a
