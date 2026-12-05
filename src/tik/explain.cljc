@@ -145,17 +145,20 @@
   "[{:stage :satisfied :missing :blocks :hint?} ...] for the frontier.
   :missing is sorted by `actionability`. The 5-arity accepts an
   already-derived `reached` set so a caller holding one (the inbox
-  derives it for settledness too) pays for the stage fixpoint once."
+  derives it for settledness too) pays for the stage fixpoint once. The
+  6-arity also accepts the ticket `state` folded from `events`, so a
+  caller that already folded the log does not fold it again."
   ([process events now roles]
    (explain process events now roles
             (stage/effective-reached process events now roles)))
   ([process events now roles reached]
+   (explain process events now roles reached (red/ticket-state events)))
+  ([process _events now roles reached state]
    (shape/process process)
    (shape/optional-instant :now now)
    (shape/roles roles)
    (shape/plain-set :reached reached)
-   (let [state (red/ticket-state events)
-         ctx {:state state :process process :now now
+   (let [ctx {:state state :process process :now now
               :roles roles :reached reached :fact-memo (volatile! {})}
          pctx {:roles roles
                :sticky (set/intersection reached (stage/sticky-ids process))

@@ -37,12 +37,14 @@
   "The tickets this one `[:link :depends-on]`s that are NOT yet settled —
   the cross-ticket blockers `next` respects. Pure derivation over the
   store; the per-ticket kernel is untouched (dependency-readiness needs
-  many logs, so it lives in porcelain)."
-  [s t id]
-  (unmet-links (link-facts (:state (ticket-ctx s id)))
-               #(resolve-id-soft s %)
-               #(let [{:keys [process events roles]} (ticket-ctx s %)]
-                  (next-lens/settled? process events t roles))))
+  many logs, so it lives in porcelain). A caller that already folded the
+  ticket passes its `state`, which holds the link facts."
+  ([s t id] (unmet-deps s t id (:state (ticket-ctx s id))))
+  ([s t _id state]
+   (unmet-links (link-facts state)
+                #(resolve-id-soft s %)
+                #(let [{:keys [process events roles]} (ticket-ctx s %)]
+                   (next-lens/settled? process events t roles)))))
 
 (defn rows-resolver
   "resolve-id-soft over the ids of derived `rows` instead of the store:
@@ -65,6 +67,8 @@
         t (eval-instant opts)
         reached (stage/effective-reached process events t roles)
         current (stage/current-stages process reached)
+        blocked (vec (unmet-deps s t id state))
+        blocks (explain/explain process events t roles reached state)
         fact-entry (fn [path]
                      (select-keys (red/fact-status state path)
                                   [:status :value :by :note]))
@@ -76,14 +80,14 @@
                       :hash (:process-hash state)}
               :current (vec current)
               :reached (vec (sort-by str reached))
-              :blocked (vec (unmet-deps s t id))
+              :blocked blocked
               :facts (into {} (for [[path _] (:facts state)
                                     :when (not (or (= :link (first path))
                                                    (= [:title] path)))]
                                 [path (fact-entry path)]))
               :links (vec (sort-by :sort (map #(link-row s t %)
                                               (link-facts state))))
-              :blocks (explain/explain process events t roles reached)
+              :blocks blocks
               ;; the qualifier travels with the answer: a machine reader
               ;; must be able to tell a complete derivation from a
               ;; mid-sync one without parsing stderr
@@ -107,7 +111,7 @@
       (println "log:    " (str "INCOMPLETE — " (count missing-parents)
                                " referenced ancestor(s) absent; this view"
                                " may show conflicts a complete log resolves")))
-    (when-let [deps (seq (unmet-deps s t id))]
+    (when-let [deps (seq blocked)]
       (println "blocked:"
                (str/join ", "
                          (map (fn [{:keys [target tid]}]
@@ -142,7 +146,7 @@
       (println (tint "33" (str "as of:   " t "  (time travel — nothing is stored)"))))
     (println)
     (print (paint-explain
-            (explain/render (explain/explain process events t roles reached)))))
+            (explain/render blocks))))
     (cache-flush!)))
 
 (defn- no-frontier
@@ -175,10 +179,10 @@
 
 (defn cmd-explain [{:keys [pos opts]}]
   (let [s (the-store)
-        {:keys [events process roles]} (load-ticket s (first pos))
+        {:keys [events process roles state]} (load-ticket s (first pos))
         t (eval-instant opts)
         reached (stage/effective-reached process events t roles)
-        blocks (explain/explain process events t roles reached)
+        blocks (explain/explain process events t roles reached state)
         ;; `for-actor` narrows each block's :missing and counts the rest
         ;; as :hidden — it never drops a block, so an empty result here
         ;; is always the frontier's own emptiness, never the filter's
@@ -239,7 +243,8 @@
 
 (defn- cold-inbox-tickets
   "inbox-tickets for a one-shot command: settled? from the disk-cached
-  row, the full fold for every live ticket."
+  row, the full fold for every live ticket. Each live ticket's log is
+  read and folded once; its links and contributions come from that fold."
   [s t include-settled?]
   (let [rows (for [id (store/ticket-ids s)] [id (ticket-row s t id)])
         errors (vec (for [[id row] rows :when (:error row)]
@@ -250,12 +255,14 @@
                    id)]
     {:per-ticket (vec (for [id live-ids
                             :let [{:keys [events state process roles]} (ticket-ctx s id)
+                                  reached (stage/effective-reached process events t roles)
+                                  blocks (explain/explain process events t roles reached state)
                                   ;; an upstream that does not resolve names
                                   ;; its reference: an unknown dependency
                                   ;; never reads as met
                                   blocked-by (mapv #(or (:tid %) (:target %))
-                                                   (unmet-deps s t id))]]
-                        (cond-> (assoc (next-lens/contributions id process events t roles)
+                                                   (unmet-deps s t id state))]]
+                        (cond-> (assoc (next-lens/contributions id process events t roles reached blocks)
                                        :title (display-title state)
                                        :roles roles)
                           (seq blocked-by) (assoc :blocked-by blocked-by))))
