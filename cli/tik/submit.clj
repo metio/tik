@@ -143,7 +143,7 @@
         sig (or (unb64 sig) (die "the signature is not base64 - nothing was stored"))
         pq (when pq (or (unb64 pq) (die "the ML-DSA-65 signature is not base64 - nothing was stored")))
         b (batch tid bs sig pq)
-        result (admit/admit (assoc (core/admission-ctx opts) :require-signatures #{:ssh-ed25519}) b)]
+        result (admit/admit (core/admission-ctx opts) b)]
     (doseq [e (admit/admitted-events b result)]
       (store/append! s e))
     (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars b result)]

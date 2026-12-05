@@ -320,7 +320,7 @@
       (limits/refusal :submit/events (limits/who l actor) (str "at most " most " events and " most " sidecars per submit"))
 
       :else
-      (let [result (admit/admit (assoc (core/admission-ctx {:as actor}) :require-signatures #{:ssh-ed25519}) b)]
+      (let [result (admit/admit (core/admission-ctx {:as actor}) b)]
         (doseq [e (admit/admitted-events b result)]
           (store/append! s e))
         (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars b result)]

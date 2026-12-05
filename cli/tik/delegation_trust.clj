@@ -6,7 +6,9 @@
   events alone; this namespace adds the signatures.
 
   A delegation is trusted when its attestation carries a signature that
-  verifies as the delegator through `actors` alone. A key that rung 2 or
+  verifies as the delegator through `actors` alone: a composite `.csig.`
+  sidecar through the composite keys `actors` grants `tik-event`
+  (ADR 0055), or an SSHSIG `.sig.` sidecar through its OpenSSH lines. A key that rung 2 or
   another delegation grants cannot delegate, so there are no chains. With
   `{:delegation {:require-touch true}}` in `oidc.edn` that signature must
   also come from a security key, whose touch briko.sshsig already requires.
@@ -15,7 +17,10 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
+            [tik.composite-key :as ck]
             [tik.delegation :as delegation]
+            [tik.event-signature :as event-signature]
+            [tik.identity :as identity]
             [tik.sign :as sign]
             [briko.sshsig :as sshsig]
             [tik.store.protocol :as store]))
@@ -47,23 +52,42 @@
 (defn- sig-names [s ticket target]
   (filterv #(str/starts-with? % (str target ".sig.")) (store/sidecar-names s ticket)))
 
+(defn- composite-sigs
+  "The composite signature sidecars of event `target` as [{:name :signature}]."
+  [s ticket target]
+  (mapv (fn [n] {:name n :signature (store/read-sidecar s ticket n)})
+        (event-signature/sidecar-names (store/sidecar-names s ticket) target)))
+
 (defn- security-key? [sig]
   (some-> (sshsig/signer-key-type sig) (str/starts-with? "sk-")))
 
 (defn judge
   "Whether the delegation `d` is trusted, given the bytes of its event, its
-  detached signatures, the rung-1 allowed-signers `signers` text and the
-  policy: {:trusted? bool :why reason-or-nil}. Rung 1 alone counts, so a
-  caller passes only the lines a human curated, never a key a binding or
-  another delegation grants."
-  [d {:keys [bytes sigs signers policy]}]
+  detached SSHSIG signatures `sigs`, its composite signatures
+  `composite-sigs` ([{:name :signature}]), the rung-1 allowed-signers
+  `signers` text, the composite keys `composite` that `actors` registers
+  (tik.event-signature/registry) and the policy: {:trusted? bool :why
+  reason-or-nil}. Rung 1 alone counts, so a caller passes only the lines
+  a human curated, never a key a binding or another delegation grants.
+  The touch the policy may require comes from a security key's SSHSIG
+  over the same attestation, beside the signature that trusts it."
+  [d {:keys [bytes sigs composite-sigs signers composite policy]}]
   (let [rung-1 (filterv #(and % bytes (string? signers)
                               (true? (sign/verify-text signers bytes % (:actor d) sign/namespace-event)))
                         sigs)
+        composite-ok (some #(and bytes (:signature %)
+                                 (= :verified
+                                    (:verdict (event-signature/judge
+                                               (or composite {})
+                                               {:actor (:actor d) :event-id (:event d)
+                                                :event-bytes bytes :name (:name %)
+                                                :signature (:signature %)}))))
+                           composite-sigs)
         why (cond
               (seq (:problems d)) (str "malformed: " (str/join ", " (map name (:problems d))))
               (= ::malformed policy) "the delegation policy does not parse, so no delegation is trusted"
-              (empty? rung-1) (str "not signed by a key actors grants " (:actor d))
+              (and (empty? rung-1) (not composite-ok))
+              (str "not signed by a key actors grants " (:actor d))
               (and (:require-touch policy) (not-any? security-key? rung-1))
               "the store requires a security key, and a plain key signed it")]
     {:trusted? (nil? why) :why why}))
@@ -74,23 +98,40 @@
   [root s registry-events]
   (let [pol (policy root)
         actors (io/file root "actors")
-        signers (when (.isFile actors) (slurp actors))]
+        signers (when (.isFile actors) (slurp actors))
+        composite (when signers (event-signature/registry signers))]
     (mapv
      (fn [d]
        (let [bytes (when (:ticket d) (store/event-bytes s (:ticket d) (:event d)))
              sigs (when bytes (mapv #(store/read-sidecar s (:ticket d) %)
-                                    (sig-names s (:ticket d) (:event d))))]
-         (merge d (judge d {:bytes bytes :sigs sigs :signers signers :policy pol}))))
+                                    (sig-names s (:ticket d) (:event d))))
+             csigs (when bytes (composite-sigs s (:ticket d) (:event d)))]
+         (merge d (judge d {:bytes bytes :sigs sigs :composite-sigs csigs
+                            :signers signers :composite composite :policy pol}))))
      (delegation/delegations registry-events))))
 
 (defn credit
-  "The trusted delegation that covers `event` and whose key verifies
-  `sig` over `event-bytes`, or nil."
+  "The trusted delegation that covers `event` and whose OpenSSH key
+  verifies the SSHSIG `sig` over `event-bytes`, or nil."
   [assessed event ^bytes event-bytes sig]
   (some (fn [d]
           (when (and (:trusted? d)
                      (delegation/covers? d event)
+                     (identity/public-key-line? (:public-key d))
                      (true? (sign/verify-text (sign/allowed-signers-line (:actor d) (:public-key d))
                                               event-bytes sig (:actor d) sign/namespace-event)))
             d))
+        assessed))
+
+(defn credit-composite
+  "The trusted delegation that covers `event` and whose composite key
+  verifies the composite signature `sig` over `event-bytes` under the
+  event context, or nil."
+  [assessed event ^bytes event-bytes sig]
+  (some (fn [d]
+          (when (and (:trusted? d)
+                     (delegation/covers? d event))
+            (when-let [pk (ck/parse-public-key-line (:public-key d))]
+              (when (event-signature/verify-with-key pk event-bytes sig)
+                d))))
         assessed))

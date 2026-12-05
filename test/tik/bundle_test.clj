@@ -33,14 +33,16 @@
   (let [root (tmpdir "tik-bundle-rung2")
         key (io/file root "id_test")
         _ (h/keygen! key {:comment "k"})
-        env {"TIK_KEY" (str key)}
+        env {"TIK_KEY" (h/test-key)}
         _ (io/copy (io/file repo "processes/identity-registry.edn")
                    (io/file (doto (io/file root "processes") (.mkdirs))
                             "identity-registry.edn"))
         _ (tik! root env "actor" "add" "seb" (str key ".pub"))
+        _ (h/grant-composite! root "seb")
         _ (h/signs-no-definitions! root)
         id (str/trim (tik! root env "new" "identity-registry"
                            "--title" "registry"))
+        _ (h/sshsig! root id key)
         out (io/file root "evidence.tgz")
         _ (tik! root env "bundle" id "--out" (str out))
         dest (tmpdir "tik-bundle-rung2-dest")
@@ -57,15 +59,17 @@
   (let [root (tmpdir "tik-bundle-store")
         key (io/file root "id_test")
         _ (h/keygen! key {:comment "test key"})
-        env {"TIK_KEY" (str key)}
+        env {"TIK_KEY" (h/test-key)}
         _ (io/copy (io/file repo "processes/support-request.edn")
                    (io/file (doto (io/file root "processes") (.mkdirs))
                             "support-request.edn"))
         _ (tik! root env "actor" "add" "seb" (str key ".pub"))
+        _ (h/grant-composite! root "seb")
         _ (h/signs-no-definitions! root)
         id (str/trim (tik! root env "new" "support-request"
                            "--title" "bundled evidence"))
         _ (tik! root env "set" id "category=:billing" "severity=:low")
+        _ (h/sshsig! root id key)
         out (io/file root "evidence.tgz")
         _ (tik! root env "bundle" id "--out" (str out))
         dest (tmpdir "tik-bundle-dest")

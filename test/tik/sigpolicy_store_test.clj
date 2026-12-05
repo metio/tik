@@ -29,7 +29,10 @@
   "{:require #{:ssh-ed25519 :ml-dsa-65} :from #inst \"2000-01-01T00:00:00Z\"}")
 
 (defn- store
-  "A store with seb's SSH key in actors, an ML-DSA key file and the support-request process."
+  "A store with seb's SSH key and composite key in actors, an ML-DSA key
+  file and the support-request process. Writes sign with the composite
+  key (ADR 0055); `classical!` adds the SSHSIG signatures this policy of
+  ADR 0036 asks for."
   []
   (let [root (h/temp-dir! "tik-sigpolicy")
         key (io/file root "id_test")
@@ -41,9 +44,11 @@
              (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
     (h/tik! {:root root :actor "seb" :env {"TIK_KEY" (str key)}} "actor" "add" "seb" (str key ".pub"))
     (h/signs-no-definitions! root)
+    (spit (io/file root "actors") (str (h/composite-actors-line "seb" "seb") "\n") :append true)
     (spit (io/file root "pq-signers")
           (str "seb namespaces=\"tik-*\" ml-dsa-65 " (:public-key-b64 pq-key) "\n"))
-    {:root root :env {"TIK_KEY" (str key) "TIK_PQ_KEY" (str pq)}}))
+    {:root root :ssh (str key)
+     :env {"TIK_KEY" (:file (h/composite-key! "seb")) "TIK_PQ_KEY" (str pq)}}))
 
 (defn- tik
   "The result of tik run with `args` against the store as seb, with stdout and stderr joined as :all."
@@ -81,10 +86,18 @@
   "stdout and stderr of tik rederive over the unpacked bundle at `dest`."
   [st dest] (:all (tik st "rederive" (str dest))))
 
-(defn- passes?
-  "Whether all three verifiers pass the ticket. verify.sh is asked only
-  where the host's OpenSSL can check ML-DSA-65, and must otherwise fail."
+(defn- classical!
+  "Add seb's SSHSIG signature to every event of ticket `id` that lacks
+  one, and nothing else."
   [st id]
+  (tik (update st :env dissoc "TIK_PQ_KEY") "sign" id "--key" (:ssh st)))
+
+(defn- passes?
+  "Whether all three verifiers pass the ticket, once seb's events carry
+  their SSHSIG signatures. verify.sh is asked only where the host's
+  OpenSSL can check ML-DSA-65, and must otherwise fail."
+  [st id]
+  (classical! st id)
   (let [dest (bundle! st id)
         sh-out (verify-sh dest)
         rd (rederive st dest)
@@ -148,7 +161,7 @@
 (deftest a-write-the-policy-would-reject-stores-nothing
   (doseq [[why env-change policy]
           [["no ML-DSA key from :from on" #(dissoc % "TIK_PQ_KEY") past-policy]
-           ["no classical key" #(dissoc % "TIK_KEY") future-policy]
+           ["no classical key" #(assoc % "TIK_KEY" "") future-policy]
            ["a malformed policy" identity "{:require #{:ml-dsa-65} :from #inst \"2000-01-01T00:00:00Z\"}"]]]
     (testing why
       (let [st (store)

@@ -31,8 +31,8 @@
       (let [r (tik* root "lint")]
         (is (= 1 (:exit r)))
         (is (re-find (re-pattern (str short " has no description")) (:out r)))
-        (is (re-find #"unsigned event" (:out r))
-            "unsigned events are findings too")
+        (is (not (re-find #"unsigned event" (:out r)))
+            "every write is signed, so no event is reported unsigned")
         (is (re-find (re-pattern (str "tik set " short " description="))
                      (:out r))
             "the finding names the fixing command")))

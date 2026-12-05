@@ -3,4 +3,6 @@
  ;; removes the run's temp root (tik.harness) when a run ends inside a
  ;; JVM that keeps going, such as a REPL; the JVM's own exit removes it
  ;; through a shutdown hook
- :kaocha.hooks/post-run [tik.harness/post-run]}
+ :kaocha.hooks/post-run [tik.harness/post-run]
+ ;; in-process writes sign with the run's composite test key (tik.harness)
+ :kaocha.hooks/pre-load [tik.harness/pre-load]}

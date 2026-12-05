@@ -7,6 +7,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.authenticator :as a]
+            [tik.composite-key]
             [tik.harness :as h]
             [tik.passkey :as passkey]
             [tik.serve :as serve]
@@ -17,23 +18,23 @@
 (def ^:private origin "http://localhost:7777")
 
 (defn- store!
-  "A store whose actors file registers alice and bob with fresh keys, and
+  "A store whose actors file registers alice and bob with composite keys, and
   which holds one identity-registry ticket. Returns {:root :registry :as},
   :as running tik as an actor with that actor's key."
   []
   (let [root (h/temp-dir! "tik-board-http")
-        keys* {"alice" (io/file root "alice_key") "bob" (io/file root "bob_key")}]
+        keys* {"alice" (h/composite-key! "alice") "bob" (h/composite-key! "bob")}]
     (.mkdirs (io/file root "tickets"))
     (io/make-parents (io/file root "processes" "x"))
     (io/copy (io/file (System/getProperty "user.dir") "processes" "identity-registry.edn")
              (io/file root "processes" "identity-registry.edn"))
     (spit (io/file root "actors")
           (str/join (for [[who k] keys*]
-                      (str who " namespaces=\"tik-*\" " (h/keygen! k {:comment who}) "\n"))))
+                      (str (tik.composite-key/actors-line who ["tik-event"] (:public-key k)) "\n"))))
     (h/signs-no-definitions! root)
     (let [as (fn [who & args]
                (apply h/tik! {:root root :dir root :actor who
-                              :env {"NO_COLOR" "1" "TIK_KEY" (str (keys* who))}}
+                              :env {"NO_COLOR" "1" "TIK_KEY" (:file (keys* who))}}
                       args))
           registry (str/trim (first (str/split-lines (:out (as "alice" "new" "identity-registry" "--title" "registry")))))]
       {:root root :registry registry :as as})))
