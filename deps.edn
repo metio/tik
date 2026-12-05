@@ -1,8 +1,8 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 {:paths ["src" "cli" "skills"]
- :deps {org.clojure/clojure {:mvn/version "1.12.7"}
-        metosin/malli {:mvn/version "0.20.3"}
+ :deps {org.clojure/clojure {:mvn/version "1.12.8"}
+        metosin/malli {:mvn/version "0.20.4"}
         ;; briko reads JSON strictly within bounds (briko.json) and makes
         ;; HTTP requests with deadlines and body limits (briko.http); it
         ;; brings babashka.fs and babashka.process for the JVM, which bb
@@ -53,7 +53,7 @@
                       ;; an in-process real IMAP/POP3/SMTP server for the mail
                       ;; ingestion end-to-end tests (JVM suite only; never in
                       ;; the native binary or babashka)
-                      com.icegreen/greenmail {:mvn/version "2.1.15"}}
+                      com.icegreen/greenmail {:mvn/version "2.1.16"}}
          :main-opts ["-m" "kaocha.runner"]}
   :bench {:extra-paths ["dev"]
           :extra-deps {criterium/criterium {:mvn/version "0.4.6"}}
@@ -71,11 +71,11 @@
                           http-kit/http-kit {:mvn/version "2.8.1"}
                           ;; eastwood analyze+evals the test sources, so the mail
                           ;; e2e test's GreenMail must resolve on its classpath
-                          com.icegreen/greenmail {:mvn/version "2.1.15"}
+                          com.icegreen/greenmail {:mvn/version "2.1.16"}
                           com.github.clj-easy/graal-build-time {:mvn/version "1.0.6"}}
              :main-opts ["-m" "eastwood.lint"
                          "{:source-paths [\"src\" \"cli\"] :test-paths [\"test\"]}"]}
-  :splint {:extra-deps {io.github.noahtheduke/splint {:mvn/version "1.25.0"}}
+  :splint {:extra-deps {io.github.noahtheduke/splint {:mvn/version "1.26.0"}}
            :main-opts ["-m" "noahtheduke.splint" "src" "cli" "test"]}
   :cljfmt {:extra-deps {dev.weavejester/cljfmt {:mvn/version "0.16.6"}}
            :main-opts ["-m" "cljfmt.main"]}

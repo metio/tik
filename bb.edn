@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: 0BSD
 {:paths ["src" "cli" "skills"]
  ;; the same briko pin as deps.edn
- :deps {metosin/malli {:mvn/version "0.20.3"}
+ :deps {metosin/malli {:mvn/version "0.20.4"}
         io.github.metio/briko {:git/tag "2026.12.5170227"
                                :git/sha "ed3b173c9a1619930452d459de17d8e88142c155"}}
  :tasks
