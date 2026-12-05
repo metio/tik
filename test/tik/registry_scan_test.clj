@@ -206,3 +206,12 @@
           (is (= (:exit full) (:exit scoped)))
           (is (= (:out full) (:out scoped))))
         (is (= (with-full-scan #(bundle-files root id)) (bundle-files root id)))))))
+
+(deftest a-directory-named-like-an-event-hides-no-registry
+  (let [{:keys [root store]} (h/temp-store!)
+        reg (h/seed-ticket! store {:process :identity-registry :title "registry"})
+        plain (h/seed-ticket! store {:process :task :title "plain"})]
+    (doseq [e [reg plain]]
+      (.mkdirs (io/file (h/events-dir root (:event/ticket e)) "not-an-event.edn")))
+    (is (= [(:event/ticket reg)] (mapv first (verify/registry-tickets store))))
+    (is (= (full-scan-registry-tickets store) (verify/registry-tickets store)))))

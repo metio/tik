@@ -315,6 +315,16 @@
   whose :event/type is :ticket/create spells it out literally."
   ":ticket/create")
 
+(defn- loose-text
+  "The text of the loose event file `f`, or nil when `f` is no regular
+  file, which `events` skips as well. The file is read first and checked
+  only when the read fails: across a store of 20000 event files, two stats
+  per file cost as much time as reading every file."
+  [^File f]
+  (try (String. (Files/readAllBytes (.toPath f)) "UTF-8")
+       (catch java.io.IOException e
+         (when (.isFile f) (throw e)))))
+
 (defn create-candidates
   "A superset of the :ticket/create events of ticket `ticket-id` in store
   `s`, read without parsing the rest of its log. On a file store that is
@@ -327,8 +337,8 @@
       (if (.isDirectory dir)
         (into (read-packed-events dir)
               (keep (fn [^File f]
-                      (when (and (.isFile f) (str/ends-with? (.getName f) ".edn"))
-                        (let [text (String. (file-bytes f) "UTF-8")]
+                      (when (str/ends-with? (.getName f) ".edn")
+                        (when-let [text (loose-text f)]
                           (when (str/includes? text create-marker)
                             (parse-event text
                                          (str/replace (.getName f) #"\.edn$" "")
