@@ -169,8 +169,9 @@ before=$(tickets_here)
 if ! as_smoke new ci-failure --title "composite write" --no-repo > "${work}/cwrite.out" 2>&1; then
   fail "write: a composite write failed" "${work}/cwrite.out"
 else
-  cid=$(head -n 1 "${work}/cwrite.out")
-  if [ -z "$(find "${store}/tickets/${cid}" -name "*.csig.$(cfpr "${work}/smoke_ckey")")" ]; then
+  # under babashka a warning may come first, so take the first line that is an id
+  cid=$(grep -Em1 '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' "${work}/cwrite.out")
+  if [ -z "${cid}" ] || [ -z "$(find "${store}/tickets/${cid}" -name "*.csig.$(cfpr "${work}/smoke_ckey")")" ]; then
     fail "write: no composite sidecar for the smoke key" "${work}/cwrite.out"
   elif ! "${bin}" verify "${cid}" > "${work}/cwrite-verify.out" 2>&1 \
        || ! grep -q "signed by smoke" "${work}/cwrite-verify.out"; then
