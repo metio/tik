@@ -5,7 +5,8 @@
 # Drive a built binary through everything a long-running local install
 # uses: `serve` answering the board and MCP in both protocol eras, one
 # sweep of each sync bridge (github, gitlab, redmine, odoo) and of
-# `bridge imap`, `bridge pimdir`, `backend` firing a scheduled bridge sweep, `notify`
+# `bridge imap`, `bridge pimdir`, `key generate` and `key public` on a
+# composite key, `backend` firing a scheduled bridge sweep, `notify`
 # delivering one hint to `notify watch`, `notify channel` bounding its
 # stdin, one multi-store backend
 # serving two stores with their own keys and MCP tokens, and one running
@@ -284,6 +285,33 @@ PATH="${work}/bin:${PATH}" sweep gitlab-tunnel gitlab --config "${work}/gitlab-t
 sweep redmine redmine --config "${work}/redmine.edn"
 sweep odoo odoo --config "${work}/odoo.edn"
 sweep imap imap --config "${work}/imap.edn"
+
+# Composite keys: deriving the public key expands the ML-DSA-87 seed on
+# briko.composite's backend, which the native image reaches only when
+# tik.main requires briko.composite.bc; without it the binary fails here
+# with "Could not locate briko/composite/bc__init.class". babashka signs
+# through openssl, which needs ML-DSA-87 (3.5 or later) for this check;
+# only that backend may skip it, so a native binary always runs it.
+if "${bin}" key generate "${work}/composite_key" > "${work}/composite.pub" 2> "${work}/composite.err"; then
+  if [ "$(stat -c %a "${work}/composite_key")" != 600 ]; then
+    fail "key generate: the key file is not rw-------" "${work}/composite.err"
+  elif ! grep -q '^mldsa87-p384 [A-Za-z0-9+/]*=*$' "${work}/composite.pub"; then
+    fail "key generate: no mldsa87-p384 public key line" "${work}/composite.pub" "${work}/composite.err"
+  elif ! "${bin}" key public "${work}/composite_key" > "${work}/composite.again" 2> "${work}/composite.err" \
+       || ! cmp -s "${work}/composite.pub" "${work}/composite.again"; then
+    fail "key public: the public key read back differs" "${work}/composite.again" "${work}/composite.err"
+  elif "${bin}" key public --key "${work}/bridge_key" > /dev/null 2> "${work}/composite.ssh" \
+       || ! grep -q "OpenSSH private key (ssh-ed25519)" "${work}/composite.ssh"; then
+    fail "key public: an OpenSSH key was not refused" "${work}/composite.ssh"
+  else
+    ok "key: a composite key generated, read back, and an OpenSSH key refused"
+  fi
+elif grep -q "ML-DSA-87 backend openssl failed" "${work}/composite.err" \
+     && ! openssl list -signature-algorithms 2>/dev/null | grep -q ML-DSA-87; then
+  echo "skip key: this openssl has no ML-DSA-87 for babashka's composite keys"
+else
+  fail "key generate: no composite key" "${work}/composite.err"
+fi
 
 # A pimdir store built from the vendored storage-v1 schema holding one
 # message under its BLAKE3 name, computed once and written here, since
