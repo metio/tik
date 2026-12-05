@@ -7,8 +7,8 @@
         ;; HTTP requests with deadlines and body limits (briko.http); it
         ;; brings babashka.fs and babashka.process for the JVM, which bb
         ;; carries itself
-        io.github.metio/briko {:git/tag "2026.12.1210038"
-                               :git/sha "215339ec91c22e8859094feb1928434b0c134797"}
+        io.github.metio/briko {:git/tag "2026.12.5170227"
+                               :git/sha "ed3b173c9a1619930452d459de17d8e88142c155"}
         ;; bb ships cheshire built-in; the JVM needs it declared. The
         ;; OIDC bridge and MCP server reach it via requiring-resolve so
         ;; the kernel never loads JSON machinery.
@@ -28,10 +28,11 @@
         ;; commons-codec's Blake3 and Base32 are pure Java, with no
         ;; reflection or native code for the native image to close over
         commons-codec/commons-codec {:mvn/version "1.23.0"}
-        ;; tik.composite.bc signs the ML-DSA-87 half of the RFC 10073
+        ;; briko.composite.bc signs the ML-DSA-87 half of the RFC 10073
         ;; composite with BouncyCastle, because the JDK's ML-DSA takes no
-        ;; FIPS 204 context string (ADR 0055); pure Java, so the native
-        ;; image carries what is reachable and bb.edn omits it
+        ;; FIPS 204 context string (ADR 0055); briko leaves declaring it to
+        ;; its consumers. Pure Java, so the native image carries what is
+        ;; reachable; bb.edn omits it, as babashka signs through openssl
         org.bouncycastle/bcprov-jdk18on {:mvn/version "1.87"}}
  :aliases
  {;; the native binary's closed world: bb ships httpkit as a builtin,

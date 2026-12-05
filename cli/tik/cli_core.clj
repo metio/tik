@@ -17,6 +17,7 @@
             [clojure.walk :as walk]
             [tik.args :refer [read-edn-file]]
             [tik.canonical :as canonical]
+            [tik.composite-key :as composite-key]
             [tik.context :as context]
             [tik.store.sqlite :as sqlite]
             [tik.templates :as templates]
@@ -489,6 +490,12 @@
   [s event opts]
   (check-signature-policy! event opts)
   (check-pin-policy! event opts)
+  (when-let [k (signing-key opts)]
+    ;; SSHSIG signs after the event is stored, so a key ssh-keygen cannot
+    ;; read would leave an unsigned event behind
+    (when (composite-key/composite-key-file? k)
+      (die (str k " is a composite key, and writes do not sign with one yet;"
+                " point TIK_KEY or --key at your OpenSSH key - nothing was written"))))
   (let [bytes (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8")
         pq (when-let [k (pq-signing-key opts)]
              (pq-sidecar k (:event/actor event) (:event/id event) bytes))]

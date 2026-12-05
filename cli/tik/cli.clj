@@ -22,6 +22,7 @@
             [tik.effects :as effects]
             [tik.gallery :as gallery]
             [tik.inspect :as inspect]
+            [tik.keys :as key-cmd]
             [tik.linting :as linting]
             [tik.passkey :as passkey]
             [tik.query :as query]
@@ -340,7 +341,13 @@
   tik work record|week|cost                     work evidence (H6): telemetry claims in,
                                                 machine-drafted human-signed records out,
                                                 usage totals derived — never stored
-  tik actor add <name> <key.pub>                register a signer (identity rung 1)
+  tik actor add <name> <key.pub>                register a signer (identity rung 1);
+        [--namespaces tik-event,…]              a composite key names its namespaces
+  tik actor check                               report actors lines that grant nothing
+  tik key generate <file>                       write a new composite key (mode 0600),
+                                                print its public key line
+  tik key public [<file>]                       the public key line of a composite key
+                                                (default --key or TIK_KEY)
   tik sign <id> [--key K]                       sign your events (or set TIK_KEY to
                                                 sign every write as it happens)
   tik reprocess <id> <new.edn> [--reason R]     migrate ONE ticket onto a newer version
@@ -442,7 +449,7 @@
     "expect-bindings" "expect-definition" "expect-stage" "facts" "force"
     "format" "from" "github" "help" "hidden" "host" "intro" "issuer" "jwks" "jwks-url"
     "key"
-    "links" "list" "long" "mailbox" "mcp-token-file" "model" "name" "no-repo" "out" "params" "parent" "parent-title"
+    "links" "list" "long" "mailbox" "mcp-token-file" "model" "name" "namespaces" "no-repo" "out" "params" "parent" "parent-title"
     "password" "password-command" "password-file" "period" "population" "port" "pricing" "public-key" "published-only"
     "reason" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
     "threshold" "title"
@@ -543,6 +550,7 @@
       "gallery" (gallery/cmd-gallery parsed)
       "lint"    (linting/cmd-lint parsed)
       "actor"   (admin/cmd-actor parsed)
+      "key"     (key-cmd/cmd-key parsed)
       ;; `tik roles` alone is the read-only view; a positional makes it
       ;; the register's add/remove, so one noun owns one subject
       "roles"   (if (seq (:pos parsed))

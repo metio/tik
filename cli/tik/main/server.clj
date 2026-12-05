@@ -6,7 +6,8 @@
   long-running verbs only. tik.backend runs a single-store pipeline and
   tik.mcp every tool through tik.cli/run-argv in process, so the whole
   verb table is still reachable from here."
-  (:require [briko.http]
+  (:require [briko.composite.bc]
+            [briko.http]
             [briko.json]
             [cheshire.core]
             [cheshire.factory]

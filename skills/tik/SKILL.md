@@ -22,7 +22,14 @@ or `.tik/`. Commands find it git-style: `TIK_ROOT` env wins, else the
 nearest ancestor with such a marker, else the current directory. Signing
 needs `TIK_KEY` (a path to an ed25519 private key) and `TIK_ACTOR` (your
 actor name, registered in the store's `actors` file: letters, digits and
-`._@+-` only). Confirm with `tik ls`.
+`._@+-` only). Confirm with `tik ls`. Post-quantum composite keys
+(ML-DSA-87 + ECDSA P-384, ADR 0055) come from `tik key generate <file>`,
+which writes one owner-only PEM key and prints its `mldsa87-p384` public
+line; register it with `tik actor add <name> <key.pub> --namespaces
+tik-event,…` (namespaces listed exactly, no `tik-*`) and check a
+hand-edited registry with `tik actor check`. Writes do not sign with a
+composite key yet, and `tik key public` refuses an OpenSSH key, P-384
+included.
 
 A store's **backend** is derived from its own shape, never a global
 setting: a `tickets/` tree is the file/git store (sha256sum-auditable, the

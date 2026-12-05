@@ -47,6 +47,47 @@ That holds for an ECDSA security key (`ecdsa-sk`) too: tik reads its flag
 in process, and only a touched signature is passed on to `ssh-keygen` for
 the cryptographic check.
 
+### Composite keys
+
+tik is moving to one post-quantum signature on every signed object: an
+RFC 10073 composite of ML-DSA-87 and ECDSA P-384
+(`id-MLDSA87-ECDSA-P384-SHA512`), which counts only when both halves
+verify. Writes still sign with the OpenSSH key in `TIK_KEY` until a later
+release switches them over; the key and its registration exist already:
+
+```sh
+tik key generate ~/.config/tik/key > key.pub
+tik actor add alice key.pub --namespaces tik-event,tik-process
+tik actor check
+```
+
+`key generate` writes one new file, a PEM `PRIVATE KEY` (PKCS#8 with the
+composite OID) readable by its owner only, and prints its public key line,
+`mldsa87-p384 <base64>`, with the fingerprint on stderr. It never replaces
+an existing file. `tik key public <file>`, or `tik key public` with
+`--key` or `TIK_KEY`, prints the line again. Reading a key file is refused
+when group or others may read it, when it is a symbolic link, and when it
+holds anything but a composite key: an OpenSSH key of any type, including
+`ecdsa-sha2-nistp384`, is not one, because neither half of a composite
+key may be used on its own.
+
+A composite key is registered in `actors` as
+
+```text
+alice namespaces="tik-event,tik-process" mldsa87-p384 <base64> [comment]
+```
+
+The namespaces are listed exactly, each one of `tik-event`, `tik-process`,
+`tik-witness`, `tik-anchor`, `tik-skill-manifest`, `tik-evidence-bundle`
+and `tik-actor-proof`. A pattern such as `tik-*` is refused, so a key
+signs witness marks or anchors only when its line names `tik-witness` or
+`tik-anchor`. A composite line with any other option, a pattern, an
+unknown namespace, a principal list, or a malformed key grants nothing,
+and neither does a key named on more than one line. `actor add` refuses
+each of these before writing, and `actor check` reports every such line
+in a hand-edited registry and exits 1. OpenSSH skips composite lines as
+keys it cannot read, so the file keeps working for SSH signatures.
+
 Exporting `TIK_KEY` signs every write as it happens; `sign` catches up on
 your own earlier events, and only your own — signing somebody else's would
 assert something false. `witness` countersigns a ticket's head, and one
