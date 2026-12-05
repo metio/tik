@@ -597,7 +597,10 @@ which admits exactly the actions its actor may take on a ticket right now.
   only, never values, from verified events only) and `from` equal to `to`;
   a path covers the facts below it. Without `--facts` you get stage hints
   only, exactly as before, and against a notifier too old to route facts
-  `--facts` refuses to start. `tik notify channel` delivers the same hints as a Claude Code
+  `--facts` refuses to start. `--ttl PT10M` bounds the subscription (one
+  hour without it): the notifier ends it then, and the watch ends itself
+  10 s later with a line on stderr if the notifier has not, so a wait on
+  it never outlasts its time to live. `tik notify channel` delivers the same hints as a Claude Code
   channel, for a session started with
   `--dangerously-load-development-channels server:<name>`; it speaks only
   the legacy `initialize` handshake (`server/discover` answers -32601), and

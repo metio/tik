@@ -238,6 +238,19 @@
   (atom {:cursors cursors :co {} :registry {} :sinks {} :buckets {} :rows {}
          :compiled {}}))
 
+(defn swap-with!
+  "Swap atom `a` with `f`, which takes its value and returns [new-value
+  result], and return the result of the application that took effect.
+  swap! may call `f` more than once; each call replaces the result, and
+  the last call is the one whose value was stored."
+  [a f]
+  (let [result (volatile! nil)]
+    (swap! a (fn [v]
+               (let [[v' r] (f v)]
+                 (vreset! result r)
+                 v')))
+    @result))
+
 (defn- compiled
   "The compiled predicate of `selector`, compiled once and kept in the state `st`."
   [st selector]
@@ -279,9 +292,14 @@
   "Drain the coalescer at `now-ms` and hand every due hint to the
   subscribers whose selector its ticket satisfies, within their rate."
   [st {:keys [window-ms rate verbose?]} now-ms]
-  (let [[co due] (n/drain (:co @st) now-ms window-ms)
-        [registry expired] (n/expire (:registry @st) now-ms)]
-    (swap! st assoc :co co :registry registry)
+  ;; a connection thread registers subscribers into the same atom, so the
+  ;; expiry pass reads and writes the registry in one step: a registry
+  ;; read before a subscription arrived and written back after it would
+  ;; drop that subscription, which then neither expires nor hears a hint
+  (let [[due expired] (swap-with! st (fn [m]
+                                       (let [[co due] (n/drain (:co m) now-ms window-ms)
+                                             [registry expired] (n/expire (:registry m) now-ms)]
+                                         [(assoc m :co co :registry registry) [due expired]])))]
     (doseq [id expired]
       (when-let [sink (get-in @st [:sinks id])]
         (when (instance? SocketSink sink)
@@ -434,19 +452,28 @@
             (if refused
               (refuse! refused)
               (let [now (System/currentTimeMillis)
-                    [registry why] (n/subscribe (:registry @st) id
-                                                (assoc request :principal user)
-                                                (readable-stores stores user) now)]
+                    readable (readable-stores stores user)
+                    ;; registered in one step against the registry as it is
+                    ;; then, so a concurrent registration or expiry pass is
+                    ;; never overwritten by a copy read before it
+                    [sub why] (swap-with! st (fn [m]
+                                               (let [[registry why] (n/subscribe (:registry m) id
+                                                                                 (assoc request :principal user)
+                                                                                 readable now)]
+                                                 (if why
+                                                   [m [nil why]]
+                                                   [(-> m (assoc :registry registry)
+                                                        (assoc-in [:sinks id] (->SocketSink ch out)))
+                                                    [(get-in registry [:subs id]) nil]]))))]
                 (if why
                   (refuse! why)
-                  (do (swap! st (fn [m] (-> m (assoc :registry registry)
-                                            (assoc-in [:sinks id] (->SocketSink ch out)))))
+                  (do
                       ;; naming the facts tells a subscriber that this
                       ;; notifier routes them; an older one leaves the key out
                       (write-line! out (cond-> {:op "subscribed" :store (:store request)
-                                                :expires_ms (get-in registry [:subs id :expires-ms])}
-                                         (seq (get-in registry [:subs id :facts]))
-                                         (assoc :facts (get-in registry [:subs id :facts]))))
+                                                :expires_ms (:expires-ms sub)}
+                                         (seq (:facts sub))
+                                         (assoc :facts (:facts sub))))
                       ;; the subscriber says nothing more; its end of stream ends it
                       (while (some? (read-line-capped r n/max-request-bytes)))
                       (swap! st (fn [m] (-> m (update :registry n/unsubscribe id)
@@ -550,6 +577,32 @@
 
 ;; ------------------------------------------------------------ subscribers
 
+(def ^:dynamic *subscription-grace-ms*
+  "How long past its time to live a subscriber waits for the notifier to
+  end the subscription before it ends it itself."
+  10000)
+
+(defn- end-at-deadline!
+  "Close the subscriber's channel `ch` once `ms` milliseconds have passed.
+  The notifier ends a subscription at its time to live, but only while its
+  loop runs and the subscription is still registered; a subscriber whose
+  notifier stalls or loses it would otherwise wait forever and keep its
+  caller waiting with it. Closing the channel ends the hints like an
+  expiry does."
+  [^SocketChannel ch ms]
+  (doto (Thread. ^Runnable
+         (fn []
+           (try
+             (Thread/sleep (long ms))
+             (when (.isOpen ch)
+               (log "the notifier did not end the subscription at its time to live; ending it here")
+               (.close ch))
+             (catch InterruptedException _ nil)
+             (catch java.io.IOException _ nil)))
+         "tik-notify-deadline")
+    (.setDaemon true)
+    (.start)))
+
 (defn- subscribe-over-socket!
   "Connect to the notifier at `path`, subscribe, and return
   [reader channel] once it acknowledged; dies on a refusal, and when
@@ -560,11 +613,13 @@
                 (catch Exception e (die (str "no notifier answers on " path ": " (ex-message e)))))
         out (Channels/newOutputStream ch)
         r (BufferedReader. (InputStreamReader. (Channels/newInputStream ch) "UTF-8"))]
+    (end-at-deadline! ch (+ (* 1000 (long (or ttl (quot n/default-ttl-ms 1000))))
+                            (long *subscription-grace-ms*)))
     (write-line! out (cond-> {:op "subscribe" :store store}
                        where (assoc :selector where)
                        (seq facts) (assoc :facts facts)
                        ttl (assoc :ttl_seconds ttl)))
-    (let [ack (some-> (.readLine r) json-parse)]
+    (let [ack (some-> (try (.readLine r) (catch java.io.IOException _ nil)) json-parse)]
       (when-not (= "subscribed" (get ack "op"))
         (die (str "the notifier refused: " (get ack "reason" "no answer"))))
       (when (and (seq facts) (not (sequential? (get ack "facts"))))
@@ -577,7 +632,8 @@
   until the subscription ends."
   [^BufferedReader r]
   (lazy-seq
-   (when-let [l (.readLine r)]
+   ;; a channel closed at the subscriber's own deadline ends the hints too
+   (when-let [l (try (.readLine r) (catch java.io.IOException _ nil))]
      (let [m (try (json-parse l) (catch Exception _ nil))]
        (condp = (get m "op")
          "hint" (cons (select-keys m (map name n/fact-hint-keys)) (hint-lines r))

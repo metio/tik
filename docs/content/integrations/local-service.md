@@ -627,7 +627,14 @@ the sender's row was forgotten.
 tik notify --config ~/.config/tik/notify.edn          # the notifier
 tik notify watch --store work --where "stage=:asked"  # one JSON line per hint
 tik notify watch --store work --facts merge.queue     # ... and per change of merge.queue
+tik notify watch --store work --ttl PT10M             # ... for ten minutes at most
 ```
+
+A watch ends when its subscription does: at `--ttl`, or after an hour
+without it. The notifier ends the subscription; if it has not done so
+10 seconds after the time to live, the watch closes the connection
+itself and says so on stderr, so a script that waits on a watch is
+never held longer than the time it asked for.
 
 See [Claude Code](/integrations/claude-code/) for the notifier's config
 and what a hint holds.
