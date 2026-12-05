@@ -340,19 +340,21 @@ In this order, each its own ticket; none is minted by this record.
 
 ### Ticket 1: the ML-DSA provider (2026-12-05)
 
-The ML-DSA-87 half runs on BouncyCastle (`bcprov-jdk18on` 1.87) on the
-JVM and in the native image, and on the `openssl` program (3.5 or later)
-under babashka. The classical half and the pre-hash stay on the JDK in
-every runtime, so the two halves of a signature run on separate
-implementations and one library's defect cannot forge both. The classical
-half is a parameter of the scheme: `tik.composite` implements both
-`id-MLDSA87-Ed448-SHAKE256` and `id-MLDSA87-ECDSA-P384-SHA512` (OID
-1.3.6.1.5.5.7.6.49), the pairing pasejo adopted on 2026-12-05, each as a
-value the caller names. `tik.composite.bc` and `tik.composite.openssl`
-are the two ML-DSA backends, and `tik.composite-check` runs one set of
-expectations per scheme over the RFC 10073 vectors (`test/rfc10073/`,
-pinned by SHA-256 in `SOURCE.edn`) on all three runtimes. Nothing writes
-or derives through it yet; ticket 2 moves it into briko.
+`tik.composite` implements `id-MLDSA87-ECDSA-P384-SHA512` (OID
+1.3.6.1.5.5.7.6.49), the pairing pasejo uses, which the maintainer chose
+for tik on 2026-12-05 in place of `id-MLDSA87-Ed448-SHAKE256`. The
+ML-DSA-87 half runs on BouncyCastle (`bcprov-jdk18on` 1.87) on the JVM
+and in the native image, and on the `openssl` program (3.5 or later)
+under babashka. The ECDSA P-384 half and the SHA-512 pre-hash stay on the
+JDK in every runtime, so the two halves of a signature run on separate
+implementations and one library's defect cannot forge both. A scheme is a
+value the caller names, carrying its label, pre-hash, sizes and classical
+half, so another RFC 10073 row would be one more such value; only P-384
+is defined. `tik.composite.bc` and `tik.composite.openssl` are the two
+ML-DSA backends, and `tik.composite-check` runs one set of expectations
+over the RFC 10073 vectors (`test/rfc10073/`, pinned by SHA-256 in
+`SOURCE.edn`) on all three runtimes. Nothing writes or derives through it
+yet; ticket 2 moves it into briko.
 
 What was checked, with GraalVM 25.0.4, babashka 1.13.229 and OpenSSL
 3.5.8 on the development host:
@@ -366,42 +368,53 @@ What was checked, with GraalVM 25.0.4, babashka 1.13.229 and OpenSSL
   (`s` and `sWithContext`) on the JVM and in a native image built from
   `tik.composite-check`.
 - babashka cannot load BouncyCastle (`Unable to resolve classname`), but
-  carries the JDK's Ed448 and `SHAKE256-512`. `openssl pkeyutl` takes the
+  carries the JDK's ECDSA and SHA-512. `openssl pkeyutl` takes the
   context as `-pkeyopt hexcontext-string:` and the key on stdin, so the
   composite signs and verifies under babashka, and the two backends
   verify each other's signatures.
-- Both schemes pass every expectation on all three runtimes. For P-384
-  the JDK's `SHA384withECDSA` produces and checks the DER Ecdsa-Sig-Value
-  RFC 10073 requires, and takes the RFC 5915 private key once it is
-  wrapped in PKCS#8. The JDK draws each ECDSA nonce at random (two
-  signatures over the same input with the same key differ, also under
-  babashka) and offers no RFC 6979 derivation. BouncyCastle derives the
-  nonce by RFC 6979 through `HMacDSAKCalculator` (two signatures equal)
-  and draws it at random by default; a hedged nonce (RFC 6979 with added
-  randomness) was not checked in either. Ed448 is deterministic by
-  construction and has no nonce to get wrong. Moving the P-384 half to
-  BouncyCastle for RFC 6979 would put both halves on one library and
-  leave babashka on the JDK's random nonce.
+- The scheme passes every expectation on all three runtimes. The JDK's
+  `SHA384withECDSA` produces and checks the DER Ecdsa-Sig-Value RFC 10073
+  requires, and takes the RFC 5915 private key once it is wrapped in
+  PKCS#8, so the composite signature is 4635 to 4731 bytes.
 - No FIPS-validated module offers ML-DSA on the JVM: the approved
   algorithms of BC-FJA 2.1.1 (CMVP certificate 4943, read 2026-12-05)
   do not include ML-DSA, and its tested environments are Java 8 to 21,
   without GraalVM native-image.
 
-The alternatives, ranked most secure first, then most reusable, then
-fastest:
+### The ECDSA nonce
 
-- BouncyCastle for the ML-DSA half, the JDK for the classical half and
-  the pre-hash, `openssl` under babashka, chosen: a maintained public API with the
-  context string, independent implementations for the two halves, and
+The P-384 half keeps the JDK's ECDSA, which draws each nonce from a
+`SecureRandom`: two signatures over the same input with the same key
+differ, on the JVM and under babashka, and the JDK offers no RFC 6979
+derivation. BouncyCastle derives the nonce by RFC 6979 through
+`HMacDSAKCalculator` (two signatures equal), so deterministic nonces would
+put both halves on BouncyCastle and give up the separate implementations,
+while babashka would still sign with the JDK's random nonce. A hedged
+nonce (RFC 6979 with added randomness) was not checked in either library.
+
+The trade-off is a dependency on the random source. A source that repeats
+or biases nonces can leak the P-384 private key from its signatures, which
+breaks the classical half. The ML-DSA-87 half signs hedged and stays
+secure with a failed random source, so the composite still holds as long
+as ML-DSA-87 does; a P-384 key that signed under a suspect source is
+rotated all the same.
+
+### Alternatives for the providers
+
+Ranked most secure first, then most reusable, then fastest:
+
+- BouncyCastle for the ML-DSA half, the JDK for the ECDSA half and the
+  pre-hash, `openssl` under babashka, chosen: a maintained public API with
+  the context string, independent implementations for the two halves, and
   one construction that runs in all three runtimes.
-- BouncyCastle for both halves: one library fewer to reason about, but a
-  single defect could then affect both halves, and babashka would still
-  need the JDK's classical half. For P-384 it would buy RFC 6979 nonces.
-- BouncyCastle's own composite signature (JCA, OID
-  1.3.6.1.5.5.7.6.51, checked for the Ed448 row only): verifies both RFC
-  vector signatures in 1.87, but
-  runs both halves on BouncyCastle and is reached through a registered
-  JCA provider; it can serve as a second verifier in briko's tests.
+- BouncyCastle for both halves: RFC 6979 nonces for P-384, but a single
+  defect could then affect both halves, and babashka would still need the
+  JDK's ECDSA.
+- BouncyCastle's own composite signature (JCA, checked for the
+  Ed448 row, OID 1.3.6.1.5.5.7.6.51, only): verifies both RFC vector
+  signatures in 1.87, but runs both halves on BouncyCastle and is reached
+  through a registered JCA provider; it can serve as a second verifier in
+  briko's tests.
 - The JDK's internal `signInternal`: an unsupported API that can change
   in any update, needs module flags and reflection, and cannot run under
   babashka.
