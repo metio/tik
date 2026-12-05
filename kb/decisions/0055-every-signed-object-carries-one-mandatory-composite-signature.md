@@ -12,15 +12,16 @@ supersedes: 0036-post-quantum-signatures-are-hybrid
 
 Proposed on 2026-12-05 under ticket 35706bfc of the metio store and
 accepted by the maintainer on 2026-12-05 after reviewing that ticket,
-together with the scheme of point 1. Nothing is implemented yet; the
-order in which it lands is under "Implementation tickets". It writes
-down the maintainer's decision of 2026-12-05 and settles the points
+and amended the same day under ticket 132e94c6 to the scheme point 1
+now names. Apart from the prototype of ticket 1, nothing is implemented
+yet; the order in which it lands is under "Implementation tickets". It
+writes down the maintainer's decision of 2026-12-05 and settles the points
 that decision left open. Where two designs compete, the choice
 ranks them most secure first, then most extensible and re-usable, then
 simplest, and names the rejected ones.
 
 **Every object tik signs carries exactly one signature: an RFC 10073
-composite of ML-DSA-87 and a classical Edwards-curve signature, which
+composite of ML-DSA-87 and a classical ECDSA P-384 signature, which
 counts only when both halves verify. There is no switch that turns it
 off, no environment variable that falls back to a classical signature,
 and no store file whose absence means "classical". Derivation credits
@@ -29,38 +30,72 @@ the store's signed migration anchor lists the event as verified.**
 
 The maintainer decided ML-DSA-87 (CNSA 2.0), a composite in the RFC
 10073 format pasejo uses, and Ed25519 as its classical half. RFC 10073
-defines no ML-DSA-87 + Ed25519 composite (see Context), so point 1
-takes the composite the RFC does define for ML-DSA-87 with an Edwards
-curve, `id-MLDSA87-Ed448-SHAKE256`. The maintainer chose that composite
-on 2026-12-05 after reviewing ticket 35706bfc (kajero b914d579 and
-3947398a), in place of an Ed25519 classical half.
+defines no ML-DSA-87 + Ed25519 composite (see Context), so this record
+was accepted with the composite the RFC defines for ML-DSA-87 with an
+Edwards curve, `id-MLDSA87-Ed448-SHAKE256`. Later on 2026-12-05 pasejo
+chose `id-MLDSA87-ECDSA-P384-SHA512` after its research found Ed448 in
+hardware on no platform it checked, and the maintainer amended this
+record to the same composite, so tik and pasejo share one RFC 10073 row
+and one set of test vectors (kajero b914d579 and f1c852d2). Point 1
+keeps Ed448 among the rejected alternatives with its reasons.
 
-1. **The scheme is `id-MLDSA87-Ed448-SHAKE256` (RFC 10073, OID
-   1.3.6.1.5.5.7.6.51).** Both halves sign the RFC's message
+1. **The scheme is `id-MLDSA87-ECDSA-P384-SHA512` (RFC 10073, OID
+   1.3.6.1.5.5.7.6.49).** Both halves sign the RFC's message
    representative `M' = Prefix ‖ Label ‖ len(ctx) ‖ ctx ‖ PH(M)`, with
-   PH = SHAKE256 at 64 bytes of output. ML-DSA-87 signs `M'` with the
-   label as its FIPS 204 context string, and Ed448 signs `M'`. The
-   composite public key is 2649 bytes (ML-DSA-87 2592 ‖ Ed448 57), the
-   private key 89 bytes (ML-DSA seed 32 ‖ Ed448 57), the signature 4741
-   bytes (ML-DSA-87 4627 ‖ Ed448 114), all as RFC 10073 Table 6 states.
-   ML-DSA signs in the hedged variant, the FIPS 204 default and what
-   pasejo uses.
+   PH = SHA-512. ML-DSA-87 signs `M'` with the label as its FIPS 204
+   context string, and ECDSA on P-384 signs `M'` with SHA-384. The
+   composite public key is 2689 bytes (ML-DSA-87 2592 ‖ the uncompressed
+   P-384 point 97) and the private key 96 bytes (ML-DSA seed 32 ‖ the
+   RFC 5915 `ECPrivateKey` 64, DER with the curve and without the public
+   key), as RFC 10073 Table 6 states. The ECDSA half is the DER
+   `Ecdsa-Sig-Value` of 8 to 104 bytes, so the signature is 4635 to 4731
+   bytes (ML-DSA-87 4627 ‖ DER ECDSA) and varies in length. ML-DSA signs
+   in the hedged variant, the FIPS 204 default and what pasejo uses.
+
+   The ECDSA nonce is drawn at random. The P-384 half runs on the JDK's
+   ECDSA with a `SecureRandom`, which keeps it on a different
+   implementation from the ML-DSA-87 half (BouncyCastle on the JVM and in
+   the native image, OpenSSL under babashka), so one library's defect
+   cannot forge both. Deterministic nonces after RFC 6979 were declined:
+   the JDK has no RFC 6979 mode, so they would need BouncyCastle for both
+   halves, and babashka would still sign with the JDK's random nonce. The
+   price is a dependency on the random source: one that repeats or
+   biases nonces can leak the P-384 private key and break the classical
+   half. The ML-DSA-87 half signs hedged and stays secure with a failed
+   random source, so the composite still holds as long as ML-DSA-87
+   does; a key that signed under a suspect source is rotated all the
+   same. The prototype's checks are under "Implementation notes".
 
    The alternatives, ranked:
-   - `id-MLDSA87-Ed448-SHAKE256`, chosen by the maintainer on
-     2026-12-05: it keeps the decided ML-DSA-87,
-     keeps the decided RFC 10073 format with a registered OID, a label
-     and test vectors any other RFC 10073 implementation agrees on, and
-     raises the classical half from about 128 to about 224 bits of
-     classical security. OpenSSH has no Ed448 key type, so the classical
-     half can never be an SSH key reused from elsewhere, which settles
-     the dedicated-key question of point 4 by construction.
+   - `id-MLDSA87-ECDSA-P384-SHA512`, chosen by the maintainer on
+     2026-12-05: it keeps the decided ML-DSA-87 and the RFC 10073 format
+     with a registered OID, a label and test vectors any other RFC 10073
+     implementation agrees on. It is the pairing pasejo uses, so metio
+     signs with one row and tests against one set of vectors. RFC 10073
+     §10.4 recommends it for applications that need Level 5 throughout,
+     and P-384 is the CNSA classical curve, with about 192 bits of
+     classical security. P-384 keys can live in hardware (YubiKeys, the
+     Android TEE) and stay non-extractable in browsers (kajero
+     f1c852d2), which a later maintainer or witness key can use. The
+     JDK carries ECDSA P-384 in every runtime tik has, babashka
+     included.
+   - `id-MLDSA87-Ed448-SHAKE256` (OID 1.3.6.1.5.5.7.6.51), with which
+     this record was first accepted, rejected on the same day: about 224
+     bits of classical security, no per-signature nonce to get wrong,
+     and no OpenSSH key type that a reused key could come from. But
+     pasejo's research found Ed448 in hardware or non-extractable
+     storage on no platform it checked (Android KeyMint and StrongBox,
+     the Apple Secure Enclave, YubiKey PIV and OpenPGP, WebCrypto in
+     three browsers, Windows CNG, Linux) and only a pre-release, unaudited
+     Rust implementation, so pasejo chose P-384, and a second pairing in
+     tik would split metio's signatures across two rows, two sets of
+     vectors and two verifiers.
    - A private ML-DSA-87 + Ed25519 composite built with the RFC 10073
      construction under a label of our own, rejected: it has no OID, no
      external vectors and no second implementation to test against, so
      tik would be the only verifier of its own format.
-   - `id-MLDSA65-Ed25519-SHA512`, pasejo's composite: standard, shares
-     pasejo's vectors byte for byte, but drops the decided ML-DSA-87.
+   - `id-MLDSA65-Ed25519-SHA512`, pasejo's composite before 2026-12-05:
+     standard, but drops the decided ML-DSA-87.
 
 2. **Every signed object, one scheme.** The composite signs, each under
    its own context string `ctx`, which takes over the domain separation
@@ -104,9 +139,10 @@ on 2026-12-05 after reviewing ticket 35706bfc (kajero b914d579 and
 4. **A dedicated key, generated as one composite.** `tik key generate`
    generates both halves together and writes one file: PEM `PRIVATE
    KEY`, a PKCS#8 structure with the composite OID whose private key is
-   the RFC 10073 encoding (ML-DSA seed ‖ Ed448 private key), mode 0600,
-   refused when group or others may read it. `TIK_KEY` names that file;
-   an OpenSSH key there is refused with a pointer to `tik key generate`.
+   the RFC 10073 encoding (ML-DSA seed ‖ P-384 `ECPrivateKey`), mode
+   0600, refused when group or others may read it. `TIK_KEY` names that
+   file; an OpenSSH key there, an `ecdsa-sha2-nistp384` key included, is
+   refused with a pointer to `tik key generate`.
    Neither half is used outside the composite, which RFC 10073 requires
    and BSI TR-02102-1 §5.3.4 asks of hybrid key material. Converting an
    existing Ed25519 SSH key into the classical half was declined: that
@@ -117,7 +153,7 @@ on 2026-12-05 after reviewing ticket 35706bfc (kajero b914d579 and
    a signer process of tik's own.
 
 5. **Keys are registered in `actors`.** A line reads
-   `<actor> namespaces="tik-event,tik-process" mldsa87-ed448 <base64 composite public key> [comment]`.
+   `<actor> namespaces="tik-event,tik-process" mldsa87-p384 <base64 composite public key> [comment]`.
    Namespaces are listed exactly; patterns such as `tik-*` are refused
    for composite keys, so a key gains `tik-witness` or `tik-anchor` only
    by naming it. After a store's migration its `ssh-ed25519` lines are
@@ -177,7 +213,7 @@ on 2026-12-05 after reviewing ticket 35706bfc (kajero b914d579 and
    uncredited in the anchor. Re-signing every old event with the
    composite was declined: it needs the live key of every historic
    actor, including another organisation's agent and the GitHub bridge,
-   adds about 97 MB of sidecars (20,495 events at 4741 bytes), and
+   adds about 97 MB of sidecars (20,495 events at up to 4731 bytes), and
    proves no more than the anchor does, since both rest on Ed25519
    verifying at migration time. Keeping classical verification for old
    events was declined because it is the classical path the decision
@@ -201,7 +237,7 @@ on 2026-12-05 after reviewing ticket 35706bfc (kajero b914d579 and
 
 10. **Wrappers hold composite keys.** `tik-claude` reads the
     organisation's composite key from pasejo at
-    `tik/<org>/claude-mldsa87-ed448` beside the existing
+    `tik/<org>/claude-mldsa87-p384` beside the existing
     `tik/<org>/claude`, which signs nothing after migration; the
     algorithm in the path lets a later key live beside it during a
     rotation. `tik-serve` loads the same key into its runtime directory,
@@ -217,8 +253,8 @@ on 2026-12-05 after reviewing ticket 35706bfc (kajero b914d579 and
 
 11. **Checkable without tik.** The bundle's `verify.sh` verifies
     composite signatures with OpenSSL 3.5 or later: it builds `M'` with
-    `openssl dgst -shake256 -xoflen 64`, verifies the ML-DSA-87 half
-    with the label as context string and the Ed448 half over `M'`, and
+    `openssl dgst -sha512`, verifies the ML-DSA-87 half with the label as
+    context string and the ECDSA P-384 half over `M'` with SHA-384, and
     fails a signature it cannot check. The bundle format takes a version
     step (ADR 0025).
 
@@ -226,8 +262,8 @@ on 2026-12-05 after reviewing ticket 35706bfc (kajero b914d579 and
     through briko, so composite key generation, PEM files, fingerprints,
     signing and verification belong there, parameterised by the RFC
     10073 row, so kajero can adopt the same code (research question q07)
-    and the same verifier can test pasejo's ML-DSA-65 + Ed25519 vectors
-    as well as the RFC's.
+    and the same verifier can test pasejo's vectors as well as the
+    RFC's.
 
 ## Context
 
@@ -276,14 +312,20 @@ API accepts one, whether BouncyCastle does so inside tik's native image,
 and whether the `openssl pkeyutl` command line takes an ML-DSA context
 string. The first implementation ticket answers these.
 
-pasejo signs with `id-MLDSA65-Ed25519-SHA512` (kajero 027cd4b2); its
-vectors in `crates/pasejo-protocol/vectors/console.json` test the shared
-construction, not the ML-DSA-87 row.
+pasejo signed with `id-MLDSA65-Ed25519-SHA512` (kajero 027cd4b2) and
+chose `id-MLDSA87-ECDSA-P384-SHA512` on 2026-12-05 (kajero f1c852d2).
+Its research found Ed448 in hardware or non-extractable storage on no
+platform it checked, P-384 in hardware on the Android TEE and YubiKeys
+and non-extractable in every browser, and only a pre-release, unaudited
+Rust implementation of Ed448. tik's keys live in a pasejo store in
+software either way, so for tik the hardware finding weighs less than
+the reuse of one pairing and one set of vectors.
 
 ## Consequences
 
-- Every signed event carries a 4741-byte composite sidecar instead of a
-  short SSHSIG file; ADR 0036 would have added 3309 bytes beside it.
+- Every signed event carries a composite sidecar of 4635 to 4731 bytes
+  instead of a short SSHSIG file; ADR 0036 would have added 3309 bytes
+  beside it.
 - The metio store, and every other store a later tik reads, must be
   migrated before that tik's derivation filter reaches it, or its
   tickets derive nothing. The tickets below order the work so that the
@@ -309,7 +351,7 @@ construction, not the ML-DSA-87 row.
 - **ADR 0036 as accepted, with ML-DSA-87.** Keeps a separable sidecar
   that a store can switch off by deleting a file, and leaves derivation
   blind to signatures; the maintainer decided against an opt-in.
-- **ML-DSA-87 alone.** Smaller by 114 bytes, but rests everything on a
+- **ML-DSA-87 alone.** Smaller by up to 104 bytes, but rests everything on a
   scheme standardised in 2024; the composite keeps a classical floor if
   an ML-DSA implementation is flawed, which is the reason the maintainer
   gave.
@@ -324,7 +366,7 @@ construction, not the ML-DSA-87 row.
 
 In this order, each its own ticket; none is minted by this record.
 
-1. tik: prototype `id-MLDSA87-Ed448-SHAKE256` on the JVM, babashka and native-image against the RFC 10073 vectors, and choose between the JDK and BouncyCastle for the ML-DSA context string
+1. tik: prototype the RFC 10073 composite on the JVM, babashka and native-image against the RFC 10073 vectors, and choose between the JDK and BouncyCastle for the ML-DSA context string (done; it implements `id-MLDSA87-ECDSA-P384-SHA512` only)
 2. briko: RFC 10073 composite keys, PEM key files, fingerprints, signing and verification, tested against the RFC's and pasejo's vectors
 3. tik: `actors` lines for composite keys with exact namespaces, `tik key generate`, and `TIK_KEY` naming a composite key
 4. tik: every write signs its event with the composite and refuses without a key; the server and bundle import verify composite sidecars
@@ -335,6 +377,21 @@ In this order, each its own ticket; none is minted by this record.
 9. metio store: explain the unsigned events (q16), register composite keys, sign the migration anchor and remove the `ssh-ed25519` lines
 10. tik: derivation credits only events a composite signature or the migration anchor covers, with cached verdicts and explain reasons
 11. tik: remove ADR 0036's code and the SSHSIG event path outside `tik migrate composite`, and update the skill, the CLI documentation and ADRs 0037 to 0039
+
+The tickets of steps 2 and 3 (cb1c5baa and 34e4b152) were minted while
+the scheme was Ed448 and still name it in their intent; they implement
+the scheme of point 1.
+
+## Open items
+
+- YubiKey 6, not released when this record was amended, is said to
+  add post-quantum keys in hardware. Once Yubico documents it, check
+  whether it signs ML-DSA-87, whether it takes the FIPS 204 context
+  string RFC 10073 needs, and whether it signs the caller's `M'` rather
+  than hashing the message itself. If all three hold, a hardware-held
+  maintainer or witness key could sign the ML-DSA-87 half, and the
+  security-key SSHSIG of point 10 would no longer be needed for user
+  presence.
 
 ## Implementation notes
 
