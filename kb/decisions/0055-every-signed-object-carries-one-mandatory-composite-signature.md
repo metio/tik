@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-12-05
 title: Every signed object carries one mandatory RFC 10073 composite ML-DSA-87 signature, with no toggle and no classical-only path
 supersedes: 0036-post-quantum-signatures-are-hybrid
@@ -10,9 +10,12 @@ supersedes: 0036-post-quantum-signatures-are-hybrid
 
 ## Decision
 
-Proposed on 2026-12-05 under ticket 35706bfc of the metio store. It
-writes down the maintainer's decision of 2026-12-05 and settles the
-points that decision left open. Where two designs compete, the choice
+Proposed on 2026-12-05 under ticket 35706bfc of the metio store and
+accepted by the maintainer on 2026-12-05 after reviewing that ticket,
+together with the scheme of point 1. Nothing is implemented yet; the
+order in which it lands is under "Implementation tickets". It writes
+down the maintainer's decision of 2026-12-05 and settles the points
+that decision left open. Where two designs compete, the choice
 ranks them most secure first, then most extensible and re-usable, then
 simplest, and names the rejected ones.
 
@@ -27,10 +30,10 @@ the store's signed migration anchor lists the event as verified.**
 The maintainer decided ML-DSA-87 (CNSA 2.0), a composite in the RFC
 10073 format pasejo uses, and Ed25519 as its classical half. RFC 10073
 defines no ML-DSA-87 + Ed25519 composite (see Context), so point 1
-proposes the composite the RFC does define for ML-DSA-87 with an
-Edwards curve, `id-MLDSA87-Ed448-SHAKE256`. That is the one place where
-this record departs from the letter of the decision, and it needs the
-maintainer's answer before the record is accepted.
+takes the composite the RFC does define for ML-DSA-87 with an Edwards
+curve, `id-MLDSA87-Ed448-SHAKE256`. The maintainer chose that composite
+on 2026-12-05 after reviewing ticket 35706bfc (kajero b914d579 and
+3947398a), in place of an Ed25519 classical half.
 
 1. **The scheme is `id-MLDSA87-Ed448-SHAKE256` (RFC 10073, OID
    1.3.6.1.5.5.7.6.51).** Both halves sign the RFC's message
@@ -44,7 +47,8 @@ maintainer's answer before the record is accepted.
    pasejo uses.
 
    The alternatives, ranked:
-   - `id-MLDSA87-Ed448-SHAKE256`, chosen: it keeps the decided ML-DSA-87,
+   - `id-MLDSA87-Ed448-SHAKE256`, chosen by the maintainer on
+     2026-12-05: it keeps the decided ML-DSA-87,
      keeps the decided RFC 10073 format with a registered OID, a label
      and test vectors any other RFC 10073 implementation agrees on, and
      raises the classical half from about 128 to about 224 bits of
@@ -52,12 +56,9 @@ maintainer's answer before the record is accepted.
      half can never be an SSH key reused from elsewhere, which settles
      the dedicated-key question of point 4 by construction.
    - A private ML-DSA-87 + Ed25519 composite built with the RFC 10073
-     construction under a label of our own (`COMPSIG-MLDSA87-Ed25519-SHA512`):
-     keeps both decided parameters, but has no OID, no external vectors
-     and no second implementation to test against, so tik would be the
-     only verifier of its own format. It is the fallback if the
-     maintainer keeps Ed25519; the construction, key handling and every
-     other point of this record would stay as written.
+     construction under a label of our own, rejected: it has no OID, no
+     external vectors and no second implementation to test against, so
+     tik would be the only verifier of its own format.
    - `id-MLDSA65-Ed25519-SHA512`, pasejo's composite: standard, shares
      pasejo's vectors byte for byte, but drops the decided ML-DSA-87.
 
