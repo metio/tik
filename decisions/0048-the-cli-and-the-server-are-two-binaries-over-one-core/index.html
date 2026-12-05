@@ -1,0 +1,232 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta content="metio.wtf" name=author><meta content="tik" name=subject><meta content="a process system, not a ticket system: stage is derived, never stored" name=description><meta name=viewport content="width=device-width,initial-scale=1"><meta property="og:site_name" content="tik"><meta property="og:title" content="tik keeps one binary until the server stops linking the CLI's verbs, then ships tik and tik-server from one commit over one shared core · tik"><meta property="og:description" content="a process system, not a ticket system: stage is derived, never stored"><meta property="og:type" content="article"><meta property="og:url" content="https://tik.projects.metio.wtf/decisions/0048-the-cli-and-the-server-are-two-binaries-over-one-core/"><meta property="og:locale" content="en"><meta property="og:image" content="https://tik.projects.metio.wtf/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="tik keeps one binary until the server stops linking the CLI's verbs, then ships tik and tik-server from one commit over one shared core · tik"><meta name=twitter:description content="a process system, not a ticket system: stage is derived, never stored"><meta name=twitter:image content="https://tik.projects.metio.wtf/og-image.png"><meta name=fediverse:creator content="@sebhoss@mastodon.online"><script type=application/ld+json>{"@context":"https://schema.org","@type":"TechArticle","author":{"@type":"Organization","name":"metio.wtf"},"dateModified":"2026-12-02T14:39:14+01:00","datePublished":"2026-12-03T00:00:00Z","headline":"tik keeps one binary until the server stops linking the CLI's verbs, then ships tik and tik-server from one commit over one shared core","isPartOf":{"@type":"WebSite","name":"tik","url":"https://tik.projects.metio.wtf/"},"mainEntityOfPage":"https://tik.projects.metio.wtf/decisions/0048-the-cli-and-the-server-are-two-binaries-over-one-core/","url":"https://tik.projects.metio.wtf/decisions/0048-the-cli-and-the-server-are-two-binaries-over-one-core/"}</script><script type=application/ld+json>{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://tik.projects.metio.wtf/","name":"Home","position":1},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/","name":"Decisions","position":2},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/0048-the-cli-and-the-server-are-two-binaries-over-one-core/","name":"tik keeps one binary until the server stops linking the CLI's verbs, then ships tik and tik-server from one commit over one shared core","position":3}]}</script><link href=https://tik.projects.metio.wtf/decisions/0048-the-cli-and-the-server-are-two-binaries-over-one-core/ rel=canonical><link href=https://tik.projects.metio.wtf/atom.xml rel=alternate title="tik Atom" type=application/atom+xml><link href=https://tik.projects.metio.wtf/index.xml rel=alternate title="tik RSS" type=application/rss+xml><link href=https://tik.projects.metio.wtf/sitemap.xml rel=sitemap title="tik Sitemap" type=application/xml><link rel=author href=https://tik.projects.metio.wtf/humans.txt><link rel=alternate type=application/rdf+xml title=FOAF href=https://tik.projects.metio.wtf/foaf.rdf><link rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><link rel=icon href=https://tik.projects.metio.wtf/favicon.svg type=image/svg+xml><link rel=icon href=https://tik.projects.metio.wtf/favicon.ico sizes="48x48 32x32 16x16"><link rel=apple-touch-icon href=https://tik.projects.metio.wtf/apple-touch-icon.png><link href=https://tik.projects.metio.wtf/css/mobile.min.3e90c3f57209c53d17ddb88c757fb53a631191dbb9604fc0c1df0e92830dd82f7b53d24c250e74277ac903bff84f10ebe3340ea268a742d22916b54bbaeee5c4.css integrity="sha512-PpDD9XIJxT0X3biMdX+1OmMRkdu5YE/Awd8OkoMN2C97U9JMJQ50J3rJA7/4TxDr4zQOominQtIpFrVLuu7lxA==" media="screen and (max-width: 800px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/tablet.min.c9f3bed58b081cc4a4235c7fd12d5984ece257a9d4984e90926e4fbdd5039e31ba30113f8f63ab11d824e9ed7b11a2da6c3d79c4d88d9f26aec63fb53a36d7ab.css integrity="sha512-yfO+1YsIHMSkI1x/0S1ZhOziV6nUmE6Qkm5PvdUDnjG6MBE/j2OrEdgk6e17EaLabD15xNiNnyauxj+1OjbXqw==" media="screen and (min-width: 801px) and (max-width: 1199px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/desktop.min.9ddce84fa850d6b633e1d96f2cc406b2d606b20676ac02aa8e3d2cf920c0f705591f860b1e2d012784611d71687cb406a6ef6d11ae134e65f0cf8111418e2457.css integrity="sha512-ndzoT6hQ1rYz4dlvLMQGstYGsgZ2rAKqjj0s+SDA9wVZH4YLHi0BJ4RhHXFofLQGpu9tEa4TTmXwz4ERQY4kVw==" media="screen and (min-width: 1200px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/darkmode.min.c280ed569698d79b60e8054c444654532d79b5d4805c6744203be028828d1d90dfc58bcc909f6e503630f25c8fa642174433f2357ef2930c896f4911570143eb.css integrity="sha512-woDtVpaY15tg6AVMREZUUy15tdSAXGdEIDvgKIKNHZDfxYvMkJ9uUDYw8lyPpkIXRDPyNX7ykwyJb0kRVwFD6w==" media="screen and (prefers-color-scheme: dark)" rel=stylesheet><title>tik &ndash; tik keeps one binary until the server stops linking the CLI's verbs, then ships tik and tik-server from one commit over one shared core</title></head><body id=site><header id=header><a id=logolink href=https://tik.projects.metio.wtf/ title=tik><img id=logo src=https://tik.projects.metio.wtf/images/logo.svg alt="tik logo" width=40 height=40></a><h1 id=projectname><a id=rootlink href=https://tik.projects.metio.wtf/>tik</a>
+<a href=https://tik.projects.metio.wtf/sitemap/ title="show me all pages" id=sitemaplink><img class=svgimg src=https://tik.projects.metio.wtf/images/sitemap.svg alt=sitemap width=30 height=30></a></h1><span id=actions><a href=https://github.com/metio/tik id=github title="want some code?"><img class=svgimg src=https://tik.projects.metio.wtf/images/github.svg alt=github width=32 height=32>
+</a><a href=https://tik.projects.metio.wtf/atom.xml id=newsfeed title="get notified about updates"><img class=svgimg src=https://tik.projects.metio.wtf/images/rss.svg alt=newsfeed width=32 height=32></a></span></header><nav id=navigation><ul><h3 class="mobileonly menutitle">Links</h3><li class=mobileonly><a href=https://tik.projects.metio.wtf/>Home</a></li><li class=mobileonly><a href=https://github.com/metio/tik>See some code at GitHub</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/atom.xml>Subscribe to the Atom feed</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/sitemap/>See all pages at the sitemap</a></li><hr class="mobileonly menudivider"><h3 class="mobile-and-tablet menutitle">Navigation</h3><li><a href=/get-started/>Get started</a><ul><li><a href=/get-started/install/>Install</a></li><li><a href=/get-started/guide/>Five-minute guide</a></li></ul></li><li><a href=/concepts/>Concepts</a><ul><li><a href=/concepts/derived-beats-declared/>Derived beats declared</a></li><li><a href=/concepts/events-and-facts/>Events and facts</a></li><li><a href=/concepts/stages/>Stages</a></li><li><a href=/concepts/guards/>Guards</a></li><li><a href=/concepts/explain/>Explain</a></li><li><a href=/concepts/replication/>Replication</a></li><li><a href=/concepts/event-log/>The event log</a></li><li><a href=/concepts/witness/>Witnessing</a></li></ul></li><li><a href=/cli/>CLI</a><ul><li><a href=/cli/recording-work/>Recording work</a></li><li><a href=/cli/reading-a-store/>Reading a store</a></li><li><a href=/cli/administration/>Store administration</a></li></ul></li><li><a href=/authoring/>Authoring processes</a><ul><li><a href=/authoring/writing-a-definition/>Writing a definition</a></li><li><a href=/authoring/lint-simulate-test/>Lint, simulate, test</a></li><li><a href=/authoring/roles-and-authority/>Roles and authority</a></li></ul></li><li><a href=/processes/>Processes</a></li><li><a href=/evidence/>Evidence</a><ul><li><a href=/evidence/bundle-format/>Bundle format</a></li><li><a href=/evidence/re-deriving/>Re-deriving a bundle</a></li><li><a href=/evidence/slsa/>SLSA, said honestly</a></li></ul></li><li><a href=/integrations/>Integrations</a><ul><li><a href=/integrations/claude-code/>Claude Code skill</a></li><li><a href=/integrations/mcp-server/>MCP server</a></li></ul></li><li><a href=/runbooks/>Runbooks</a></li><li><a href=/decisions/>Decisions</a></li><li><a href=/contributing/>Contributing</a></li></ul></nav><main id=content><div id=post-content><h1 id=adr-0048-the-cli-and-the-server-become-two-binaries-over-one-core>ADR 0048: The CLI and the server become two binaries over one core</h1><h2 id=decision>Decision</h2><p>Proposed on 2026-12-02 and accepted by the maintainer on 2026-12-03.
+This ADR, two measuring entry points (<code>tik.main.cli</code>, <code>tik.main.server</code>)
+and the tooling that measures them landed under ticket 1d77dcda of the
+metio store; nothing is split for users yet, and the order in which the
+split lands is under &ldquo;Consequences&rdquo;. Choices are ranked by security first, then reusability, then
+performance.</p><p><strong>tik is split into three modules, core, cli and server, defined by what
+each entry point reaches and checked by a test. It keeps shipping one
+binary until the server&rsquo;s entry point no longer reaches the CLI&rsquo;s verb
+table. From that release on it ships two native binaries built from the
+same commit: <code>tik</code>, which carries no listener, and <code>tik-server</code>, which
+runs <code>serve</code>, <code>backend</code>, <code>notify</code>, <code>mcp</code> and the other listeners and
+starts <code>tik</code> as a child process for every write.</strong></p><p>A split today would buy little. The CLI-only image is 6 % smaller and
+holds 5 % fewer reachable types, starts no faster, and the server-only
+image is the same size as today&rsquo;s binary, because <code>tik.mcp</code> and
+<code>tik.backend</code> run every tool and every single-store pipeline through
+<code>tik.cli/run-argv</code> in process. The process that listens on a port keeps
+every bridge, forge client, mail parser and bundle importer the CLI has.
+That process is where the exposure is, so security ranks the server&rsquo;s
+reduction first, and the release that delivers it is the release that
+splits.</p><h3 id=measurements>Measurements</h3><p>Measured on 2026-12-02 on the metio development host (16 cores, load
+average 23 to 36 throughout, from other agents&rsquo; builds), from branch
+<code>design/cli-server-split</code> off tik origin/main 4844c315, with Oracle
+GraalVM 25.0.4. The host has no static zlib, so all three images link
+zlib dynamically; the release links it statically, which is why today&rsquo;s
+released binary is larger (103,549,184 bytes for release
+2026.11.29222652). The raw rows are kajero entry 1c9510c2 of the metio notebook; the tooling
+is <code>dev/measure_split.clj</code> and <code>dev/ns_closure.clj</code>.</p><table><thead><tr><th></th><th style=text-align:right>combined (<code>tik.main</code>)</th><th style=text-align:right>CLI (<code>tik.main.cli</code>)</th><th style=text-align:right>server (<code>tik.main.server</code>)</th></tr></thead><tbody><tr><td>binary bytes</td><td style=text-align:right>86,903,880</td><td style=text-align:right>81,661,000 (−6.0 %)</td><td style=text-align:right>86,838,344 (−0.1 %)</td></tr><tr><td>image heap bytes</td><td style=text-align:right>46,268,416</td><td style=text-align:right>43,057,152 (−6.9 %)</td><td style=text-align:right>46,268,416</td></tr><tr><td>code area bytes</td><td style=text-align:right>40,121,088</td><td style=text-align:right>38,093,472 (−5.1 %)</td><td style=text-align:right>40,075,840</td></tr><tr><td>reachable types</td><td style=text-align:right>17,615</td><td style=text-align:right>16,686 (−5.3 %)</td><td style=text-align:right>17,591</td></tr><tr><td>reachable methods</td><td style=text-align:right>72,184</td><td style=text-align:right>69,213 (−4.1 %)</td><td style=text-align:right>72,123</td></tr><tr><td>namespaces AOT-compiled (tik&rsquo;s own)</td><td style=text-align:right>162 (98)</td><td style=text-align:right>138 (88)</td><td style=text-align:right>161 (97)</td></tr><tr><td>native-image seconds (nice 19)</td><td style=text-align:right>471</td><td style=text-align:right>509</td><td style=text-align:right>434</td></tr><tr><td>build wall seconds, with uberjar</td><td style=text-align:right>622</td><td style=text-align:right>546</td><td style=text-align:right>527</td></tr><tr><td><code>--help</code>, median of 30 (ms)</td><td style=text-align:right>19.6</td><td style=text-align:right>20.0</td><td style=text-align:right>18.3 (refused, exit 2)</td></tr><tr><td><code>ls</code> on the metio store, first run (ms)</td><td style=text-align:right>8,844</td><td style=text-align:right>9,824</td><td style=text-align:right>n/a</td></tr><tr><td><code>ls</code>, median of 30 (ms)</td><td style=text-align:right>305</td><td style=text-align:right>309</td><td style=text-align:right>n/a</td></tr><tr><td><code>ls</code>, median CPU of 30 (ms)</td><td style=text-align:right>280</td><td style=text-align:right>280</td><td style=text-align:right>n/a</td></tr><tr><td><code>serve --help</code>, median of 30 (ms)</td><td style=text-align:right>19.7</td><td style=text-align:right>18.3 (refused, exit 2)</td><td style=text-align:right>19.2</td></tr><tr><td>peak RSS of <code>--help</code> (KiB)</td><td style=text-align:right>19,464</td><td style=text-align:right>19,112</td><td style=text-align:right>17,036 (refused)</td></tr><tr><td>peak RSS of <code>ls</code> (KiB)</td><td style=text-align:right>83,480</td><td style=text-align:right>83,776</td><td style=text-align:right>n/a</td></tr></tbody></table><ul><li>Start-up is the same for all three. The CPU time of <code>--help</code> is
+below <code>/usr/bin/time</code>&rsquo;s 10 ms resolution in every image, and wall
+medians differ by less than their spread. The timed runs go round
+robin over the images, so the load falls on all of them alike. An
+earlier pass that timed one image after another showed the CLI&rsquo;s
+<code>--help</code> at 12 ms against 23 ms; two repeats did not reproduce it, so
+the difference came from the load.</li><li><code>ls</code> on a copy of the metio store (1,366 tickets, store commit
+7e1de9fa) costs 9 to 10 s when it derives every ticket and about
+0.3 s once the one-shot disk cache holds them, in both images. The
+binary is not what costs time there.</li><li>Build times were taken at the lowest CPU and IO priority on a host
+loaded by other builds, so their differences are noise. The release
+workflow&rsquo;s native build took 6 min 10 s on run 46967033705
+(2026-12-02) on <code>ubuntu-latest</code>.</li><li>The namespaces the CLI image no longer holds, from the AOT class
+lists: <code>tik.serve</code>, <code>tik.board-http</code>, <code>tik.board</code>, <code>tik.mcp</code>,
+<code>tik.backend</code>, <code>tik.backend-stores</code>, <code>tik.pipeline-run</code>,
+<code>tik.schedule</code>, <code>tik.notifier</code>, <code>tik.notify</code>; http-kit&rsquo;s server
+(<code>org.httpkit.server</code>, <code>.encode</code>, <code>.utils</code>); briko&rsquo;s MCP transports,
+sessions, cancellation, completion, logging, prompts and
+subscriptions; <code>briko.loopback</code>, <code>briko.backoff</code> and <code>briko.random</code>.</li><li>The CLI image still holds <code>briko.mcp</code>&rsquo;s core (through
+<code>briko.skill-catalog</code>, which <code>tik skill</code> uses), <code>briko.http.server</code>
+(through <code>tik.rederive</code>, whose <code>--serve</code> listens), <code>tik.webauthn</code> with
+its CBOR parser (through <code>tik passkey bind</code>), and the mail parsers.</li><li>A server that does not link the CLI&rsquo;s verbs reaches 54 of tik&rsquo;s 99
+namespaces on 4844c315, against 98 for today&rsquo;s binary
+(<code>dev/ns_closure.clj</code> from <code>tik.serve</code>, <code>tik.board-http</code>,
+<code>tik.backend-stores</code>, <code>tik.pipeline-run</code>, <code>tik.notifier</code> and
+<code>tik.webauthn</code>). That is a static count, not a built image; its 54
+still include <code>tik.mailbox</code> and the mail parsers, which
+<code>tik.backend-stores</code> requires to check an IMAP pipeline&rsquo;s config.</li></ul><h3 id=module-boundaries>Module boundaries</h3><p>The modules are namespace sets inside one repository and one
+<code>deps.edn</code>. A module is what its entry point reaches, so the boundary is
+a checked fact rather than a directory convention.</p><ol><li><strong>core</strong>, linked by both binaries:<ul><li>the kernel, <code>src/tik/</code> (26 namespaces);</li><li>the stores (<code>tik.store.*</code> and the SQLite driver);</li><li>store context and ticket opening (<code>tik.cli-core</code>, <code>tik.context</code>);</li><li>signing and verification (<code>tik.sign</code>, <code>tik.verify</code>,
+<code>tik.identity-trust</code>, <code>tik.delegation-trust</code>, <code>tik.jwks</code>);</li><li>the read-only lenses (<code>tik.query</code>, <code>tik.inspect</code>, <code>tik.next</code>,
+<code>tik.render</code>, <code>tik.board</code>);</li><li>the derivation cache (see &ldquo;The derivation cache&rdquo;);</li><li>CBOR and COSE key parsing, split out of <code>tik.webauthn</code>.</li></ul></li><li><strong>cli</strong>, in <code>tik</code> only: every verb of <code>tik.cli</code>&rsquo;s dispatch that does
+not listen. This includes all bridges in their polling and watching
+forms, the gated agent surface (<code>tik agent set</code>, <code>tik probe</code>),
+authoring, review, bundles, <code>rederive</code> without <code>--serve</code> and
+<code>tik passkey bind</code>.</li><li><strong>server</strong>, in <code>tik-server</code> only: <code>tik.serve</code>, <code>tik.board-http</code>, the
+WebAuthn ceremony (registration, assertion, client data and
+authenticator data), <code>tik.mcp</code> with both transports, <code>tik.backend</code>,
+<code>tik.backend-stores</code>, <code>tik.pipeline-run</code>, <code>tik.schedule</code>,
+<code>tik.notifier</code>, http-kit&rsquo;s server and briko&rsquo;s MCP transports. Two
+listeners hidden behind CLI flags today become server verbs:
+<code>bridge github --webhook</code> becomes <code>tik-server webhook github</code>, and
+<code>rederive --serve</code> becomes <code>tik-server rederive</code>.</li></ol><p>Where the contested pieces go:</p><ul><li><strong>Bridges go to cli.</strong> A bridge is an outbound client. systemd timers
+run it through the CLI, and the multi-store backend already starts it
+as a child of its own executable (<code>tik.pipeline-run/self-command</code>,
+overridable with the config&rsquo;s <code>:exec</code>), so the server needs no bridge
+code once that child is <code>tik</code>. <code>bridge imap --watch</code> holds an outbound
+connection and stays with the other bridges; only the inbound GitHub
+webhook moves.</li><li><strong>MCP over stdio (<code>tik mcp</code>) goes to server.</strong> All JSON-RPC parsing
+then lives in one binary behind briko.mcp&rsquo;s bounded stdio and HTTP
+bodies. Keeping stdio MCP in the CLI was declined: it would bring
+briko&rsquo;s MCP transports, sessions, cancellation and completion back
+into the binary every shell and script runs, which is most of what the
+CLI image sheds.</li><li><strong>The gated agent surface stays in cli and is reached from MCP by a
+child process.</strong> Each MCP tool starts <code>tik</code> with the tool&rsquo;s argv,
+the store and the agent&rsquo;s key, as a pipeline passes its delegate key,
+instead of calling <code>tik.cli/run-argv</code>. What a tool may do is decided
+by the CLI&rsquo;s gate, in one place. It costs one process start per tool
+call, about 20 ms by the table above, against tool calls that read or
+sign a store.</li><li><strong><code>tik bridge … --watch</code> stays in cli</strong>; under the backend it is a
+continuous pipeline whose child is <code>tik</code>.</li></ul><h3 id=release-coupling>Release coupling</h3><ol><li><strong>One release, two artifacts, one commit.</strong> The release workflow
+builds both images from the same checkout; <code>SHA256SUMS</code> lists
+<code>tik-linux-amd64-glibc</code> and <code>tik-server-linux-amd64-glibc</code> beside
+<code>tik.jar</code>, and one cosign bundle signs it. There is no separate
+server version.</li><li><strong>Both binaries carry the build&rsquo;s identity,</strong> the commit and a
+digest of the kernel sources, compiled in and printed by
+<code>tik version --edn</code> and <code>tik-server version --edn</code>.</li><li><strong>The server refuses a CLI of another build.</strong> The server runs <code>tik</code>
+for every write, so when it starts it reads <code>tik version --edn</code>
+from the executable it will run (<code>:exec</code>, else <code>tik</code> beside itself,
+else on <code>PATH</code>) and refuses to start when the commit differs, naming
+both. This is the one place two builds meet. The store needs no
+version check of its own: events are canonical bytes whose format
+version every reader checks and refuses when unknown
+(<code>tik.canonical/hash-spec</code>), and derivation reads events, never
+derived state.</li><li><strong>Derived state is keyed by the kernel digest.</strong> The one-shot
+<code>.derived-cache.json</code> is keyed by the store root and each ticket&rsquo;s
+inputs, not by the build. A <code>tik</code> of a new build can therefore read
+records an older build derived, and the reverse. With one binary
+this already happens between a running <code>tik backend</code> and the <code>tik</code>
+that <code>breto update</code> replaced on disk beneath it. With the kernel
+digest in the key, another build&rsquo;s records are a miss.</li><li><strong>breto packages.</strong> <code>metio/packages</code> <code>tik.edn</code> gains a second entry
+in <code>:bins</code> for <code>tik-server</code>, so <code>breto update</code> installs both from
+one release and verifies both against one checksum file. A second
+package was declined: two packages update apart, which is the skew
+decision 3 exists to catch.</li><li><strong>The container image</strong> carries both binaries. Its <code>ENTRYPOINT</code>
+becomes <code>tik-server</code>, because a container runs the service, and
+<code>tik</code> stays on <code>PATH</code> for the server&rsquo;s children and <code>docker exec</code>.
+Two images were declined for the reason two packages were.</li></ol><h3 id=ci-cost>CI cost</h3><ul><li>Pull requests run no native build today (only <code>native-smoke</code> under
+babashka), and that stays so. The closure check below adds a JVM
+start and a read of the <code>ns</code> forms, seconds per run.</li><li>The release builds a second native image. Built one after the other
+in the release job, that adds about the 6 min 10 s the build step
+took on run 46967033705, to a job of 9 min 43 s; a matrix of two jobs
+keeps the wall time and adds the runner minutes. <code>native-smoke.sh</code>
+splits into a CLI part and a server part and runs once per binary,
+about two minutes in all, as today.</li><li>A CLI image smaller by 6 % does not make its build noticeably
+cheaper; the measured differences in build time are within the noise
+of a loaded host.</li></ul><h3 id=hardening>Hardening</h3><p>The gain of the split is defence in depth, and it is smaller on the CLI
+side than the namespace list suggests. Code that is reachable is not
+code that runs: today&rsquo;s CLI parses no HTTP request unless a verb starts
+a listener, and none does without a flag naming a port. What the CLI
+binary gains is that no flag, <code>requiring-resolve</code> or future change can
+make it listen, that a reviewer of the CLI reads no request parser, and
+that a memory or deserialisation bug in a request parser is absent from
+the binary every script runs. In the measured CLI image those are the
+http-kit server, the board&rsquo;s HTTP handlers, the MCP transports and the
+notifier&rsquo;s socket; <code>briko.http.server</code>, the WebAuthn ceremony and
+<code>briko.mcp</code>&rsquo;s core leave only with the moves listed under &ldquo;Module
+boundaries&rdquo;.</p><p>The server gains more, and only once it stops linking the CLI: the
+process that listens on loopback and, for a webhook, possibly on a
+public address, no longer carries the GitHub, GitLab, Odoo and Redmine
+clients, the IMAP and POP3 parsers, bundle import, authoring or the
+review signer. A bug in any of those then cannot be reached through a
+request. The step-2 count of 54 against 98 namespaces is the size of
+that gain, before <code>tik.mailbox</code> leaves too.</p><h3 id=migration>Migration</h3><ol><li><strong>In the one binary, before any split.</strong> Each move is its own
+change, measured with <code>dev/measure_split.clj</code> against the image
+before it:<ul><li><code>tik.cli</code> resolves every listening verb lazily (done for <code>serve</code>
+on this branch; <code>mcp</code>, <code>backend</code> and <code>notify</code> already were);</li><li>the GitHub webhook and <code>rederive --serve</code> move into their own
+server namespaces;</li><li><code>tik.webauthn</code> splits into CBOR and COSE parsing (core) and the
+ceremony (server);</li><li><code>tik.backend-stores</code> checks an IMAP pipeline&rsquo;s config by running
+<code>tik</code> (or a core function without the mail parsers) instead of
+requiring <code>tik.mailbox</code>;</li><li><code>tik.mcp</code>&rsquo;s tools and the single-store backend start <code>tik</code>
+instead of calling <code>tik.cli/run-argv</code>.</li></ul></li><li><strong>The closure check.</strong> From the first of those changes, CI runs a
+check that the <code>tik.main.cli</code> entry point does not reach
+<code>org.httpkit.server</code>, briko&rsquo;s MCP transports, <code>tik.serve</code>,
+<code>tik.board-http</code>, <code>tik.mcp</code>, <code>tik.backend</code> or <code>tik.notifier</code>, and,
+once the last move lands, that <code>tik.main.server</code> does not reach
+<code>tik.cli</code>. <code>dev/ns_closure.clj</code> follows only tik&rsquo;s own <code>ns</code> forms;
+the measured CLI image holds <code>briko.mcp</code> through
+<code>briko.skill-catalog</code>, which it cannot see. The check therefore
+reads the namespaces the AOT compile of each entry point writes
+(<code>clojure -T:build uber :main …</code>, a few minutes and no native
+build), or <code>ns_closure</code> is extended to read library sources from
+the classpath.</li><li><strong>The split release</strong> ships both binaries. For one deprecation
+period, <code>tik serve</code>, <code>tik backend</code>, <code>tik notify</code> and <code>tik mcp</code> keep
+working through a shim in <code>tik</code>: it finds <code>tik-server</code> beside its
+own executable or on <code>PATH</code>, prints one line on stderr naming the
+new command, and replaces itself with
+<code>tik-server &lt;verb> &lt;args…></code> by <code>exec</code>, so systemd units and agent
+clients see one process and the same exit codes. Without
+<code>tik-server</code> it exits 2 and names where the verb went, as
+<code>tik.main.cli</code> does on this branch.</li><li><strong>Units, scripts and agent configurations</strong> change <code>tik serve</code>,
+<code>tik backend</code> and <code>tik mcp</code> to the <code>tik-server</code> forms on their
+owners&rsquo; schedule; the shim covers the time between. On the metio
+host that is <code>tik-backend.service</code>, <code>~/.local/scripts/tik-serve</code> and
+the MCP client configurations.</li><li><strong>The shim is removed</strong> in the first release after the deprecation
+period named on <code>docs/content/installation/upgrading.md</code>.</li></ol><h3 id=the-derivation-cache>The derivation cache</h3><p>The warm derivation cache of ticket 029b706a (metio/tik#208 at 848ada8,
+<code>cli/tik/derivation_cache.clj</code>) belongs to <strong>core</strong>. Its key and records
+are a pure memo over the store&rsquo;s own inputs: the event directory, the
+pinned definition, the trust files and the time-guard horizon. It reads
+nothing a server owns, and on that branch the CLI&rsquo;s one-shot <code>tik board</code>
+(<code>tik.query</code>) already derives through <code>warm-records</code>. In core, every
+lens keeps one derivation path, and <code>tik next</code> and <code>tik ls</code> can use it
+once a later change persists its records or keys the disk cache the same
+way. Only its lifecycle is server-specific: the warming pass a listener
+starts (<code>warm-in-background!</code>) and the per-request binding of <code>*warm*</code>
+(<code>request-scope</code>) are called from <code>tik.serve</code> and the backend&rsquo;s store
+router, which are server modules. The resumed work keeps
+<code>tik.derivation-cache</code> where it is, calls its warming functions only from
+server namespaces, and adds the kernel digest of &ldquo;Release coupling&rdquo; 4 to
+its key once the digest exists. Its decision record is ADR 0052.</p><h3 id=alternatives>Alternatives</h3><p>Ranked security first, then reusability, then performance.</p><ol><li><strong>Chosen: modules and the closure check now, two binaries once the
+server stops linking the CLI.</strong> It reduces the listening process,
+where the exposure is, and the CLI. Users migrate once. Until then
+the release, the packages and the units do not change.</li><li><strong>Two binaries now, the server linking the CLI (the measured
+<code>tik.main.server</code>).</strong> The CLI sheds its listener code at once, the
+server sheds nothing, and users migrate before the change that makes
+the server smaller. It ranks below 1 because it pays the whole
+migration and release cost for the smaller half of the gain; it
+ranks above 3 on security because the CLI gain is real.</li><li><strong>Keep one binary, without the modules.</strong> The status quo. Every
+process that listens carries every client and parser tik has, and
+nothing stops a future verb from adding another listener to the
+binary scripts run. It is the cheapest, and the numbers above give
+it no performance penalty against a split, so it would be the right
+choice if the server never stopped linking the CLI.</li><li><strong>One binary that selects a mode from <code>argv[0]</code> (<code>tik-server</code> as a
+link to <code>tik</code>).</strong> It gives the migration of 3 in the split release
+without a second artifact, but every byte stays reachable in both
+roles, so it has none of the hardening. Declined.</li><li><strong>Two repositories or two <code>deps.edn</code> projects.</strong> The module
+boundaries would then be enforced by the build, as pasejo&rsquo;s crates
+are, at the cost of a release pipeline per project and a version
+skew to manage. A native image already keeps only what its entry
+point reaches, so the closure check gives the same guarantee inside
+one project. Declined.</li></ol><h3 id=relation-to-pasejo>Relation to pasejo</h3><p>pasejo builds its server as its own crate (<code>crates/pasejo-server</code> on
+metio/pasejo origin/main 7b47f11), which depends on
+<code>pasejo-server-core</code> and on <code>pasejo-protocol</code> with its <code>age</code> feature
+off, and not on the CLI. That is the shape the chosen alternative
+reaches: the server links the shared core and its own modules, never
+the command line. tik gets there without a second build file; the
+closure check plays the role Cargo&rsquo;s dependency graph plays for pasejo.</p><h2 id=consequences>Consequences</h2><ul><li>No user-visible change until the split release; then two binaries,
+one package, one image, and the shim for one deprecation period.</li><li>The split release adds one native build to the release job, about
+6 minutes on <code>ubuntu-latest</code>.</li><li><code>tik.cli</code> resolves <code>serve</code> lazily, like <code>mcp</code>, <code>backend</code> and <code>notify</code>,
+so an entry point that does not require <code>tik.serve</code> does not carry
+it.</li><li><code>dev/build-native.sh</code> takes <code>TIK_MAIN</code>, <code>TIK_TARGET</code> and <code>TIK_LINK</code>,
+and <code>build.clj</code>&rsquo;s <code>uber</code> takes <code>:main</code> and <code>:target</code>; without them
+both build today&rsquo;s binary as before.</li><li><code>dev/measure_split.clj</code> and <code>dev/ns_closure.clj</code> measure any entry
+point, so what a later change does to either binary is one build and
+one command away.</li></ul><p class=subtitle><a href=https://github.com/metio/tik/commits/main/kb/decisions/0048-the-cli-and-the-server-are-two-binaries-over-one-core.md>see history</a>
+&#183;
+<a href=https://github.com/metio/tik/edit/main/kb/decisions/0048-the-cli-and-the-server-are-two-binaries-over-one-core.md>edit this page</a></p></div></main><footer id=footer><p xmlns:dct=http://purl.org/dc/terms/ xmlns:vcard=http://www.w3.org/2001/vcard-rdf/3.0#><a rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><img src=https://tik.projects.metio.wtf/images/cc0.png style=border-style:none alt=CC0-1.0 width=88px height=31px></a><br>To the extent possible under law,
+<a rel=dct:publisher href=https://tik.projects.metio.wtf/><span property="dct:title">metio.wtf</span>
+</a>has waived all copyright and related or neighboring rights to
+<span property="dct:title">tik.projects.metio.wtf</span>.
+This work is published from:
+<span property="vcard:Country" datatype="dct:ISO3166" content="EN" about="https://tik.projects.metio.wtf/">Germany</span></p><p id=footer-llms>For LLMs:
+<a href=https://tik.projects.metio.wtf/llms.txt>llms.txt</a> &#183;
+<a href=https://tik.projects.metio.wtf/llms-full.txt>llms-full.txt</a></p></footer></body></html>

@@ -1,0 +1,99 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta content="metio.wtf" name=author><meta content="tik" name=subject><meta content="a process system, not a ticket system: stage is derived, never stored" name=description><meta name=viewport content="width=device-width,initial-scale=1"><meta property="og:site_name" content="tik"><meta property="og:title" content="bridge github reads each repository's Actions runs with the ETag of its last sync and skips a repository that answers 304 · tik"><meta property="og:description" content="a process system, not a ticket system: stage is derived, never stored"><meta property="og:type" content="article"><meta property="og:url" content="https://tik.projects.metio.wtf/decisions/0046-bridge-github-reads-actions-runs-conditionally/"><meta property="og:locale" content="en"><meta property="og:image" content="https://tik.projects.metio.wtf/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="bridge github reads each repository's Actions runs with the ETag of its last sync and skips a repository that answers 304 · tik"><meta name=twitter:description content="a process system, not a ticket system: stage is derived, never stored"><meta name=twitter:image content="https://tik.projects.metio.wtf/og-image.png"><meta name=fediverse:creator content="@sebhoss@mastodon.online"><script type=application/ld+json>{"@context":"https://schema.org","@type":"TechArticle","author":{"@type":"Organization","name":"metio.wtf"},"dateModified":"2026-12-02T13:45:53+01:00","datePublished":"2026-12-01T00:00:00Z","headline":"bridge github reads each repository's Actions runs with the ETag of its last sync and skips a repository that answers 304","isPartOf":{"@type":"WebSite","name":"tik","url":"https://tik.projects.metio.wtf/"},"mainEntityOfPage":"https://tik.projects.metio.wtf/decisions/0046-bridge-github-reads-actions-runs-conditionally/","url":"https://tik.projects.metio.wtf/decisions/0046-bridge-github-reads-actions-runs-conditionally/"}</script><script type=application/ld+json>{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://tik.projects.metio.wtf/","name":"Home","position":1},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/","name":"Decisions","position":2},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/0046-bridge-github-reads-actions-runs-conditionally/","name":"bridge github reads each repository's Actions runs with the ETag of its last sync and skips a repository that answers 304","position":3}]}</script><link href=https://tik.projects.metio.wtf/decisions/0046-bridge-github-reads-actions-runs-conditionally/ rel=canonical><link href=https://tik.projects.metio.wtf/atom.xml rel=alternate title="tik Atom" type=application/atom+xml><link href=https://tik.projects.metio.wtf/index.xml rel=alternate title="tik RSS" type=application/rss+xml><link href=https://tik.projects.metio.wtf/sitemap.xml rel=sitemap title="tik Sitemap" type=application/xml><link rel=author href=https://tik.projects.metio.wtf/humans.txt><link rel=alternate type=application/rdf+xml title=FOAF href=https://tik.projects.metio.wtf/foaf.rdf><link rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><link rel=icon href=https://tik.projects.metio.wtf/favicon.svg type=image/svg+xml><link rel=icon href=https://tik.projects.metio.wtf/favicon.ico sizes="48x48 32x32 16x16"><link rel=apple-touch-icon href=https://tik.projects.metio.wtf/apple-touch-icon.png><link href=https://tik.projects.metio.wtf/css/mobile.min.3e90c3f57209c53d17ddb88c757fb53a631191dbb9604fc0c1df0e92830dd82f7b53d24c250e74277ac903bff84f10ebe3340ea268a742d22916b54bbaeee5c4.css integrity="sha512-PpDD9XIJxT0X3biMdX+1OmMRkdu5YE/Awd8OkoMN2C97U9JMJQ50J3rJA7/4TxDr4zQOominQtIpFrVLuu7lxA==" media="screen and (max-width: 800px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/tablet.min.c9f3bed58b081cc4a4235c7fd12d5984ece257a9d4984e90926e4fbdd5039e31ba30113f8f63ab11d824e9ed7b11a2da6c3d79c4d88d9f26aec63fb53a36d7ab.css integrity="sha512-yfO+1YsIHMSkI1x/0S1ZhOziV6nUmE6Qkm5PvdUDnjG6MBE/j2OrEdgk6e17EaLabD15xNiNnyauxj+1OjbXqw==" media="screen and (min-width: 801px) and (max-width: 1199px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/desktop.min.9ddce84fa850d6b633e1d96f2cc406b2d606b20676ac02aa8e3d2cf920c0f705591f860b1e2d012784611d71687cb406a6ef6d11ae134e65f0cf8111418e2457.css integrity="sha512-ndzoT6hQ1rYz4dlvLMQGstYGsgZ2rAKqjj0s+SDA9wVZH4YLHi0BJ4RhHXFofLQGpu9tEa4TTmXwz4ERQY4kVw==" media="screen and (min-width: 1200px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/darkmode.min.c280ed569698d79b60e8054c444654532d79b5d4805c6744203be028828d1d90dfc58bcc909f6e503630f25c8fa642174433f2357ef2930c896f4911570143eb.css integrity="sha512-woDtVpaY15tg6AVMREZUUy15tdSAXGdEIDvgKIKNHZDfxYvMkJ9uUDYw8lyPpkIXRDPyNX7ykwyJb0kRVwFD6w==" media="screen and (prefers-color-scheme: dark)" rel=stylesheet><title>tik &ndash; bridge github reads each repository's Actions runs with the ETag of its last sync and skips a repository that answers 304</title></head><body id=site><header id=header><a id=logolink href=https://tik.projects.metio.wtf/ title=tik><img id=logo src=https://tik.projects.metio.wtf/images/logo.svg alt="tik logo" width=40 height=40></a><h1 id=projectname><a id=rootlink href=https://tik.projects.metio.wtf/>tik</a>
+<a href=https://tik.projects.metio.wtf/sitemap/ title="show me all pages" id=sitemaplink><img class=svgimg src=https://tik.projects.metio.wtf/images/sitemap.svg alt=sitemap width=30 height=30></a></h1><span id=actions><a href=https://github.com/metio/tik id=github title="want some code?"><img class=svgimg src=https://tik.projects.metio.wtf/images/github.svg alt=github width=32 height=32>
+</a><a href=https://tik.projects.metio.wtf/atom.xml id=newsfeed title="get notified about updates"><img class=svgimg src=https://tik.projects.metio.wtf/images/rss.svg alt=newsfeed width=32 height=32></a></span></header><nav id=navigation><ul><h3 class="mobileonly menutitle">Links</h3><li class=mobileonly><a href=https://tik.projects.metio.wtf/>Home</a></li><li class=mobileonly><a href=https://github.com/metio/tik>See some code at GitHub</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/atom.xml>Subscribe to the Atom feed</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/sitemap/>See all pages at the sitemap</a></li><hr class="mobileonly menudivider"><h3 class="mobile-and-tablet menutitle">Navigation</h3><li><a href=/get-started/>Get started</a><ul><li><a href=/get-started/install/>Install</a></li><li><a href=/get-started/guide/>Five-minute guide</a></li></ul></li><li><a href=/concepts/>Concepts</a><ul><li><a href=/concepts/derived-beats-declared/>Derived beats declared</a></li><li><a href=/concepts/events-and-facts/>Events and facts</a></li><li><a href=/concepts/stages/>Stages</a></li><li><a href=/concepts/guards/>Guards</a></li><li><a href=/concepts/explain/>Explain</a></li><li><a href=/concepts/replication/>Replication</a></li><li><a href=/concepts/event-log/>The event log</a></li><li><a href=/concepts/witness/>Witnessing</a></li></ul></li><li><a href=/cli/>CLI</a><ul><li><a href=/cli/recording-work/>Recording work</a></li><li><a href=/cli/reading-a-store/>Reading a store</a></li><li><a href=/cli/administration/>Store administration</a></li></ul></li><li><a href=/authoring/>Authoring processes</a><ul><li><a href=/authoring/writing-a-definition/>Writing a definition</a></li><li><a href=/authoring/lint-simulate-test/>Lint, simulate, test</a></li><li><a href=/authoring/roles-and-authority/>Roles and authority</a></li></ul></li><li><a href=/processes/>Processes</a></li><li><a href=/evidence/>Evidence</a><ul><li><a href=/evidence/bundle-format/>Bundle format</a></li><li><a href=/evidence/re-deriving/>Re-deriving a bundle</a></li><li><a href=/evidence/slsa/>SLSA, said honestly</a></li></ul></li><li><a href=/integrations/>Integrations</a><ul><li><a href=/integrations/claude-code/>Claude Code skill</a></li><li><a href=/integrations/mcp-server/>MCP server</a></li></ul></li><li><a href=/runbooks/>Runbooks</a></li><li><a href=/decisions/>Decisions</a></li><li><a href=/contributing/>Contributing</a></li></ul></nav><main id=content><div id=post-content><h1 id=adr-0046-bridge-github-reads-actions-runs-conditionally>ADR 0046: bridge github reads Actions runs conditionally</h1><h2 id=decision>Decision</h2><p>Proposed on 2026-12-01. Not accepted. It is implemented as the
+incremental sweep of the <code>:actions</code> source of <code>tik bridge github</code>
+(<code>tik.github-actions</code>, <code>tik.bridge-actions</code>), under ticket f0d9da85 of
+the metio store. Each choice names the alternatives and why it was
+taken, ranked by security first, then extensibility and re-use, then
+performance.</p><p><strong>Each repository&rsquo;s newest page of completed runs on a watched branch is
+read with <code>If-None-Match</code> naming the ETag of the last sweep that synced
+it. A 304 skips the repository; any other answer syncs every active
+workflow exactly as a sweep without a cursor does.</strong> The cursor decides
+when a repository is read, never what is written, so the events stay a
+pure function of GitHub&rsquo;s history (ADR 0021).</p><h2 id=measurements>Measurements</h2><p>One sweep of the metio organisation on 2026-12-01 (22:00 UTC), read
+through the bridge&rsquo;s own functions without a store, sent 162 requests:
+one page of the organisation&rsquo;s repositories (57, of which 48 are
+watched), 48 pages of runs (one per repository and branch, 100 runs,
+about 1.3 MB each) and 113 pages of workflow history for 108 active
+workflows. It moved about 100 MB and took 247 s, which matches the
+3.5 to 5.5 minutes the bridge&rsquo;s sweeps take. Every 10 minutes that is
+about 970 of the token&rsquo;s 5000 requests an hour, on a token the agents
+share.</p><p>A 304 to a conditional request did not count: five 304s left
+<code>x-ratelimit-used</code> where it was, while three 200s around them raised it
+by three (metio/tik&rsquo;s runs listing, 2026-12-01 22:05 UTC).</p><p>The incremental sweep, run three times on 2026-12-02 through the same
+read path without a store and from an empty cursor, sent 160 requests
+in 256 s on the first sweep. The two sweeps after it, 70 s and 10
+minutes later, each sent 49 requests in 28 s: the organisation listing
+and 48 runs listings answered 304, so one request was billed.</p><h2 id=choices>Choices</h2><ol><li><strong>Change detection by ETag on the runs listing.</strong> A 304 costs no
+primary rate limit and carries no body. A quiet sweep then bills one
+request (the repository list) and reads 48 empty answers. Any change
+to a run on the first page moves the ETag, including a re-run whose
+attempt changes its conclusion, because the listing holds each run&rsquo;s
+conclusion and attempt.<ul><li>Rejected: a high-water mark (the newest run id or <code>created_at</code>
+seen). A re-run keeps its run id and creation time, so a run that
+turns from failure to success, or the reverse, after the bridge saw
+it would never be read again. It would also need its own query for
+&ldquo;newer than&rdquo;, which GitHub&rsquo;s runs listing offers only as a
+<code>created</code> filter.</li><li>Rejected: <code>Last-Modified</code>. GitHub sends no <code>Last-Modified</code> on the
+runs listing (checked on the same request), only an ETag.</li><li>Rejected: one GraphQL query for repository activity. By
+introspection on 2026-12-01, <code>Repository</code> has no field naming
+workflows or runs; a <code>Workflow</code> node is reached only by its id and
+its <code>runs</code> take no branch or status filter, and <code>WorkflowRun</code>
+carries no conclusion of its own (only through <code>checkSuite</code>). The
+bridge would need the REST listing to find the workflows anyway,
+every GraphQL query costs at least one point of its own limit, and
+a 304 costs nothing.</li><li>Rejected for now: a second ETag per workflow history. A changed
+repository costs 1 + W requests, W its active workflows (median 2,
+at most 6 on 2026-12-01). Skipping unchanged workflows inside a
+changed repository is sound only when their earlier history fit on
+one page, and the saving is about one request per change; it can
+follow on the same cursor.</li></ul></li><li><strong>The cursor never decides what is written.</strong> A repository without a
+usable entry, with an ETag older than <code>:max-age</code> (P1D), or whose last
+sync failed, is read without a validator and synced in full,
+including the 14-day lookback. A cursor written under other settings
+(process and its definition, actor, conclusion sets, lookback,
+<code>:max-pages</code>) is ignored. A corrupt or missing cursor reads as empty,
+so it costs one full sweep and never an event. <code>:max-age</code> bounds
+what an ETag cannot show, a re-run beyond the listing&rsquo;s first page or
+a store restored from an older copy, to one day.</li><li><strong>A repository is remembered only after a clean sync.</strong> A sync that
+throws, or that meets a streak starting beyond <code>:max-pages</code>, leaves
+no entry, so the next sweep reads it in full as today&rsquo;s bridge does.
+A repository that left the watched set (deleted, archived, excluded)
+loses its entry.</li><li><strong>The cursor reuses the <code>:pulls</code> machinery.</strong> <code>tik.bridge-cursor</code>
+holds the file location (<code>$XDG_STATE_HOME/tik/bridge-github/ actions-&lt;hash>.edn</code>, one per store), the tolerant read and the atomic
+write both sources use, and the source reads GitHub at most once per
+<code>:min-interval</code> (PT1M, the floor) through the same check as <code>:pulls</code>.
+The cursor stays outside the store because it is not evidence (ADR
+0013).</li><li><strong>Rate limits stop the owner, never drop a repository.</strong> Every
+answer&rsquo;s <code>X-RateLimit-Remaining</code> is kept per owner, because each
+owner may have its own token. Once it falls below <code>:reserve</code> (1000,
+a fifth of the hourly 5000 left for the agents), or GitHub refuses a
+request for its rate limit (429, or 403 with <code>Retry-After</code> or no
+requests left, beyond the 60 s briko.http.json waits for), that
+owner&rsquo;s remaining repositories are deferred: each is printed and
+counted, the shortfall is an error so the sweep exits 1, and their
+cursor entries stay as they were. Repositories are read
+least-recently-checked first, so the deferred ones lead the next
+sweep and none waits behind the others for good.<ul><li>Rejected: waiting for the reset inside the sweep. It holds the
+timer&rsquo;s unit for up to an hour and overlaps the next sweep.</li><li>Rejected: continuing with the next repository after a rate-limit
+refusal. Every further request is refused too and only adds to the
+secondary limit.</li></ul></li><li><strong>Archived repositories and repositories without workflows.</strong>
+Archived and disabled repositories were already skipped when the
+organisation is listed. A repository without workflows answers an
+empty listing whose ETag does not move, so it costs a free 304 and
+needs no extra request to find out.</li><li><strong>The webhook driver is unchanged.</strong> A <code>workflow_run</code> delivery syncs
+the delivered workflow without the cursor; the next poll then sees
+the moved ETag and syncs again, which writes nothing.</li></ol><h2 id=consequences>Consequences</h2><ul><li>A quiet sweep bills one request instead of 162 (measured without a
+store, not on the production bridge). Each changed repository bills
+1 + W, and every repository is read in full once a day.</li><li>The <code>:actions</code> block takes <code>:max-age</code>, <code>:reserve</code>, <code>:min-interval</code>
+and <code>:state-dir</code>.</li><li>Losing <code>$XDG_STATE_HOME/tik/bridge-github/</code> costs one sweep at
+today&rsquo;s price.</li></ul><p class=subtitle><a href=https://github.com/metio/tik/commits/main/kb/decisions/0046-bridge-github-reads-actions-runs-conditionally.md>see history</a>
+&#183;
+<a href=https://github.com/metio/tik/edit/main/kb/decisions/0046-bridge-github-reads-actions-runs-conditionally.md>edit this page</a></p></div></main><footer id=footer><p xmlns:dct=http://purl.org/dc/terms/ xmlns:vcard=http://www.w3.org/2001/vcard-rdf/3.0#><a rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><img src=https://tik.projects.metio.wtf/images/cc0.png style=border-style:none alt=CC0-1.0 width=88px height=31px></a><br>To the extent possible under law,
+<a rel=dct:publisher href=https://tik.projects.metio.wtf/><span property="dct:title">metio.wtf</span>
+</a>has waived all copyright and related or neighboring rights to
+<span property="dct:title">tik.projects.metio.wtf</span>.
+This work is published from:
+<span property="vcard:Country" datatype="dct:ISO3166" content="EN" about="https://tik.projects.metio.wtf/">Germany</span></p><p id=footer-llms>For LLMs:
+<a href=https://tik.projects.metio.wtf/llms.txt>llms.txt</a> &#183;
+<a href=https://tik.projects.metio.wtf/llms-full.txt>llms-full.txt</a></p></footer></body></html>

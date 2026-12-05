@@ -1,0 +1,151 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta content="metio.wtf" name=author><meta content="tik" name=subject><meta content="a process system, not a ticket system: stage is derived, never stored" name=description><meta name=viewport content="width=device-width,initial-scale=1"><meta property="og:site_name" content="tik"><meta property="og:title" content="The served board is a per-role inbox derived by tik next's own code, and a user-verified passkey bound by the actor's signed attestation signs a browser in · tik"><meta property="og:description" content="a process system, not a ticket system: stage is derived, never stored"><meta property="og:type" content="article"><meta property="og:url" content="https://tik.projects.metio.wtf/decisions/0047-the-board-is-a-per-role-inbox-and-a-passkey-signs-a-browser-in/"><meta property="og:locale" content="en"><meta property="og:image" content="https://tik.projects.metio.wtf/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="The served board is a per-role inbox derived by tik next's own code, and a user-verified passkey bound by the actor's signed attestation signs a browser in · tik"><meta name=twitter:description content="a process system, not a ticket system: stage is derived, never stored"><meta name=twitter:image content="https://tik.projects.metio.wtf/og-image.png"><meta name=fediverse:creator content="@sebhoss@mastodon.online"><script type=application/ld+json>{"@context":"https://schema.org","@type":"TechArticle","author":{"@type":"Organization","name":"metio.wtf"},"dateModified":"2026-12-02T20:16:08+01:00","datePublished":"2026-12-02T00:00:00Z","headline":"The served board is a per-role inbox derived by tik next's own code, and a user-verified passkey bound by the actor's signed attestation signs a browser in","isPartOf":{"@type":"WebSite","name":"tik","url":"https://tik.projects.metio.wtf/"},"mainEntityOfPage":"https://tik.projects.metio.wtf/decisions/0047-the-board-is-a-per-role-inbox-and-a-passkey-signs-a-browser-in/","url":"https://tik.projects.metio.wtf/decisions/0047-the-board-is-a-per-role-inbox-and-a-passkey-signs-a-browser-in/"}</script><script type=application/ld+json>{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://tik.projects.metio.wtf/","name":"Home","position":1},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/","name":"Decisions","position":2},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/0047-the-board-is-a-per-role-inbox-and-a-passkey-signs-a-browser-in/","name":"The served board is a per-role inbox derived by tik next's own code, and a user-verified passkey bound by the actor's signed attestation signs a browser in","position":3}]}</script><link href=https://tik.projects.metio.wtf/decisions/0047-the-board-is-a-per-role-inbox-and-a-passkey-signs-a-browser-in/ rel=canonical><link href=https://tik.projects.metio.wtf/atom.xml rel=alternate title="tik Atom" type=application/atom+xml><link href=https://tik.projects.metio.wtf/index.xml rel=alternate title="tik RSS" type=application/rss+xml><link href=https://tik.projects.metio.wtf/sitemap.xml rel=sitemap title="tik Sitemap" type=application/xml><link rel=author href=https://tik.projects.metio.wtf/humans.txt><link rel=alternate type=application/rdf+xml title=FOAF href=https://tik.projects.metio.wtf/foaf.rdf><link rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><link rel=icon href=https://tik.projects.metio.wtf/favicon.svg type=image/svg+xml><link rel=icon href=https://tik.projects.metio.wtf/favicon.ico sizes="48x48 32x32 16x16"><link rel=apple-touch-icon href=https://tik.projects.metio.wtf/apple-touch-icon.png><link href=https://tik.projects.metio.wtf/css/mobile.min.3e90c3f57209c53d17ddb88c757fb53a631191dbb9604fc0c1df0e92830dd82f7b53d24c250e74277ac903bff84f10ebe3340ea268a742d22916b54bbaeee5c4.css integrity="sha512-PpDD9XIJxT0X3biMdX+1OmMRkdu5YE/Awd8OkoMN2C97U9JMJQ50J3rJA7/4TxDr4zQOominQtIpFrVLuu7lxA==" media="screen and (max-width: 800px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/tablet.min.c9f3bed58b081cc4a4235c7fd12d5984ece257a9d4984e90926e4fbdd5039e31ba30113f8f63ab11d824e9ed7b11a2da6c3d79c4d88d9f26aec63fb53a36d7ab.css integrity="sha512-yfO+1YsIHMSkI1x/0S1ZhOziV6nUmE6Qkm5PvdUDnjG6MBE/j2OrEdgk6e17EaLabD15xNiNnyauxj+1OjbXqw==" media="screen and (min-width: 801px) and (max-width: 1199px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/desktop.min.9ddce84fa850d6b633e1d96f2cc406b2d606b20676ac02aa8e3d2cf920c0f705591f860b1e2d012784611d71687cb406a6ef6d11ae134e65f0cf8111418e2457.css integrity="sha512-ndzoT6hQ1rYz4dlvLMQGstYGsgZ2rAKqjj0s+SDA9wVZH4YLHi0BJ4RhHXFofLQGpu9tEa4TTmXwz4ERQY4kVw==" media="screen and (min-width: 1200px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/darkmode.min.c280ed569698d79b60e8054c444654532d79b5d4805c6744203be028828d1d90dfc58bcc909f6e503630f25c8fa642174433f2357ef2930c896f4911570143eb.css integrity="sha512-woDtVpaY15tg6AVMREZUUy15tdSAXGdEIDvgKIKNHZDfxYvMkJ9uUDYw8lyPpkIXRDPyNX7ykwyJb0kRVwFD6w==" media="screen and (prefers-color-scheme: dark)" rel=stylesheet><title>tik &ndash; The served board is a per-role inbox derived by tik next's own code, and a user-verified passkey bound by the actor's signed attestation signs a browser in</title></head><body id=site><header id=header><a id=logolink href=https://tik.projects.metio.wtf/ title=tik><img id=logo src=https://tik.projects.metio.wtf/images/logo.svg alt="tik logo" width=40 height=40></a><h1 id=projectname><a id=rootlink href=https://tik.projects.metio.wtf/>tik</a>
+<a href=https://tik.projects.metio.wtf/sitemap/ title="show me all pages" id=sitemaplink><img class=svgimg src=https://tik.projects.metio.wtf/images/sitemap.svg alt=sitemap width=30 height=30></a></h1><span id=actions><a href=https://github.com/metio/tik id=github title="want some code?"><img class=svgimg src=https://tik.projects.metio.wtf/images/github.svg alt=github width=32 height=32>
+</a><a href=https://tik.projects.metio.wtf/atom.xml id=newsfeed title="get notified about updates"><img class=svgimg src=https://tik.projects.metio.wtf/images/rss.svg alt=newsfeed width=32 height=32></a></span></header><nav id=navigation><ul><h3 class="mobileonly menutitle">Links</h3><li class=mobileonly><a href=https://tik.projects.metio.wtf/>Home</a></li><li class=mobileonly><a href=https://github.com/metio/tik>See some code at GitHub</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/atom.xml>Subscribe to the Atom feed</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/sitemap/>See all pages at the sitemap</a></li><hr class="mobileonly menudivider"><h3 class="mobile-and-tablet menutitle">Navigation</h3><li><a href=/get-started/>Get started</a><ul><li><a href=/get-started/install/>Install</a></li><li><a href=/get-started/guide/>Five-minute guide</a></li></ul></li><li><a href=/concepts/>Concepts</a><ul><li><a href=/concepts/derived-beats-declared/>Derived beats declared</a></li><li><a href=/concepts/events-and-facts/>Events and facts</a></li><li><a href=/concepts/stages/>Stages</a></li><li><a href=/concepts/guards/>Guards</a></li><li><a href=/concepts/explain/>Explain</a></li><li><a href=/concepts/replication/>Replication</a></li><li><a href=/concepts/event-log/>The event log</a></li><li><a href=/concepts/witness/>Witnessing</a></li></ul></li><li><a href=/cli/>CLI</a><ul><li><a href=/cli/recording-work/>Recording work</a></li><li><a href=/cli/reading-a-store/>Reading a store</a></li><li><a href=/cli/administration/>Store administration</a></li></ul></li><li><a href=/authoring/>Authoring processes</a><ul><li><a href=/authoring/writing-a-definition/>Writing a definition</a></li><li><a href=/authoring/lint-simulate-test/>Lint, simulate, test</a></li><li><a href=/authoring/roles-and-authority/>Roles and authority</a></li></ul></li><li><a href=/processes/>Processes</a></li><li><a href=/evidence/>Evidence</a><ul><li><a href=/evidence/bundle-format/>Bundle format</a></li><li><a href=/evidence/re-deriving/>Re-deriving a bundle</a></li><li><a href=/evidence/slsa/>SLSA, said honestly</a></li></ul></li><li><a href=/integrations/>Integrations</a><ul><li><a href=/integrations/claude-code/>Claude Code skill</a></li><li><a href=/integrations/mcp-server/>MCP server</a></li></ul></li><li><a href=/runbooks/>Runbooks</a></li><li><a href=/decisions/>Decisions</a></li><li><a href=/contributing/>Contributing</a></li></ul></nav><main id=content><div id=post-content><h1 id=adr-0047-the-board-is-a-per-role-inbox-and-a-passkey-signs-a-browser-in>ADR 0047: The board is a per-role inbox, and a passkey signs a browser in</h1><h2 id=decision>Decision</h2><p>Proposed on 2026-12-02. Not accepted. It is implemented in
+<code>tik.next</code> (<code>work</code>, <code>admits?</code>, <code>role-index</code>), <code>tik.board</code>,
+<code>tik.board-http</code>, <code>tik.webauthn</code> and <code>tik.passkey</code>, under ticket 3de6e7df
+of the metio store. The write path from the browser is not implemented;
+&ldquo;Writes from the browser&rdquo; below is its proposal. Choices are ranked by
+security first, then extensibility and re-use, then performance.</p><p><strong><code>tik serve</code> answers <code>/</code> with the work each role can do now: a narrow
+column of roles, each with the number of tickets holding an action that
+role can take, and a main column with those tickets, their derived stage,
+the actions open to the selected role and a link to their explanation.
+The board derives this with the same pure functions <code>tik next</code> uses. On
+loopback, a browser signs in with a WebAuthn passkey that requires user
+verification, and the passkey counts only after its actor signed a binding
+to it with the actor&rsquo;s own registered key. The server holds no key, and a
+session only selects which actor&rsquo;s work the board shows.</strong></p><h3 id=the-view>The view</h3><ol><li><p><strong>One derivation.</strong> <code>tik.next/work</code> filters the per-ticket
+contributions for a selection (an actor, a role, work no role
+restricts, or everything) and is what <code>tik.next/inbox</code> groups into
+items. <code>tik.next/admits?</code> is the one predicate behind it, built on
+<code>admissible?</code>, which the MCP write gate also uses. <code>tik.inspect/inbox-tickets</code>
+gathers the contributions for <code>tik next</code> and for the board alike. A
+test pins that the inbox and <code>work</code> list the same <code>[ticket action]</code>
+pairs for every actor and role. A parallel implementation in the
+board was rejected: two derivations of &ldquo;what can X do&rdquo; drift, and
+the board would then promise work the gate refuses.</p></li><li><p><strong>What a count means.</strong> A role&rsquo;s number is the count of unblocked,
+unsettled tickets holding at least one action restricted to that role.
+&ldquo;Your work&rdquo; counts the tickets with an action the signed-in actor may
+take, through any role or because no role restricts it, minus the
+four-eyes ties that actor cannot break. &ldquo;Open to anyone&rdquo; counts the
+tickets with an action no role restricts. A ticket counts once however
+many actions it holds. Every role a live ticket&rsquo;s register names is
+listed, a role without work with a zero, so an idle role reads as idle
+and not as unknown.</p></li><li><p><strong>Blocked and unreachable work.</strong></p><ul><li>A ticket whose <code>[:link :depends-on]</code> upstream has not settled is
+listed under &ldquo;Blocked on another ticket&rdquo;, below the open work, with
+its upstream linked; it is left out of every count. <code>tik next</code>
+leaves it out of the inbox and reports it as blocked. Hiding it from
+the board was rejected because an operator then cannot see why a
+role&rsquo;s queue looks empty.</li><li>A stage that waits on time or on an earlier stage offers no action
+to anyone, so it appears only as a count in the footer, as
+<code>tik next</code> reports it under &ldquo;waiting&rdquo;.</li><li>Settled tickets are left out and counted in the footer.</li><li>A role with no members still lists its work and says nobody can do
+it.</li></ul></li><li><p><strong>Order.</strong> Tickets are listed quietest first, by the time since their
+last event (the inbox&rsquo;s attention debt), then by id. Ordering by
+unlock count, as <code>tik next</code> orders actions, was rejected for the board
+because it ranks actions and the board lists tickets.</p></li><li><p><strong>Stable URLs and data twins.</strong> A view is a query string: <code>/?role=&lt;role></code>,
+<code>/?who=anyone</code>, <code>/?who=me</code>, <code>/?who=all</code>, with <code>roles=mine|all</code> for the
+roles column. Every view has <code>/inbox.edn</code> and <code>/inbox.json</code> twins with
+the same parameters and status. A role the store does not have answers
+404 and <code>who=me</code> without a session answers 401, so a shared link never
+silently shows something else. <code>/tickets.edn</code> and <code>/explain/&lt;id>.edn</code>
+stay as they are, the full board moves to <code>/board</code>, and
+<code>/explain/&lt;id></code> renders <code>tik explain</code> as a page. The read-only views
+load no script; only the sign-in and passkey pages load <code>board.js</code>.</p></li></ol><h3 id=sign-in>Sign-in</h3><ol><li><p><strong>A passkey with user verification.</strong> Both ceremonies request and
+check user presence and user verification (the UP and UV flags), so a
+sign-in needs the security key&rsquo;s touch and its PIN or biometric. A
+local process can reach 127.0.0.1 and send any header, but it cannot
+produce that signature: the private key never leaves the
+authenticator, and the authenticator demands the PIN for every
+assertion. A token in a file, a link printed to the journal, or a
+cookie issued without a ceremony would each be readable by such a
+process and were rejected as proof.</p></li><li><p><strong>Relying party <code>localhost</code>.</strong> WebAuthn accepts a host name as RP ID
+and never an IP address, so the board&rsquo;s RP ID is <code>localhost</code> and the
+expected origin <code>http://localhost:&lt;port></code>, which browsers treat as a
+secure context. The sign-in page reached as 127.0.0.1 offers no
+ceremony and links to the localhost address instead. A server bound
+to a non-loopback address offers no sign-in at all: its readers&rsquo; own
+<code>localhost</code> is another machine.</p></li><li><p><strong>Binding.</strong> The CLI&rsquo;s <code>tik passkey bind &lt;registry> &lt;credential-id> &lt;public-key></code> appends an attestation to an identity-registry ticket
+naming the actor, the credential id, its COSE public key and the RP ID.
+It counts only when its event carries a signature by the actor it
+names, verified against <code>actors</code> and the keys a binding grants
+(ADR 0023), so a passkey speaks for an actor only after that actor&rsquo;s
+own key said so. The actor&rsquo;s key may be an <code>ed25519-sk</code> key on the
+same security key; tik already signs with one. A trusted revocation
+(<code>tik passkey revoke</code>) by the same actor removes the credential, and a
+credential two actors bind belongs to nobody. The <code>/passkey</code> page runs
+the registration ceremony and only prints this command; it stores
+nothing. Storing credentials server-side, as pasejo does, was rejected
+because it makes the server the authority for who a key is, which
+ADR 0038 assigns to signatures in the log.</p></li><li><p><strong>What is accepted.</strong> ES256 on P-256 and EdDSA on Ed25519, the two
+algorithms a YubiKey 5 offers. Attestation is not judged: the
+actor&rsquo;s signed binding is what vouches for the credential. The CBOR
+reader refuses floats, tags, indefinite lengths, duplicate map keys and
+nesting deeper than eight levels.</p></li><li><p><strong>Sessions.</strong> A successful assertion opens a session for the bound
+actor, kept in memory for eight hours. The session cookie is
+host-only, <code>HttpOnly</code>, <code>SameSite=Strict</code> and scoped to the store&rsquo;s
+path (<code>/s/&lt;store>/</code> below a multi-store backend), and it carries no
+<code>Secure</code> flag, because the board is served over plain HTTP on
+loopback. A challenge is single-use, expires after two minutes, and
+at most 256 are outstanding. The signature counter of each credential
+is remembered and a counter that does not increase is refused, as a
+cloned authenticator&rsquo;s would be. A restart forgets every session.
+Until the write path exists a session only selects the actor&rsquo;s own
+view, and every other view is open to anyone who can reach the
+board, as it always was.</p></li></ol><h3 id=request-hardening>Request hardening</h3><ol><li><p><strong>DNS rebinding.</strong> On loopback, every request&rsquo;s <code>Host</code> must name
+<code>localhost</code> or the bound address with the port (421 otherwise), and
+a cross-site <code>Origin</code> is refused (403), through the guard every route
+of <code>tik serve</code> already passes.</p></li><li><p><strong>CSRF.</strong> Every POST must carry <code>Origin: http://localhost:&lt;port></code>,
+<code>Sec-Fetch-Site: same-origin</code>, and a random token that equals the
+<code>tik_csrf</code> cookie, sent as the <code>X-Tik-CSRF</code> header or the <code>csrf</code>
+form field, compared in constant time. The token is minted on the
+first page load, rotated on sign-in, and is <code>HttpOnly</code>; pages hand it
+to the script through a meta element.</p></li><li><p><strong>Response headers.</strong> Every response carries
+<code>Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'</code>, plus <code>nosniff</code>,
+<code>Referrer-Policy: no-referrer</code>, <code>Cross-Origin-Opener-Policy</code> and
+<code>Cross-Origin-Resource-Policy: same-origin</code>, and <code>Cache-Control: no-store</code>. <code>/board</code> keeps its inline stylesheet so <code>tik board</code> writes
+one standalone file; its policy allows that stylesheet and no script.
+Nothing is loaded from another origin, fonts included.</p></li><li><p><strong>Key custody.</strong> The board holds no key. The keys in play are the
+authenticator&rsquo;s, which never leaves it, and the actor&rsquo;s tik key,
+which signs the binding on the actor&rsquo;s machine. Session ids and CSRF
+tokens are random values, are never logged, and are never derived
+from a key. The serve process&rsquo;s <code>TIK_KEY</code> signs MCP writes as before
+and is never exposed to the board&rsquo;s routes.</p></li></ol><h3 id=writes-from-the-browser-proposal-not-implemented>Writes from the browser (proposal, not implemented)</h3><ol><li><p>Each write carries its own WebAuthn assertion over the event:</p><ul><li>the server composes the event for an intent the frontier admits for
+the session&rsquo;s actor, as ADR 0038 <code>prepare</code> does, and uses the hash
+of its canonical bytes as the WebAuthn challenge;</li><li>the browser asks the authenticator for an assertion, so the
+signature covers <code>authenticatorData || SHA-256(clientDataJSON)</code>,
+whose <code>challenge</code> is the event hash;</li><li>the server stores the event with a new sidecar kind holding the
+credential id, <code>authenticatorData</code>, <code>clientDataJSON</code> and the
+signature, and <code>tik verify</code>, bundles and <code>verify.sh</code> accept it when
+the credential&rsquo;s binding by that actor holds at the event&rsquo;s claimed
+instant.</li></ul><p>A server that signs as the maintainer after a passkey session was
+rejected: it would hold a key able to forge every event of that
+actor, which ADR 0038 rules out. The sidecar needs a verifier in
+<code>tik verify</code>, in the bundle format (ADR 0025) and in the bundle&rsquo;s
+<code>verify.sh</code>, whose signature checks go through <code>ssh-keygen</code>, which
+reads SSHSIG signatures and not a bare WebAuthn assertion; that is
+why it is its own change.</p></li></ol><h3 id=relation-to-pasejo>Relation to pasejo</h3><ol><li>pasejo&rsquo;s server (<code>crates/pasejo-server-core/src/passkeys.rs</code> on
+metio/pasejo origin/main 7b47f11) verifies through the Rust
+<code>webauthn_rp</code> crate and keeps credentials in its database per
+account, with sealed ceremony state so issuing a challenge writes
+nothing. tik cannot reuse that code. It reuses the rule set:
+origin and RP ID, a single-use challenge, UP and UV, the signature,
+and a counter that does not go backwards. tik differs where its trust
+model differs: credentials are bound by signed events and never
+stored by the server, challenges live in memory because a sealing key
+would be a server secret, the user handle is not used because the
+credential id selects the binding, and ES384 and RSA are not offered.</li></ol><h2 id=consequences>Consequences</h2><ul><li><code>/</code> of <code>tik serve</code> changes from the full board to the inbox; the full
+board is at <code>/board</code>. <code>/tickets.edn</code> and <code>/explain/&lt;id>.edn</code> keep their
+contract.</li><li>The maintainer binds a passkey once per store with
+<code>tik passkey bind</code>, signed by their key. Moving the <code>seb</code> key itself to
+an <code>ed25519-sk</code> key on the same YubiKey is the maintainer&rsquo;s step and
+independent of this change.</li><li>A cached derivation plugs in at <code>tik.board-http/board-input</code>, the one
+place the board reads the store.</li><li>The write path above needs its own ticket and its own ADR once
+accepted.</li></ul><p class=subtitle><a href=https://github.com/metio/tik/commits/main/kb/decisions/0047-the-board-is-a-per-role-inbox-and-a-passkey-signs-a-browser-in.md>see history</a>
+&#183;
+<a href=https://github.com/metio/tik/edit/main/kb/decisions/0047-the-board-is-a-per-role-inbox-and-a-passkey-signs-a-browser-in.md>edit this page</a></p></div></main><footer id=footer><p xmlns:dct=http://purl.org/dc/terms/ xmlns:vcard=http://www.w3.org/2001/vcard-rdf/3.0#><a rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><img src=https://tik.projects.metio.wtf/images/cc0.png style=border-style:none alt=CC0-1.0 width=88px height=31px></a><br>To the extent possible under law,
+<a rel=dct:publisher href=https://tik.projects.metio.wtf/><span property="dct:title">metio.wtf</span>
+</a>has waived all copyright and related or neighboring rights to
+<span property="dct:title">tik.projects.metio.wtf</span>.
+This work is published from:
+<span property="vcard:Country" datatype="dct:ISO3166" content="EN" about="https://tik.projects.metio.wtf/">Germany</span></p><p id=footer-llms>For LLMs:
+<a href=https://tik.projects.metio.wtf/llms.txt>llms.txt</a> &#183;
+<a href=https://tik.projects.metio.wtf/llms-full.txt>llms-full.txt</a></p></footer></body></html>
