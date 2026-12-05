@@ -620,3 +620,100 @@
           (is (= 1 (:code r)))
           (is (str/includes? (:err r) "not a fact path"))))
       (finally (future-cancel old) (.close ss) (h/delete-tree! dir)))))
+
+(deftest a_subscription_made_while_a_tick_routes_still_expires
+  (let [s (signed-store!)
+        dir (short-dir!)
+        path (str (io/file dir "r.sock"))
+        c (assoc cfg :stores {"s" (str (:root s))})
+        st (notifier/new-state {})
+        ss (notifier/open-socket! path)
+        base (Instant/now)
+        at #(.plusMillis base (long %))
+        expire n/expire
+        entered (promise)
+        release (promise)]
+    (try
+      (notifier/accept-loop! st c ss)
+      (quiet-tick! st c (at 0))
+      (let [sub (client path)
+            ;; the tick stops inside its expiry pass until the subscription
+            ;; below is acknowledged, so the two meet in the middle
+            tick (with-redefs [n/expire (fn [registry now]
+                                          (deliver entered true)
+                                          @release
+                                          (expire registry now))]
+                   (let [t (future (quiet-tick! st c (at 100)))]
+                     @entered
+                     (send! sub {:op "subscribe" :store "s" :ttl_seconds 1})
+                     (is (= "subscribed" (get (read-json sub) "op")))
+                     (deliver release true)
+                     @t))]
+        (is (string? tick))
+        (quiet-tick! st c (at 60000))
+        (is (= {"op" "expired"} (read-json sub))
+            "the subscription is still registered, so its time to live ends it"))
+      (finally (.close ss) (h/delete-tree! dir)))))
+
+(deftest two_subscriptions_made_at_once_both_expire
+  (let [s (signed-store!)
+        dir (short-dir!)
+        path (str (io/file dir "t.sock"))
+        c (assoc cfg :stores {"s" (str (:root s))})
+        st (notifier/new-state {})
+        ss (notifier/open-socket! path)
+        base (Instant/now)
+        at #(.plusMillis base (long %))
+        readable notifier/readable-stores
+        first-in (promise)
+        second-done (promise)
+        calls (atom 0)]
+    (try
+      (notifier/accept-loop! st c ss)
+      (quiet-tick! st c (at 0))
+      (with-redefs [notifier/readable-stores
+                    (fn [stores user]
+                      ;; the first subscriber waits here until the second
+                      ;; one is registered
+                      (when (= 1 (swap! calls inc))
+                        (deliver first-in true)
+                        (deref second-done 10000 nil))
+                      (readable stores user))]
+        (let [a (client path)
+              b (client path)]
+          (send! a {:op "subscribe" :store "s" :ttl_seconds 1})
+          @first-in
+          (send! b {:op "subscribe" :store "s" :ttl_seconds 1})
+          (is (= "subscribed" (get (read-json b) "op")))
+          (deliver second-done true)
+          (is (= "subscribed" (get (read-json a) "op")))
+          (quiet-tick! st c (at 60000))
+          (is (= {"op" "expired"} (read-json a)))
+          (is (= {"op" "expired"} (read-json b))
+              "neither registration overwrote the other")))
+      (finally (.close ss) (h/delete-tree! dir)))))
+
+(deftest watch_ends_at_its_time_to_live_when_the_notifier_never_does
+  (let [dir (short-dir!)
+        path (str (io/file dir "w.sock"))
+        ss (doto (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
+             (.bind (UnixDomainSocketAddress/of ^String path)))
+        ;; a notifier that acknowledges and then neither sends nor expires
+        mute (future (let [ch (.accept ss)
+                           in (BufferedReader. (InputStreamReader. (Channels/newInputStream ch) "UTF-8"))
+                           out (Channels/newOutputStream ch)]
+                       (.readLine in)
+                       (.write out (.getBytes "{\"op\":\"subscribed\",\"store\":\"s\"}\n" "UTF-8"))
+                       (.flush out)
+                       (.readLine in)
+                       ch))]
+    (try
+      (let [started (System/nanoTime)
+            r (deref (future (binding [notifier/*subscription-grace-ms* 200]
+                               (no-exit #(notifier/cmd-watch {:socket path :store "s" :ttl "PT1S"}))))
+                     15000 ::timeout)
+            ms (quot (- (System/nanoTime) started) 1000000)]
+        (is (not= ::timeout r) "watch returned instead of waiting forever")
+        (is (nil? r) "it ends like an expired subscription, without an exit code")
+        (is (<= 1000 ms 10000)))
+      (finally (future-cancel mute) (.close ss) (h/delete-tree! dir)))))
