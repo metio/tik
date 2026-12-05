@@ -247,7 +247,8 @@
         reached (stage/effective-reached process events t roles)
         current (stage/current-stages process reached)
         fm (guard/fact-map state)
-        title (core/display-title state)]
+        title (core/display-title state)
+        blocks (vec (explain/explain process events t roles reached state))]
     {:record (cond-> {:id id
                       :title title
                       :process (:process state)
@@ -263,9 +264,9 @@
                       :repo (red/fact-value state [:repo])
                       :describe (some fm [[:description] [:summary] [:statement]])
                       :facts fm
-                      :blocks (vec (explain/explain process events t roles reached))
+                      :blocks blocks
                       :roles roles
-                      :contributions (next-lens/contributions id process events t roles)
+                      :contributions (next-lens/contributions id process events t roles reached blocks)
                       :links (vec (core/link-facts state))
                       :heads (vec (sort (map str heads)))
                       :last-event-ms (reduce (fn [acc e] (max acc (inst-ms (:event/at e)))) 0 events)

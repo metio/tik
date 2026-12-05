@@ -112,41 +112,45 @@
 (defn contributions
   "One ticket's actionable work: [{:ticket :stage :action :who :hint}].
   Also returns waiting reasons under :waiting and the ticket's
-  :settled? flag (dropped from the default inbox)."
-  [ticket-id process events now roles]
-  (let [reached (stage/effective-reached process events now roles)
-        blocks (explain/explain process events now roles reached)
-        actions (for [{:keys [stage missing hint]} blocks
-                      :let [restrictions (signed-by-restrictions process stage)
-                            overwrites (overwrites missing)]
-                      r (distinct (mapcat actionable missing))]
-                  (cond-> {:ticket ticket-id
-                           :stage stage
-                           :action (reason->action r)
-                           :who (reason->who r roles restrictions)}
-                    (reason->role r restrictions)
-                    (assoc :role (reason->role r restrictions))
-                    (seq overwrites) (assoc :overwrites overwrites)
+  :settled? flag (dropped from the default inbox). The 7-arity takes the
+  `reached` set and the explain `blocks` a caller already derived for the
+  same inputs, so neither is derived twice."
+  ([ticket-id process events now roles]
+   (let [reached (stage/effective-reached process events now roles)]
+     (contributions ticket-id process events now roles reached
+                    (explain/explain process events now roles reached))))
+  ([ticket-id process events now roles reached blocks]
+   (let [actions (for [{:keys [stage missing hint]} blocks
+                       :let [restrictions (signed-by-restrictions process stage)
+                             overwrites (overwrites missing)]
+                       r (distinct (mapcat actionable missing))]
+                   (cond-> {:ticket ticket-id
+                            :stage stage
+                            :action (reason->action r)
+                            :who (reason->who r roles restrictions)}
+                     (reason->role r restrictions)
+                     (assoc :role (reason->role r restrictions))
+                     (seq overwrites) (assoc :overwrites overwrites)
                     ;; four-eyes is anyone's EXCEPT the person who asserted
                     ;; both facts — carry that exclusion for the inbox filter
-                    (= :role/same-person (:reason r))
-                    (assoc :not-actor (:by r))
-                    hint (assoc :hint hint)))]
-    {:ticket ticket-id
-     :current (stage/current-stages process reached)
-     :actions (vec (distinct actions))
+                     (= :role/same-person (:reason r))
+                     (assoc :not-actor (:by r))
+                     hint (assoc :hint hint)))]
+     {:ticket ticket-id
+      :current (stage/current-stages process reached)
+      :actions (vec (distinct actions))
      ;; attention debt: how long this ticket has sat untouched. Events
      ;; are points; the inbox uses the last one as "someone last looked
      ;; here" and lets silence accumulate weight.
-     :stale-ms (let [last-at (reduce (fn [acc e]
-                                       (max acc (inst-ms (:event/at e))))
-                                     0 events)]
-                 (max 0 (- (inst-ms (shape/instant :now now)) last-at)))
-     :settled? (settled-reached? process reached)
-     :waiting (vec (for [{:keys [stage missing]} blocks
-                         r missing
-                         :when (empty? (actionable r))]
-                     {:ticket ticket-id :stage stage :reason (:reason r)}))}))
+      :stale-ms (let [last-at (reduce (fn [acc e]
+                                        (max acc (inst-ms (:event/at e))))
+                                      0 events)]
+                  (max 0 (- (inst-ms (shape/instant :now now)) last-at)))
+      :settled? (settled-reached? process reached)
+      :waiting (vec (for [{:keys [stage missing]} blocks
+                          r missing
+                          :when (empty? (actionable r))]
+                      {:ticket ticket-id :stage stage :reason (:reason r)}))})))
 
 (defn- action!
   "An action's :who is nil, :anyone, or a plain set of actor names."

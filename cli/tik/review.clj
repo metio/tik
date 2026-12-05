@@ -181,7 +181,7 @@
                pname (process-name process)]
          :when (and (empty? missing-parents)
                     (wanted? {:process pname :id (str id) :heads (set (dag/heads events))})
-                    (empty? (inspect/unmet-deps s t id)))
+                    (empty? (inspect/unmet-deps s t id state)))
          :let [given (into {} (for [[k v] given-raw
                                     :let [path (parse-key k)]
                                     :when (contains? (:process/facts process) path)]
