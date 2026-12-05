@@ -1,0 +1,336 @@
+---
+type: decision
+status: proposed
+date: 2026-12-05
+title: Every signed object carries one mandatory RFC 10073 composite ML-DSA-87 signature, with no toggle and no classical-only path
+supersedes: 0036-post-quantum-signatures-are-hybrid
+---
+
+# ADR 0055: Every signed object carries one mandatory composite signature
+
+## Decision
+
+Proposed on 2026-12-05 under ticket 35706bfc of the metio store. It
+writes down the maintainer's decision of 2026-12-05 and settles the
+points that decision left open. Where two designs compete, the choice
+ranks them most secure first, then most extensible and re-usable, then
+simplest, and names the rejected ones.
+
+**Every object tik signs carries exactly one signature: an RFC 10073
+composite of ML-DSA-87 and a classical Edwards-curve signature, which
+counts only when both halves verify. There is no switch that turns it
+off, no environment variable that falls back to a classical signature,
+and no store file whose absence means "classical". Derivation credits
+an event only when a composite signature by its actor verifies, or when
+the store's signed migration anchor lists the event as verified.**
+
+The maintainer decided ML-DSA-87 (CNSA 2.0), a composite in the RFC
+10073 format pasejo uses, and Ed25519 as its classical half. RFC 10073
+defines no ML-DSA-87 + Ed25519 composite (see Context), so point 1
+proposes the composite the RFC does define for ML-DSA-87 with an
+Edwards curve, `id-MLDSA87-Ed448-SHAKE256`. That is the one place where
+this record departs from the letter of the decision, and it needs the
+maintainer's answer before the record is accepted.
+
+1. **The scheme is `id-MLDSA87-Ed448-SHAKE256` (RFC 10073, OID
+   1.3.6.1.5.5.7.6.51).** Both halves sign the RFC's message
+   representative `M' = Prefix ‖ Label ‖ len(ctx) ‖ ctx ‖ PH(M)`, with
+   PH = SHAKE256 at 64 bytes of output. ML-DSA-87 signs `M'` with the
+   label as its FIPS 204 context string, and Ed448 signs `M'`. The
+   composite public key is 2649 bytes (ML-DSA-87 2592 ‖ Ed448 57), the
+   private key 89 bytes (ML-DSA seed 32 ‖ Ed448 57), the signature 4741
+   bytes (ML-DSA-87 4627 ‖ Ed448 114), all as RFC 10073 Table 6 states.
+   ML-DSA signs in the hedged variant, the FIPS 204 default and what
+   pasejo uses.
+
+   The alternatives, ranked:
+   - `id-MLDSA87-Ed448-SHAKE256`, chosen: it keeps the decided ML-DSA-87,
+     keeps the decided RFC 10073 format with a registered OID, a label
+     and test vectors any other RFC 10073 implementation agrees on, and
+     raises the classical half from about 128 to about 224 bits of
+     classical security. OpenSSH has no Ed448 key type, so the classical
+     half can never be an SSH key reused from elsewhere, which settles
+     the dedicated-key question of point 4 by construction.
+   - A private ML-DSA-87 + Ed25519 composite built with the RFC 10073
+     construction under a label of our own (`COMPSIG-MLDSA87-Ed25519-SHA512`):
+     keeps both decided parameters, but has no OID, no external vectors
+     and no second implementation to test against, so tik would be the
+     only verifier of its own format. It is the fallback if the
+     maintainer keeps Ed25519; the construction, key handling and every
+     other point of this record would stay as written.
+   - `id-MLDSA65-Ed25519-SHA512`, pasejo's composite: standard, shares
+     pasejo's vectors byte for byte, but drops the decided ML-DSA-87.
+
+2. **Every signed object, one scheme.** The composite signs, each under
+   its own context string `ctx`, which takes over the domain separation
+   SSHSIG namespaces give today:
+
+   | Object | `ctx` | Message `M` |
+   | --- | --- | --- |
+   | event (including identity bindings, delegations and every other attestation, which are events) | `tik-event` | the event's stored bytes (ADR 0007) |
+   | process definition publication (ADR 0015, ADR 0054) | `tik-process` | the `processes/by-hash/` file |
+   | witness mark over ticket heads | `tik-witness` | the canonical witness body of point 9 |
+   | migration anchor | `tik-anchor` | the canonical anchor body of point 8 |
+   | role register edit (ADR 0039, proposed) | `tik-event` | the edit event's stored bytes |
+   | skill manifest | `tik-skill-manifest` | the manifest bytes |
+   | evidence bundle | `tik-evidence-bundle` | the bundle's signed region (ADR 0025) |
+   | actor proof (backend key probe, ADR 0038 and 0050 connection proofs) | `tik-actor-proof` | the challenge |
+
+   Event and definition signatures are detached sidecars
+   `<id>.csig.<fpr>`, where `<fpr>` is the hex SHA-256 of the raw
+   composite public key; witness marks are `<head>.cwitness.<fpr>`. The
+   new names keep a composite sidecar from ever being parsed as an
+   SSHSIG `.sig.` file. The delegated key of ADR 0037 and the key an
+   identity binding binds (ADR 0023, 0026, 0035) are composite public
+   keys, and a binding token's nonce commits to the composite
+   fingerprint. An id-token itself stays signed by its issuer with a
+   classical algorithm, which tik cannot change; the binding records that
+   such a token was presented, and the composite signature of the
+   binding event is what a later reader trusts.
+
+3. **No toggle.** tik has no `signatures.edn`, no `pq-signers`, no
+   `TIK_PQ_KEY` and no flag or setting that admits an event on a
+   classical signature. A write without a composite key is refused
+   before anything is stored, so tik writes no unsigned events at all;
+   `tik init` generates a composite key and registers its actor. A store
+   that holds only classical signatures and no migration anchor derives
+   nothing: removing a file can only take credit away, never lower what
+   a signature has to be. A policy file was declined because the q04
+   gap analysis found that deleting ADR 0036's `signatures.edn`
+   downgraded verification to classical without any trace outside the
+   store.
+
+4. **A dedicated key, generated as one composite.** `tik key generate`
+   generates both halves together and writes one file: PEM `PRIVATE
+   KEY`, a PKCS#8 structure with the composite OID whose private key is
+   the RFC 10073 encoding (ML-DSA seed ‖ Ed448 private key), mode 0600,
+   refused when group or others may read it. `TIK_KEY` names that file;
+   an OpenSSH key there is refused with a pointer to `tik key generate`.
+   Neither half is used outside the composite, which RFC 10073 requires
+   and BSI TR-02102-1 §5.3.4 asks of hybrid key material. Converting an
+   existing Ed25519 SSH key into the classical half was declined: that
+   key signs kajero records and, for the maintainer, git commits on its
+   own, which is the reuse both documents forbid. `ssh-agent` cannot
+   hold a composite key, so the plan of ADR 0038 to sign through
+   `ssh-agent` gives way to a key file in a private runtime directory or
+   a signer process of tik's own.
+
+5. **Keys are registered in `actors`.** A line reads
+   `<actor> namespaces="tik-event,tik-process" mldsa87-ed448 <base64 composite public key> [comment]`.
+   Namespaces are listed exactly; patterns such as `tik-*` are refused
+   for composite keys, so a key gains `tik-witness` or `tik-anchor` only
+   by naming it. After a store's migration its `ssh-ed25519` lines are
+   removed, and `actors` stops being an `ssh-keygen` allowed-signers
+   file, which removes the reason ADR 0036 kept post-quantum keys in a
+   separate `pq-signers` file. A separate registry was declined: two
+   files that must agree about who an actor is are one more way for them
+   to disagree.
+
+6. **Derivation credits only covered events.** Before the reducer runs,
+   a filter keeps the events that a composite signature by their own
+   actor covers (a verifying `.csig.` whose key `actors` grants that
+   actor in `tik-event`, directly or through a binding or delegation
+   that is itself covered), or that the store's migration anchor lists
+   as verified. Every other event stays in the log (ADR 0011) and
+   contributes nothing; `tik explain` and `tik verify` name it as
+   uncovered. `[:signed-by role path]` then means what ADR 0010 says,
+   signature plus role, which the code does not do today (kajero
+   4362f38c: ticket 5bebbb61 derives `:abandoned` through an unsigned
+   event). The kernel stays signature-agnostic, so the Lean model and
+   the TLA+ specification hold over the filtered set unchanged.
+   Derivation remains a pure function of the store's content, now
+   including sidecars, `actors` and the anchor, so ADR 0013 holds; the
+   derivation cache of ADR 0052 adds those to its key. Running `tik
+   verify` in every gate instead was declined: every gate would have to
+   remember it, and `tik status` would keep showing stages verification
+   refuses. The cost of verifying on derive, with verdicts cached per
+   event id, sidecar name and `actors` digest, is measured by research
+   question q20 before the ticket lands.
+
+7. **The algorithm set stays closed, and the content hash stays
+   SHA-256.** Point 1 and point 8 of ADR 0036 survive: a verifier
+   implements exactly the algorithms and hashes of the format versions
+   it knows and never dispatches on a tag it is handed. The composite is
+   the only signature algorithm, so a later change (another composite, or
+   a hash-based signature for long-lived roots once research question q06
+   answers) is a new table row and a version step, never a negotiation.
+
+8. **Existing stores migrate through one signed anchor.** `tik migrate
+   composite` is the only verb that still reads SSHSIG. It verifies every
+   event without a composite signature against `actors` as it stands,
+   and writes `anchors/<instant>.edn`: per ticket, every such event id
+   with its verdict (`:verified` with actor and key fingerprint,
+   `:unsigned`, or `:failed`), the anchor's instant, and the SHA-256 of
+   the `actors` file it used. A witness key (point 9) signs the anchor
+   with the composite. Derivation treats an event listed `:verified` as
+   covered; `:unsigned` and `:failed` events are not. Before anything is
+   signed, `tik migrate composite --dry-run` lists every ticket whose
+   stage would change, so the maintainer signs knowing what it does.
+
+   In the metio store at bf4763b8, 680 events in 117 tickets carry no
+   signature at all and about 19,800 carry only Ed25519 (kajero
+   aeafcb0d). Research question q16 explains where the unsigned events
+   came from before the anchor is made; for each batch the maintainer
+   decides whether its author signs it classically with `tik sign`, as
+   the last classical signature the store receives, or leaves it
+   uncredited in the anchor. Re-signing every old event with the
+   composite was declined: it needs the live key of every historic
+   actor, including another organisation's agent and the GitHub bridge,
+   adds about 97 MB of sidecars (20,495 events at 4741 bytes), and
+   proves no more than the anchor does, since both rest on Ed25519
+   verifying at migration time. Keeping classical verification for old
+   events was declined because it is the classical path the decision
+   removes. Existing `.sig.` and `.witness.` sidecars stay in the store
+   (ADR 0017) and are never read after migration.
+
+9. **Witness keys are dedicated, and anchors carry their time.** A
+   witness key is a composite key registered with `tik-witness` and
+   `tik-anchor` only, held by the maintainer; an actor key cannot
+   witness, and claude cannot anchor. Witness marks and anchors carry
+   their instant inside the signed body, so a mark made later cannot
+   pass as an earlier one without forging ML-DSA-87. Readers pin the
+   migration anchor's digest outside the store (`tik verify
+   --expect-anchor <sha256>` and the reader's own configuration), and the
+   digest is recorded on the migration ticket and in kajero. Time fixed
+   outside the store, an RFC 3161 timestamp or a transparency log entry
+   over the anchor digest, travels as a detached sidecar of the anchor;
+   research question q06 chooses the source, and it can be added later
+   without changing the anchor. Giving every `tik-*` signer witness
+   power, as ADR 0036's documented pattern did, was declined.
+
+10. **Wrappers hold composite keys.** `tik-claude` reads the
+    organisation's composite key from pasejo at
+    `tik/<org>/claude-mldsa87-ed448` beside the existing
+    `tik/<org>/claude`, which signs nothing after migration; the
+    algorithm in the path lets a later key live beside it during a
+    rotation. `tik-serve` loads the same key into its runtime directory,
+    and `tik-review` signs with the maintainer's composite key and
+    generates the batch delegation's throwaway key as a composite in
+    process. With `{:delegation {:require-touch true}}` a delegation
+    additionally needs an `sk-ssh-ed25519` SSHSIG over the same
+    attestation, because no security key the maintainer holds signs
+    ML-DSA; that signature adds user presence and never counts without
+    the composite. Each actor that writes into a store, the
+    `infra.run-claude` actor of the metio store included, registers its
+    own composite key there.
+
+11. **Checkable without tik.** The bundle's `verify.sh` verifies
+    composite signatures with OpenSSL 3.5 or later: it builds `M'` with
+    `openssl dgst -shake256 -xoflen 64`, verifies the ML-DSA-87 half
+    with the label as context string and the Ed448 half over `M'`, and
+    fails a signature it cannot check. The bundle format takes a version
+    step (ADR 0025).
+
+12. **The construction lives in briko.** tik and kajero both sign
+    through briko, so composite key generation, PEM files, fingerprints,
+    signing and verification belong there, parameterised by the RFC
+    10073 row, so kajero can adopt the same code (research question q07)
+    and the same verifier can test pasejo's ML-DSA-65 + Ed25519 vectors
+    as well as the RFC's.
+
+## Context
+
+ADR 0036, accepted on 2026-11-23, made post-quantum signatures an
+opt-in: a separable ML-DSA-65 sidecar beside the SSHSIG Ed25519
+signature, required from a date named in `signatures.edn`, with a
+witness anchor at switch-on. It is implemented and switched off in the
+metio store, which at bf4763b8 (2026-12-05) has no `pq-signers`, no
+`signatures.edn` and no post-quantum sidecars (kajero aeafcb0d).
+
+The q04 gap analysis of the post-quantum research program (kajero
+8ef29c69, 4362f38c) found eight gaps, most severe first: derivation and
+`[:signed-by]` read no signature at all; the algorithm set is closed to
+ML-DSA-65 while CNSA 2.0 requires ML-DSA-87; the classical half is the
+actor's shared SSHSIG key in a separable construction unlike pasejo's
+composite; every `tik-*` signer can anchor and anchors carry no time;
+the policy file is an unpinned store file; 680 events carry no
+signature; no wrapper passes `TIK_PQ_KEY`; and process definitions,
+witness marks, bindings and the role register have no post-quantum path.
+
+On 2026-12-05 the maintainer decided (kajero b914d579): post-quantum
+signatures everywhere, no switch, no environment variable, no policy
+file, the classical-only path may be removed; ML-DSA-87; one composite
+ML-DSA-87 + Ed25519 signature in the RFC 10073 format pasejo uses,
+chosen for security, since a signature counts only when both halves
+verify, which guards against a flaw in young ML-DSA implementations.
+
+Read on 2026-12-05 from <https://www.rfc-editor.org/rfc/rfc10073.html>
+(RFC 10073, November 2026, Standards Track): the RFC defines 18
+composites. Those with ML-DSA-87 pair it with ECDSA P-384, brainpoolP384r1
+or P-521, RSA-3072 or RSA-4096 PSS, or Ed448 (`id-MLDSA87-Ed448-SHAKE256`).
+Ed25519 appears only with ML-DSA-44 and ML-DSA-65. The q04 answer
+recommended "`id-MLDSA87-Ed25519-SHA512` or the ML-DSA-65 variant pasejo
+uses"; the first of those does not exist. The RFC requires fresh
+component keys per composite key and forbids using a component key
+alone or in another composite.
+
+Probed on 2026-12-05 with GraalVM 25.0.4, the JDK tik builds with, in a
+scratch program: `KeyPairGenerator` and `Signature` provide ML-DSA-87
+(4627-byte signatures), Ed448 (114-byte signatures) and Ed25519, and
+`MessageDigest` provides `SHAKE256` with a 64-byte digest. The probe
+found no public way to pass a FIPS 204 context string to `ML-DSA`:
+there is no `ContextParameterSpec` class and the signature's
+`getParameters()` is null. Not verified: whether an internal or later
+API accepts one, whether BouncyCastle does so inside tik's native image,
+and whether the `openssl pkeyutl` command line takes an ML-DSA context
+string. The first implementation ticket answers these.
+
+pasejo signs with `id-MLDSA65-Ed25519-SHA512` (kajero 027cd4b2); its
+vectors in `crates/pasejo-protocol/vectors/console.json` test the shared
+construction, not the ML-DSA-87 row.
+
+## Consequences
+
+- Every signed event carries a 4741-byte composite sidecar instead of a
+  short SSHSIG file; ADR 0036 would have added 3309 bytes beside it.
+- The metio store, and every other store a later tik reads, must be
+  migrated before that tik's derivation filter reaches it, or its
+  tickets derive nothing. The tickets below order the work so that the
+  local services, which run from checkouts of tik's main branch, never
+  meet an unmigrated store with the filter in place.
+- The infra.run store and personal stores migrate the same way, each by
+  its own maintainer; work in the infra.run store goes to infra.run as a
+  request.
+- Code of ADR 0036 goes away: `tik.pqsig`, `tik.sigpolicy`,
+  `signatures.edn`, `pq-signers`, `TIK_PQ_KEY`, `tik anchor` and the
+  SSHSIG event path outside `tik migrate composite`. The tik skill and
+  the CLI documentation, which describe that code today, change with it.
+- ADR 0037's throwaway key, ADR 0038's `ssh-agent` plan and ADR 0039's
+  `:pq-key` field and point 8 refer to ADR 0036 and are amended by the
+  tickets that touch them.
+- Every test that writes events signs them with a composite test key.
+- Git commit signatures, which the merge gates check, stay Ed25519;
+  research question q10 covers them. kajero's signatures are research
+  question q07.
+
+## Alternatives considered
+
+- **ADR 0036 as accepted, with ML-DSA-87.** Keeps a separable sidecar
+  that a store can switch off by deleting a file, and leaves derivation
+  blind to signatures; the maintainer decided against an opt-in.
+- **ML-DSA-87 alone.** Smaller by 114 bytes, but rests everything on a
+  scheme standardised in 2024; the composite keeps a classical floor if
+  an ML-DSA implementation is flawed, which is the reason the maintainer
+  gave.
+- **SLH-DSA for every object.** Rests on hash assumptions only, but its
+  signatures are 7.8 KB or more and signing is slow. It stays a
+  candidate for long-lived roots such as the migration anchor, which
+  research question q06 weighs; point 7 makes adding it a table row.
+- **Gate-side `tik verify` instead of derivation-side credit.** Declined
+  in point 6.
+
+## Implementation tickets
+
+In this order, each its own ticket; none is minted by this record.
+
+1. tik: prototype `id-MLDSA87-Ed448-SHAKE256` on the JVM, babashka and native-image against the RFC 10073 vectors, and choose between the JDK and BouncyCastle for the ML-DSA context string
+2. briko: RFC 10073 composite keys, PEM key files, fingerprints, signing and verification, tested against the RFC's and pasejo's vectors
+3. tik: `actors` lines for composite keys with exact namespaces, `tik key generate`, and `TIK_KEY` naming a composite key
+4. tik: every write signs its event with the composite and refuses without a key; the server and bundle import verify composite sidecars
+5. tik: process definitions, skill manifests, delegations with the optional touch signature, identity bindings, actor proofs and witness marks signed and verified with the composite
+6. tik: the evidence bundle's format version and `verify.sh` verify composite signatures and the migration anchor with OpenSSL
+7. tik: `tik migrate composite` writes the migration anchor with each event's classical verdict, lists the stage changes in a dry run, and readers pin the anchor digest
+8. dotfiles: `tik-claude`, `tik-serve` and `tik-review` sign with composite keys from pasejo and the maintainer's composite key
+9. metio store: explain the unsigned events (q16), register composite keys, sign the migration anchor and remove the `ssh-ed25519` lines
+10. tik: derivation credits only events a composite signature or the migration anchor covers, with cached verdicts and explain reasons
+11. tik: remove ADR 0036's code and the SSHSIG event path outside `tik migrate composite`, and update the skill, the CLI documentation and ADRs 0037 to 0039
