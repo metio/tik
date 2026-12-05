@@ -5,7 +5,7 @@
   runtime: the JVM test suite calls `check`, babashka runs
   `bb -m tik.composite-check <testvectors.json>`, and a native image
   built with TIK_MAIN=tik.composite-check runs the same `-main`, so one
-  set of expectations proves each scheme on all three.
+  set of expectations proves the scheme on all three.
 
   Every expectation names what it shows. The negative ones make sure a
   verifier that accepted everything would fail the check."
@@ -19,7 +19,7 @@
 
 (def schemes
   "The schemes tik.composite implements, in the order they are checked."
-  [composite/mldsa87-ed448-shake256 composite/mldsa87-ecdsa-p384-sha512])
+  [composite/mldsa87-ecdsa-p384-sha512])
 
 (defn- b64 ^bytes [^String s] (.decode (Base64/getDecoder) s))
 

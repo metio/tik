@@ -1,40 +1,37 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.composite
-  "RFC 10073 composite ML-DSA-87 signatures. Two rows are implemented,
-  each a value the caller names, never a tag read from input:
-
-    `mldsa87-ed448-shake256`      id-MLDSA87-Ed448-SHAKE256    OID .51
-    `mldsa87-ecdsa-p384-sha512`   id-MLDSA87-ECDSA-P384-SHA512 OID .49
+  "RFC 10073 composite ML-DSA-87 signatures, on the row
+  id-MLDSA87-ECDSA-P384-SHA512 (OID 1.3.6.1.5.5.7.6.49), the value
+  `mldsa87-ecdsa-p384-sha512`. A scheme is a map the caller names, never a
+  tag read from input; it carries its label, pre-hash, sizes and classical
+  half, so another RFC 10073 row would be one more such map.
 
   Both halves sign the message representative
 
-    M' = Prefix ‖ Label ‖ len(ctx) ‖ ctx ‖ PH(M)
+    M' = Prefix ‖ Label ‖ len(ctx) ‖ ctx ‖ SHA-512(M)
 
-  with PH the row's pre-hash (SHAKE256 to 64 bytes, or SHA-512). ML-DSA-87
-  signs M' hedged, with the label as its FIPS 204 context string; the
-  classical half signs M' as the row says (Ed448 with an empty context, or
-  ECDSA P-384 with SHA-384). Keys and signatures are the RFC 10073
-  encodings, the ML-DSA part first:
+  ML-DSA-87 signs M' hedged, with the label as its FIPS 204 context
+  string; ECDSA P-384 signs M' with SHA-384. Keys and signatures are the
+  RFC 10073 encodings, the ML-DSA part first:
 
-    public key   ML-DSA-87 public key (2592) ‖ classical public key
-    private key  ML-DSA-87 seed (32) ‖ classical private key
-    signature    ML-DSA-87 signature (4627) ‖ classical signature
+    public key   ML-DSA-87 public key (2592) ‖ uncompressed P-384 point (97)
+    private key  ML-DSA-87 seed (32) ‖ RFC 5915 ECPrivateKey (64)
+    signature    ML-DSA-87 signature (4627) ‖ DER Ecdsa-Sig-Value (8 to 104)
 
-  The classical parts are the raw Ed448 values (57, 57, 114 bytes), or for
-  P-384 the uncompressed point (97 bytes), the DER ECPrivateKey of RFC 5915
-  with the curve and without the public key (64 bytes), and the DER
-  Ecdsa-Sig-Value (at most 104 bytes, so the composite signature varies in
-  length).
+  The ECPrivateKey is DER with the curve and without the public key, and
+  the composite signature varies in length with the DER encoding.
 
   A signature counts only when both halves verify. Verification is
   fail-closed: bytes in, a boolean out, false for every input of the wrong
   length.
 
   The two halves run on separate implementations, so a defect in one
-  library cannot forge both. The classical half and the pre-hash come from
-  the JDK, which babashka carries too. The JDK's ML-DSA has no public way
-  to pass a context string, so the ML-DSA half runs on a backend:
+  library cannot forge both. The ECDSA half and the pre-hash come from the
+  JDK, which babashka carries too; the JDK draws each ECDSA nonce from a
+  SecureRandom (ADR 0055, Implementation notes). The JDK's ML-DSA has no
+  public way to pass a context string, so the ML-DSA half runs on a
+  backend:
 
     :bouncycastle  BouncyCastle's MLDSASigner, on the JVM and in the native
                    image (tik.composite.bc)
@@ -80,15 +77,6 @@
     ;; any failure to read the key or check the signature is a refusal
     (catch Exception _ false)))
 
-(def ^:private ed448-spki-header
-  "An Ed448 SubjectPublicKeyInfo (RFC 8410) up to its 57-byte key."
-  (der-prefix [0x30 0x43 0x30 0x05 0x06 0x03 0x2b 0x65 0x71 0x03 0x3a 0x00]))
-
-(def ^:private ed448-pkcs8-header
-  "An Ed448 PKCS#8 private key (RFC 8410) up to its 57-byte key."
-  (der-prefix [0x30 0x47 0x02 0x01 0x00 0x30 0x05 0x06 0x03 0x2b 0x65
-               0x71 0x04 0x3b 0x04 0x39]))
-
 (def ^:private p384-spki-header
   "A P-384 SubjectPublicKeyInfo (RFC 5480: id-ecPublicKey, secp384r1) up
   to its 97-byte uncompressed point."
@@ -106,32 +94,16 @@
   P-384: version 1 and the 48-byte private key, followed by the curve."
   (der-prefix [0x30 0x3e 0x02 0x01 0x01 0x04 0x30]))
 
-(defn- shake256-64 ^bytes [^bytes m]
-  (.digest (MessageDigest/getInstance "SHAKE256-512") m))
-
 (defn- sha512 ^bytes [^bytes m]
   (.digest (MessageDigest/getInstance "SHA-512") m))
-
-(def mldsa87-ed448-shake256
-  "RFC 10073 id-MLDSA87-Ed448-SHAKE256, with the sizes of Table 6."
-  {:name "id-MLDSA87-Ed448-SHAKE256"
-   :oid "1.3.6.1.5.5.7.6.51"
-   :label "COMPSIG-MLDSA87-Ed448-SHAKE256"
-   :prehash shake256-64
-   :public-key-bytes 2649
-   :private-key-bytes 89
-   :signature-bytes [4741 4741]
-   :classical-sign (fn [^bytes private-key ^bytes m']
-                     (jdk-sign "Ed448" "Ed448" (concat-bytes ed448-pkcs8-header private-key) m'))
-   :classical-verify (fn [^bytes public-key ^bytes m' ^bytes signature]
-                       (jdk-verify "Ed448" "Ed448" (concat-bytes ed448-spki-header public-key)
-                                   m' signature))})
 
 (def mldsa87-ecdsa-p384-sha512
   "RFC 10073 id-MLDSA87-ECDSA-P384-SHA512, with the sizes of Table 6. The
   signature is 4627 bytes plus a DER Ecdsa-Sig-Value of 8 to 104 bytes.
   The JDK's ECDSA draws each nonce from a SecureRandom; it does not derive
-  it as RFC 6979 does."
+  it as RFC 6979 does. A failing random source can leak the P-384 key,
+  while the ML-DSA-87 half, hedged and deterministic at worst, still
+  protects the composite."
   {:name "id-MLDSA87-ECDSA-P384-SHA512"
    :oid "1.3.6.1.5.5.7.6.49"
    :label "COMPSIG-MLDSA87-ECDSA-P384-SHA512"
