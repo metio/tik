@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: The tik Authors
+# SPDX-License-Identifier: 0BSD
+
+name: Restore the Clojure dependency cache
+description: >
+  Restore the Maven and git dependencies that the dependencies job of
+  metio/ci's clojure.yml resolves and the Clojure job of warm-cache.yml saves
+  on main, so a job running bb or clojure outside that pipeline reads them
+  from the cache instead of from repo1.maven.org. The key and the paths are
+  those of clojure.yml at the release verify.yml pins.
+
+runs:
+  using: composite
+  steps:
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: |
+          ~/.m2/repository
+          ~/.gitlibs
+          ~/.deps.clj
+        key: clojure-deps-${{ runner.os }}-${{ hashFiles('**/deps.edn') }}
+        restore-keys: clojure-deps-${{ runner.os }}-
+    - if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      run: echo "::warning::the dependency cache of this deps.edn was not restored, so this job downloads from Maven Central"
