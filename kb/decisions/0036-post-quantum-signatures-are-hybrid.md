@@ -1,14 +1,19 @@
 ---
 type: decision
-status: accepted
+status: superseded
 date: 2026-11-23
 title: Post-quantum signatures arrive as a hybrid ML-DSA-65 sidecar beside SSHSIG
 supersedes: null
+superseded-by: 0055-every-signed-object-carries-one-mandatory-composite-signature
 ---
 
 # ADR 0036: Post-quantum signatures are hybrid
 
 ## Decision
+
+Superseded by ADR 0055, proposed on 2026-12-05: every signed object
+carries one mandatory RFC 10073 composite ML-DSA-87 signature, with no
+store policy and no classical-only path. Points 1 and 8 below carry over into it.
 
 Accepted on 2026-11-23 by the maintainer, with points 1 to 7 as written
 and two refinements: the witness anchor of point 7 uses ML-DSA-65, the
