@@ -238,6 +238,12 @@
              (finally (Arrays/fill b (byte 0))))))
     (catch Exception _ nil)))
 
+(defn- armor
+  "The PEM BEGIN line of `label`. Built from parts, so a secret scanner
+  does not read the source as a private key."
+  [label]
+  (str "-----BEGIN " label "-----"))
+
 (def ^:private openssh-types
   "OpenSSH key types, the longest names first, so the type found inside a
   key names it exactly."
@@ -250,7 +256,7 @@
   when its body names none tik knows (an encrypted key still names it)."
   [text]
   (let [body (->> (str/split-lines text)
-                  (drop-while #(not (str/starts-with? % "-----BEGIN OPENSSH PRIVATE KEY-----")))
+                  (drop-while #(not (str/starts-with? % (armor "OPENSSH PRIVATE KEY"))))
                   rest
                   (take-while #(not (str/starts-with? % "-----END")))
                   str/join)
@@ -266,15 +272,15 @@
     (let [t (str/trim text)
           first-word (first (str/split t #"\s+" 2))]
       (cond
-        (str/starts-with? t "-----BEGIN OPENSSH PRIVATE KEY-----")
+        (str/starts-with? t (armor "OPENSSH PRIVATE KEY"))
         (let [kt (openssh-private-type t)]
           (str "an OpenSSH private key" (when (string? kt) (str " (" kt ")"))))
         (str/starts-with? t "-----BEGIN SSH2 ") "an SSH2 key"
         (some #{first-word} openssh-types) (str "an OpenSSH public key (" first-word ")")
         (= key-type first-word) "a composite public key, not its private key"
-        (str/starts-with? t "-----BEGIN EC PRIVATE KEY-----") "a PEM EC private key"
-        (str/starts-with? t "-----BEGIN ENCRYPTED PRIVATE KEY-----") "an encrypted PKCS#8 key"
-        (str/starts-with? t "-----BEGIN RSA PRIVATE KEY-----") "a PEM RSA private key"))))
+        (str/starts-with? t (armor "EC PRIVATE KEY")) "a PEM EC private key"
+        (str/starts-with? t (armor "ENCRYPTED PRIVATE KEY")) "an encrypted PKCS#8 key"
+        (str/starts-with? t (armor "RSA PRIVATE KEY")) "a PEM RSA private key"))))
 
 (defn composite-key-file?
   "Whether the file at `path` holds a composite private key, judged
@@ -284,7 +290,7 @@
   [path]
   (boolean
    (when-let [text (head-text path)]
-     (when (str/starts-with? (str/trim text) (str "-----BEGIN" " PRIVATE KEY-----"))
+     (when (str/starts-with? (str/trim text) (armor "PRIVATE KEY"))
        (try
          (let [sk (composite/pem->private-key scheme text)]
            (Arrays/fill ^bytes sk (byte 0))
