@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: The tik Authors
+# SPDX-License-Identifier: 0BSD
+#
+# PEM armor literals that tik.composite-key matches against key files, in
+# the commit that introduced them; the source builds them from parts now.
+# The entries name file, rule and line without a commit, so they still
+# match once the merge queue rebases that commit onto main.
+src/tik/composite_key.clj:private-key:247
+src/tik/composite_key.clj:private-key:269
+src/tik/composite_key.clj:private-key:271
