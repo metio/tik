@@ -70,7 +70,12 @@
 
 (deftest the-backends-agree-where-openssl-has-ml-dsa-87
   (if-not (openssl-has-ml-dsa-87?)
-    (is true "openssl on PATH has no ML-DSA-87 (it needs 3.5 or later); skipped")
+    ;; an openssl without ML-DSA-87 (before 3.5) or none at all must
+    ;; never accept, whether it answers false or is refused
+    (is (not (true? (try (composite/verify (:pk v) (:ctx v) (:m v) (:s-with-context v)
+                                           {:backend :openssl})
+                         (catch clojure.lang.ExceptionInfo _ :refused))))
+        "openssl on PATH has no ML-DSA-87, so the openssl backend accepts nothing")
     (let [{:keys [m ctx pk sk]} v]
       (testing "every expectation holds on openssl"
         (let [{:keys [ok? results]} (check/check v :openssl)]
