@@ -183,7 +183,7 @@
               (is (str/includes? (:err r) "OpenSSH private key (ssh-ed25519)") (:err r)))))
       (do (println "SKIPPED: this openssl has no ML-DSA-87; babashka cannot make a composite key")
           (is (= 1 (:exit gen)))
-          (is (str/includes? (:err gen) "ML-DSA-87 backend failed") (:err gen))
+          (is (str/includes? (:err gen) "ML-DSA-87 backend openssl failed") (:err gen))
           (is (not (.exists k)) "no key file is left behind")))))
 
 (deftest a-write-refuses-a-composite-key-before-storing-anything

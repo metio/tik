@@ -326,8 +326,8 @@
     (catch clojure.lang.ExceptionInfo e
       (if (= ::composite/backend (:type (ex-data e)))
         (refuse! :composite-key/backend
-                 (str "the ML-DSA-87 backend failed: " (ex-message e)
-                      " (babashka signs through openssl 3.5 or later)")
+                 (str "the ML-DSA-87 backend " (name (composite/default-backend)) " failed: "
+                      (ex-message e) " (babashka signs through openssl 3.5 or later)")
                  {} e)
         (throw e)))))
 
