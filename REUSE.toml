@@ -22,3 +22,15 @@ path = ["test/pimdir/0001_init.sql", "test/pimdir/objects.json", "test/pimdir/ve
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Clément DOUIN (soywod) <pimalaya.org@posteo.net>"
 SPDX-License-Identifier = "MIT"
+
+# The RFC 10073 test vectors for tik.composite's tests, vendored unchanged
+# from https://github.com/lamps-wg/draft-composite-sigs at commit f0627ab
+# (src/testvectors.json), the copy RFC 10073 Appendix E names and prints;
+# source and SHA-256 in test/rfc10073/SOURCE.edn. Taken as a Code
+# Component of RFC 10073 under the Revised BSD License (IETF Trust Legal
+# Provisions, section 4.e).
+[[annotations]]
+path = ["test/rfc10073/testvectors.json"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 IETF Trust and the persons identified as the document authors"
+SPDX-License-Identifier = "BSD-3-Clause"

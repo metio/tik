@@ -335,3 +335,62 @@ In this order, each its own ticket; none is minted by this record.
 9. metio store: explain the unsigned events (q16), register composite keys, sign the migration anchor and remove the `ssh-ed25519` lines
 10. tik: derivation credits only events a composite signature or the migration anchor covers, with cached verdicts and explain reasons
 11. tik: remove ADR 0036's code and the SSHSIG event path outside `tik migrate composite`, and update the skill, the CLI documentation and ADRs 0037 to 0039
+
+## Implementation notes
+
+### Ticket 1: the ML-DSA provider (2026-12-05)
+
+The ML-DSA-87 half runs on BouncyCastle (`bcprov-jdk18on` 1.87) on the
+JVM and in the native image, and on the `openssl` program (3.5 or later)
+under babashka. Ed448 and SHAKE256 stay on the JDK in every runtime, so
+the two halves of a signature run on separate implementations and one
+library's defect cannot forge both. `tik.composite` implements the
+construction, `tik.composite.bc` and `tik.composite.openssl` the two
+ML-DSA backends, and `tik.composite-check` runs one set of
+expectations over the RFC 10073 vectors (`test/rfc10073/`, pinned by
+SHA-256 in `SOURCE.edn`) on all three runtimes. Nothing writes or
+derives through it yet; ticket 2 moves it into briko.
+
+What was checked, with GraalVM 25.0.4, babashka 1.13.229 and OpenSSL
+3.5.8 on the development host:
+
+- The JDK's ML-DSA has no public context-string parameter. The only
+  entry that takes one is the internal
+  `sun.security.provider.ML_DSA.signInternal`, which needs
+  `--add-exports` and is out of reach under babashka.
+- BouncyCastle's `MLDSASigner` takes the context through
+  `ParametersWithContext` and verifies both RFC vector signatures
+  (`s` and `sWithContext`) on the JVM and in a native image built from
+  `tik.composite-check`.
+- babashka cannot load BouncyCastle (`Unable to resolve classname`), but
+  carries the JDK's Ed448 and `SHAKE256-512`. `openssl pkeyutl` takes the
+  context as `-pkeyopt hexcontext-string:` and the key on stdin, so the
+  composite signs and verifies under babashka, and the two backends
+  verify each other's signatures.
+- No FIPS-validated module offers ML-DSA on the JVM: the approved
+  algorithms of BC-FJA 2.1.1 (CMVP certificate 4943, read 2026-12-05)
+  do not include ML-DSA, and its tested environments are Java 8 to 21,
+  without GraalVM native-image.
+
+The alternatives, ranked most secure first, then most reusable, then
+fastest:
+
+- BouncyCastle for the ML-DSA half, the JDK for Ed448 and SHAKE256,
+  `openssl` under babashka, chosen: a maintained public API with the
+  context string, independent implementations for the two halves, and
+  one construction that runs in all three runtimes.
+- BouncyCastle for both halves: one library fewer to reason about, but a
+  single defect could then affect both halves, and babashka would still
+  need the JDK's Ed448.
+- BouncyCastle's own composite signature (JCA, OID
+  1.3.6.1.5.5.7.6.51): verifies both RFC vector signatures in 1.87, but
+  runs both halves on BouncyCastle and is reached through a registered
+  JCA provider; it can serve as a second verifier in briko's tests.
+- The JDK's internal `signInternal`: an unsupported API that can change
+  in any update, needs module flags and reflection, and cannot run under
+  babashka.
+- BC-FJA, the FIPS-validated BouncyCastle: its validation covers no
+  ML-DSA and none of tik's runtimes, so it would add no assurance.
+- `openssl` everywhere: one subprocess per signature, the key passed
+  through a pipe, and a dependency on OpenSSL 3.5 on every host; kept for
+  babashka and for the bundle's `verify.sh`, where no JVM runs.

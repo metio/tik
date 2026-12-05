@@ -27,7 +27,12 @@
         ;; bridge pimdir verifies every body against its BLAKE3 name;
         ;; commons-codec's Blake3 and Base32 are pure Java, with no
         ;; reflection or native code for the native image to close over
-        commons-codec/commons-codec {:mvn/version "1.23.0"}}
+        commons-codec/commons-codec {:mvn/version "1.23.0"}
+        ;; tik.composite.bc signs the ML-DSA-87 half of the RFC 10073
+        ;; composite with BouncyCastle, because the JDK's ML-DSA takes no
+        ;; FIPS 204 context string (ADR 0055); pure Java, so the native
+        ;; image carries what is reachable and bb.edn omits it
+        org.bouncycastle/bcprov-jdk18on {:mvn/version "1.87"}}
  :aliases
  {;; the native binary's closed world: bb ships httpkit as a builtin,
   ;; the JVM/native build declares it; graal-build-time
