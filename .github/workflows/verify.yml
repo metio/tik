@@ -54,7 +54,7 @@ jobs:
     # repos; every gate runs with the toolchain .breto.edn names. Pinned to the
     # release SHA (Renovate bumps it via the version comment).
     name: Clojure
-    uses: metio/ci/.github/workflows/clojure.yml@5a98471e629a47fe630ab51db4effe06c2675643 # 2026.12.4221721
+    uses: metio/ci/.github/workflows/clojure.yml@033d76741f56737a4b8d2708552bafbbadab65af # 2026.12.4230305
     with:
       kondo-paths: src cli test
   tla:
@@ -95,6 +95,7 @@ jobs:
         with:
           registries: github:metio/toolchains
           packages: lean4@4.36.0 @graalvm @clojure
+      - uses: ./.github/actions/clojure-cache # zizmor: ignore[self-repository] runs the copy in this commit
       - run: bash formal/lean/check.sh
       - run: bash formal/lean/check.sh controls
   process-tests:
@@ -111,6 +112,7 @@ jobs:
       - uses: metio/ci/breto@bcc4e29d2a3b858820c7eab6d4a7cbf39a0b351d # 2026.11.30072115
         with:
           registries: github:metio/toolchains
+      - uses: ./.github/actions/clojure-cache # zizmor: ignore[self-repository] runs the copy in this commit
       - run: bb tik lint processes/support-request.edn
       - run: bb tik lint processes/sweep-order.edn
       - run: bb tik test processes/support-request.tests.edn
@@ -147,6 +149,7 @@ jobs:
       - uses: metio/ci/breto@bcc4e29d2a3b858820c7eab6d4a7cbf39a0b351d # 2026.11.30072115
         with:
           registries: github:metio/toolchains
+      - uses: ./.github/actions/clojure-cache # zizmor: ignore[self-repository] runs the copy in this commit
       - name: Bundle a ticket with the tik in this commit
         id: bundle
         run: |
@@ -204,6 +207,7 @@ jobs:
       - uses: metio/ci/breto@bcc4e29d2a3b858820c7eab6d4a7cbf39a0b351d # 2026.11.30072115
         with:
           registries: github:metio/toolchains
+      - uses: ./.github/actions/clojure-cache # zizmor: ignore[self-repository] runs the copy in this commit
       - run: sh dev/native-smoke-controls.sh
   image:
     needs: changes
