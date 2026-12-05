@@ -16,8 +16,9 @@
     2. parents    every parent is in the store or admitted earlier in the
                   batch, a non-root event has parents, and a ticket has
                   one root (ADR 0004);
-    3. signatures every signature the store's policy (signatures.edn,
-                  ADR 0036) requires verifies as the event's actor;
+    3. signatures a composite signature (ADR 0055) verifies as the
+                  event's actor, and so does every signature the store's
+                  policy (signatures.edn, ADR 0036) requires;
     4. actor      the event's actor is the actor the connection proved;
     5. policy     the store's write policy (write-policy.edn) admits the
                   event for that actor.
@@ -39,6 +40,7 @@
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.event :as event]
+            [tik.event-signature :as event-signature]
             [tik.explain :as explain]
             [tik.next :as next-lens]
             [tik.pqsig :as pqsig]
@@ -191,7 +193,7 @@
 ;; ------------------------------------------------------------ the batch
 
 (def ^:private sidecar-name
-  #"^(sha256-[0-9a-f]{64})\.(sig|witness|pqsig|pqwitness)\.([0-9a-f]+)$")
+  #"^(sha256-[0-9a-f]{64})\.(csig|sig|witness|pqsig|pqwitness)\.([0-9a-f]+)$")
 
 (defn- refusal [step reason detail]
   {:verdict :refused :step step :reason reason :detail detail})
@@ -253,6 +255,13 @@
   (let [[_ _ kind fpr] (re-matches sidecar-name name)
         unverified #(refusal 3 :sidecar/unverified %)]
     (case kind
+      "csig"
+      (let [{:keys [verdict reason]} (verify/composite-verdict trust e ev-bytes name sig)]
+        (if (= :failed verdict)
+          (unverified (str "does not verify as " (:event/actor e) ": the composite signature "
+                           (event-signature/verdict-text reason "is unreadable")))
+          {:algorithm :composite}))
+
       "sig"
       (let [{:keys [verdict]} (verify/signature-verdict trust e ev-bytes sig)]
         (cond
@@ -313,15 +322,10 @@
     :trust         `tik.verify/trust` of that store
     :actor         the actor the connection proved, or nil when nobody
                    connected (a local import), which skips step 4
-    :require-signatures
-                   the signature algorithms every event must carry besides
-                   those signatures.edn requires, e.g. #{:ssh-ed25519}
-                   for a submit, which never stores an unsigned event;
-                   nil adds none
     :load-process  state -> the definition a ticket derives under
     :role-register thunk -> the store's role register, or nil
     :now           thunk -> the gate's Instant"
-  [{:keys [root store actor require-signatures] :as ctx} {:keys [events sidecars]}]
+  [{:keys [root store actor] :as ctx} {:keys [events sidecars]}]
   (let [sig-policy (verify/store-policy root)
         write-policy (read-write-policy root)
         ctx (assoc ctx :pq (pq-registry root))
@@ -373,20 +377,22 @@
                 algorithms (into #{}
                                  (keep (fn [{:keys [name bytes]}]
                                          (when (and (bytes? bytes)
-                                                    (re-find #"\.(sig|pqsig)\." (str name)))
+                                                    (re-find #"\.(csig|sig|pqsig)\." (str name)))
                                            (:algorithm (judge-sidecar ctx e ev-bytes name bytes)))))
                                  mine)
-                missing (set/difference (into (sigpolicy/required sig-policy (:event/at e))
-                                              require-signatures)
-                                        algorithms)
+                policy-missing (set/difference (sigpolicy/required sig-policy (:event/at e))
+                                               algorithms)
                 class (actor-class write-policy (:event/actor e))]
             (cond
               (sigpolicy/malformed sig-policy)
               (refusal 3 :signature/policy-malformed (sigpolicy/malformed sig-policy))
-              (seq missing)
+              (not (contains? algorithms :composite))
               (refusal 3 :signature/missing
-                       (str (if (seq (set/difference missing require-signatures)) "signatures.edn" "a submit")
-                            " requires a " (str/join " and " (map name (sort missing)))
+                       (str "every event needs a composite signature by " (:event/actor e)
+                            " that verifies (ADR 0055)"))
+              (seq policy-missing)
+              (refusal 3 :signature/missing
+                       (str "signatures.edn requires a " (str/join " and " (map name (sort policy-missing)))
                             " signature by " (:event/actor e) " that verifies"))
               (and actor (not= actor (:event/actor e)))
               (refusal 4 :actor/not-authenticated
@@ -458,7 +464,7 @@
                         (cond
                           (not target)
                           (refusal 3 :sidecar/malformed-name
-                                   "a sidecar is named <event id>.<sig|witness|pqsig|pqwitness>.<fingerprint>")
+                                   "a sidecar is named <event id>.<csig|sig|witness|pqsig|pqwitness>.<fingerprint>")
                           (not (bytes? bytes))
                           (refusal 3 :sidecar/unreadable "the sidecar has no bytes")
                           (nil? e)

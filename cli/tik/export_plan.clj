@@ -125,7 +125,7 @@
   "Every path an export may commit or take in, relative to the store
   root, with the ticket (group 1) and, for a content-addressed file, the
   content address its bytes must have (group 2, 3 or 4)."
-  #"tickets/([0-9A-Za-z][0-9A-Za-z-]{0,99})/(?:events/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.(?:sig|pqsig|witness|pqwitness)\.[0-9A-Za-z_-]{1,100})|blobs/(sha256-[0-9a-f]{64}))|processes/by-hash/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.sig\.[0-9A-Za-z_-]{1,100})")
+  #"tickets/([0-9A-Za-z][0-9A-Za-z-]{0,99})/(?:events/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.(?:csig|sig|pqsig|witness|pqwitness)\.[0-9A-Za-z_-]{1,100})|blobs/(sha256-[0-9a-f]{64}))|processes/by-hash/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.sig\.[0-9A-Za-z_-]{1,100})")
 
 (defn exportable?
   "Whether `p` is a store path an export may commit, push or take in."

@@ -87,21 +87,34 @@
 
 (defn- setup!
   "A store with the sample process, an identity-registry ticket, and the
-  IdP's keys pinned — the one-off an operator does and commits."
+  IdP's keys pinned — the one-off an operator does and commits.
+
+  Every write signs with a composite key, which a binding cannot bind
+  until ADR 0055 ticket 5, so actors grants the run's composite test key
+  to each actor that writes here. The bound OpenSSH key adds its SSHSIG
+  signatures beside the composite ones (`h/sshsig!`), and those are what
+  the binding has to vouch for."
   []
   (let [root (h/temp-dir! "tik-workload")
         repo (System/getProperty "user.dir")
-        env {:root (str root) :actor "seb"}]
+        env {:root (str root) :actor "seb" :env {"TIK_KEY" (:file (h/composite-key! "seb"))}}]
     (io/make-parents (io/file root "processes" "x"))
     (io/copy (io/file repo "processes" "identity-registry.edn")
              (io/file root "processes" "identity-registry.edn"))
     (h/run-tik! env "init")
+    (doseq [a ["seb" "ci" "ci-next"]] (h/grant-composite! root a a))
+    (h/signs-no-definitions! root)
     (io/copy (io/file repo "processes" "identity-registry.edn")
              (io/file root "processes" "identity-registry.edn"))
     (let [f (trust/jwks-file root issuer)]
       (io/make-parents f)
       (spit f (idp-jwks)))
     {:root root :env env}))
+
+(defn- as-actor
+  "The run options `env` for `actor`, signing with that actor's composite key."
+  [env actor]
+  (assoc env :actor actor :env {"TIK_KEY" (:file (h/composite-key! actor))}))
 
 (defn- ticket-id [out]
   (second (re-find #"([0-9a-f]{8}-[0-9a-f-]+)" out)))
@@ -115,7 +128,7 @@
         ci-key (keygen! root "ci_key")
         token-file (str (io/file root "token.jwt"))
         _ (spit token-file (id-token {:key ci-key}))
-        ci-env (assoc env :actor "ci" :env {"TIK_KEY" ci-key})
+        ci-env (as-actor env "ci")
         bound (h/run-tik! ci-env "bridge" "workload"
                           "--registry" registry
                           "--token-file" token-file
@@ -127,15 +140,16 @@
     (testing "the bound key signs a ticket's facts"
       (let [work (ticket-id (:out (h/run-tik! ci-env "new" "identity-registry"
                                               "--title" "signed by the pipeline")))
-            set* (h/run-tik! ci-env "set" work "description=built by CI" "--actor" "ci")]
+            set* (h/run-tik! ci-env "set" work "description=built by CI" "--actor" "ci")
+            _ (h/sshsig! root work ci-key)]
         (is (zero? (:exit set*)) (str (:err set*) (:out set*)))
 
         (testing "and verify accepts them through the binding alone"
           (let [v (h/run-tik! env "verify" work)]
             (is (zero? (:exit v))
                 (str "verify should accept a rung-2 key:\n" (:out v) (:err v)))
-            (is (str/includes? (:out v) "signed by ci")
-                (str "expected an L1 line crediting ci:\n" (:out v)))))))
+            (is (re-find #"signed by ci\n" (:out v))
+                (str "expected an L1 line crediting ci's bound key:\n" (:out v)))))))
 
     (testing "without the pinned keys the same signature is unverifiable"
       (let [pinned (trust/jwks-file root issuer)
@@ -144,8 +158,9 @@
         (let [work (ticket-id (:out (h/run-tik! ci-env "new" "identity-registry"
                                                 "--title" "unpinnable")))]
           (h/run-tik! ci-env "set" work "description=x" "--actor" "ci")
+          (h/sshsig! root work ci-key)
           (let [v (h/run-tik! env "verify" work)]
-            (is (not (str/includes? (:out v) "signed by ci"))
+            (is (not (re-find #"(?m)^ok .*signed by ci$" (:out v)))
                 "an unverifiable binding must grant nothing")))
         (spit pinned saved)))))
 
@@ -158,7 +173,7 @@
           ci-key (keygen! root "ci_key")
           token-file (str (io/file root "token.jwt"))
           _ (spit token-file (id-token {:key ci-key}))
-          r (h/run-tik! (assoc env :actor "ci" :env {"TIK_KEY" ci-key})
+          r (h/run-tik! (as-actor env "ci")
                         "bridge" "workload" "--registry" registry
                         "--token-file" token-file
                         "--public-key" (str ci-key ".pub") "--actor" "ci")]
@@ -185,7 +200,7 @@
                       (.update (.getBytes si "US-ASCII")))]
               (str si "." (b64url (.sign s))))
         _ (spit token-file old)
-        r (h/run-tik! (assoc env :actor "ci" :env {"TIK_KEY" ci-key})
+        r (h/run-tik! (as-actor env "ci")
                       "bridge" "workload" "--registry" registry
                       "--token-file" token-file
                       "--public-key" (str ci-key ".pub") "--actor" "ci")]
@@ -202,8 +217,8 @@
         token-file (str (io/file root (str actor ".jwt")))]
     (spit token-file (if (fn? token) (token ci-key) token))
     {:key ci-key
-     :env (assoc env :actor actor :env {"TIK_KEY" ci-key})
-     :result (h/run-tik! (assoc env :actor actor :env {"TIK_KEY" ci-key})
+     :env (as-actor env actor)
+     :result (h/run-tik! (as-actor env actor)
                          "bridge" "workload" "--registry" registry
                          "--token-file" token-file
                          "--public-key" (str ci-key ".pub") "--actor" actor)}))
@@ -239,19 +254,21 @@
   ;; The token expired 45s ago: inside the 60s leeway, so the binding is
   ;; written, and the window closes 15s from now. An event signed after
   ;; that is a signature by a key nobody vouches for any more.
-  (let [{:keys [env] :as st} (setup!)
+  (let [{:keys [root env] :as st} (setup!)
         registry (ticket-id (:out (h/run-tik! env "new" "identity-registry"
                                               "--title" "identity registry")))
         now (.getEpochSecond (Instant/now))
         closes (+ now 15)
-        {r :result ci-env :env} (bind! st registry "ci"
-                                       #(id-token {:iat (- now 400) :exp (- now 45) :key %}))]
+        {r :result ci-env :env ci-key :key} (bind! st registry "ci"
+                                                   #(id-token {:iat (- now 400) :exp (- now 45) :key %}))]
     (is (zero? (:exit r)) (str (:err r) (:out r)))
     (let [inside (ticket-id (:out (h/run-tik! ci-env "new" "identity-registry"
-                                              "--title" "inside the window")))]
+                                              "--title" "inside the window")))
+          _ (h/sshsig! root inside ci-key)]
       (Thread/sleep (long (* 1000 (+ 2 (- closes (.getEpochSecond (Instant/now)))))))
       (let [late (ticket-id (:out (h/run-tik! ci-env "new" "identity-registry"
-                                              "--title" "after the window")))]
+                                              "--title" "after the window")))
+            _ (h/sshsig! root late ci-key)]
         (testing "the event signed while the token was live verifies"
           (let [v (h/run-tik! env "verify" inside)]
             (is (zero? (:exit v)) (str (:out v) (:err v)))))
@@ -267,13 +284,14 @@
         ci-key (keygen! root "ci_key")
         token-file (str (io/file root "token.jwt"))
         _ (spit token-file (id-token {:key ci-key}))
-        ci-env (assoc env :actor "ci" :env {"TIK_KEY" ci-key})
+        ci-env (as-actor env "ci")
         _ (h/run-tik! ci-env "bridge" "workload" "--registry" registry
                       "--token-file" token-file "--public-key" (str ci-key ".pub")
                       "--actor" "ci")
         work (ticket-id (:out (h/run-tik! ci-env "new" "identity-registry"
                                           "--title" "signed by the pipeline")))
         _ (h/run-tik! ci-env "set" work "description=built by CI" "--actor" "ci")
+        _ (h/sshsig! root work ci-key)
         tgz (str (io/file root "evidence.tgz"))
         _ (h/run-tik! env "bundle" work "--out" tgz)
         ;; the reader's own directory: their policy, and the issuer keys
@@ -314,11 +332,11 @@
                 (let [k (keygen! root (str actor "_key"))
                       tf (str (io/file root (str actor ".jwt")))]
                   (spit tf (token k))
-                  (h/run-tik! (assoc env :actor actor :env {"TIK_KEY" k})
+                  (h/run-tik! (as-actor env actor)
                               "bridge" "workload" "--registry" registry
                               "--token-file" tf "--public-key" (str k ".pub")
                               "--actor" actor)
-                  (assoc env :actor actor :env {"TIK_KEY" k})))
+                  (assoc (as-actor env actor) :key k)))
         ;; yesterday's binding, under the key pinned in setup!
         old-env (bind! "ci" #(id-token {:key %}))
         rotated (.generateKeyPair (doto (KeyPairGenerator/getInstance "RSA")
@@ -331,6 +349,8 @@
                                           "--title" "signed by both")))]
     (h/run-tik! old-env "set" work "description=old" "--actor" "ci")
     (h/run-tik! new-env "set" work "summary=new" "--actor" "ci-next")
+    (h/sshsig! root work (:key old-env) "ci")
+    (h/sshsig! root work (:key new-env) "ci-next")
     (testing "the re-pin warns and keeps both keys"
       (is (zero? (:exit repin)) (str (:out repin) (:err repin)))
       (is (str/includes? (:err repin) "different key material under kid k1") (:err repin))
@@ -339,7 +359,7 @@
       (let [v (h/run-tik! env "verify" work)]
         (is (zero? (:exit v)) (str (:out v) (:err v)))
         (is (re-find #"signed by ci\n" (:out v)) (:out v))
-        (is (str/includes? (:out v) "signed by ci-next") (:out v))))
+        (is (re-find #"signed by ci-next\n" (:out v)) (:out v))))
     (testing "a bundle carries both keys and its verify.sh checks both bindings"
       (let [tgz (io/file root "evidence.tgz")
             dest (h/temp-dir! "tik-rotated-bundle")]
@@ -359,11 +379,12 @@
         ci-key (keygen! root "ci_key")
         token-file (str (io/file root "token.jwt"))
         _ (spit token-file (id-token {:key ci-key}))
-        ci-env (assoc env :actor "ci" :env {"TIK_KEY" ci-key})
+        ci-env (as-actor env "ci")
         _ (h/run-tik! ci-env "bridge" "workload" "--registry" registry "--token-file" token-file
                       "--public-key" (str ci-key ".pub") "--actor" "ci")
         work (ticket-id (:out (h/run-tik! ci-env "new" "identity-registry" "--title" "w")))
         _ (h/run-tik! ci-env "set" work "description=x" "--actor" "ci")
+        _ (h/sshsig! root work ci-key)
         tgz (io/file root "evidence.tgz")
         _ (h/run-tik! env "bundle" work "--out" (str tgz))
         unpacked (fn [edit]

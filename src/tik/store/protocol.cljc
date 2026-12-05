@@ -157,11 +157,11 @@
                                              :value (pr-str s)}))))
 
 (def ^:private sidecar-re
-  #"(sha256-[0-9a-f]{64})\.(sig|pqsig|witness|pqwitness)\.[0-9A-Za-z_-]{1,100}")
+  #"(sha256-[0-9a-f]{64})\.(csig|sig|pqsig|witness|pqwitness)\.[0-9A-Za-z_-]{1,100}")
 
 (defn sidecar-target
   "The id of the event the sidecar `name` endorses, or nil when `name` is
-  not a sidecar name: <event id>.<sig|pqsig|witness|pqwitness>.<fingerprint>."
+  not a sidecar name: <event id>.<csig|sig|pqsig|witness|pqwitness>.<fingerprint>."
   [name]
   (when (string? name)
     (second (re-matches sidecar-re name))))

@@ -53,16 +53,19 @@
    (let [root (h/temp-dir! "tik-delegation")
          seb (keygen! root "seb" key-type)
          throwaway (keygen! root "throwaway")
-         env {"TIK_KEY" (str seb)}
+         env {"TIK_KEY" (h/test-key)}
          run (fn [& args] (:out (apply h/tik! {:root root :actor "seb" :env env} args)))]
      (doseq [p ["identity-registry" "support-request"]]
        (io/copy (io/file repo "processes" (str p ".edn"))
                 (io/file (doto (io/file root "processes") (.mkdirs)) (str p ".edn"))))
      (run "actor" "add" "seb" (str seb ".pub"))
+     (h/grant-composite! root "seb")
      (h/signs-no-definitions! root)
      (let [registry (java.util.UUID/fromString (str/trim (run "new" "identity-registry" "--title" "registry")))
            ticket (java.util.UUID/fromString (str/trim (run "new" "support-request" "--title" "review me")))
            s (fstore/file-store (str root))]
+       (h/sshsig! root registry seb)
+       (h/sshsig! root ticket seb)
        {:root root :s s :seb seb :throwaway throwaway
         :registry registry :ticket ticket
         :registry-head (first (dag/heads (store/events s registry)))

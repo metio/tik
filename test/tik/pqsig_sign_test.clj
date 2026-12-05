@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.pqsig-sign-test
   "TIK_PQ_KEY makes every write carry an ML-DSA-65 sidecar beside its
-  SSHSIG one (ADR 0036 point 5), and a key pq-signers does not grant the
+  composite one (ADR 0036 point 5, ADR 0055), and a key pq-signers does not grant the
   actor refuses the write before anything is stored."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
@@ -14,7 +14,8 @@
 (def ^:private repo (System/getProperty "user.dir"))
 
 (defn- store
-  "A store with seb's SSH key in actors, an ML-DSA key file and the support-request process."
+  "A store with seb's SSH key and composite key in actors, an ML-DSA key
+  file and the support-request process; writes sign with the composite key."
   []
   (let [root (h/temp-dir! "tik-pqsig-sign")
         key (io/file root "id_test")
@@ -27,7 +28,9 @@
     (h/tik! {:root root :actor "seb" :env {"TIK_KEY" (str key)}}
             "actor" "add" "seb" (str key ".pub"))
     (h/signs-no-definitions! root)
-    {:root root :pq-key pq-key :env {"TIK_KEY" (str key) "TIK_PQ_KEY" (str pq)}}))
+    (spit (io/file root "actors") (str (h/composite-actors-line "seb" "seb") "\n") :append true)
+    {:root root :pq-key pq-key
+     :env {"TIK_KEY" (:file (h/composite-key! "seb")) "TIK_PQ_KEY" (str pq)}}))
 
 (defn- registry!
   "Register the store's post-quantum key for `actor` in pq-signers."
@@ -51,7 +54,7 @@
                               (.listFiles (h/events-dir root id))))
         out (:out (h/run-tik! {:root root :actor "seb"} "verify" id))]
     (is (= 2 events))
-    (is (= events (count (files root id ".sig."))))
+    (is (= events (count (files root id ".csig."))))
     (is (= events (count (files root id (str ".pqsig." (pqsig/fingerprint (:public-key (:pq-key st))))))))
     (is (str/includes? out "verify: PASS") out)
     (is (= events (count (re-seq #"post-quantum signed by seb" out))) out)))
@@ -91,8 +94,9 @@
                                    "new" "support-request" "--title" "pq later")))
         _ (h/tik! {:root root :actor "seb" :env classical} "set" id "summary=\"before\"")
         _ (registry! st "seb")
-        first-run (:out (h/tik! {:root root :actor "seb" :env env} "sign" id))
-        again (:out (h/tik! {:root root :actor "seb" :env env} "sign" id))
+        pq-only (assoc env "TIK_KEY" "")
+        first-run (:out (h/tik! {:root root :actor "seb" :env pq-only} "sign" id))
+        again (:out (h/tik! {:root root :actor "seb" :env pq-only} "sign" id))
         out (:out (h/run-tik! {:root root :actor "seb"} "verify" id))]
     (is (str/includes? first-run "2 event(s) post-quantum") first-run)
     (is (str/includes? again "0 event(s) post-quantum") again)

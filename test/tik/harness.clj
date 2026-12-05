@@ -11,6 +11,7 @@
             [clojure.java.io :as io]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
+            [tik.composite-key :as ck]
             [tik.event :as event]
             [tik.process :as process]
             [tik.store.file :as fstore]
@@ -114,6 +115,63 @@
                                        :type (or type :ed25519)
                                        :comment (or comment "")})))))
 
+(defonce ^:private composite-keys (atom {}))
+
+(defn composite-key!
+  "The key file of this run's composite test key named `n` (default
+  \"test\"), generated with tik.composite-key/generate! below the run's
+  temp root on first use and again whenever that file is gone:
+  {:file :public-key :line}, where :line is its public key line. Every
+  write signs with a composite key (ADR 0055), so the suite's writers
+  share these instead of making one per test."
+  ([] (composite-key! "test"))
+  ([n]
+   (locking composite-keys
+     (let [k (get @composite-keys n)]
+       (if (and k (.isFile (io/file (:file k))))
+         k
+         (let [dir (.toFile (Files/createTempDirectory (.toPath (temp-root!)) "tik-composite-key"
+                                                       (make-array FileAttribute 0)))
+               {:keys [file public-key]} (ck/generate! (str (io/file dir n)))
+               k {:file file :public-key public-key :line (ck/public-key-line public-key)}]
+           (swap! composite-keys assoc n k)
+           k))))))
+
+(defn test-key
+  "The path of this run's default composite test key (`composite-key!`)."
+  []
+  (:file (composite-key!)))
+
+(defn composite-actors-line
+  "The `actors` line granting the composite test key named `n` (default
+  \"test\") to `actor` in `namespaces` (default tik-event)."
+  ([actor] (composite-actors-line actor "test"))
+  ([actor n] (composite-actors-line actor n ["tik-event"]))
+  ([actor n namespaces]
+   (ck/actors-line actor namespaces (:public-key (composite-key! n)))))
+
+(defn grant-composite!
+  "Append to the actors file of the store at `root` the line granting the
+  composite test key named `n` (default \"test\") to `actor` for
+  tik-event."
+  ([root actor] (grant-composite! root actor "test"))
+  ([root actor n]
+   (spit (io/file (str root) "actors") (str (composite-actors-line actor n) "\n") :append true)))
+
+(defn pre-load
+  "kaocha pre-load hook: an in-process write that names no key signs with
+  this run's composite test key, as if the test JVM ran with TIK_KEY set
+  (every write needs one, ADR 0055). Inside a store context the store's
+  own key stays the only one, and --key and TIK_KEY still win."
+  [config]
+  (let [v (requiring-resolve 'tik.cli-core/signing-key)
+        store (requiring-resolve 'tik.context/*store*)]
+    (when-not (::test-key (meta @v))
+      (alter-var-root v (fn [given]
+                          (with-meta (fn [opts] (or (given opts) (when-not @store (test-key))))
+                            {::test-key true})))))
+  config)
+
 (defn temp-store!
   "A fresh file store in a temp dir: {:root File :store EventStore}."
   []
@@ -158,6 +216,8 @@
   opts: :root  the TIK_ROOT (nil scrubs it from the env — discovery
                tests must find stores without it)
         :actor TIK_ACTOR (default \"fuzz\")
+        TIK_KEY is the run's composite test key (`test-key`) unless
+        :env names another
         :dir   cwd for the process (default the repo)
         :env   extra env entries (merged last)
         :in    stdin for the process
@@ -174,7 +234,8 @@
                           :env (merge (cond-> (assoc (subprocess-env) "TMPDIR" tmp)
                                         true (dissoc "TIK_ROOT")
                                         root (assoc "TIK_ROOT" (str root)))
-                                      {"TIK_ACTOR" (or actor "fuzz")}
+                                      {"TIK_ACTOR" (or actor "fuzz")
+                                       "TIK_KEY" (test-key)}
                                       env)]))))
 
 (defn tik-runner
@@ -192,6 +253,20 @@
       (throw (ex-info (str "tik " (first args) " failed")
                       {:args args :exit (:exit r) :err (:err r)})))
     r))
+
+(defn sshsig!
+  "Sign every event of ticket `id` in the file store at `root` with the
+  OpenSSH key `ssh-key` too, as each event's own actor, through `tik
+  sign`. The bundle's verify.sh and `tik rederive` count only SSHSIG
+  signatures until ADR 0055 ticket 6, so a fixture that asks them about
+  authorship adds these beside the composite ones. Given `actor`, only
+  that actor's events are signed."
+  ([root id ssh-key]
+   (doseq [a (distinct (keep :event/actor (store/events (fstore/file-store (str root))
+                                                        (parse-uuid (str id)))))]
+     (sshsig! root id ssh-key a)))
+  ([root id ssh-key actor]
+   (tik! {:root root :actor actor :env {"TIK_PQ_KEY" ""}} "sign" (str id) "--key" (str ssh-key))))
 
 ;; ---- addressing tickets in a store WITHOUT depending on listing order ----
 ;;

@@ -21,7 +21,8 @@
 
   Porcelain over explain and the whatif fold: it reads derivations and
   writes ordinary signed facts, and stores nothing of its own."
-  (:require [briko.ssh-sign :as ssh-sign]
+  (:require [briko.exit :as exit]
+            [briko.fs :as bfs]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [actor parse-key typed-value]]
@@ -30,6 +31,7 @@
                                   registry-events resolve-id root
                                   signing-key stage-delta the-store ticket-ctx
                                   ticket-row]]
+            [tik.composite-key :as composite-key]
             [tik.dag :as dag]
             [tik.delegation :as delegation]
             [tik.design :as design]
@@ -42,7 +44,9 @@
             [tik.render :refer [emit-data shash]]
             [tik.sign :as sign]
             [tik.stage :as stage]
-            [tik.store.protocol :as store]))
+            [tik.store.protocol :as store])
+  (:import (java.nio.file Files Path)
+           (java.nio.file.attribute FileAttribute PosixFilePermissions)))
 
 ;; ------------------------------------------------------------------ plan
 
@@ -226,60 +230,72 @@
                    (when (not= (set heads) (set (get current id))) id)))
         shown))
 
+(defn- with-throwaway-key
+  "Calls f with {:key-file :public-key}: a composite key generated for one
+  batch in a fresh directory only this user can enter, which is removed
+  with the key when f returns or throws, and also when the JVM exits while
+  f runs (briko.exit), so a die inside leaves no key behind. A key that
+  cannot be made dies, naming why, before f runs."
+  [f]
+  (let [dir (try (Files/createTempDirectory "tik-batch-key"
+                                            (into-array FileAttribute
+                                                        [(PosixFilePermissions/asFileAttribute
+                                                          (PosixFilePermissions/fromString "rwx------"))]))
+                 (catch Exception e
+                   (die (str "could not make the throwaway key: " (or (ex-message e) (str e))))))]
+    (exit/call-with-cleanup
+     (fn [] (bfs/delete-tree! dir))
+     {:name "tik review: remove the throwaway key"}
+     (fn []
+       (let [kf (str (.resolve ^Path dir "key"))
+             made (try (composite-key/generate! kf)
+                       (catch clojure.lang.ExceptionInfo e
+                         (die (str "could not make the throwaway key: " (ex-message e)))))]
+         (f {:key-file kf :public-key (:public-key made)}))))))
+
 (defn approve-batch!
   "Sign one delegation with the reviewer's key, then every step of
   `tickets` with a throwaway key it names. Each fact's parents are the
   heads the reviewer was shown, because the delegation's scope names
   exactly those; chaining the facts would put all but the first outside
-  it. The throwaway Ed25519 key comes from briko.ssh-sign/with-temporary-key
-  through the briko.process Runner `runner` (the local one when nil), in
-  a directory only this user can enter that is removed afterwards, also
-  when a die inside ends the process. Returns the delegation event."
-  ([s tickets opts] (approve-batch! s tickets opts nil))
-  ([s tickets opts runner]
-   (let [who (actor opts)
-         reg (registry-id s opts)
-         heads (into {} (for [{:keys [id heads]} tickets] [id heads]))
-         stale (moved tickets (into {} (for [{:keys [id]} tickets]
-                                         [id (set (dag/heads (store/events s id)))])))
-         _ (when (seq stale)
-             (die (str "signed nothing: " (str/join ", " (map #(subs (str %) 0 8) stale))
-                       " changed after the list was drawn; review again")))
-         made? (volatile! false)]
-     (try
-       (ssh-sign/with-temporary-key
-        (cond-> {:comment "tik-batch"} runner (assoc :runner runner))
-        (fn [{tkey :key-file}]
-          (let [_ (vreset! made? true)
-                at (now)
-                not-after (.plus ^java.time.Instant at ^java.time.Duration delegation/max-window)
-                d (event/add-attestation
-                   {:ticket reg :actor who :at at
-                    :parents (dag/heads (store/events s reg))
-                    :claim {:claim delegation/claim-type
-                            :delegation/public-key (sign/pubkey tkey)
-                            :delegation/not-after not-after
-                            :delegation/scope (set (for [[id hs] heads h hs] [id h]))
-                            :delegation/facts (set (for [{:keys [steps]} tickets
-                                                         [path _] steps]
-                                                     path))}})]
-            (append!* s d opts)
-            (doseq [{:keys [id steps]} tickets
-                    [path value] steps
-                    :let [t (now)]]
-              (when (.isAfter ^java.time.Instant t not-after)
-                (die (str "the delegation expired before " (subs (str id) 0 8)
-                          " was signed; review the rest again")))
-              (append!* s (event/assert-fact {:ticket id :actor who :at t
-                                              :parents (get heads id)
-                                              :path path :value value})
-                        (assoc opts :key (str tkey))))
-            d)))
-       (catch clojure.lang.ExceptionInfo e
-         (if (and (not @made?) (ssh-sign/refusal? e))
-           (die (str "could not make the throwaway key: " (ex-message e)
-                     (when-let [err (not-empty (:err (ex-data e)))] (str ": " err))))
-           (throw e)))))))
+  it. The throwaway key is a composite key (ADR 0055) that lives only
+  while the batch is signed (`with-throwaway-key`). Returns the
+  delegation event."
+  [s tickets opts]
+  (let [who (actor opts)
+        reg (registry-id s opts)
+        heads (into {} (for [{:keys [id heads]} tickets] [id heads]))
+        stale (moved tickets (into {} (for [{:keys [id]} tickets]
+                                        [id (set (dag/heads (store/events s id)))])))
+        _ (when (seq stale)
+            (die (str "signed nothing: " (str/join ", " (map #(subs (str %) 0 8) stale))
+                      " changed after the list was drawn; review again")))]
+    (with-throwaway-key
+      (fn [{tkey :key-file pk :public-key}]
+        (let [at (now)
+              not-after (.plus ^java.time.Instant at ^java.time.Duration delegation/max-window)
+              d (event/add-attestation
+                 {:ticket reg :actor who :at at
+                  :parents (dag/heads (store/events s reg))
+                  :claim {:claim delegation/claim-type
+                          :delegation/public-key (composite-key/public-key-line pk)
+                          :delegation/not-after not-after
+                          :delegation/scope (set (for [[id hs] heads h hs] [id h]))
+                          :delegation/facts (set (for [{:keys [steps]} tickets
+                                                       [path _] steps]
+                                                   path))}})]
+          (append!* s d opts)
+          (doseq [{:keys [id steps]} tickets
+                  [path value] steps
+                  :let [t (now)]]
+            (when (.isAfter ^java.time.Instant t not-after)
+              (die (str "the delegation expired before " (subs (str id) 0 8)
+                        " was signed; review the rest again")))
+            (append!* s (event/assert-fact {:ticket id :actor who :at t
+                                            :parents (get heads id)
+                                            :path path :value value})
+                      (assoc opts :key tkey)))
+          d)))))
 
 ;; --------------------------------------------------------------- command
 
@@ -349,7 +365,7 @@
 (defn cmd-review
   "review [k=v …] [PROCESS|TICKET …] [--list] [--yes]: list what waits on
   this actor alone, then sign it in one batch."
-  [{:keys [pos opts runner]}]
+  [{:keys [pos opts]}]
   (let [s (the-store)
         t (now)
         who (actor opts)
@@ -381,7 +397,7 @@
                 (sign-definition! (signing-key opts) nm)
                 (println "published" nm))
               (if (and (:batch opts) (seq tickets))
-                (let [d (approve-batch! s tickets opts runner)]
+                (let [d (approve-batch! s tickets opts)]
                   (println (str "delegated " (count tickets) " ticket(s) to a throwaway key"
                                 " under delegation " (shash (:event/id d)) "…")))
                 (doseq [p tickets] (approve! s p opts)))
