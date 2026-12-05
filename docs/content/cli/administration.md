@@ -49,17 +49,30 @@ the cryptographic check.
 
 ### Composite keys
 
-tik is moving to one post-quantum signature on every signed object: an
-RFC 10073 composite of ML-DSA-87 and ECDSA P-384
-(`id-MLDSA87-ECDSA-P384-SHA512`), which counts only when both halves
-verify. Writes still sign with the OpenSSH key in `TIK_KEY` until a later
-release switches them over; the key and its registration exist already:
+Every event tik writes carries one post-quantum signature: an RFC 10073
+composite of ML-DSA-87 and ECDSA P-384 (`id-MLDSA87-ECDSA-P384-SHA512`),
+which counts only when both halves verify. A write needs a composite key
+in `TIK_KEY` or `--key`, and refuses before it stores anything when there
+is none, when the file holds an OpenSSH key, or when signing fails:
 
 ```sh
 tik key generate ~/.config/tik/key > key.pub
-tik actor add alice key.pub --namespaces tik-event,tik-process
+tik actor add alice key.pub --namespaces tik-event
 tik actor check
+export TIK_KEY=~/.config/tik/key TIK_ACTOR=alice
 ```
+
+The signature is a sidecar `<event-id>.csig.<fingerprint>` beside the
+event, over the event's stored bytes under the context `tik-event`; the
+fingerprint is the hex SHA-256 of the composite public key. `tik verify`
+counts it when `actors` registers that key for the event's own actor
+with `tik-event`, and names the rule a sidecar breaks otherwise: a key
+`actors` does not register, one registered for another actor or without
+`tik-event`, or a signature that does not verify under the key it names.
+
+Publishing a definition, witnessing a head, signing a skill manifest and
+`tik sign` still make SSHSIG signatures with an OpenSSH key, which they
+take from `--key`.
 
 `key generate` writes one new file, a PEM `PRIVATE KEY` (PKCS#8 with the
 composite OID) readable by its owner only, and prints its public key line,
@@ -88,9 +101,9 @@ each of these before writing, and `actor check` reports every such line
 in a hand-edited registry and exits 1. OpenSSH skips composite lines as
 keys it cannot read, so the file keeps working for SSH signatures.
 
-Exporting `TIK_KEY` signs every write as it happens; `sign` catches up on
-your own earlier events, and only your own — signing somebody else's would
-assert something false. `witness` countersigns a ticket's head, and one
+Exporting `TIK_KEY` signs every write as it happens; `sign` adds an SSHSIG
+signature to your own earlier events that carry none, and only your own —
+signing somebody else's would assert something false. `witness` countersigns a ticket's head, and one
 signature timestamps the entire ancestry beneath it.
 
 ## Roles
@@ -302,7 +315,11 @@ tik rederive evidence.tgz
 `bundle` packs one ticket as an [evidence bundle](/evidence/): the events,
 their signatures, the pinned definition and the registry, checkable with
 coreutils. `import` brings someone else's events into this store, merging
-by content address so importing twice is a no-op. `rederive` recomputes
+by content address so importing twice is a no-op. An import is a write:
+every event it adds must carry a composite signature by its own actor
+that this store's `actors` grants `tik-event`, and every composite
+signature beside it must verify, or nothing is imported. The `actors` file
+a bundle carries is not consulted. `rederive` recomputes
 what a bundle's facts imply without importing anything.
 
 ## Alerts out, mail in

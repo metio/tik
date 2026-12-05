@@ -13,6 +13,7 @@
             [tik.backend :as backend]
             [tik.backend-stores :as stores]
             [tik.cli :as cli]
+            [tik.composite-key]
             [tik.context :as context]
             [tik.harness :as h]))
 
@@ -21,10 +22,10 @@
 ;; ------------------------------------------------------------ fixtures
 
 (defn- key!
-  "A fresh key pair named `n` in `dir`: {:key path :pub public key line}."
-  [dir n]
-  (let [k (io/file dir n)]
-    {:key (str k) :pub (h/keygen! k {:comment n})}))
+  "The run's composite key named `n`: {:key path :public-key raw public key}."
+  [n]
+  (let [{:keys [file public-key]} (h/composite-key! n)]
+    {:key file :public-key public-key}))
 
 (defn- store!
   "A store `<base>/<n>/.tik` whose actors file grants `grants`:
@@ -33,7 +34,8 @@
   (let [root (io/file base n ".tik")]
     (.mkdirs (io/file root "tickets"))
     (spit (io/file root "actors")
-          (str/join (for [[actor {:keys [pub]}] grants] (str actor " namespaces=\"tik-*\" " pub "\n"))))
+          (str/join (for [[actor {:keys [public-key]}] grants]
+                      (str (tik.composite-key/actors-line actor ["tik-event"] public-key) "\n"))))
     (str (.getCanonicalFile root))))
 
 (defn- estate!
@@ -42,7 +44,7 @@
   []
   (let [base (h/temp-dir! "tik-estate")
         ks (into {} (for [n ["metio-claude" "infra-claude" "github-metio" "odoo" "mail" "github-personal"]]
-                      [n (key! base n)]))
+                      [n (key! n)]))
         metio (store! base "metio" [["claude" (ks "metio-claude")] ["github" (ks "github-metio")]
                                     ["mail" (ks "mail")]])
         infra (store! base "infra" [["claude" (ks "infra-claude")] ["odoo" (ks "odoo")]

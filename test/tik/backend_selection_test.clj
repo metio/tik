@@ -72,9 +72,8 @@
   ;; the detached signatures/witnesses, or the exported store cannot verify
   ;; authorship of anything (verify would only note "unsigned").
   (let [{:keys [root]} (h/temp-store!)
-        keyf (io/file root "id_ed25519")
-        pub (h/keygen! keyf)]
-    (spit (io/file root "actors") (str "seb namespaces=\"tik-*\" " pub "\n"))
+        keyf (:file (h/composite-key! "seb"))]
+    (h/grant-composite! root "seb" "seb")
     (h/signs-no-definitions! root)
     (h/with-cli-root root
       (fn []
@@ -85,7 +84,7 @@
           (let [r (tik.cli/run-argv ["export" dst])]
             (is (zero? (:exit r)) (:err r))
             (is (re-find #"[1-9]\d* sidecar" (:out r)) "reports carrying sidecars")
-            (is (seq (filter #(str/includes? (.getName ^java.io.File %) ".sig.")
+            (is (seq (filter #(str/includes? (.getName ^java.io.File %) ".csig.")
                              (file-seq (io/file dst))))
                 "the exported store holds the signature sidecar files")))))))
 
@@ -118,9 +117,8 @@
   ;; on the SQLite backend as well as the file store, and migration must
   ;; carry the sidecars losslessly (both directions), verify still green.
   (let [{:keys [root]} (h/temp-store!)
-        keyf (io/file root "id_ed25519")
-        pub (h/keygen! keyf)]
-    (spit (io/file root "actors") (str "seb namespaces=\"tik-*\" " pub "\n"))
+        keyf (:file (h/composite-key! "seb"))]
+    (h/grant-composite! root "seb" "seb")
     (h/signs-no-definitions! root)
     (h/with-cli-root root
       (fn []

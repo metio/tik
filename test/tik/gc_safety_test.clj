@@ -48,6 +48,7 @@
     (let [key (io/file store "publisher")]
       (spit (io/file store "actors")
             (str "seb namespaces=\"tik-*\" " (h/keygen! key {:comment "seb"}) "\n"))
+      (h/grant-composite! store "seb")
       (h/signs-no-definitions! store)
       (h/tik! {:root store :dir store :actor "seb"}
               "process" "sign" "gct" "--key" key))

@@ -52,18 +52,21 @@
              (io/file (.getParentFile f) (str stem ".pqsig." (pqsig/fingerprint (der kp)))))))
 
 (defn- signed-store
-  "A store with seb's SSH key in actors and one signed support-request ticket: {:root :id}."
+  "A store with seb's SSH key and composite key in actors and one
+  support-request ticket signed with both: {:root :id}."
   []
   (let [root (h/temp-dir! "tik-pqsig-verify")
         key (io/file root "id_test")
         _ (h/keygen! key {:comment "k"})
-        env {"TIK_KEY" (str key)}
+        env {"TIK_KEY" (:file (h/composite-key! "seb"))}
         _ (io/copy (io/file repo "processes/support-request.edn")
                    (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
         _ (h/tik! {:root root :actor "seb" :env env} "actor" "add" "seb" (str key ".pub"))
+        _ (spit (io/file root "actors") (str (h/composite-actors-line "seb" "seb") "\n") :append true)
         _ (h/signs-no-definitions! root)
         id (str/trim (:out (h/tik! {:root root :actor "seb" :env env}
                                    "new" "support-request" "--title" "pq")))]
+    (h/tik! {:root root :actor "seb" :env env} "sign" id "--key" (str key))
     {:root root :id id}))
 
 (defn- verify

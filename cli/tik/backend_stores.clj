@@ -25,22 +25,24 @@
   against that store's own actors file, and reads the MCP tokens. Any
   problem refuses the whole backend (fail closed); see the ADR for why a
   half-up backend is not offered."
-  (:require [briko.fs :as bfs]
+  (:require [briko.composite :as composite]
+            [briko.fs :as bfs]
             [briko.loopback :as loopback]
             [briko.paths :as paths]
             [briko.template :as template]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :as args]
+            [tik.composite-key :as ck]
             [tik.context :as context]
+            [tik.event-signature :as event-signature]
             [tik.identity :as identity]
             [tik.mailbox :as mailbox]
             [tik.pimdir :as pimdir]
             [tik.pipeline-run :as run]
             [tik.schedule :as schedule]
             [tik.select :as select]
-            [briko.secret :as secret]
-            [tik.sign :as sign])
+            [briko.secret :as secret])
   (:import (java.io File)))
 
 (def store-name-pattern #"[a-z0-9][a-z0-9._-]{0,62}")
@@ -369,21 +371,38 @@
            (.isFile (io/file r "tik.db")))))
 
 (defn- fingerprint-of
-  "The fingerprint of the public key of the private key at key-path, or nil when it cannot be read."
+  "The fingerprint of the composite public key of the composite key at
+  key-path, or nil when it holds none or cannot be read."
   [key-path]
-  (try (sign/fingerprint (sign/pubkey key-path))
+  (try (ck/fingerprint (ck/public-key-of key-path))
        (catch Exception _ nil)))
 
+(def actor-proof-context
+  "The context string a key proves its possession under (ADR 0055 point 2),
+  so a proof can never pass as an event signature."
+  "tik-actor-proof")
+
 (defn signs-as?
-  "Does `key-path` produce a signature the actors file at `root` credits
-  to `actor`? A challenge is signed in the event namespace and verified
-  exactly as an event would be, so a store whose key its own registry
-  does not grant to its actor never starts."
+  "Does `key-path` hold a composite key that the actors file at `root`
+  grants to `actor` in `tik-event`, the context its events are signed in?
+  The key signs a challenge under `tik-actor-proof`, verified under the
+  registered public key, so a store whose key its own registry does not
+  grant to its actor never starts, and the proof is no event signature."
   [root key-path actor]
   (try
     (let [challenge (.getBytes (str "tik backend: " actor " signs for " root) "UTF-8")
-          sig (sign/sign-bytes key-path challenge sign/namespace-event)]
-      (boolean (sign/verify-bytes (io/file root "actors") challenge sig actor sign/namespace-event)))
+          sk (ck/load-private-key key-path)]
+      (try
+        (let [pk (composite/public-key ck/scheme sk)
+              reg (get (event-signature/registry (slurp (io/file root "actors")))
+                       (ck/fingerprint pk))
+              sig (composite/sign ck/scheme sk actor-proof-context challenge)]
+          (boolean (and reg
+                        (= actor (:actor reg))
+                        (contains? (:namespaces reg) event-signature/context)
+                        (composite/verify ck/scheme (:public-key reg) actor-proof-context
+                                          challenge sig))))
+        (finally (java.util.Arrays/fill ^bytes sk (byte 0)))))
     (catch Exception _ false)))
 
 (defn- token-of
@@ -421,7 +440,7 @@
                    (conj (str p ": " r " has no actors file, so nothing it signs could be credited"))
                    key-problem (conj key-problem)
                    (and (not key-problem) (nil? fpr))
-                   (conj (str p ": its :key is not an OpenSSH private key"))
+                   (conj (str p ": its :key is not a composite key; make one with `tik key generate <file>`"))
                    (and fpr (.isFile (io/file r "actors")) (not (signs-as? r key-path actor)))
                    (conj (str p ": its key is not granted to " actor " in " (io/file r "actors")))
                    (:problem tok) (conj (:problem tok)))]

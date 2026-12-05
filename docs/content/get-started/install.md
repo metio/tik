@@ -61,21 +61,22 @@ pass.
 
 ## Signing your writes
 
-A store works unsigned, and signing turns authorship into evidence anyone
-can check offline. Register yourself as an actor and point `TIK_KEY` at an
-ed25519 private key:
+Every write is signed, which turns authorship into evidence anyone can
+check offline. Make a composite key, register yourself as an actor and
+point `TIK_KEY` at the key:
 
 ```sh
-ssh-keygen -t ed25519 -f ~/.config/tik/id_ed25519
-tik actor add alice ~/.config/tik/id_ed25519.pub
-export TIK_KEY=~/.config/tik/id_ed25519
+tik key generate ~/.config/tik/key > key.pub
+tik actor add alice key.pub --namespaces tik-event
+export TIK_KEY=~/.config/tik/key
 export TIK_ACTOR=alice
 ```
 
-Signatures are detached sidecars produced by `ssh-keygen -Y`, so `tik
-verify` checks them with stock OpenSSH and nothing else. The public
-registry (`actors`) belongs in version control; the private key stays
-outside the store.
+A write without a key is refused before anything is stored. The key is
+an RFC 10073 composite of ML-DSA-87 and ECDSA P-384, and each signature is
+a detached sidecar beside its event that `tik verify` checks against
+`actors`. The public registry (`actors`) belongs in version control; the
+private key stays outside the store, readable by you alone.
 
 ## Where a store lives
 

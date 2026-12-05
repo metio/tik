@@ -136,6 +136,11 @@
         env {:root (str root) :actor "seb"}
         _ (io/make-parents (io/file root "processes" "x"))
         _ (h/run-tik! env "init")
+        ;; a write signs with a composite key, which a binding cannot bind
+        ;; until ADR 0055 ticket 5: ci writes with a composite key of its
+        ;; own, and the bound key adds its SSHSIG signatures beside it
+        _ (h/grant-composite! root "ci")
+        _ (h/signs-no-definitions! root)
         _ (io/copy (io/file repo "processes" "identity-registry.edn")
                    (io/file root "processes" "identity-registry.edn"))
         signer (ec-pair "P-256")
@@ -159,7 +164,7 @@
         registry (ticket-id (:out (h/run-tik! env "new" "identity-registry"
                                               "--title" "identity registry")))
         ci-key (keygen! root "ci_key")
-        ci-env (assoc env :actor "ci" :env {"TIK_KEY" ci-key})
+        ci-env (assoc env :actor "ci")
         now (.getEpochSecond (Instant/now))
         bind! (fn [token]
                 (let [tf (io/file root "svid.jwt")]
@@ -182,9 +187,11 @@
       (let [r (bind! (jws signer "P-256" nil payload))]
         (is (zero? (:exit r)) (str (:out r) (:err r)))
         (is (str/includes? (:out r) (str "bound " trust-domain " subject " svid)) (:out r))))
-    (let [work (ticket-id (:out (h/run-tik! ci-env "new" "identity-registry"
+    (let [writer ci-env
+          work (ticket-id (:out (h/run-tik! writer "new" "identity-registry"
                                             "--title" "signed by SPIRE's workload")))]
-      (h/run-tik! ci-env "set" work "description=built" "--actor" "ci")
+      (h/run-tik! writer "set" work "description=built" "--actor" "ci")
+      (h/sshsig! root work ci-key)
       (testing "verify credits the bound key"
         (let [v (h/run-tik! env "verify" work)]
           (is (zero? (:exit v)) (str (:out v) (:err v)))

@@ -23,6 +23,7 @@
             [tik.dag :as dag]
             [tik.delegation :as delegation]
             [tik.delegation-trust :as delegation-trust]
+            [tik.event-signature :as event-signature]
             [tik.identity-trust :as identity-trust]
             [tik.jwks :as jwks]
             [tik.pqsig :as pqsig]
@@ -68,6 +69,46 @@
                   (= "processes" (some-> f .getParentFile .getParentFile .getName))))
            (file-seq root-dir)))
 
+(defn- event-sidecars
+  "The sidecar files beside the event `event` in the bundle directory
+  `dir`: every file whose name starts with the event id and a dot, other
+  than the event itself."
+  [event ^File dir]
+  (filterv (fn [^File sc]
+             (and (.isFile sc)
+                  (str/starts-with? (.getName sc) (str (:event/id event) "."))
+                  (not (str/ends-with? (.getName sc) ".edn"))))
+           (or (.listFiles dir) [])))
+
+(defn composite-refusals
+  "Why `new-events` ({:event :file :dir}) stay out of this store, as
+  messages. An import is a write, so every event it adds must carry a
+  composite signature by its own actor (ADR 0055), and every `.csig.`
+  sidecar beside it must verify through the composite keys `registry`
+  holds (tik.event-signature/registry of this store's `actors`). The keys
+  a bundle carries are never consulted, so a bundle cannot vouch for
+  itself. Empty when every event is covered."
+  [registry new-events]
+  (vec (mapcat
+        (fn [{:keys [event ^File file dir]}]
+          (let [csigs (filterv #(event-signature/sidecar? (.getName ^File %))
+                               (event-sidecars event dir))
+                who (str (shash (:event/id event)) "… by " (:event/actor event) ": ")]
+            (if (empty? csigs)
+              [(str who "carries no composite signature")]
+              (let [bytes (java.nio.file.Files/readAllBytes (.toPath file))]
+                (for [^File sc csigs
+                      :let [{:keys [verdict]}
+                            (event-signature/judge registry
+                                                   {:actor (:event/actor event)
+                                                    :event-id (:event/id event)
+                                                    :event-bytes bytes
+                                                    :name (.getName sc)
+                                                    :signature (java.nio.file.Files/readAllBytes (.toPath sc))})]
+                      :when (not= :verified verdict)]
+                  (str who (.getName sc) " " (event-signature/verdict-text verdict)))))))
+        new-events)))
+
 (defn- import-dir!
   "The import of the bundle `src`, unpacked at `root-dir`."
   [src ^File root-dir opts]
@@ -78,6 +119,13 @@
         new-events (remove #(contains? present (:event/id (:event %))) found)]
     (when (empty? found)
       (die (str "no events found under " src)))
+    ;; a composite signature is checked on the way in, against this
+    ;; store's actors, before anything is written (ADR 0055)
+    (when-let [refusals (seq (composite-refusals (or (verify/composite-registry (root)) {})
+                                                 new-events))]
+      (die (str "refusing to import " src ": every event needs a composite signature by its"
+                " actor that this store's actors grants tik-event - nothing imported\n  "
+                (str/join "\n  " refusals))))
     ;; the definitions the tickets pin travel with them; each must hash
     ;; to its own name, checked before anything is written
     (let [defs (bundle-definitions root-dir)]
@@ -98,16 +146,13 @@
         (io/copy f dest)))
     (doseq [{:keys [event dir]} new-events
             :let [tid (:event/ticket event)]]
-      (store/append! s event)
       ;; sidecars ride along or the import lands unsigned: a signature is
-      ;; a separate file over the same bytes (ADR 0007)
-      (doseq [^File sc (.listFiles ^File dir)
-              :when (and (.isFile sc)
-                         (str/starts-with? (.getName sc)
-                                           (str (:event/id event) ".")) 
-                         (not (str/ends-with? (.getName sc) ".edn")))]
+      ;; a separate file over the same bytes (ADR 0007), stored before
+      ;; its event as a write stores it
+      (doseq [^File sc (event-sidecars event dir)]
         (store/put-sidecar! s tid (.getName sc)
                             (java.nio.file.Files/readAllBytes (.toPath sc))))
+      (store/append! s event)
       (when (:verbose opts)
         (println (str "  + " (shash (:event/id event)) "… " (:event/type event)))))
     ;; blobs are addressed by hash like everything else, so a re-import
@@ -146,9 +191,12 @@
   derives whatever now follows.
 
   Verification happens on the way IN. Every event's bytes must hash to
-  its own name before it is appended; `tik verify` afterwards re-checks
-  signatures and re-derives, and a binding imported alongside makes a
-  foreign signer's events verifiable here (ADR 0023)."
+  its own name, and every event the import adds must carry a composite
+  signature (ADR 0055) by its own actor that this store's `actors` grants
+  `tik-event`, with every composite signature beside it verifying, before
+  anything is appended: an import is a write. The bundle's own `actors`
+  is not consulted, since it would let a bundle vouch for itself. `tik
+  verify` afterwards re-checks signatures and re-derives."
   [{:keys [pos opts]}]
   (let [src (or (first pos) (die "usage: tik import <bundle.tgz|dir>"))
         f (io/file src)]
