@@ -22,6 +22,9 @@ jobs:
       - uses: metio/ci/breto@bcc4e29d2a3b858820c7eab6d4a7cbf39a0b351d # 2026.11.30072115
         with:
           registries: github:metio/toolchains
+      - uses: metio/ci/clojure-deps@86451245486886ac2363adfef523b9cab45c16f8 # 2026.12.6053235
+        with:
+          prepare: clojure -P -M:test
       - env:
           TIK_FUZZ_N: "5000"
         run: >-
