@@ -918,8 +918,8 @@
   exact per-event hashed byte regions, so verify still checks every
   event against its id — as a slice. Appends after packing land loose
   and merge on read; re-packing folds them in. Fewer inodes, fewer
-  git objects, and the board fingerprints a packed ticket by one
-  address instead of a directory listing."
+  git objects, and the board fingerprints a packed ticket by the pack's
+  content-addressed name in the listing it reads anyway."
   [{:keys [pos]}]
   (when (db-path)
     (die "pack is for the file store — the SQLite backend is already one file"))

@@ -779,28 +779,51 @@
                                        (get-in @cache-state [k :entries])))))
       (swap! cache-state assoc-in [k :dirty?] false))))
 
+(defn- pack-token
+  "The identity of the pack files among `files`, the listing of the
+  events directory `dir`, read without opening any of them: every name
+  starting with events., sorted, with its size and modification time.
+  A current pack is named after the sha256 of its bytes
+  (events.<hex>.pack), so a re-pack is a new name. The index keeps its
+  name across re-packs and the legacy events.pack carries no hash, so
+  each also contributes its size and modification time, and a legacy
+  pack adds the :pack its index names."
+  [^File dir files]
+  (let [packs (sort-by first
+                       (for [^File f files
+                             :let [n (.getName f)]
+                             :when (str/starts-with? n "events.")]
+                         [n f]))]
+    (str (str/join "\n" (for [[n ^File f] packs]
+                          (str n " " (.length f) "@" (.lastModified f))))
+         (when (some #(= "events.pack" (first %)) packs)
+           (str "\n" (:pack (fstore/read-pack-index dir)))))))
+
 (defn event-ids-fingerprint
-  "sha256 over the ticket's sorted event filenames and the store's role
-  register — the input identity of one ticket's derivation as far as a
-  listing and one small file can tell. The register decides who counts
-  in a :signed-by guard for every ticket at once, so a row derived under
-  another register is stale. The definition is the other input; a pinned
-  hash names it immutably, and compute-row refuses to cache a row whose
-  pin fell back to the mutable named file. nil when the store is not
-  file-backed (cache bypassed)."
+  "sha256 over the ticket's sorted event filenames, its pack files and
+  the store's role register — the input identity of one ticket's
+  derivation as far as one listing and one small file can tell. The
+  pack files count by name, size and time (`pack-token`), so a warm
+  read opens no pack index. The register decides who counts in a
+  :signed-by guard for every ticket at once, so a row derived under
+  another register is stale. The definition is the other input; a
+  pinned hash names it immutably, and compute-row refuses to cache a
+  row whose pin fell back to the mutable named file. nil when the store
+  is not file-backed (cache bypassed)."
   [id]
   (let [d (io/file (root) "tickets" (str id) "events")
         roles (roles-file)]
     (when (and (nil? (db-path)) (.isDirectory d))
-      (canonical/sha256-hex
-       (str (:pack (fstore/read-pack-index d)) "\n"
-            (if (.isFile roles)
-              (canonical/sha256-hex-bytes (java.nio.file.Files/readAllBytes (.toPath roles)))
-              "no-register")
-            "\n"
-            (str/join "\n" (sort (keep #(let [n (.getName ^File %)]
-                                           (when (str/ends-with? n ".edn") n))
-                                        (.listFiles d)))))))))
+      (let [files (.listFiles d)]
+        (canonical/sha256-hex
+         (str (pack-token d files) "\n"
+              (if (.isFile roles)
+                (canonical/sha256-hex-bytes (java.nio.file.Files/readAllBytes (.toPath roles)))
+                "no-register")
+              "\n"
+              (str/join "\n" (sort (keep #(let [n (.getName ^File %)]
+                                             (when (str/ends-with? n ".edn") n))
+                                          files)))))))))
 
 (defn guard-ops
   "The guard operators the stages of process `proc` use."
