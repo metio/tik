@@ -6,7 +6,8 @@
 # uses: `serve` answering the board and MCP in both protocol eras, one
 # sweep of each sync bridge (github, gitlab, redmine, odoo) and of
 # `bridge imap`, `bridge pimdir`, `key generate` and `key public` on a
-# composite key, `backend` firing a scheduled bridge sweep, `notify`
+# composite key, a write signed with a composite key and the writes it
+# refuses, `backend` firing a scheduled bridge sweep, `notify`
 # delivering one hint to `notify watch`, `notify channel` bounding its
 # stdin, one multi-store backend
 # serving two stores with their own keys and MCP tokens, and one running
@@ -112,11 +113,29 @@ ok "init"
 for p in ci-failure redmine-issue odoo-task; do
   cp "processes/${p}.edn" "${store}/processes/"
 done
+# Every write signs its event with a composite key (ADR 0055), so each
+# actor that writes holds one, registered for tik-event. The OpenSSH keys
+# still publish definitions and stand in for a key a write refuses.
 ssh-keygen -q -t ed25519 -N "" -C smoke -f "${work}/smoke_key"
 ssh-keygen -q -t ed25519 -N "" -C bridge -f "${work}/bridge_key"
+# ckey <file>: a composite key at <file>, its public key line in <file>.pub
+ckey() {
+  if ! "${bin}" key generate "$1" > "$1.pub" 2> "$1.err"; then
+    fail "key generate: the composite key ${1##*/}, which writes need" "$1.err"
+    exit 1
+  fi
+}
+# cline <actor> <file>: the actors line granting the composite key <file> tik-event
+cline() { echo "$1 namespaces=\"tik-event\" $(cat "$2.pub")"; }
+# cfpr <file>: the fingerprint a composite sidecar of the key <file> carries
+cfpr() { awk '{print $2}' "$1.pub" | base64 -d | sha256sum | cut -c1-64; }
+ckey "${work}/smoke_ckey"
+ckey "${work}/bridge_ckey"
 {
   echo "smoke namespaces=\"tik-*\" $(cat "${work}/smoke_key.pub")"
   echo "bridge namespaces=\"tik-*\" $(cat "${work}/bridge_key.pub")"
+  cline smoke "${work}/smoke_ckey"
+  cline bridge "${work}/bridge_ckey"
 } > "${store}/actors"
 # The sample processes name github, gitlab, redmine and odoo as their
 # bridge; here one actor signs for every bridge.
@@ -127,8 +146,8 @@ export XDG_STATE_HOME="${work}/state" XDG_RUNTIME_DIR="${work}/run"
 mkdir -p "${XDG_STATE_HOME}" "${XDG_RUNTIME_DIR}"
 chmod 700 "${XDG_RUNTIME_DIR}"
 
-as_smoke() { TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" "${bin}" "$@"; }
-as_bridge() { TIK_ACTOR=bridge TIK_KEY="${work}/bridge_key" "${bin}" "$@"; }
+as_smoke() { TIK_ACTOR=smoke TIK_KEY="${work}/smoke_ckey" "${bin}" "$@"; }
+as_bridge() { TIK_ACTOR=bridge TIK_KEY="${work}/bridge_ckey" "${bin}" "$@"; }
 
 # A store that registers actors pins only published definitions (ADR
 # 0054), so the unsigned sample definitions are refused until the store
@@ -141,6 +160,35 @@ else
   fail "pin policy: the refusal does not say why" "${work}/pin.out"
 fi
 echo '{:pin :any}' > "${store}/definitions.edn"
+
+# A write signs its event with the composite key before it stores
+# anything, so the sidecar beside the event verifies as its actor, and a
+# write without a key, or with an OpenSSH key, stores nothing at all.
+tickets_here() { find "${store}/tickets" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l; }
+before=$(tickets_here)
+if ! as_smoke new ci-failure --title "composite write" --no-repo > "${work}/cwrite.out" 2>&1; then
+  fail "write: a composite write failed" "${work}/cwrite.out"
+else
+  # under babashka a warning may come first, so take the first line that is an id
+  cid=$(grep -Em1 '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' "${work}/cwrite.out")
+  if [ -z "${cid}" ] || [ -z "$(find "${store}/tickets/${cid}" -name "*.csig.$(cfpr "${work}/smoke_ckey")")" ]; then
+    fail "write: no composite sidecar for the smoke key" "${work}/cwrite.out"
+  elif ! "${bin}" verify "${cid}" > "${work}/cwrite-verify.out" 2>&1 \
+       || ! grep -q "signed by smoke" "${work}/cwrite-verify.out"; then
+    fail "write: the composite signature does not verify" "${work}/cwrite-verify.out"
+  elif TIK_ACTOR=smoke TIK_KEY='' "${bin}" new ci-failure --title "no key" --no-repo > "${work}/cwrite-nokey.out" 2>&1 \
+       || ! grep -q "no signing key" "${work}/cwrite-nokey.out"; then
+    fail "write: a write without a key was not refused" "${work}/cwrite-nokey.out"
+  elif TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" "${bin}" new ci-failure --title "ssh" --no-repo \
+         > "${work}/cwrite-ssh.out" 2>&1 \
+       || ! grep -q "OpenSSH private key" "${work}/cwrite-ssh.out"; then
+    fail "write: a write with an OpenSSH key was not refused" "${work}/cwrite-ssh.out"
+  elif [ "$(tickets_here)" != "$((before + 1))" ]; then
+    fail "write: a refused write stored a ticket" "${work}/cwrite-nokey.out" "${work}/cwrite-ssh.out"
+  else
+    ok "write: signed with the composite key and verified; no key and an OpenSSH key store nothing"
+  fi
+fi
 
 if "${bin}" --help > "${work}/help.out" 2>&1; then
   ok "--help"
@@ -437,7 +485,7 @@ fi
 port=$(free_port)
 openssl rand -hex 32 > "${work}/mcp-token"
 chmod 600 "${work}/mcp-token"
-TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" "${bin}" serve --host 127.0.0.1 --port "${port}" \
+TIK_ACTOR=smoke TIK_KEY="${work}/smoke_ckey" "${bin}" serve --host 127.0.0.1 --port "${port}" \
   --mcp-token-file "${work}/mcp-token" --surfaces http,mcp > "${work}/serve.out" 2>&1 &
 serve_pid=$!
 pids="${pids} ${serve_pid}"
@@ -504,7 +552,7 @@ cat > "${store}/pipelines.edn" <<EOF
 {:pipelines [{:id :redmine :every "PT1H" :as "bridge"
               :run ["bridge" "redmine" "--config" "${work}/redmine.edn"]}]}
 EOF
-TIK_KEY="${work}/bridge_key" "${bin}" backend > "${work}/backend.out" 2>&1 &
+TIK_KEY="${work}/bridge_ckey" "${bin}" backend > "${work}/backend.out" 2>&1 &
 backend_pid=$!
 pids="${pids} ${backend_pid}"
 if wait_on "${backend_pid}" 60 grep -q '^\[redmine\] bridge redmine .* -> ok' "${work}/backend.out"; then
@@ -577,18 +625,20 @@ backend_env() {
 # Store alpha's key arrives through {:command …} and lands in a private
 # runtime file; beta's is a plain path. The backend refuses TIK_ROOT in
 # its environment, so it runs without the one this script exports.
-fpr() { awk '{print $2}' "$1" | base64 -d | sha256sum | cut -c1-16; }
 for s in alpha beta; do
   mkdir -p "${work}/ms/${s}"
   (cd "${work}/ms/${s}" && "${bin}" init) > "${work}/ms-init-${s}.out" 2>&1 \
     || fail "multi-store: init ${s}" "${work}/ms-init-${s}.out"
-  ssh-keygen -q -t ed25519 -N "" -C "claude-${s}" -f "${work}/ms-${s}-claude"
+  ckey "${work}/ms-${s}-claude"
   {
-    echo "claude namespaces=\"tik-*\" $(cat "${work}/ms-${s}-claude.pub")"
+    cline claude "${work}/ms-${s}-claude"
     echo "smoke namespaces=\"tik-*\" $(cat "${work}/smoke_key.pub")"
+    cline smoke "${work}/smoke_ckey"
   } > "${work}/ms/${s}/actors"
-  # the maintainer (smoke) publishes track, so claude may mint it over MCP
-  TIK_ROOT="${work}/ms/${s}" as_smoke process sign track > "${work}/ms-sign-${s}.out" 2>&1 \
+  # the maintainer (smoke) publishes track, so claude may mint it over MCP;
+  # a definition is still published with an OpenSSH key
+  TIK_ROOT="${work}/ms/${s}" TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" "${bin}" process sign track \
+    > "${work}/ms-sign-${s}.out" 2>&1 \
     || fail "multi-store: publish track in ${s}" "${work}/ms-sign-${s}.out"
   TIK_ROOT="${work}/ms/${s}" as_smoke new track --title "seed ${s}" --no-repo > /dev/null 2>&1 || true
   openssl rand -hex 32 > "${work}/ms-${s}-token"
@@ -635,15 +685,15 @@ if wait_on "${ms_pid}" 60 curl -fsS -o /dev/null "${ms_base}/s/alpha/" \
   fi
   a_code=$(ms_mcp alpha alpha "$(mint 'written to alpha')")
   b_code=$(ms_mcp beta beta "$(mint 'written to beta')")
-  fa=$(fpr "${work}/ms-alpha-claude.pub")
-  fb=$(fpr "${work}/ms-beta-claude.pub")
+  fa=$(cfpr "${work}/ms-alpha-claude")
+  fb=$(cfpr "${work}/ms-beta-claude")
   if [ "${a_code}" = 200 ] && [ "${b_code}" = 200 ] \
      && jq -e '.result.isError == false' "${work}/ms-alpha-alpha.json" >/dev/null \
      && jq -e '.result.isError == false' "${work}/ms-beta-beta.json" >/dev/null \
-     && [ -n "$(find "${work}/ms/alpha" -name "*.sig.${fa}")" ] \
-     && [ -n "$(find "${work}/ms/beta" -name "*.sig.${fb}")" ] \
-     && [ -z "$(find "${work}/ms/alpha" -name "*.sig.${fb}")" ] \
-     && [ -z "$(find "${work}/ms/beta" -name "*.sig.${fa}")" ]; then
+     && [ -n "$(find "${work}/ms/alpha" -name "*.csig.${fa}")" ] \
+     && [ -n "$(find "${work}/ms/beta" -name "*.csig.${fb}")" ] \
+     && [ -z "$(find "${work}/ms/alpha" -name "*.csig.${fb}")" ] \
+     && [ -z "$(find "${work}/ms/beta" -name "*.csig.${fa}")" ]; then
     ok "multi-store: MCP writes to each store, each signed with its own store's key only"
   else
     fail "multi-store: MCP writes (alpha ${a_code}, beta ${b_code})" "${work}/ms-alpha-alpha.json" \
@@ -693,12 +743,12 @@ kill "${ms_pid}" 2>/dev/null || true
 bp="${work}/bp/smoke"
 mkdir -p "${bp}"
 (cd "${bp}" && "${bin}" init) > "${work}/bp-init.out" 2>&1 || fail "pipelines: init" "${work}/bp-init.out"
-ssh-keygen -q -t ed25519 -N "" -C bp-claude -f "${work}/bp-claude"
-ssh-keygen -q -t ed25519 -N "" -C bp-mail -f "${work}/bp-mail"
+ckey "${work}/bp-claude"
+ckey "${work}/bp-mail"
 {
-  echo "claude namespaces=\"tik-*\" $(cat "${work}/bp-claude.pub")"
-  echo "bridge namespaces=\"tik-*\" $(cat "${work}/bridge_key.pub")"
-  echo "mail namespaces=\"tik-*\" $(cat "${work}/bp-mail.pub")"
+  cline claude "${work}/bp-claude"
+  cline bridge "${work}/bridge_ckey"
+  cline mail "${work}/bp-mail"
 } > "${bp}/actors"
 echo '{:pin :any}' > "${bp}/definitions.edn"
 cp "${store}/roles.edn" "${bp}/roles.edn"
@@ -734,9 +784,9 @@ cat > "${work}/bp-backend.edn" <<EOF
 {:stores {:bp {:root "${bp}" :org "smoke" :actor "claude" :key "${work}/bp-claude"}}
  :on-failure {:run ["touch" "${work}/failed-{store}-{pipeline}"]}
  :pipelines [{:id :slow :store :bp :every "PT1S" :jitter "PT0S" :timeout "PT30S" :as "bridge"
-              :key "${work}/bridge_key" :config "redmine-slow.edn" :run ["bridge" "redmine"]}
+              :key "${work}/bridge_ckey" :config "redmine-slow.edn" :run ["bridge" "redmine"]}
              {:id :stuck :store :bp :every "PT1H" :jitter "PT0S" :timeout "PT2S" :as "bridge"
-              :key "${work}/bridge_key" :config "${work}/github-stuck.edn" :run ["bridge" "github"]}
+              :key "${work}/bridge_ckey" :config "${work}/github-stuck.edn" :run ["bridge" "github"]}
              {:id :mail :store :bp :watch true :as "mail" :key "${work}/bp-mail"
               :run ["bridge" "imap" "--watch"]}]}
 EOF

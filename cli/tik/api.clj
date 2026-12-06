@@ -153,7 +153,7 @@
                 :let [n (.getName f)
                       limit (cond
                               (str/ends-with? n ".edn") max-event-bytes
-                              (re-find #"\.(sig|pqsig|witness|pqwitness)\." n) max-sidecar-bytes
+                              (re-find #"\.(csig|sig|pqsig|witness|pqwitness)\." n) max-sidecar-bytes
                               :else nil)]
                 :when (and limit (> (.length f) (long limit)))]
           (too-large! (str f) limit (.length f) (assoc data :file (str f))))

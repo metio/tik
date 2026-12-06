@@ -87,7 +87,7 @@
   "Every path a bridge commit may name, relative to the store root: an
   event, a sidecar of one (signature, post-quantum signature, witness),
   or an archived process definition."
-  #"tickets/([0-9A-Za-z][0-9A-Za-z-]{0,99})/events/sha256-[0-9a-f]{64}(\.edn|\.(sig|pqsig|witness|pqwitness)\.[0-9A-Za-z_-]{1,100})|processes/by-hash/sha256-[0-9a-f]{64}\.edn")
+  #"tickets/([0-9A-Za-z][0-9A-Za-z-]{0,99})/events/sha256-[0-9a-f]{64}(\.edn|\.(csig|sig|pqsig|witness|pqwitness)\.[0-9A-Za-z_-]{1,100})|processes/by-hash/sha256-[0-9a-f]{64}\.edn")
 
 (defn committable?
   "Whether `p` is a store path a bridge commit may name."

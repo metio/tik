@@ -167,11 +167,13 @@ jobs:
         run: |
           set -euo pipefail
           # a scratch store, so the check never depends on this repo's own
-          # tickets and needs no signing key
+          # tickets; every write signs with a composite key (ADR 0055),
+          # made here for this run only
           root=$(mktemp -d)
           mkdir -p "${root}/processes"
           cp processes/support-request.edn "${root}/processes/"
-          tik() { TIK_ROOT="${root}" TIK_ACTOR=ci bb tik "$@"; }
+          bb tik key generate "${RUNNER_TEMP}/ci_key" > /dev/null
+          tik() { TIK_ROOT="${root}" TIK_ACTOR=ci TIK_KEY="${RUNNER_TEMP}/ci_key" bb tik "$@"; }
           # :triaged demands a triager's signature over [:category], and the
           # definition declares somebody else. Putting ci in the role through
           # the store's REGISTER is what makes the expectation below a test of

@@ -28,14 +28,12 @@
 (def ^:private cfg {:window-ms 1000 :rate {:per-ms 1000 :burst 10}})
 
 (defn- signed-store!
-  "A file store whose actors registry admits `seb` with a fresh key."
+  "A file store whose actors registry admits `seb` with a composite key."
   []
-  (let [{:keys [root]} (h/temp-store!)
-        keyf (io/file root "id_ed25519")]
-    (spit (io/file root "actors")
-          (str "seb namespaces=\"tik-*\" " (h/keygen! keyf) "\n"))
+  (let [{:keys [root]} (h/temp-store!)]
+    (h/grant-composite! root "seb" "seb")
     (h/signs-no-definitions! root)
-    {:root root :key (str keyf)}))
+    {:root root :key (:file (h/composite-key! "seb"))}))
 
 (defn- tik!
   "Run the CLI in process against `root` as seb, signing with `key` when given; returns stdout and asserts exit 0."
@@ -103,7 +101,10 @@
         c (assoc cfg :stores {"s" (str (:root s))})]
     (quiet-tick! st c (at 0))
     (testing "an unsigned event"
-      (let [id (new-ticket! (dissoc s :key) "nobody vouches")
+      (let [id (new-ticket! s "nobody vouches")
+            _ (doseq [^java.io.File f (.listFiles (h/events-dir (:root s) id))
+                      :when (str/includes? (.getName f) ".csig.")]
+                (.delete f))
             err (quiet-tick! st c (at 100))]
         (quiet-tick! st c (at 5000))
         (is (empty? @got))
@@ -112,8 +113,8 @@
     (testing "a signature that does not verify"
       (let [id (new-ticket! s "forged")
             dir (h/events-dir (:root s) id)
-            sig (first (filter #(str/includes? (.getName ^java.io.File %) ".sig.") (.listFiles dir)))]
-        (spit sig "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n")
+            sig (first (filter #(str/includes? (.getName ^java.io.File %) ".csig.") (.listFiles dir)))]
+        (spit sig "not a composite signature")
         (let [err (quiet-tick! st c (at 6000))]
           (quiet-tick! st c (at 9000))
           (is (empty? @got))
@@ -545,16 +546,18 @@
         st (with-fact-sink (notifier/new-state {}) "s" [["q" ["merge.queue"] sink]])
         c (assoc cfg :stores {"s" (str (:root s))})]
     (quiet-tick! st c (at 0))
+    ;; without :key the write signs with the run's test key, which this
+    ;; store's actors does not register
     (tik! (dissoc s :key) "set" id "merge.queue=queued")
     (let [err (quiet-tick! st c (at 100))]
       (quiet-tick! st c (at 5000))
       (is (empty? @got))
-      (is (str/includes? err "carry no signature")))
-    (testing "a signed change after it does not launder the unsigned event"
+      (is (str/includes? err "names a key actors does not register") err))
+    (testing "a verified change after it does not launder the unverified event"
       (tik! s "set" id "merge.queue=removed")
       (quiet-tick! st c (at 6000))
       (quiet-tick! st c (at 9000))
-      (is (empty? @got) "the ticket still holds an unsigned event, so it stays refused"))))
+      (is (empty? @got) "the ticket still holds an unverified event, so it stays refused"))))
 
 (deftest the_cursor_keeps_fact_digests_and_never_fact_values
   (let [s (signed-store!)

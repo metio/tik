@@ -71,12 +71,13 @@
   [backend]
   (let [root (h/temp-dir! "tik-api-store")
         seb (f/keygen! root "seb")
-        signed ["--actor" "seb" "--key" (str seb)]]
+        signed ["--actor" "seb" "--key" (:file (h/composite-key! "seb"))]]
     (io/make-parents (io/file root "processes" "x"))
     (io/copy (io/file repo "processes" "support-request.edn")
              (io/file root "processes" "support-request.edn"))
     (.mkdirs (io/file root "tickets"))
     (tik! root "actor" "add" "seb" (str seb ".pub"))
+    (h/grant-composite! root "seb" "seb")
     (h/signs-no-definitions! root)
     (let [a (apply new-ticket! root "support-request" "--title" "first" signed)
           b (apply new-ticket! root "track" "--title" "second" signed)]
@@ -85,6 +86,15 @@
       (apply tik! root "set" a "summary=\"two words\"" signed)
       (apply tik! root "retract" a "summary" signed)
       (tik! root "set" b "note=unsigned" "--actor" "eve")
+      ;; every write is signed; an event from before ADR 0055 may carry
+      ;; no signature, so eve's loses its sidecar
+      (doseq [^File f (.listFiles (h/events-dir root b))
+              :let [n (.getName f)]
+              :when (and (str/ends-with? n ".edn")
+                         (str/includes? (slurp f) ":event/actor \"eve\""))
+              ^File sc (.listFiles (h/events-dir root b))
+              :when (str/starts-with? (.getName sc) (str (subs n 0 (- (count n) 4)) ".csig."))]
+        (.delete sc))
       (apply tik! root "dispute" b "note" "not what was said" signed)
       (apply tik! root "set" b "title=\"second, renamed\"" signed)
       (apply tik! root "set" b (str "link.depends-on=" a) signed)
@@ -535,7 +545,7 @@
         _ (is (= :failed (signature-of s fx v)) "no delegation yet")
         registry (java.util.UUID/fromString
                   (str/trim (:out (h/tik! {:root (:root fx) :actor "seb"
-                                           :env {"TIK_KEY" (str (:seb fx))}}
+                                           :env {"TIK_KEY" (h/test-key)}}
                                           "new" "identity-registry" "--title" "second"))))
         head (first (dag/heads (store/events (:s fx) registry)))]
     (f/delegate! (assoc fx :registry registry :registry-head head) (:seb fx) :at claimed)

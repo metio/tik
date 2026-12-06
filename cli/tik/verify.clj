@@ -17,6 +17,7 @@
             [tik.dag :as dag]
             [tik.delegation-trust :as delegation-trust]
             [tik.event :as event]
+            [tik.event-signature :as event-signature]
             [tik.identity-trust :as identity-trust]
             [tik.pqsig :as pqsig]
             [tik.process :as process]
@@ -84,17 +85,26 @@
   [s]
   (into [] (mapcat second) (registry-tickets s)))
 
+(defn composite-registry
+  "The composite keys the `actors` file of the store at `root` registers,
+  by fingerprint (tik.event-signature/registry), or nil without the file."
+  [root]
+  (let [f (io/file root "actors")]
+    (when (.isFile f) (event-signature/registry (slurp f)))))
+
 (defn trust
   "The part of the ladder that is the same for every ticket of a store:
   the identity-registry events, the signer view rung 1 and rung 2 grant,
-  and every delegation on the registry with its verdict. A caller that
-  verifies many tickets builds it once and passes it to `ticket-ladder` as
-  :trust; it is a function of `actors`, `oidc.edn`, `jwks/` and the
-  registry tickets' events and sidecars, and of nothing else, so it stays
-  valid for as long as those stay the same."
+  the composite keys `actors` registers, and every delegation on the
+  registry with its verdict. A caller that verifies many tickets builds it
+  once and passes it to `ticket-ladder` as :trust; it is a function of
+  `actors`, `oidc.edn`, `jwks/` and the registry tickets' events and
+  sidecars, and of nothing else, so it stays valid for as long as those
+  stay the same."
   [root s registry-events]
   {:registry-events registry-events
    :signers-at (identity-trust/signer-view root registry-events)
+   :composite (composite-registry root)
    :delegations (delegation-trust/assess root s registry-events)})
 
 (defn line
@@ -194,17 +204,56 @@
              (str stem " sha256(bytes) = filename = id"))
       (check (event/valid? e) :schema stem (str stem " schema-valid")))))
 
+(defn- composite-items
+  "The checks of event `e`'s composite signature sidecars `names`
+  (ADR 0055): each verifies as `e`'s own actor through the composite keys
+  of `actors`, or through a trusted delegation that covers `e` and names
+  a composite key."
+  [{:keys [store id]} composite delegations e names check]
+  (let [ev-bytes (store/event-bytes store id (:event/id e))]
+    (doseq [name names]
+       (let [sig (store/read-sidecar store id name)
+             {:keys [verdict]} (if (and ev-bytes sig)
+                                 (event-signature/judge composite
+                                                        {:actor (:event/actor e)
+                                                         :event-id (:event/id e)
+                                                         :event-bytes ev-bytes
+                                                         :name name
+                                                         :signature sig})
+                                 {:verdict :unreadable})
+             direct (= :verified verdict)
+             delegated (when (and (not direct) ev-bytes sig)
+                         (delegation-trust/credit-composite delegations e ev-bytes sig))]
+         (check (or direct (some? delegated)) :signature (:event/id e)
+                (str (shash (:event/id e)) "… signed by " (:event/actor e)
+                     (cond delegated (str " (delegated by " (shash (:event delegated)) "…) with a composite key")
+                           direct " with a composite key"
+                           :else (str ": the composite signature "
+                                      (event-signature/verdict-text verdict "is unreadable"))))
+                {:actor (:event/actor e)
+                 :sidecar name
+                 :scheme :composite
+                 :verdict (cond direct :verified
+                                delegated :delegated
+                                :else :failed)
+                 :reason (when-not (or direct delegated) verdict)
+                 :delegation (:event delegated)})))))
+
 (defn- l1-signatures
   "Rung 1 (the curated actors registry) plus rung 2: keys a verified
   identity binding grants, each only for events claimed inside the window
-  of the token that bound it. Returns the ids of the events a signature by
-  their own actor verified, for the signature policy."
+  of the token that bound it. A composite `.csig.` sidecar (ADR 0055)
+  verifies through the composite keys of `actors` or a delegation; an
+  SSHSIG `.sig.` sidecar through the signer view. Returns the ids of the
+  events an SSHSIG signature by their own actor verified, for the
+  signature policy of ADR 0036."
   [{:keys [root store id registry-events] :as ctx} evs item! check]
   (let [classical-ok (atom #{})
         ;; ADR 0037: a key outside the registry still counts for a
         ;; verdict a trusted delegation covers, and for nothing else
-        {:keys [signers-at delegations]} (or (:trust ctx)
-                                             (trust root store registry-events))]
+        {:keys [signers-at delegations] :as trust*} (or (:trust ctx)
+                                                        (trust root store registry-events))
+        composite (or (:composite trust*) {})]
     (doseq [d delegations
             :when (not (:trusted? d))]
       (item! {:kind :note :level :l1 :note :delegation-untrusted
@@ -213,11 +262,16 @@
     (if-not signers-at
       (item! {:kind :skip :level :l1 :note :no-actors
               :text "no actors registry (tik actor add <name> <key.pub>)"})
-      (let [unsigned (atom 0)]
+      (let [unsigned (atom 0)
+            all-names (store/sidecar-names store id)]
         (doseq [e (red/ordered evs)
-                :let [names (sidecar-names-for store id (:event/id e) "sig")]]
-          (if (empty? names)
-            (swap! unsigned inc)
+                :let [names (sidecar-names-for store id (:event/id e) "sig")
+                      cnames (event-signature/sidecar-names all-names (:event/id e))]]
+          (when (and (empty? names) (empty? cnames))
+            (swap! unsigned inc))
+          (when (seq cnames)
+            (composite-items ctx composite delegations e cnames check))
+          (when (seq names)
             (let [ev-bytes (store/event-bytes store id (:event/id e))]
               (doseq [name names
                       :let [sig (store/read-sidecar store id name)

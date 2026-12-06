@@ -38,12 +38,13 @@
   (let [root (h/temp-dir! "tik-rederive")
         key (io/file root "id_test")
         _ (h/keygen! key {:comment "k"})
-        env {"TIK_KEY" (str key)}
+        env {"TIK_KEY" (h/test-key)}
         run (fn [& args] (apply h/tik! {:root root :actor "seb" :env env} args))
         _ (spit (io/file (doto (io/file root "processes") (.mkdirs))
                          (str (name process) ".edn"))
                 definition)
         _ (run "actor" "add" "seb" (str key ".pub"))
+        _ (h/grant-composite! root "seb")
         _ (h/signs-no-definitions! root)
         ;; the definitions ship their roles empty — who is in one lives in
         ;; the store's register, so a store that means to reach a signature
@@ -64,16 +65,21 @@
                     sets))
 
 (defn- as-actor
-  "A runner for a second actor in the same store, signing with the same
-  key — so a test can vary WHO asserted a fact without the signature
-  failing to verify as its event's author."
+  "A runner for a second actor in the same store, signing with a
+  composite key of its own and sharing seb's OpenSSH key — so a test can
+  vary WHO asserted a fact without the signature failing to verify as its
+  event's author."
   [{:keys [root env key]} actor]
   (h/tik! {:root root :actor "seb" :env env} "actor" "add" actor (str key ".pub"))
-  (fn [& args] (apply h/tik! {:root root :actor actor :env env} args)))
+  (h/grant-composite! root actor actor)
+  (let [env (assoc env "TIK_KEY" (:file (h/composite-key! actor)))]
+    (fn [& args] (apply h/tik! {:root root :actor actor :env env} args))))
 
 (defn- bundle!
-  "The evidence bundle of the store's ticket, written to evidence.tgz in its root."
-  [{:keys [root id run]}]
+  "The evidence bundle of the store's ticket, written to evidence.tgz in
+  its root, once every event also carries its SSHSIG signature."
+  [{:keys [root id run key]}]
+  (h/sshsig! root id key)
   (let [out (io/file root "evidence.tgz")]
     (run "bundle" id "--out" (str out))
     out))

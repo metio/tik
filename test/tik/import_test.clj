@@ -20,6 +20,8 @@
              (io/file (doto (io/file root "processes") (.mkdirs))
                       "support-request.edn"))
     (h/run-tik! {:root (str root)} "init")
+    (h/grant-composite! root "seb")
+    (h/signs-no-definitions! root)
     (io/copy (io/file repo "processes/support-request.edn")
              (io/file root "processes" "support-request.edn"))
     root))
@@ -86,6 +88,8 @@
 (defn- bare-store! [prefix]
   (let [root (h/temp-dir! prefix)]
     (h/run-tik! {:root (str root)} "init")
+    (h/grant-composite! root "seb")
+    (h/signs-no-definitions! root)
     root))
 
 (deftest an-import-brings-the-definitions-its-tickets-pin

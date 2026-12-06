@@ -17,6 +17,7 @@
             [tik.cli-core :as core :refer [append!* die now resolve-id the-store]]
             [tik.dag :as dag]
             [tik.event :as event]
+            [tik.event-signature :as event-signature]
             [tik.identity :as identity]
             [tik.identity-trust :as identity-trust]
             [tik.reduce :as red]
@@ -74,16 +75,27 @@
                      (catch Exception _ nil))))))
 
 (defn- signed-by-its-actor?
-  "Whether claim `c`'s event carries a signature its own actor's key made,
+  "Whether claim `c`'s event carries a signature its own actor's key made:
+  a composite signature through the composite keys `actors` registers
+  (`composite`, tik.event-signature/registry), or an SSHSIG signature
   judged by `signers-at` (tik.identity-trust/signer-view)."
-  [s signers-at c]
+  [s signers-at composite c]
   (let [ev-bytes (store/event-bytes s (:ticket c) (:event c))]
     (boolean
-     (when-let [signers (and ev-bytes (signers-at (:at c)))]
-       (some (fn [n]
-               (when-let [sig (store/read-sidecar s (:ticket c) n)]
-                 (true? (sign/verify-text signers ev-bytes sig (:signer c) sign/namespace-event))))
-             (verify/sidecar-names-for s (:ticket c) (:event c) "sig"))))))
+     (when ev-bytes
+       (or (some (fn [n]
+                   (when-let [sig (store/read-sidecar s (:ticket c) n)]
+                     (= :verified
+                        (:verdict (event-signature/judge composite
+                                                         {:actor (:signer c) :event-id (:event c)
+                                                          :event-bytes ev-bytes :name n
+                                                          :signature sig})))))
+                 (event-signature/sidecar-names (store/sidecar-names s (:ticket c)) (:event c)))
+           (when-let [signers (signers-at (:at c))]
+             (some (fn [n]
+                     (when-let [sig (store/read-sidecar s (:ticket c) n)]
+                       (true? (sign/verify-text signers ev-bytes sig (:signer c) sign/namespace-event))))
+                   (verify/sidecar-names-for s (:ticket c) (:event c) "sig"))))))))
 
 (defn trusted
   "The bindings of store `s` (root `root`) a browser may log in with:
@@ -94,7 +106,8 @@
   [s root]
   (let [events (verify/registry-events s)
         signers-at (or (identity-trust/signer-view root events) (constantly nil))
-        good (filter #(and (well-formed? %) (signed-by-its-actor? s signers-at %))
+        composite (or (verify/composite-registry root) {})
+        good (filter #(and (well-formed? %) (signed-by-its-actor? s signers-at composite %))
                      (claims events))
         revoked (set (for [c good :when (= revoke-claim (:claim c))]
                        [(:actor c) (:credential-id c)]))
