@@ -142,7 +142,7 @@
       (in-store
        root
        (fn [s]
-         (let [t (Instant/now)
+         (let [t (core/now)
                cold (:rows (dc/records s t))
                [warm n] (derivations #(:rows (dc/records s t)))]
            (is (seq cold) "the population is not empty")
@@ -169,7 +169,7 @@
       (in-store
        root
        (fn [s]
-         (let [t (Instant/now)]
+         (let [t (core/now)]
            (doseq [settled? [false true]]
              (is (= (inspect/inbox-tickets s t settled?)
                     (binding [dc/*warm* (dc/request-scope)]
@@ -182,7 +182,7 @@
   (let [{:keys [root]} (timed-store!)]
     (in-store root
               (fn [s]
-                (let [t (Instant/now)]
+                (let [t (core/now)]
                   (dc/records s t)
                   (is (zero? (second (derivations #(dc/records s t))))))))))
 
@@ -191,13 +191,13 @@
     (in-store root
               (fn [s]
                 @(dc/warm-in-background!)
-                (is (zero? (second (derivations #(dc/records s (Instant/now))))))))))
+                (is (zero? (second (derivations #(dc/records s (core/now))))))))))
 
 (deftest a-new-event-re-derives-its-ticket
   (let [{:keys [root id]} (timed-store!)]
     (in-store root
               (fn [s]
-                (dc/records s (Instant/now))
+                (dc/records s (core/now))
                 (tik! root "set" id "ok=true" "--actor" "seb")
                 (let [t (plus (last-at s id) "PT1S")
                       [rows n] (derivations #(dc/records s t))]
@@ -224,7 +224,7 @@
   (let [{:keys [root]} (timed-store!)]
     (in-store root
               (fn [s]
-                (let [t (Instant/now)]
+                (let [t (core/now)]
                   (dc/records s t)
                   (spit (io/file root "actors") "# nobody yet\n" :append true)
                   (is (= 1 (second (derivations #(dc/records s t)))))
@@ -265,7 +265,7 @@
   (let [{:keys [root id]} (timed-store!)]
     (in-store root
               (fn [s]
-                (let [t (Instant/now)
+                (let [t (core/now)
                       hash (:process-hash (first (:rows (dc/records s t))))
                       f (core/by-hash-file hash)
                       looser (update timed-process :process/stages
@@ -284,7 +284,7 @@
   (let [{:keys [root]} (timed-store!)]
     (in-store root
               (fn [s]
-                (let [t (Instant/now)
+                (let [t (core/now)
                       hash (:process-hash (first (:rows (dc/records s t))))]
                   (Files/delete (.toPath (core/by-hash-file hash)))
                   (dc/records s t)
@@ -294,16 +294,16 @@
   (let [{:keys [root id]} (timed-store!)]
     (in-store root
               (fn [s]
-                (dc/records s (Instant/now))
+                (dc/records s (core/now))
                 (h/delete-tree! (io/file root "tickets" id))
-                (is (empty? (:rows (dc/records s (Instant/now)))))
+                (is (empty? (:rows (dc/records s (core/now)))))
                 (is (empty? (get-in @dc/state [(str (.getCanonicalFile (io/file root))) :entries])))))))
 
 (deftest a-cleared-cache-derives-the-same-records
   (let [{:keys [root]} (timed-store!)]
     (in-store root
               (fn [s]
-                (let [t (Instant/now)
+                (let [t (core/now)
                       warm (dc/records s t)]
                   (dc/clear!)
                   (is (= (:rows warm) (:rows (dc/records s t)))))))))
@@ -355,9 +355,9 @@
     (age-events-dir! root id)
     (in-store root
               (fn [s]
-                (dc/records s (Instant/now))
+                (dc/records s (core/now))
                 (let [[_ counts] (counting [#'dc/event-token #'dc/derive-record]
-                                           #(dc/records s (Instant/now)))]
+                                           #(dc/records s (core/now)))]
                   (is (= {'tik.derivation-cache/event-token 0 'tik.derivation-cache/derive-record 0}
                          counts)))
                 (tik! root "set" id "ok=true" "--actor" "seb")
@@ -373,9 +373,9 @@
   (let [{:keys [root]} (timed-store!)]
     (in-store root
               (fn [s]
-                (dc/records s (Instant/now))
+                (dc/records s (core/now))
                 (let [[_ counts] (counting [#'dc/event-token #'dc/derive-record]
-                                           #(dc/records s (Instant/now)))]
+                                           #(dc/records s (core/now)))]
                   (is (= {'tik.derivation-cache/event-token 1 'tik.derivation-cache/derive-record 0}
                          counts)
                       "listed, because its time is too young to vouch, and answered warm"))))))
@@ -416,25 +416,36 @@
   [{:keys [per-ticket]}]
   (set (keep #(when (seq (:blocked-by %)) (:title %)) per-ticket)))
 
+(defn- with-clock-ahead
+  "Call f while our clock (core/now) runs two seconds ahead of the wall
+  clock, as it does after a burst of writes faster than one per
+  millisecond: every event written meanwhile claims an instant later
+  than `Instant/now`."
+  [f]
+  (let [real @#'core/now]
+    (with-redefs-fn {#'core/now #(.plusSeconds ^Instant (real) 2)} f)))
+
 (deftest the-warm-inbox-blocks-on-dependencies-as-the-cold-inbox-does
-  (let [{:keys [root up]} (dependency-store!)]
-    (in-store
-     root
-     (fn [s]
-       (let [t (Instant/now)
-             warm #(binding [dc/*warm* (dc/request-scope)] (inspect/inbox-tickets s %1 %2))]
-         (doseq [settled? [false true]]
-           (is (= (inspect/inbox-tickets s t settled?) (warm t settled?))
-               (str "include-settled? " settled?)))
-         (is (= #{"full" "prefix" "dangling"} (blocked-titles (warm t false)))
-             "an unsettled, a prefix-named and an unknown upstream all block; a settled one does not")
-         (tik! root "set" up "result=shipped" "--actor" "seb")
-         (let [t (plus (last-at s up) "PT1S")
-               [inbox n] (derivations #(warm t false))]
-           (is (= 1 n) "only the upstream that changed is derived again")
-           (is (= #{"dangling"} (blocked-titles inbox))
-               "its downstream tickets read its new record in the same request")
-           (is (= (inspect/inbox-tickets s t false) inbox))))))))
+  (with-clock-ahead
+    (fn []
+      (let [{:keys [root up]} (dependency-store!)]
+        (in-store
+         root
+         (fn [s]
+           (let [t (core/now)
+                 warm #(binding [dc/*warm* (dc/request-scope)] (inspect/inbox-tickets s %1 %2))]
+             (doseq [settled? [false true]]
+               (is (= (inspect/inbox-tickets s t settled?) (warm t settled?))
+                   (str "include-settled? " settled?)))
+             (is (= #{"full" "prefix" "dangling"} (blocked-titles (warm t false)))
+                 "an unsettled, a prefix-named and an unknown upstream all block; a settled one does not")
+             (tik! root "set" up "result=shipped" "--actor" "seb")
+             (let [t (plus (last-at s up) "PT1S")
+                   [inbox n] (derivations #(warm t false))]
+               (is (= 1 n) "only the upstream that changed is derived again")
+               (is (= #{"dangling"} (blocked-titles inbox))
+                   "its downstream tickets read its new record in the same request")
+               (is (= (inspect/inbox-tickets s t false) inbox))))))))))
 
 ;; ------------------------------------------------------- warm requests
 
