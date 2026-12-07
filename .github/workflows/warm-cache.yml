@@ -20,7 +20,7 @@ permissions:
 jobs:
   warm:
     name: Warm
-    uses: metio/ci/.github/workflows/warm-cache.yml@033d76741f56737a4b8d2708552bafbbadab65af # 2026.12.4230305
+    uses: metio/ci/.github/workflows/warm-cache.yml@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
     with:
       combinations: |
         [{"runs-on": "ubuntu-latest"}]
@@ -28,6 +28,6 @@ jobs:
     # Saves the dependency cache of the Clojure pipeline on main, the only
     # ref whose caches pull request and merge-queue runs can restore.
     name: Clojure
-    uses: metio/ci/.github/workflows/clojure.yml@033d76741f56737a4b8d2708552bafbbadab65af # 2026.12.4230305
+    uses: metio/ci/.github/workflows/clojure.yml@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
     with:
       warm-only: true
