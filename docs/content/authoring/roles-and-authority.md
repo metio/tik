@@ -94,6 +94,17 @@ Every actor the register does not declare human is an agent. `tik roles add`
 refuses to put an agent into a humans-only role, and resolution drops one
 that an edit put there anyway.
 
+A definition that declares a role `:admits :humans` also asks for proof that
+the human wrote the fact. On its own tickets, a fact discharges a
+`[:signed-by <role> <path>]` guard only from an event signed by a key the
+register pins for the asserting actor in `[:register :humans]`. A fact
+without that signature, or signed by a key only `actors` grants, stays on
+the ticket and fails the guard with the reason `:role/unauthenticated`;
+`tik explain` names it, and re-asserting the fact signed with the pinned key
+discharges it. `tik sign <id>` adds the signature to your own events that
+lack one. Definitions that declare no `:admits` derive as before, and so does
+every definition in a store without a register.
+
 Small roles are cheap: a role needs no definition change beyond the guard
 that names it, and adding a member is one signed edit, so prefer a role per
 capability (`dns-approver`, `release-signer`) to one broad role.

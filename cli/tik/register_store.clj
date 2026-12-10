@@ -17,6 +17,7 @@
   never against `actors` or `pq-signers`, so a line appended to either
   creates no authority."
   (:require [briko.edn :as bedn]
+            [briko.sshsig :as sshsig]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
@@ -220,15 +221,73 @@
                             {:reason :register/pin-mismatch :ticket id})))
           (assoc folded :ticket id :pin pin :pinned pinned :events events))))))
 
+(defn- sidecar-key-line
+  "The OpenSSH public key line the armored SSHSIG `sig` carries, or nil."
+  [^bytes sig]
+  (when-let [{:keys [public-key]} (some-> (String. sig "UTF-8") sshsig/unarmor sshsig/parse)]
+    (when-let [type (sshsig/signer-key-type sig)]
+      (str type " " (.encodeToString (Base64/getEncoder) ^bytes public-key)))))
+
+(defn humans-roles
+  "The roles definition `proc` itself declares `:admits :humans`: a fact
+  discharges a [:signed-by] guard of such a role only from an event
+  signed by a key the register pins for its actor (ADR 0039 point 6).
+  Roles other definitions declare that way do not count: a definition
+  opts its own tickets in."
+  [proc]
+  (into #{}
+        (keep (fn [[r v]] (when (and (map? v) (= :humans (:admits v))) r)))
+        (let [roles (when (map? proc) (:process/roles proc))]
+          (if (map? roles) roles {}))))
+
+(defn authenticated-events
+  "The ids of the fact assertions among `events` of ticket `id` in `s`
+  that carry a signature verifying under a key `humans` (actor ->
+  fingerprints, from [:register :humans]) pins for the event's actor.
+  The key is read from the signature itself and accepted only when its
+  fingerprint is pinned, so neither `actors` nor any other file can add
+  a key."
+  [s id events humans]
+  (let [sidecars (group-by #(first (str/split % #"\.sig\." 2))
+                           (filter #(str/includes? % ".sig.") (store/sidecar-names s id)))]
+    (into #{}
+          (keep (fn [{:event/keys [actor type] :as e}]
+                  (let [eid (:event/id e)
+                        pins (set (get humans actor))]
+                    (when (and (= :fact/assert type) (seq pins) (seq (get sidecars eid)))
+                      (when-let [bytes (store/event-bytes s id eid)]
+                        (when (some (fn [n]
+                                      (let [sig (store/read-sidecar s id n)
+                                            line (some-> sig sidecar-key-line)]
+                                        (and line
+                                             (contains? pins (reg/root-fingerprint line))
+                                             (ssh-verifies? line bytes sig))))
+                                    (get sidecars eid))
+                          eid))))))
+          events)))
+
 (defn roles-for
   "The role memberships a derivation of definition `proc` runs against,
   under the role source `src`: {:register <read-register> :kinds <role
   kinds>} applies the register with humans-only roles stripped of agents
   (tik.register/effective-roles), {:file <roles.edn>} overrides the
   definition's roles with the unsigned file (tik.process/resolve-roles),
-  and nil leaves the definition's declared members standing."
-  [proc src]
-  (let [pinned (or (when (map? proc) (:process/roles proc)) {})]
-    (if-let [r (:register src)]
-      (reg/effective-roles pinned r (:kinds src))
-      (process/resolve-roles pinned (:file src)))))
+  and nil leaves the definition's declared members standing.
+
+  Under a register, every role `proc` declares `:admits :humans` carries
+  :authenticated, the events of `ticket` ({:store :id :events}) a human's
+  pinned key signed. Without a ticket that set is empty, so a lens that
+  does not say which ticket it derives credits no such fact."
+  ([proc src] (roles-for proc src nil))
+  ([proc src ticket]
+   (let [pinned (or (when (map? proc) (:process/roles proc)) {})]
+     (if-let [r (:register src)]
+       (let [roles (reg/effective-roles pinned r (:kinds src))
+             gated (humans-roles proc)]
+         (if (empty? gated)
+           roles
+           (let [auth (if-let [{:keys [store id events]} ticket]
+                        (authenticated-events store id events (:humans r))
+                        #{})]
+             (reduce #(assoc-in %1 [%2 :authenticated] auth) roles gated))))
+       (process/resolve-roles pinned (:file src))))))

@@ -8,7 +8,8 @@
     :stage      the stage id
     :satisfied  guards already met (the checkmarks; earns trust)
     :missing    structured reasons from tik.guard (who can act is in
-                :role/unsatisfied; disputes/conflicts carry :by and :note)
+                :role/unsatisfied and :role/unauthenticated; disputes and
+                conflicts carry :by and :note)
     :blocks     downstream stages unreachable until this stage lands
     :hint       authored knowledge link (OKF bundle), if declared
 
@@ -64,7 +65,7 @@
       (:fact/missing :fact/mismatch :fact/invalid) 0
       (:fact/retracted :fact/disputed :fact/conflicted) 1
       :artifact/missing 2
-      (:role/unsatisfied :role/same-person) 3
+      (:role/unsatisfied :role/unauthenticated :role/same-person) 3
       (:attestation/missing :attestation/stale) 4
       :stage/not-reached 5
       :time/not-elapsed 6
@@ -299,6 +300,9 @@
                              prefix "\"")
       :role/unsatisfied (str "fact " path " must be asserted by a member of"
                              " role " role " (currently by " (pr-str by) ")")
+      :role/unauthenticated (str "fact " path " counts for role " role " only when "
+                                 (pr-str by) " signs it with a key the role register"
+                                 " pins for them — re-assert it signed with that key")
       :stage/not-reached (str "stage " stage " must be reached first")
       :time/not-elapsed (str duration " since " since " has not elapsed"
                              (when due (str " (due " due ")")))

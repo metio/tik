@@ -164,13 +164,16 @@
 
 (defn roles
   "`r` when it is nil or a plain map from role to a plain map whose
-  :members is absent or a plain collection."
+  :members is absent or a plain collection and whose :authenticated, when
+  present, is a set."
   [r]
   (plain-map :roles r)
   (doseq [[_ v] r]
     (when-not (and (plain-map? v)
                    (let [m (:members v)] (or (nil? m) (plain-coll? m))))
-      (reject :roles :role-members v)))
+      (reject :roles :role-members v))
+    (when (and (contains? v :authenticated) (not (plain-set? (:authenticated v))))
+      (reject :roles :role-authenticated v)))
   r)
 
 (defn state

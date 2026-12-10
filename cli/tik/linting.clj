@@ -109,7 +109,8 @@
   ;; from the definition being drawn (`tik show ./other.edn <id>`).
   (let [{:keys [events]} (load-ticket s tid)
         reached (stage/effective-reached proc events (now)
-                                         (roles-for proc (role-register)))]
+                                         (roles-for proc (role-register)
+                                                    {:store s :id tid :events events}))]
     (into {} (for [st (:process/stages proc)
                    :let [id (:stage/id st)]]
                [id (cond (reached id) :reached

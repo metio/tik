@@ -275,7 +275,7 @@
         hash (process/process-hash proc)
         state (or pinned-state red/empty-state)
         ;; who is in a role comes from the store's register, as for status
-        roles (roles-for proc (role-register))
+        roles (roles-for proc (role-register) (when tid {:store s :id tid :events events}))
         t (now)
         ;; status seeds the fixpoint with every sticky stage the fold ever
         ;; reached; without that carry this lens shows a different answer

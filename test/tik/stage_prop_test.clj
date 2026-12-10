@@ -6,6 +6,7 @@
   (:require [clojure.set :as set]
             [clojure.test :refer [deftest is]]
             [clojure.test.check.clojure-test :refer [defspec]]
+            [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [tik.event :as event]
             [tik.gen-events :as ge]
@@ -25,6 +26,32 @@
                  now ge/gen-now]
     (= (stage/effective-reached ge/process events now ge/roles)
        (ref/effective-reached ge/process events now ge/roles))))
+
+(defn- authenticated-roles
+  "ge/roles with every role crediting only the events whose id hashes
+  with `salt` to an even number: an arbitrary set of authenticated
+  events, as the CLI passes for a role reserved for humans."
+  [events salt]
+  (let [auth (into #{} (comp (map :event/id) (filter #(even? (hash [salt %])))) events)]
+    (update-vals ge/roles #(assoc % :authenticated auth))))
+
+(defspec authenticated-credit-agrees-with-the-reference-kernel 60
+  (prop/for-all [events ge/gen-events
+                 now ge/gen-now
+                 salt gen/small-integer]
+    (let [roles (authenticated-roles events salt)]
+      (and (= (stage/evolve ge/process events roles now)
+              (ref/evolve ge/process events roles now))
+           (= (stage/effective-reached ge/process events now roles)
+              (ref/effective-reached ge/process events now roles))))))
+
+(defspec authenticating-every-event-derives-as-membership-alone 60
+  (prop/for-all [events ge/gen-events
+                 now ge/gen-now]
+    (let [all (into #{} (map :event/id) events)]
+      (= (stage/effective-reached ge/process events now ge/roles)
+         (stage/effective-reached ge/process events now
+                                  (update-vals ge/roles #(assoc % :authenticated all)))))))
 
 (defspec timeline-is-prefix-consistent 30
   ;; the fold is honestly incremental: evolving the first k events yields

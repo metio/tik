@@ -47,8 +47,9 @@
         {:keys [events process]} (ticket-ctx s id)
         t (now)
         register (role-register)
-        old-roles (roles-for process register)
-        new-roles (roles-for new-proc register)
+        ticket {:store s :id id :events events}
+        old-roles (roles-for process register ticket)
+        new-roles (roles-for new-proc register ticket)
         before (stage/effective-reached process events t old-roles)
         after (stage/effective-reached new-proc events t new-roles)
         old-hash (process/process-hash process)

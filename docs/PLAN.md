@@ -287,7 +287,8 @@ because everything evaluable is local.
 Guard failures are **structured EDN reasons**, never English:
 `:fact/missing`, `:fact/invalid`, `:fact/retracted` (+who/why),
 `:fact/disputed` (+who/why), `:fact/conflicted`, `:artifact/missing`,
-`:role/unsatisfied` (+role, +actual actor), `:stage/not-reached`,
+`:role/unsatisfied` (+role, +actual actor), `:role/unauthenticated`
+(+role, +actual actor), `:stage/not-reached`,
 `:time/not-elapsed` (+due), `:schema/unsatisfied`, `:alternatives`,
 `:must-not-hold`. The
 kernel speaks data; rendering to CLI text, web forms, or MCP task specs is

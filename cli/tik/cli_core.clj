@@ -404,9 +404,11 @@
   "The role memberships a derivation of definition `proc` runs against,
   under the role source `src` from `role-register`: the register's roles
   with humans-only roles stripped of agents (tik.register/effective-roles),
-  else roles.edn over the definition's (tik.process/resolve-roles)."
-  [proc src]
-  (register-store/roles-for proc src))
+  else roles.edn over the definition's (tik.process/resolve-roles). With
+  `ticket` ({:store :id :events}), a role the definition reserves for
+  humans credits only the events a human's pinned key signed."
+  ([proc src] (register-store/roles-for proc src))
+  ([proc src ticket] (register-store/roles-for proc src ticket)))
 
 (defn process-name
   "The process name a ticket's state references, as a string. The event
@@ -654,7 +656,8 @@
              ;; pinned definition (tik.process/resolve-roles)
              :roles (roles-for proc (if (contains? shared :register)
                                       (:register shared)
-                                      (role-register)))
+                                      (role-register))
+                               {:store s :id id :events evs})
              :heads (dag/heads evs)}
       (seq absent) (assoc :missing-parents (vec (sort absent)))))))
 
@@ -923,13 +926,14 @@
                        (names (io/file pdir "by-hash") #(str/ends-with? % ".edn")))))))))
 
 (defn event-ids-fingerprint
-  "sha256 over the ticket's sorted event filenames, its pack files and
-  the store's role register — the input identity of one ticket's
+  "sha256 over the ticket's sorted event and signature filenames, its
+  pack files and the store's role register — the input identity of one ticket's
   derivation as far as one listing and one small file can tell. The
   pack files count by name, size and time (`pack-token`), so a warm
   read opens no pack index. The register decides who counts in a
   :signed-by guard for every ticket at once, so a row derived under
-  another register is stale. The definition is the other input; a
+  another register is stale. A signature added later can authenticate a
+  fact for a role reserved for humans, so its name counts too. The definition is the other input; a
   pinned hash names it immutably, and compute-row refuses to cache a
   row whose pin fell back to the mutable named file. nil when the store
   is not file-backed (cache bypassed)."
@@ -942,7 +946,9 @@
               (register-token)
               "\n"
               (str/join "\n" (sort (keep #(let [n (.getName ^File %)]
-                                             (when (str/ends-with? n ".edn") n))
+                                             (when (or (str/ends-with? n ".edn")
+                                                       (str/includes? n ".sig."))
+                                               n))
                                           files)))))))))
 
 (defn guard-ops

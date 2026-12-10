@@ -1297,7 +1297,7 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
                {:root (root) :store s :db (db-path) :id id
                 :registry-events (registry-events s)
                 :load-process load-pinned-process
-                :roles-for #(roles-for % (role-register))
+                :roles-for #(roles-for %1 (role-register) %2)
                 :now now})
         failures (count (verify/failures items))]
     (doseq [item items] (println (verify/line item)))

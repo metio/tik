@@ -126,16 +126,29 @@
   that is not yet usable reports its own reasons, each carrying :role,
   because only a member's assertion can discharge them: a lens that
   offered the step to anyone would send a non-member to set a fact that
-  can never count."
+  can never count.
+
+  A role whose entry in `roles` carries :authenticated (a set of event
+  ids) also needs the asserting event to be one of them (ADR 0039 point
+  6): the caller computes which events a human's pinned key signed, so
+  the kernel stays a pure function of its inputs. A role without the key
+  derives as membership alone decides."
   [[_ role path] {:keys [roles] :as ctx}]
   (let [base (eval-fact [:fact path] ctx)]
     (if-not (:satisfied? base)
       (update base :reasons (fn [rs] (mapv #(assoc % :role role) rs)))
-      (let [members (set (get-in roles [role :members]))
-            by (:by (fact-status* ctx path))]
-        (if (contains? members by)
-          ok
-          (fail {:reason :role/unsatisfied :role role :path path :by by}))))))
+      (let [entry (get roles role)
+            members (set (:members entry))
+            {:keys [by event]} (fact-status* ctx path)]
+        (cond
+          (not (contains? members by))
+          (fail {:reason :role/unsatisfied :role role :path path :by by})
+
+          (and (contains? entry :authenticated)
+               (not (contains? (:authenticated entry) event)))
+          (fail {:reason :role/unauthenticated :role role :path path :by by})
+
+          :else ok)))))
 
 (defn- eval-stage-reached [[_ stage-id] {:keys [reached]}]
   (if (contains? reached stage-id)

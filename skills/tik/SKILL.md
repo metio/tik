@@ -113,7 +113,10 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   definition declares `:admits :humans` (or that no definition declares)
   never admits an agent. `tik roles add` refuses an edit that would not
   count; a store without a register is told to run `tik register init`,
-  which only the maintainer runs, with their own key.
+  which only the maintainer runs, with their own key. On a ticket whose
+  definition declares a role `:admits :humans`, a fact counts for that
+  role only when signed by the human's key the register pins, so an
+  agent writing under a human's name gets `:role/unauthenticated`.
 - `tik whatif <id> k=v +PT48H retract:k` — counterfactual stage diff,
   nothing written. Use to check what a fact *would* unlock before setting it.
 - `tik plan [<file.html>]` — the dependency-link roadmap: ready / blocked /

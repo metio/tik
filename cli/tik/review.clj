@@ -49,7 +49,13 @@
 (def ^:private settable
   "Reasons a fact the reviewer passes discharges. A disputed or conflicted
   path needs a judgment about the other claim, so it never qualifies."
-  #{:fact/missing :fact/mismatch :fact/invalid :role/unsatisfied})
+  #{:fact/missing :fact/mismatch :fact/invalid :role/unsatisfied :role/unauthenticated})
+
+(def ^:private role-bound
+  "Reasons only a member of the reason's role discharges, by asserting
+  the fact anew: the member's assertion is what was missing, or it was
+  not signed by the key the role register pins for them."
+  #{:role/unsatisfied :role/unauthenticated})
 
 (declare reasons-steps)
 
@@ -69,10 +75,10 @@
 
       (and path (contains? given path) (contains? settable reason)
            (or (not (contains? r :expected)) (= (:expected r) (get given path)))
-           (or (not= :role/unsatisfied reason) member?))
+           (or (not (role-bound reason)) member?))
       [[path (get given path)]]
 
-      (and (= :role/unsatisfied reason) member?)
+      (and (role-bound reason) member?)
       (let [{:keys [status value]} (red/fact-status state path)]
         (when (= :present status) [[path value]])))))
 

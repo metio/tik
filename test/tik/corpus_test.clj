@@ -33,7 +33,10 @@
               proc (edn/read-string
                     (slurp (io/file dir "processes"
                                     (str (name (:process expected)) ".edn"))))
-              roles (:process/roles proc {})
+              ;; a case may name the roles input itself, as the CLI
+              ;; computes it (ADR 0039: :authenticated for a role
+              ;; reserved for humans); otherwise the definition's own
+              roles (:roles expected (:process/roles proc {}))
               state (red/ticket-state evs)]
           ;; store-format fixture: exact canonical bytes,
           ;; filename = event id = content address (verify L0)

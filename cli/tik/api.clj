@@ -430,7 +430,8 @@
                     (str "the definition found for ticket " id " hashes to " actual
                          ", not to the pinned " (pr-str pin))
                     {:ticket id :pinned pin :actual actual :source source}))
-        roles (register-store/roles-for proc (role-source h t))
+        roles (register-store/roles-for proc (role-source h t)
+                                        {:store (::store h) :id id :events evs})
         reached (stage/effective-reached proc evs t roles)
         current (stage/current-stages proc reached)
         absent (dag/missing-parents evs)]
@@ -572,7 +573,7 @@
                {:root (::root h) :store s :db (::db h) :id id
                 :trust trust
                 :load-process #(:process (load-definition h %))
-                :roles-for #(register-store/roles-for % (role-source h t))
+                :roles-for #(register-store/roles-for %1 (role-source h t) %2)
                 :now (constantly t)})
         state (red/ticket-state (store/events s id))
         pin (:process-hash state)

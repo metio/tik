@@ -341,7 +341,7 @@
                     " (whole ancestry)")
                {:sidecar name :witness who})))))
 
-(defn- l2-reproducibility [{:keys [load-process roles-for now]} evs check]
+(defn- l2-reproducibility [{:keys [store id load-process roles-for now]} evs check]
   (let [state (red/ticket-state evs)
         proc (load-process state)]
     (check (or (nil? (:process-hash state))
@@ -352,7 +352,7 @@
     ;; FAIL line for THIS ticket, never an aborted audit
     (try
       (let [reached (stage/effective-reached proc evs (now)
-                                             (roles-for proc))]
+                                             (roles-for proc {:store store :id id :events evs}))]
         (check true :derivation nil
                (str "derived: " (str/join ", " (map str (sort-by str reached))))
                {:reached (vec (sort-by str reached))}))
@@ -376,7 +376,8 @@
     :trust           the result of `trust` for this store, used instead of
                      :registry-events when given
     :load-process    state -> the definition the ticket derives under
-    :roles-for       definition -> the role memberships it derives under
+    :roles-for       definition, {:store :id :events} -> the role
+                     memberships the ticket derives under
     :now             thunk -> the verifier's Instant"
   [{:keys [root store db id now] :as ctx}]
   (let [items (transient [])
