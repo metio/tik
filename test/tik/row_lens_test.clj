@@ -1,8 +1,9 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.row-lens-test
-  "The lenses that read a ticket's settled state from its derivation
-  cache row answer exactly what deriving the ticket answers: with a warm
+  "The lenses that read a ticket's settled state, title or links from its
+  derivation cache row (unmet dependencies, plan) answer exactly what
+  deriving the ticket answers: with a warm
   cache, a missing or unreadable one, a row whose ticket has gained an
   event since, a forged row whose fingerprint does not match, and a row
   whose time-guarded verdict has run out."
@@ -15,8 +16,10 @@
             [tik.harness :as h]
             [tik.inspect :as inspect]
             [tik.next :as next-lens]
+            [tik.query :as query]
             [tik.store.protocol :as store])
   (:import (java.io File)
+           (java.nio.file Files)
            (java.time Duration Instant)))
 
 (defn- forget-rows!
@@ -247,3 +250,125 @@
         "before it, the row written at the later instant is not read")
     (is (re-find #"blocked:" (status "PT3H"))
         "and after it")))
+
+;; ----------------------------------------------------------------- plan
+
+(defn- derived-plan-graph
+  "plan-graph with every ticket derived from its log, never read from a
+  cached row."
+  [s t]
+  (let [ctx (into {} (map (juxt :id identity)) (core/all-ticket-ctx s))
+        ids (vec (keys ctx))]
+    {:edges (into {}
+                  (for [id ids]
+                    [id (->> (core/link-facts (:state (ctx id)))
+                             (filter #(= :depends-on (:rel %)))
+                             (map #(or (core/resolve-id-soft s (:target %)) (:target %)))
+                             set)]))
+     :settled (set (for [id ids
+                         :let [{:keys [process events roles]} (ctx id)]
+                         :when (next-lens/settled? process events t roles)]
+                     id))
+     :title (fn [n] (if-let [c (ctx n)] (core/display-title (:state c)) (str n)))}))
+
+(defn- plan-view
+  "A plan graph as plain data: its edges, settled set and the title of
+  every node an edge names, as text, since every view of the plan prints
+  a title with `str` and a title fact like `title=renamed` derives to the
+  keyword `:renamed`."
+  [{:keys [edges settled title]}]
+  {:edges edges
+   :settled settled
+   :titles (into {} (for [n (into (set (keys edges)) cat (vals edges))] [n (str (title n))]))})
+
+(defn- plan-agrees?
+  "Does plan-graph at `t` answer what deriving every ticket answers?"
+  [s t]
+  (= (plan-view (derived-plan-graph s t)) (plan-view (query/plan-graph s t))))
+
+(defn- copy-tree!
+  "Copy `src` (a file or directory) to `dest`, skipping symbolic links."
+  [^File src ^File dest]
+  (cond
+    (Files/isSymbolicLink (.toPath src)) nil
+    (.isDirectory src) (do (.mkdirs dest)
+                           (doseq [^File c (.listFiles src)]
+                             (copy-tree! c (io/file dest (.getName c)))))
+    (.isFile src) (do (io/make-parents dest) (io/copy src dest))))
+
+(defn- fixture-copies
+  "A temp copy of every fixture store, so the cache file plan writes
+  stays out of the checkout."
+  []
+  (for [^File root (fixture-stores)
+        :let [dest (h/temp-dir! "tik-rows-copy")]]
+    (do (doseq [n ["tickets" "processes" "actors" "roles.edn" "signatures.edn" "pq-signers"]
+                :let [src (io/file root n)]
+                :when (.exists src)]
+          (copy-tree! src (io/file dest n)))
+        dest)))
+
+(deftest plan-from-rows-is-plan-derived-on-every-fixture-store
+  (doseq [root (fixture-copies)]
+    (testing (str root)
+      (in-store root (fn [s] (is (plan-agrees? s (core/now)))))
+      (forget-rows!)
+      (in-store root (fn [s] (is (plan-agrees? s (core/now)))
+                       "and again from the rows the first plan wrote")))))
+
+(deftest plan-from-rows-agrees-over-cached-missing-stale-and-forged-rows
+  (let [{:keys [root up done down free]} (dependency-store!)
+        settled #(in-store root (fn [s] (:settled (query/plan-graph s (core/now)))))]
+    (testing "rows written by an earlier command"
+      (write-rows! root (core/now))
+      (in-store root (fn [s] (is (plan-agrees? s (core/now)))))
+      (forget-rows!)
+      (is (= #{(uid done)} (settled))))
+    (testing "no cache file"
+      (forget-rows!)
+      (io/delete-file (cache-file root) true)
+      (in-store root (fn [s] (is (plan-agrees? s (core/now))))))
+    (testing "a cache file that does not parse"
+      (forget-rows!)
+      (spit (cache-file root) "{not json")
+      (in-store root (fn [s] (is (plan-agrees? s (core/now))))))
+    (testing "a forged row under another fingerprint"
+      (forget-rows!)
+      (write-rows! root (core/now))
+      (let [parse (requiring-resolve 'cheshire.core/parse-string)
+            emit (requiring-resolve 'cheshire.core/generate-string)]
+        (spit (cache-file root)
+              (emit (-> (parse (slurp (cache-file root)))
+                        (assoc-in [up "fp"] "0000")
+                        (assoc-in [up "row" "settled?"] true)
+                        (assoc-in [up "row" "title"] "forged")))))
+      (in-store root (fn [s] (is (plan-agrees? s (core/now)))))
+      (forget-rows!)
+      (is (= #{(uid done)} (settled))))
+    (testing "a ticket that gained events since its row was written"
+      (forget-rows!)
+      (write-rows! root (core/now))
+      (tik! root "set" up "result=shipped" "--actor" "seb")
+      (tik! root "set" free (str "link.depends-on=" down) "--actor" "seb")
+      (tik! root "set" down "title=renamed" "--actor" "seb")
+      (in-store root (fn [s] (is (plan-agrees? s (core/now)))))
+      (forget-rows!)
+      (is (= #{(uid done) (uid up)} (settled))))))
+
+(deftest plan-from-rows-agrees-across-a-time-window
+  (let [root (store-with! [task-process window-process])
+        up (new-ticket! root "window" "--title" "up" "--actor" "seb")
+        down (new-ticket! root "task" "--title" "down" "--actor" "seb")]
+    (tik! root "set" down (str "link.depends-on=" up) "--actor" "seb")
+    (in-store root
+              (fn [s]
+                (let [c (created-at s up)]
+                  (doseq [d ["PT30M" "PT90M" "PT3H"]]
+                    (is (plan-agrees? s (plus c d)) d)))))))
+
+(deftest plan-from-rows-reads-a-map-target-from-the-log
+  (let [{:keys [root up down]} (dependency-store!)]
+    (tik! root "set" down (str "link.depends-on={:ticket #uuid \"" up "\" :store \"elsewhere\"}")
+          "--actor" "seb")
+    (write-rows! root (core/now))
+    (in-store root (fn [s] (is (plan-agrees? s (core/now)))))))
