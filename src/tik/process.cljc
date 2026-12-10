@@ -39,7 +39,9 @@
    [:process/guard-vocab {:optional true} pos-int?]
    [:lint {:optional true} [:map-of :keyword :keyword]]
    [:process/roles {:optional true}
-    [:map-of :keyword [:map [:members [:vector :string]]]]]
+    [:map-of :keyword [:map
+                       [:members [:vector :string]]
+                       [:admits {:optional true} [:enum :humans :anyone :agents]]]]]
    [:process/facts {:optional true} [:map-of [:vector :keyword] :any]]
    [:process/stages [:vector Stage]]])
 
@@ -121,6 +123,67 @@
       (:and :or) (into [] (mapcat signing-roles) (rest guard))
       :not (signing-roles (second guard))
       [])))
+
+(def role-kinds-by-strictness
+  "The values `:admits` takes on a role, strictest first (ADR 0039 point
+  5): `:humans` admits only actors the role register declares human,
+  `:anyone` admits every actor, and `:agents` marks a role meant for
+  agents, which admits every actor too."
+  [:humans :anyone :agents])
+
+(defn- declared-roles
+  "A definition's `:process/roles` when it is a map, else nothing: kinds
+  are read from every definition in a store, linted or not."
+  [p]
+  (let [r (when (map? p) (:process/roles p))] (if (map? r) r {})))
+
+(defn- stricter [a b]
+  (let [rank (zipmap role-kinds-by-strictness (range))]
+    (if (<= (rank a) (rank b)) a b)))
+
+(defn role-kinds
+  "role -> its kind in a store holding the definitions `processes`: the
+  strictest `:admits` any of them declares for it. A role none of them
+  declares `:admits` for is absent, which the role register treats as
+  `:humans` for its own edits (ADR 0039 point 5).
+
+  The register keys roles store-wide, so one definition reserving a role
+  for humans reserves it everywhere: a weaker declaration elsewhere
+  cannot open it."
+  [processes]
+  (reduce (fn [acc p]
+            (reduce-kv (fn [acc role v]
+                         (let [admits (when (map? v) (:admits v))]
+                           (if (some #{admits} role-kinds-by-strictness)
+                             (update acc role #(if % (stricter % admits) admits))
+                             acc)))
+                       acc
+                       (declared-roles p)))
+          {}
+          (shape/plain-coll :processes processes)))
+
+(defn role-kind-disagreements
+  "The roles whose `:admits` differs between the definitions in
+  `processes`, as role -> {kind [process-id ...]}: legal, since the
+  strictest wins, but worth a lint warning, because the weaker
+  declaration reads as if it applied."
+  [processes]
+  (let [seen (reduce (fn [acc p]
+                       (reduce-kv (fn [acc role v]
+                                    (let [admits (when (map? v) (:admits v))]
+                                      (if (some #{admits} role-kinds-by-strictness)
+                                        (update-in acc [role admits] (fnil conj #{})
+                                                   (:process/id p))
+                                        acc)))
+                                  acc
+                                  (declared-roles p)))
+                     {}
+                     (shape/plain-coll :processes processes))]
+    ;; ordered by printed form: role names and process ids come from
+    ;; definitions nobody linted, and need not be mutually comparable
+    (into (sorted-map-by #(compare (pr-str %1) (pr-str %2)))
+          (for [[role by-kind] seen :when (< 1 (count by-kind))]
+            [role (into (sorted-map) (for [[k ids] by-kind] [k (vec (sort-by pr-str ids))]))]))))
 
 #_{:splint/disable [naming/lisp-case]} ; schema names are PascalCase, as
                                         ; ProcessDef/Stage/Guard above
