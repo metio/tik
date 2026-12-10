@@ -108,6 +108,8 @@ tik register pin --yes    # after comparing them with ssh-keygen -lf <key>.pub
 The pin lives in `$XDG_CONFIG_HOME/tik/register-pins.edn`, outside the store.
 A register whose roots differ from the pin refuses every derivation, and so
 does a `role-register` file naming a register the store does not hold.
+`tik verify` fails a store holding a register the file does not name, so
+deleting the file does not hide the register from an audit.
 
 ### Stores without a register
 

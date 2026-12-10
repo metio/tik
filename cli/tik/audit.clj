@@ -16,7 +16,7 @@
             [tik.cli-core :refer [blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket
                                   cache-flush! now pq-signing-key put-signature! registry-events
                                   registry-tickets resolve-id
-                                  role-register roles-for root root-dir-roots
+                                  role-register roles-for root root-dir-roots kind-definitions
                                   with-registry-events
                                   signing-key sidecar-names-for store-root-doc
                                   the-store]]
@@ -26,6 +26,9 @@
             [tik.identity-trust :as identity-trust]
             [tik.jwks :as jwks]
             [tik.pqsig :as pqsig]
+            [tik.process :as process]
+            [tik.register-audit :as register-audit]
+            [tik.register-store :as register-store]
             [tik.render :refer [shash sid tint]]
             [tik.sign :as sign]
             [tik.store.file :as fstore]
@@ -33,7 +36,7 @@
             [tik.verify :as verify])
   (:import (java.io File)))
 
-(declare verify-ticket cmd-verify-store verify-one check-identity-bindings)
+(declare verify-ticket cmd-verify-store verify-one check-identity-bindings check-register)
 
 (defn- bundle-events
   "Every event file under `dir`, checked against its own name before it
@@ -1175,6 +1178,7 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
       (verify-definitions check)
       (verify-roots s check)
       (check-identity-bindings s check)
+      (check-register s check parsed)
       (when (pos? @skipped)
         (println (tint "2" (str "skipped " @skipped " ticket(s) with"
                                 " unchanged heads — drift check only;"
@@ -1246,6 +1250,33 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
                         (when (= :identity/actor-not-permitted reason)
                           (str ": subject " subject " may not bind actor '"
                                actor "' under the :bindings policy")))))))
+
+(defn expected-roots
+  "The root fingerprints `--expect-register-root` names, comma-separated,
+  else the reader's pin for this store, else nil."
+  [{:keys [opts]}]
+  (let [given (:expect-register-root opts)]
+    (cond
+      (string? given) (vec (remove str/blank? (str/split given #",")))
+      (some? given) (die "--expect-register-root takes the root fingerprints, comma-separated")
+      :else (try (register-store/pin-for (root))
+                 (catch clojure.lang.ExceptionInfo e (die (ex-message e)))))))
+
+(defn check-register
+  "The role register's own health (ADR 0039 point 7), once per audit: a
+  property of the store, like the identity bindings."
+  [s check parsed]
+  (doseq [{:keys [ok? note? msg]}
+          (register-audit/rows (root) s
+                               {:tickets (register-store/register-tickets s)
+                                :roles-file? (.exists (io/file (root) "roles.edn"))
+                                :policy (verify/store-policy (root))
+                                :kinds (process/role-kinds (kind-definitions))
+                                :pin (expected-roots parsed)
+                                :at (now)})]
+    (if note?
+      (println (str "  note  " msg))
+      (check ok? msg))))
 
 (defn- verify-one
   "One ticket, plus the definition checks a single-ticket audit runs."

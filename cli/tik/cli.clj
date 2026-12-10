@@ -317,6 +317,8 @@
   tik verify [<id>] [--changed]                 the verify ladder; no id = whole store
                                                 (--changed: skip unchanged heads —
                                                 drift check, not the full audit)
+                                                (--expect-register-root R1[,R2]: the
+                                                register's roots; default the pin)
   tik root [--witness] [--anchor]               ONE hash committing to the entire
                                                 store; --witness countersigns it;
                                                 --anchor adds a third-party timestamp
@@ -462,7 +464,7 @@
   in the store has earned the stricter reading of its arguments."
   #{"actor" "all" "anchor" "apply" "assets" "at" "audience" "batch" "body" "by" "changed"
     "as" "client-id" "command" "config" "credential" "derived-from" "dry-run" "edn"
-    "expect-bindings" "expect-definition" "expect-stage" "facts" "force"
+    "expect-bindings" "expect-definition" "expect-register-root" "expect-stage" "facts" "force"
     "format" "from" "github" "help" "hidden" "host" "intro" "issuer" "jwks" "jwks-url"
     "key"
     "links" "list" "long" "mailbox" "mcp-token-file" "model" "name" "namespaces" "no-repo" "out" "params" "parent" "parent-title"

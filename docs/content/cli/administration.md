@@ -218,6 +218,28 @@ Every write then carries both signatures. A write whose `TIK_PQ_KEY`
 stored. `tik sign <id>` with `TIK_PQ_KEY` adds the sidecar to your own
 events that lack one, which is how events written earlier gain it.
 
+### The role register in the audit
+
+The whole-store `tik verify` checks the role register once, beside the
+tickets:
+
+```sh
+tik verify
+tik verify --expect-register-root SHA256:…
+```
+
+It fails when the store holds more than one register ticket, when the
+`role-register` file names a ticket the store lacks or omits one it holds,
+when the genesis is not signed by every root it names, when an edit claims an
+authority's name without that authority's signature (or without the touch or
+post-quantum signature the authority requires), when a counted edit puts an
+actor the register does not declare human into a role reserved for humans,
+and when the roots differ from the expected ones. `--expect-register-root`
+names the expected roots, comma-separated; without it the reader's pin from
+`tik register pin` is expected. An edit by somebody who is no authority, an
+unpinned register, and a `roles.edn` that is unsigned or ignored are reported
+as notes and leave the audit passing.
+
 ### Requiring post-quantum signatures
 
 `signatures.edn` in the store root makes the second signature a
