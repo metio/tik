@@ -23,7 +23,6 @@
             [tik.templates :as templates]
             [tik.dag :as dag]
             [tik.link :as link]
-            [tik.explain :as explain]
             [tik.guard :as guard]
             [tik.next :as next-lens]
             [tik.process :as process]
@@ -1036,28 +1035,63 @@
    :links []
    :haystack (str/lower-case (str id " " (ex-message e)))})
 
+(defn time-durations
+  "Every duration a time guard of `process` names, parsed; nil when one
+  does not parse, which makes a record uncacheable rather than guessed."
+  [process]
+  (let [found (volatile! [])]
+    (walk/postwalk
+     (fn [x]
+       (when (and (vector? x) (#{:attested-within :elapsed-since} (first x)) (= 3 (count x)))
+         (vswap! found conj (nth x 2)))
+       x)
+     (:process/stages process))
+    (try (mapv #(Duration/parse (str %)) @found)
+         (catch Exception _ nil))))
+
+(defn horizon
+  "The first instant at or after `t` at which a derivation of `events`
+  under `process` might differ from its value at `t`, or nil when none
+  exists.
+
+  Time enters a derivation in three places only: the fold clamps an event
+  claimed after now to now (stage/evolve), :elapsed-since compares now
+  with the creation instant plus its duration, and :attested-within
+  compares now with an attestation's instant plus its duration. Each
+  verdict is therefore constant between the instants {at} and
+  {at + d}, for every event's claimed `at` and every duration `d` a time
+  guard names. This takes every such instant, over every event rather
+  than only the ones a guard reads, so the set is a superset of the real
+  change points and the horizon can only come early. An instant equal
+  to `t` counts, because :attested-within changes just after it; the
+  record is then valid for no later instant at all.
+
+  A process whose time-guard durations do not parse, or an event whose
+  instant is not an Instant, returns `t`: the record is then valid for
+  no later instant, rather than for a window guessed around a value the
+  guards would read differently."
+  ^Instant [process events ^Instant t]
+  (if-let [ds (when (every? #(instance? Instant (:event/at %)) events)
+                (time-durations process))]
+    (let [ats (map :event/at events)
+          points (concat ats (for [^Instant a ats, ^Duration d ds] (.plus a d)))]
+      (reduce (fn [^Instant best ^Instant p]
+                (if (and (not (.isBefore p t)) (or (nil? best) (.isBefore p best))) p best))
+              nil points))
+    t))
+
 (defn compute-row
   "The full derivation for one ticket, shaped for the board lenses,
   plus its cache validity: nil valid-until means the row holds until
   the event set changes (reached is monotone without time guards);
-  a time-guarded ticket expires at the earliest unsatisfied :due;
+  a row under :elapsed-since expires at its `horizon`, the first
+  instant a time guard could change its verdict;
   :attested-within makes the ticket uncacheable."
   [s t id]
   (let [{:keys [events state process roles]} (ticket-ctx s id)
         reached (stage/effective-reached process events t roles)
         current (stage/current-stages process reached)
         ops (guard-ops process)
-        blocks (when (contains? ops :elapsed-since)
-                 (explain/explain process events t roles reached))
-        ;; :due can sit at the top of a :time/not-elapsed reason OR nested
-        ;; inside an :or's :options — walk the whole reason tree so a
-        ;; time-gated row inside an [:or …] still expires at its due, not
-        ;; cached as if time-independent (a stale pre-due board row).
-        ;; `when` (not `and`) — `keep` drops nil but KEEPS false, so
-        ;; `(and (map? x) …)` would leak a Boolean into dues.
-        dues (keep #(when (map? %) (:due %))
-                   (tree-seq coll? #(if (map? %) (vals %) (seq %))
-                             (vec (mapcat :missing blocks))))
         fm (guard/fact-map state)]
     {:valid-until (cond
                     ;; a freshness window, or a row derived under the
@@ -1066,8 +1100,12 @@
                     (or (contains? ops :attested-within)
                         (not (some-> (:process-hash state) by-hash-file .exists)))
                     :never-cache
-                    (and (contains? ops :elapsed-since) (seq dues))
-                    (inst-ms (first (sort dues)))
+                    ;; the earliest unsatisfied :due alone misses a
+                    ;; satisfied guard that time takes back, such as
+                    ;; [:not [:elapsed-since …]], so the row ends at the
+                    ;; first instant any time guard could change
+                    (contains? ops :elapsed-since)
+                    (some-> (horizon process events t) inst-ms)
                     :else nil)
      :row {:title (display-title state)
            :depth (if (seq current)
@@ -1090,12 +1128,21 @@
                            (str/join " " (map (comp str :value)
                                               (vals (:facts state))))))}}))
 
+(def ^:dynamic *chosen-instant?*
+  "True while a command evaluates at an instant its caller chose (--at)
+  rather than now. A cached row answers from the instant it was derived
+  on, which the cache does not record, so a row derived at another
+  instant may differ wherever a time guard is involved. Such a command
+  therefore neither reads nor writes rows; it derives every ticket it
+  shows."
+  false)
+
 (defn- ticket-row*
   "ticket-row, which with `alone?` reads the ticket's cache entry alone
   while the cache is not loaded, and the whole cache only on a miss."
   [s t id alone?]
   (try
-    (if-let [fp (event-ids-fingerprint id)]
+    (if-let [fp (when-not *chosen-instant?* (event-ids-fingerprint id))]
       (let [entry (or (when alone? (cache-row id))
                       (get (cache-entries) (str id)))]
         (if (and entry
@@ -1271,7 +1318,7 @@
 ;; addresses, so the sorted directory listing hashes to a complete
 ;; fingerprint of everything derivation consumes — invalidation cannot
 ;; be got wrong because a changed input IS a changed key. Time-guarded
-;; tickets carry a validity horizon (the earliest unsatisfied :due);
+;; tickets carry a validity horizon (see `horizon`);
 ;; processes reading the log clock (:attested-within) never cache.
 ;; Deleting the cache file can only cost a recompute, never truth.
 

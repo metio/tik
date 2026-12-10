@@ -21,7 +21,8 @@
   - the store salt: the digests of roles.edn, actors, signatures.edn and
     pq-signers, which change who counts without touching any ticket;
   - now: a record is valid from the instant it was derived until the next
-    instant at which a guard could change its verdict (see `horizon`).
+    instant at which a guard could change its verdict (see
+    `tik.cli-core/horizon`).
 
   The record is derived state and never authoritative (ADR 0013): it is
   served only when every key part matches, `clear!` throws it away at no
@@ -30,7 +31,6 @@
   would refuse and the derivation would not also produce."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.walk :as walk]
             [tik.canonical :as canonical]
             [tik.cli-core :as core]
             [tik.explain :as explain]
@@ -41,7 +41,7 @@
             [tik.store.protocol :as store])
   (:import (java.io File)
            (java.nio.file Files)
-           (java.time Duration Instant)))
+           (java.time Instant)))
 
 (def ^:dynamic *warm*
   "nil, or while a long-running server answers one request, the scope of
@@ -193,51 +193,6 @@
             (swap! state assoc-in [rk :definitions path] [stamp proc])
             proc))))))
 
-(defn time-durations
-  "Every duration a time guard of `process` names, parsed; nil when one
-  does not parse, which makes a record uncacheable rather than guessed."
-  [process]
-  (let [found (volatile! [])]
-    (walk/postwalk
-     (fn [x]
-       (when (and (vector? x) (#{:attested-within :elapsed-since} (first x)) (= 3 (count x)))
-         (vswap! found conj (nth x 2)))
-       x)
-     (:process/stages process))
-    (try (mapv #(Duration/parse (str %)) @found)
-         (catch Exception _ nil))))
-
-(defn horizon
-  "The first instant at or after `t` at which a derivation of `events`
-  under `process` might differ from its value at `t`, or nil when none
-  exists.
-
-  Time enters a derivation in three places only: the fold clamps an event
-  claimed after now to now (stage/evolve), :elapsed-since compares now
-  with the creation instant plus its duration, and :attested-within
-  compares now with an attestation's instant plus its duration. Each
-  verdict is therefore constant between the instants {at} and
-  {at + d}, for every event's claimed `at` and every duration `d` a time
-  guard names. This takes every such instant, over every event rather
-  than only the ones a guard reads, so the set is a superset of the real
-  change points and the horizon can only come early. An instant equal
-  to `t` counts, because :attested-within changes just after it; the
-  record is then valid for no later instant at all.
-
-  A process whose time-guard durations do not parse, or an event whose
-  instant is not an Instant, returns `t`: the record is then valid for
-  no later instant, rather than for a window guessed around a value the
-  guards would read differently."
-  ^Instant [process events ^Instant t]
-  (if-let [ds (when (every? #(instance? Instant (:event/at %)) events)
-                (time-durations process))]
-    (let [ats (map :event/at events)
-          points (concat ats (for [^Instant a ats, ^Duration d ds] (.plus a d)))]
-      (reduce (fn [^Instant best ^Instant p]
-                (if (and (not (.isBefore p t)) (or (nil? best) (.isBefore p best))) p best))
-              nil points))
-    t))
-
 (defn- derive-record
   "The full derived record of ticket `id` at `t`: what the board and the
   listing render, with no event kept."
@@ -274,7 +229,7 @@
                                  (str title " " (str/join " " (map (comp str :value)
                                                                    (vals (:facts state))))))}
                (seq missing-parents) (assoc :missing-parents missing-parents))
-     :until (horizon process events t)}))
+     :until (core/horizon process events t)}))
 
 (defn- fresh?
   "Does the warm `entry` answer for ticket token `tok`, salt `salt`,

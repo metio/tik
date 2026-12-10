@@ -311,15 +311,15 @@
 (deftest horizon-is-the-next-instant-a-time-guard-can-change
   (let [c (Instant/parse "2031-01-01T00:00:00Z")
         events [{:event/at c} {:event/at (plus c "PT10M")}]]
-    (is (= (plus c "PT1H") (dc/horizon timed-process events (plus c "PT20M"))))
-    (is (= (plus c "PT10M") (dc/horizon timed-process events (plus c "PT5M")))
+    (is (= (plus c "PT1H") (core/horizon timed-process events (plus c "PT20M"))))
+    (is (= (plus c "PT10M") (core/horizon timed-process events (plus c "PT5M")))
         "an event not yet reached is a change point")
-    (is (nil? (dc/horizon timed-process events (plus c "PT3H"))))
-    (is (nil? (dc/horizon (dissoc timed-process :process/stages) events (plus c "PT3H"))))
-    (is (= c (dc/horizon {:process/stages [{:guards [[:elapsed-since :ticket/create "soon"]]}]}
+    (is (nil? (core/horizon timed-process events (plus c "PT3H"))))
+    (is (nil? (core/horizon (dissoc timed-process :process/stages) events (plus c "PT3H"))))
+    (is (= c (core/horizon {:process/stages [{:guards [[:elapsed-since :ticket/create "soon"]]}]}
                          events c))
         "a duration that does not parse makes the record uncacheable")
-    (is (= c (dc/horizon timed-process [{:event/at "2031-01-01T00:00:00Z"}] c))
+    (is (= c (core/horizon timed-process [{:event/at "2031-01-01T00:00:00Z"}] c))
         "so does an instant that is not an Instant")))
 
 (defn- counting
