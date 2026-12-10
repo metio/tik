@@ -46,6 +46,9 @@ A bundle whose `roles.edn` is present but does not read as a role
 register is refused with exit 1 and nothing derived from it; the service
 answers such a bundle with status 400. Without `roles.edn`, the
 definition's members stand (see [Bundle format](/evidence/bundle-format/)).
+A bundle carrying a signed role register in `register/` derives membership
+from it, and one whose register holds more than one ticket or lacks a
+genesis signed by every root is refused the same way.
 
 ## Derivation names its instant
 
@@ -60,7 +63,7 @@ survives its own evidence; a derivation ages with it.
 
 ## Gating on a bundle
 
-Three flags turn re-derivation into a check a consumer's own CI can stand on:
+Four flags turn re-derivation into a check a consumer's own CI can stand on:
 
 ```sh
 tik rederive https://example.com/evidence.tgz \
@@ -79,6 +82,13 @@ supplier who writes those rules can reach any stage they choose —
 and refuses an abbreviation: eight hex characters is thirty-two bits for
 somebody to collide with deliberately, and the value is pasted into a
 workflow file once.
+
+**Pin the register's root.** A bundle's signed role register proves
+which keys its genesis named, and nothing about whether those are the
+keys you trust. `--expect-register-root` takes the root fingerprints,
+comma-separated, as `ssh-keygen -lf` prints them, and fails a bundle whose
+register has other roots or none; `verify.sh --expect-register-root` makes
+the same check without tik.
 
 **Name who may bind a key.** A key the bundle earned through an identity
 binding was accepted under the supplier's binding policy and checked

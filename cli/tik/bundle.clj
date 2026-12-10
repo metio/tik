@@ -37,6 +37,8 @@
             [tik.lint :as lint]
             [tik.process :as process]
             [tik.pqsig :as pqsig]
+            [tik.register :as reg]
+            [tik.register-store :as register-store]
             [tik.sigpolicy :as sigpolicy]
             [tik.reduce :as red]
             [tik.sign :as sign]
@@ -202,6 +204,7 @@
        :signature-policy (io/file dir "signatures.edn")
        :delegation-policy (io/file dir "delegation.edn")
        :roles (io/file dir "roles.edn")
+       :register-dir (io/file dir "register")
        :identity-dir (io/file dir "identity")
        :definitions-dir (io/file dir "processes" "by-hash")})))
 
@@ -682,6 +685,51 @@
                       " (expected {:role {:members [\"actor\" ...]} ...})")))
       r)))
 
+(defn bundle-register
+  "The bundle's signed role register folded at `now` (ADR 0039), with
+  :ticket, :store and :events beside the fold, or nil when the bundle
+  carries none. A `register/` that does not hold exactly one register
+  ticket, or whose genesis is not signed by every root it names, is
+  refused: reading it as absent would let the definition's members stand
+  where the register says otherwise."
+  [{:keys [^File register-dir ^File signature-policy]} now]
+  (when (.exists register-dir)
+    (let [tdirs (filter #(.isDirectory ^File %)
+                        (or (.listFiles (io/file register-dir "tickets")) []))]
+      (when-not (= 1 (count tdirs))
+        (refuse! (str "the bundle's register/ carries " (count tdirs)
+                      " register tickets; a store has one register")))
+      (let [rid (or (parse-uuid (.getName ^File (first tdirs)))
+                    (refuse! "the bundle's register ticket directory is not a uuid"))
+            rs (fstore/file-store (str register-dir))
+            evs (store/events rs rid)
+            policy (when (.isFile signature-policy) (sigpolicy/parse (slurp signature-policy)))
+            r (register-store/fold-ticket rs rid evs policy now)]
+        (when (or (nil? (:genesis r)) (seq (:problems r)))
+          (refuse! (str "the bundle's role register " rid " has no genesis signed by every"
+                        " root it names, so nothing can say who is in a role")))
+        (assoc r :ticket rid :store rs :events evs)))))
+
+(defn register-checks
+  "The bundle's register rows: an edit under an authority's name without
+  that authority's signature, and a counted edit that puts an agent into
+  a role reserved for humans, fail; an edit by somebody who is no
+  authority is a note."
+  [register kinds]
+  (when register
+    (concat
+     [(ok (str "the role register " (:ticket register) " has a genesis signed by every root ("
+               (str/join ", " (:roots register)) ")"))]
+     (for [{:keys [event actor path reason]} (:uncredited register)]
+       (if (#{:register/bad-signature :register/untouched :register/post-quantum-missing} reason)
+         (bad (str "role register edit " event " claims the authority " actor " for "
+                   (pr-str path) " without its signature (" (name reason) ")"))
+         (note (str "role register edit " event " by " actor " counts for nothing ("
+                    (name reason) ")"))))
+     (for [{:keys [event role actors]} (reg/kind-violations register (:events register) kinds)]
+       (bad (str "role register edit " event " puts " (str/join ", " actors)
+                 ", whom the register does not declare human, into " (name role)))))))
+
 (defn stage-report
   "Each reached stage with the guards that judged it, and whether they
   still hold at `now`. A sticky stage is carried by the fold, so it stays
@@ -795,9 +843,20 @@
   supplier chose both; a key earned through a binding counts for this
   reader only when their policy permits the issuer and subject behind
   it and their own pinned issuer key signed its token."
-  [{:keys [reached process-hash signers]}
-   {:keys [stages definition] :as expected}]
+  [{:keys [reached process-hash signers register-roots]}
+   {:keys [stages definition register-root] :as expected}]
   (vec (concat
+        (when register-root
+          (let [want (vec (sort (distinct (remove str/blank? (str/split (str register-root) #",")))))]
+            [(cond
+               (nil? register-roots)
+               (bad (str "this bundle carries no signed role register, and you expect the roots "
+                         (str/join ", " want)))
+               (= want (vec (sort register-roots)))
+               (ok "the role register has the roots you expect")
+               :else
+               (bad (str "the role register has the roots " (str/join ", " register-roots)
+                         ", not the expected " (str/join ", " want))))]))
         (when (contains? expected :bindings)
           (binding-expectations signers (:bindings expected)))
         (when definition
@@ -832,10 +891,15 @@
         _ (when (empty? events) (refuse! "the bundle carries no events"))
         state (red/ticket-state events)
         proc (definition layout* state)
-        roles (process/resolve-roles (:process/roles proc {})
-                                     (role-register layout*))
+        register (bundle-register layout* now)
+        kinds (process/role-kinds [proc])
+        roles (if register
+                (register-store/roles-for proc {:register register :kinds kinds}
+                                          {:store s :id id :events events})
+                (process/resolve-roles (:process/roles proc {})
+                                       (role-register layout*)))
         reached (stage/effective-reached proc events now roles)
-        cs (checks layout* events)]
+        cs (vec (concat (checks layout* events) (register-checks register kinds)))]
     {:format (manifest dir)
      :ticket id
      :title (:title state)
@@ -849,6 +913,7 @@
      :stages (stage-report proc events reached roles now)
      :missing (explain/explain proc events now roles reached)
      :signers (signers layout*)
+     :register-roots (:roots register)
      :verified? (every? #(or (:ok? %) (:note? %)) cs)
      :checks cs}))
 

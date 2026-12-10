@@ -341,6 +341,7 @@
     (let [src (or (first pos)
                   (die "usage: tik rederive <bundle.tgz|dir|https url>"))
           expected {:definition (:expect-definition opts)
+                    :register-root (:expect-register-root opts)
                     :stages (when-let [s (:expect-stage opts)]
                               (remove str/blank? (str/split (str s) #",")))}
           policy (some-> (:expect-bindings opts) read-policy)

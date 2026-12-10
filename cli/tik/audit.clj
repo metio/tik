@@ -355,7 +355,7 @@
 # Verifies this tik evidence bundle. Requires coreutils and ssh-keygen
 # (OpenSSH 8.2+), plus openssl if the bundle carries identity bindings,
 # and OpenSSL 3.5 or later if it carries post-quantum signatures.
-# Run from anywhere: ./verify.sh
+# Run from anywhere: ./verify.sh [--expect-register-root SHA256:...]
 #
 # This script is a COPY of the checks the format publishes, shipped for
 # convenience. The checks are what the bundle promises; the script is one
@@ -365,6 +365,14 @@
 set -u
 cd \"$(dirname \"$0\")\"
 fail=0
+expect_root=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --expect-register-root) expect_root=${2:-}; shift; [ $# -gt 0 ] && shift ;;
+    --expect-register-root=*) expect_root=${1#*=}; shift ;;
+    *) echo 'usage: ./verify.sh [--expect-register-root SHA256:...[,SHA256:...]]'; exit 2 ;;
+  esac
+done
 
 # The packaging version. Everything else about this bundle is derived
 # from its files; the manifest declares only which contract they follow.
@@ -382,7 +390,7 @@ else
 fi
 
 # L0 integrity: every stored file's name IS the sha256 of its bytes.
-for f in tickets/*/events/*.edn identity/*.edn processes/by-hash/*.edn; do
+for f in tickets/*/events/*.edn register/tickets/*/events/*.edn identity/*.edn processes/by-hash/*.edn; do
   [ -e \"$f\" ] || continue
   base=$(basename \"$f\" .edn)
   sum=$(sha256sum \"$f\" | cut -d' ' -f1)
@@ -896,6 +904,114 @@ if [ -f signatures.edn ]; then
 fi
 rm -rf \"$vdir\"
 
+# The role register (ADR 0039), when the store keeps one: the register
+# ticket's events and signatures travel in register/. Its genesis is the
+# [:register :authorities] assertion with no such assertion among its
+# ancestors, and it must be signed by every key it names; the ticket's id
+# is the name UUID of those keys' fingerprints. An edit under an
+# authority's actor name must be signed by a key some authorities
+# assertion names for that actor. An edit by anybody else counts for
+# nothing. Causal revocation is left to tik rederive, which re-derives
+# the register as tik does.
+if [ -d register ]; then
+  rdir=$(mktemp -d)
+  rtickets=$(find register/tickets -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+  if [ \"$rtickets\" != 1 ]; then
+    echo \"FAIL  register/ carries $rtickets register tickets, not one\"; fail=1
+  else
+    rt=$(find register/tickets -mindepth 1 -maxdepth 1 -type d)
+    rid=$(basename \"$rt\")
+    : > \"$rdir/auth\"
+    for f in \"$rt\"/events/*.edn; do
+      [ -e \"$f\" ] || continue
+      grep -q ':event/body {:fact/path \\[:register :authorities\\]' \"$f\" || continue
+      basename \"$f\" .edn >> \"$rdir/auth\"
+      grep -o '{:actor \"[^\"]*\" :key \"[^\"]*\"' \"$f\" \\
+        | sed 's/^{:actor \"\\([^\"]*\\)\" :key \"\\([^\"]*\\)\"$/\\1 namespaces=\"tik-event\" \\2/' >> \"$rdir/signers\"
+    done
+    touch \"$rdir/signers\"
+    ancestors() { # $1 event id: its strict ancestors within the register, one per line
+      : > \"$rdir/seen\"
+      sed -n 's/.*:event\\/parents #{\\([^}]*\\)}.*/\\1/p' \"$rt/events/$1.edn\" | tr -d '\"' | tr ' ' '\\n' | grep -v '^$' > \"$rdir/frontier\"
+      while [ -s \"$rdir/frontier\" ]; do
+        : > \"$rdir/next\"
+        while read -r a; do
+          grep -qxF \"$a\" \"$rdir/seen\" && continue
+          echo \"$a\" >> \"$rdir/seen\"
+          [ -f \"$rt/events/$a.edn\" ] || continue
+          sed -n 's/.*:event\\/parents #{\\([^}]*\\)}.*/\\1/p' \"$rt/events/$a.edn\" | tr -d '\"' | tr ' ' '\\n' | grep -v '^$' >> \"$rdir/next\"
+        done < \"$rdir/frontier\"
+        mv \"$rdir/next\" \"$rdir/frontier\"
+      done
+      cat \"$rdir/seen\"
+    }
+    signed_by() { # $1 event id, $2 actor, $3 signers file: a touched signature verifies as $2
+      for s in \"$rt/events/$1\".sig.*; do
+        [ -e \"$s\" ] || continue
+        sk_untouched \"$s\" && continue
+        ssh-keygen -Y verify -f \"$3\" -I \"$2\" -n tik-event -s \"$s\" < \"$rt/events/$1.edn\" >/dev/null 2>&1 && return 0
+      done
+      return 1
+    }
+    genesis=
+    while read -r g; do
+      ancestors \"$g\" > \"$rdir/anc\"
+      grep -qxF -f \"$rdir/auth\" \"$rdir/anc\" && continue
+      all=yes; : > \"$rdir/roots\"
+      grep -o '{:actor \"[^\"]*\" :key \"[^\"]*\"' \"$rt/events/$g.edn\" > \"$rdir/entries\"
+      while read -r entry; do
+        a=$(printf '%s\\n' \"$entry\" | sed 's/^{:actor \"\\([^\"]*\\)\".*/\\1/')
+        k=$(printf '%s\\n' \"$entry\" | sed 's/.* :key \"\\([^\"]*\\)\"$/\\1/')
+        printf '%s namespaces=\"tik-event\" %s\\n' \"$a\" \"$k\" > \"$rdir/one\"
+        signed_by \"$g\" \"$a\" \"$rdir/one\" || all=no
+        printf '%s\\n' \"$k\" > \"$rdir/key.pub\"
+        ssh-keygen -l -f \"$rdir/key.pub\" 2>/dev/null | cut -d' ' -f2 >> \"$rdir/roots\"
+      done < \"$rdir/entries\"
+      if [ \"$all\" = yes ] && [ -s \"$rdir/roots\" ]; then genesis=$g; break; fi
+    done < \"$rdir/auth\"
+    if [ -z \"$genesis\" ]; then
+      echo \"FAIL  the role register $rid has no genesis signed by every key it names\"; fail=1
+    else
+      roots=$(LC_ALL=C sort -u \"$rdir/roots\" | paste -sd, -)
+      h=$(printf 'tik/role-register %s' \"$roots\" | sha256sum | cut -c1-32)
+      v=$(printf '%x' $(( (0x$(printf '%s' \"$h\" | cut -c17) & 3) | 8 )))
+      want=$(printf '%s' \"$h\" | sed \"s/^\\(.\\{8\\}\\)\\(.\\{4\\}\\).\\(.\\{3\\}\\).\\(.\\{3\\}\\)\\(.\\{12\\}\\)$/\\1-\\2-8\\3-$v\\4-\\5/\")
+      if [ \"$want\" = \"$rid\" ]; then
+        echo \"ok    the role register's genesis is signed by every root ($roots)\"
+      else
+        echo \"FAIL  the role register $rid does not carry the id of its roots ($roots)\"; fail=1
+      fi
+      if [ -n \"$expect_root\" ]; then
+        exp=$(printf '%s\\n' \"$expect_root\" | tr ',' '\\n' | grep -v '^$' | LC_ALL=C sort -u | paste -sd, -)
+        if [ \"$exp\" = \"$roots\" ]; then
+          echo \"ok    the role register's roots are the ones you expect\"
+        else
+          echo \"FAIL  the role register's roots are $roots, not the expected $exp\"; fail=1
+        fi
+      else
+        echo \"note  the role register's roots are $roots; pass --expect-register-root to pin them\"
+      fi
+    fi
+    cut -d' ' -f1 \"$rdir/signers\" | sort -u > \"$rdir/authority-actors\"
+    for f in \"$rt\"/events/*.edn; do
+      [ -e \"$f\" ] || continue
+      id=$(basename \"$f\" .edn)
+      [ \"$id\" = \"$genesis\" ] && continue
+      actor=$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$f\")
+      if grep -qxF \"$actor\" \"$rdir/authority-actors\"; then
+        if signed_by \"$id\" \"$actor\" \"$rdir/signers\"; then
+          echo \"ok    register event $id is signed by an authority key of $actor\"
+        else
+          echo \"FAIL  register event $id claims the authority $actor without its signature\"; fail=1
+        fi
+      else
+        echo \"note  register event $id by $actor counts for nothing: $actor is no authority\"
+      fi
+    done
+  fi
+  rm -rf \"$rdir\"
+fi
+
 if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1; fi
 ")
 
@@ -935,9 +1051,10 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
        "  `tik review --batch` throwaway key signed, and `delegation.edn`\n"
        "  the store's policy for them (whether a security-key touch is\n"
        "  required), when the store sets one.\n"
-       "- `roles.edn` — who was in which role when this was bundled,\n"
-       "  where the store keeps a register. Absent means the definition's\n"
-       "  own declared members stand.\n"
+       "- `register/` — the store's signed role register, its events and\n"
+       "  signatures, when the store keeps one. `roles.edn` instead is the\n"
+       "  unsigned membership file of a store without a register. Absent\n"
+       "  both, the definition's own declared members stand.\n"
        "- `bundle.edn` — the packaging version, and nothing else.\n\n"
        "## Verify\n\n"
        "```sh\n./verify.sh\n```\n\n"
@@ -1071,8 +1188,21 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
     ;; resolves a role to its members, and a store that keeps a register
     ;; overrides what the definition declares. A bundle without it would
     ;; re-derive under different membership than the store it came from,
-    ;; which is precisely the drift evidence exists to rule out.
-    (copy! (io/file (root) "roles.edn") (io/file bdir "roles.edn"))
+    ;; which is precisely the drift evidence exists to rule out. A signed
+    ;; register travels whole, events and signatures, in place of roles.edn
+    (if-let [rid (try (register-store/marker-id (root))
+                      (catch clojure.lang.ExceptionInfo e (die (ex-message e))))]
+      (let [rdir (io/file bdir "register" "tickets" (str rid) "events")
+            evs (store/events s rid)]
+        (when (empty? evs)
+          (die (str "the role-register file names " rid ", which this store does not hold")))
+        (.mkdirs rdir)
+        (doseq [e evs
+                :let [eid (:event/id e)]]
+          (io/copy (store/event-bytes s rid eid) (io/file rdir (str eid ".edn"))))
+        (doseq [name (store/sidecar-names s rid)]
+          (io/copy (store/read-sidecar s rid name) (io/file rdir name))))
+      (copy! (io/file (root) "roles.edn") (io/file bdir "roles.edn")))
     (spit (io/file bdir bundle/manifest-name) (bundle/manifest-edn))
     (spit (io/file bdir "verify.sh") bundle-verify-sh)
     (.setExecutable (io/file bdir "verify.sh") true)

@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-11-25
 title: The role register is a log of edits signed by authorities its genesis names, and a role a definition reserves for humans refuses agent actors
 supersedes: null
@@ -10,7 +10,8 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-11-25. Not accepted and not implemented. ADR 0038
+Proposed on 2026-11-25, accepted by the maintainer on 2026-12-10 and
+implemented as the Implementation section at the end describes. ADR 0038
 (point 6 and resolved question 6) asks for this decision before agents
 get identities of their own; the maintainer agreed that it lands first.
 Each choice below names the alternatives and why it was taken, ranked by
@@ -414,3 +415,83 @@ and needs only `tik.register` from step 2.
 7. **Rung-1 key grants into the register.** Should the follow-up ADR that
    moves `actors` into the same log come before the shared server, or
    after?
+
+## Implementation
+
+Steps 1 to 7 of the landing order are implemented; step 8, initialising
+the metio store's register with the maintainer's security key and
+declaring `:admits :humans` on `:maintainer`, is the maintainer's. The
+steps landed through five tickets of the metio store:
+
+- `75ae4dbe-ce1e-4646-9ed0-69637395b53b`, steps 1 and 2;
+- `e2205dca-ac33-4db7-a7ca-74859d60d183`, step 3;
+- `6887a47f-257c-4637-a3e3-c11e40cc32a1`, step 4;
+- `b40d8d71-4a1e-444d-b014-eed4cb8df27a`, step 5;
+- `c91311a8-354d-4c80-b1d5-cdc152ce8057`, steps 6 and 7.
+
+Where this record leaves a choice open, the implementation takes the
+following, ranked as above; the kajero decision 8062e262 records each with
+its alternatives.
+
+- **Genesis.** Every `[:register :authorities]` assertion with no such
+  assertion among its ancestors is a candidate. A candidate counts only
+  with a valid value, roots that hash to the ticket's id, an actor among
+  the authorities it names and a signature by every key it names.
+  Several counting candidates naming different authorities give no
+  genesis, and the register then credits nothing.
+- **Signatures name their actor.** An edit counts only when the key that
+  signed it belongs to an authority whose `:actor` is the event's actor,
+  so an authority key cannot sign an edit claiming another name.
+- **Causal revocation is a fixpoint** in which revocations only
+  accumulate. Concurrent authority changes that remove each other's keys
+  may revoke more than an exact solution would; they never revoke less.
+- **Fingerprints.** Roots, the register id and the pin use OpenSSH's
+  `SHA256:<base64>` form of each authority key; `[:register :humans]`
+  pins that form for SSH keys and the hex SHA-256 of the DER for ML-DSA-65
+  keys.
+- **The built-in definition.** A register ticket pins the built-in
+  `role-register` definition's hash, which is exempt from ADR 0054's
+  publication rule: nobody in the store authored it, and a stored
+  substitute is refused by hash.
+- **Finding the register.** The `role-register` file in the store root
+  names the ticket, or the reader's pin implies it. Deriving never scans
+  the store. `tik verify` does, and fails a register the file does not
+  name and a second register.
+- **Open question 1.** The pin lives in
+  `$XDG_CONFIG_HOME/tik/register-pins.edn`, keyed by the canonical store
+  root; automation passes `--expect-register-root`.
+- **Open question 4.** `tik register init` gives every security key
+  `:touch true`, and a plain key cannot carry it. Under a signature
+  policy, `init` takes one key, the one `TIK_PQ_KEY` pairs with.
+- **Open questions 5 and 6** stay as point 6 and point 5 decide. A role
+  no definition declares admits only humans from the register, so adding
+  a role is one signed edit for a human member, and an agent role needs a
+  definition declaring it `:admits :anyone` or `:agents` first.
+- **The authenticated-events input** reaches the kernel as
+  `:authenticated`, a set of event ids, on the entry of each role the
+  ticket's pinned definition declares `:admits :humans` in the roles map
+  the kernel already takes. The kernel's signatures are unchanged, a
+  roles map without the key derives as before, and a lens that derives
+  without naming its ticket passes an empty set and credits no such fact.
+  `tik.reduce/fact-status` names the event that asserted a present value
+  for it. The set is computed only in a store with a register: before
+  `tik register init` there are no pinned human keys, so a definition
+  declaring `:admits :humans` derives as before.
+- **`tik verify` and authenticated credit.** Derivation never credits a
+  fact for a `:humans` role without a pinned key's signature, so the
+  audit's re-derivation already refuses one; `tik verify` adds no row of
+  its own for it.
+- **The derivation cache** keys a row on a register token and on the
+  names of the ticket's signature files, since a signature added later
+  can authenticate a fact.
+- **`verify.sh`** checks the register's id, its genesis and every edit
+  under an authority's name with `ssh-keygen`, against the keys the
+  register's own authorities assertions name. Causal revocation is
+  re-derived by `tik rederive` only.
+- **Post-quantum** follows ADR 0036 as the code implements it today.
+  ADR 0055, accepted on 2026-12-05, replaces that scheme, and its step 11
+  updates this record when the composite signature lands.
+- **Not implemented here.** `submit`'s check of point 6 belongs to
+  ADR 0038's steps. The Lean model's differential run covers no
+  `:authenticated` roles; the reference kernel agrees with the kernel on
+  them by property test, and two corpus cases pin both verdicts.

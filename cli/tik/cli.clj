@@ -377,6 +377,7 @@
               [--expect-stage :a,:b]            recompute what its facts imply under
               [--expect-definition sha256-…]    the rules it pinned. verify.sh proves
               [--expect-bindings oidc.edn]      the bytes; this says what they add up
+              [--expect-register-root R1,R2]
               [--serve [--port N] [--host H]]   to, at the instant you ask. The
                                                 expectations make it a gate for a
                                                 consumer's CI. Stage and definition

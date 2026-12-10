@@ -16,7 +16,8 @@ bundle.edn                          the format name and version
 actors                              the allowed-signers registry
 pq-signers                          the ML-DSA-65 key registry, where the store keeps one
 signatures.edn                      the signature policy, where the store sets one
-roles.edn                           role membership, where the store keeps a register
+roles.edn                           unsigned role membership, where the store keeps that file
+register/tickets/<uuid>/events/…    the signed role register, where the store keeps one
 delegation.edn                      the store's delegation policy, where it sets one
 identity/<event-id>.edn             key bindings and delegations, as signed registry events
 identity/<event-id>.sig.<fpr>       their authorship signatures
@@ -75,7 +76,16 @@ delegation covering one of its events, and `delegation.edn`
 policy. A bundle without `delegation.edn` credits delegations without a
 touch requirement, as a store without a policy does.
 
-**The role register travels where the store keeps one.** `roles.edn`
+**The signed role register travels where the store keeps one.** Its
+ticket's events and signatures sit under `register/tickets/<uuid>/events/`
+in place of `roles.edn`, and a reader re-derives membership from them as
+the store does: the genesis names the authorities and is signed by every
+key it names, the ticket's id is the name UUID of their fingerprints, and
+an edit counts only when an authority in force among its ancestors signed
+it. A `register/` that holds more than one register ticket, or whose
+genesis is not signed by every root, makes the bundle unreadable.
+
+**`roles.edn` travels where a store keeps the unsigned file instead.** It
 maps each role to its members in the shape a definition declares,
 `{:role {:members ["actor" …]} …}`, and replaces the definition's
 members role by role. A bundle without `roles.edn` re-derives under the
@@ -136,14 +146,26 @@ it, or run this list yourself.
    on, also one for every other required algorithm; and where
    `:ml-dsa-65` is required, every event claimed before `:from` is a
    `.pqwitness.` event or one of its ancestors.
-7. **Key bindings.** For each binding in `identity/`: the issuer signed
+7. **Role register.** Where `register/` travels, it holds one ticket.
+   Its genesis, the `[:register :authorities]` assertion with no such
+   assertion among its ancestors, carries a touched signature by every
+   key it names, as the actor named beside that key; the ticket's id is
+   the UUIDv8 of the SHA-256 of `tik/role-register`, a space and the
+   comma-joined, sorted `SHA256:` fingerprints of those keys
+   (`ssh-keygen -lf`). Every other register event whose actor is named by
+   an authorities assertion carries a touched signature by a key such an
+   assertion names for that actor; an event by anybody else counts for
+   nothing and is a note. With `--expect-register-root`, the roots equal
+   the ones given. Causal revocation, which takes an edit away from a key
+   removed in a branch it did not see, is re-derived by `tik rederive`.
+8. **Key bindings.** For each binding in `identity/`: the issuer signed
    the id-token, using the key at `identity/keys/<kid>.pem`; the token's
    `sub` and `iss` equal the binding's; the token was live at the
    binding's `:event/at`; the token names the key it binds, as a `nonce`
    or an `aud` suffix equal to `tik-key-<sha256 of the key>` (ADR 0035);
    and the key it binds appears in `actors`.
 
-Check 7 is checkable offline because the issuer's key travels in the
+Check 8 is checkable offline because the issuer's key travels in the
 archive, and it says exactly this much: *whoever built this bundle holds
 a token that this key signed, for this subject and this bound key, at
 that moment.*
