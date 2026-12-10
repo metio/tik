@@ -1,27 +1,45 @@
 # SPDX-FileCopyrightText: The tik Authors
 # SPDX-License-Identifier: 0BSD
 
-name: Native darwin
+name: Native binaries
 on:
   workflow_call:
 permissions:
   contents: read
 jobs:
   build:
-    # native-image cannot cross-compile, so the Apple silicon binary is
-    # built on an Apple silicon runner. macos-15 is arm64 and older than
-    # macos-latest, so the binary also runs on macOS 15. The binary goes
-    # to the calling run as the artifact tik-darwin-aarch64; the release
-    # publishes it, pull requests only build and smoke it.
-    name: tik-darwin-aarch64
-    runs-on: macos-15
+    # native-image cannot cross-compile, so each arm64 binary is built on a
+    # runner of its own platform. macos-15 is Apple silicon and older than
+    # macos-latest, so the binary also runs on macOS 15. Each binary goes to
+    # the calling run as an artifact named after its release asset; the
+    # release publishes them, pull requests only build and smoke them. The
+    # linux/amd64 binary is built by the release job itself, which also
+    # packages it into the image.
+    name: ${{ matrix.asset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - asset: tik-darwin-aarch64
+            runner: macos-15
+            platform: Darwin-arm64
+            # macOS has no static linking, so zlib and libSystem link
+            # dynamically from the system.
+            link: dynamic
+          - asset: tik-linux-aarch64-glibc
+            runner: ubuntu-24.04-arm
+            platform: Linux-aarch64
+            link: static
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: The runner is Apple silicon
-        run: test "$(uname -s)-$(uname -m)" = Darwin-arm64
+      - name: The runner is the platform the asset names
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: test "$(uname -s)-$(uname -m)" = "${PLATFORM}"
       # Only the build's toolchain: the lint and docs tools of .breto.edn
       # play no part here. A scratch project's clojure command would run in
       # that project, so a clojure on PATH runs babashka's in the checkout.
@@ -37,15 +55,17 @@ jobs:
           printf '#!/bin/sh\nexec bb clojure "$@"\n' > "${dir}/clojure"
           chmod 0755 "${dir}/clojure"
           echo "${dir}" >> "${GITHUB_PATH}"
+      - name: Install the static zlib the native binary links
+        if: runner.os == 'Linux'
+        run: sudo apt-get install --yes zlib1g-dev
       - name: Build the uberjar and native binary
-        # macOS has no static linking, so zlib and libSystem link
-        # dynamically from the system.
         env:
-          TIK_LINK: dynamic
+          TIK_LINK: ${{ matrix.link }}
         run: sh dev/build-native.sh
       - name: The binary is an arm64 Mach-O with an ad-hoc code signature
         # Apple silicon runs no unsigned arm64 code; the linker signs the
         # binary ad hoc, which codesign must find intact.
+        if: runner.os == 'macOS'
         run: |
           set -euo pipefail
           file target/tik
@@ -55,13 +75,24 @@ jobs:
           codesign --verify --strict target/tik
           otool -L target/tik
           vtool -show-build target/tik
+      - name: The binary is an aarch64 ELF that links only glibc
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          file target/tik
+          file target/tik | grep -q 'ELF 64-bit LSB .*ARM aarch64'
+          ldd target/tik
+          if ldd target/tik | grep -q libz; then
+            echo "::error::zlib is linked dynamically; the asset promises glibc only"
+            exit 1
+          fi
       - name: The native binary serves the skills in skills/ byte for byte
         run: sh dev/native-skill-smoke.sh target/tik
       - name: The native binary runs the local service, the bridges, backend and notify
         run: sh dev/native-smoke.sh target/tik
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: tik-darwin-aarch64
+          name: ${{ matrix.asset }}
           path: target/tik
           if-no-files-found: error
           retention-days: 7

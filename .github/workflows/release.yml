@@ -33,23 +33,23 @@ jobs:
         # actually moved since the last tag.
         uses: metio/ci/needs-release@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
         with:
-          paths: deps.edn bb.edn build.clj src cli skills Containerfile .dockerignore container dev/build-native.sh .github/workflows/native-darwin.yml
+          paths: deps.edn bb.edn build.clj src cli skills Containerfile .dockerignore container dev/build-native.sh .github/workflows/native.yml
       - id: version
         if: steps.gate.outputs.needed == 'true'
         # Calendar version (YYYY.M.D + UTC time), shared across every metio artifact.
         uses: metio/ci/calver@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
 
-  darwin:
-    # The Apple silicon binary, built and smoke-tested on an Apple silicon
-    # runner, since native-image cannot cross-compile.
-    name: Native darwin
+  native:
+    # The arm64 binaries for macOS and Linux, each built and smoke-tested
+    # on a runner of its platform, since native-image cannot cross-compile.
+    name: Native binaries
     needs: prepare
     if: needs.prepare.outputs.needed == 'true'
-    uses: ./.github/workflows/native-darwin.yml # zizmor: ignore[self-repository] runs the copy in this commit
+    uses: ./.github/workflows/native.yml # zizmor: ignore[self-repository] runs the copy in this commit
 
   release:
     name: Release
-    needs: [prepare, darwin]
+    needs: [prepare, native]
     if: needs.prepare.outputs.needed == 'true'
     runs-on: ubuntu-latest
     # native-image is slow (uberjar + GraalVM compile), then a multi-step buildx
@@ -109,21 +109,22 @@ jobs:
           platforms: linux/amd64
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: tik-darwin-aarch64
-          path: darwin
+          pattern: tik-*-aarch64*
+          path: native
       - name: Assemble release artifacts
         # The portable download for CLI users is the uberjar (any OS + JDK 21);
         # the native binaries are offered too, each labelled with the
-        # platform it was built on: glibc linux/amd64 here, and Apple silicon
-        # from the darwin job. GraalVM cannot cross-compile, so Windows and
-        # linux/arm users use the uberjar (or the container image, which is
-        # the universal deployment path).
+        # platform it was built on: glibc linux/amd64 here, Apple silicon and
+        # glibc linux/arm64 from the native job. GraalVM cannot cross-compile,
+        # so Windows and Intel Mac users use the uberjar (or the container
+        # image, which is the universal deployment path).
         run: |
           mkdir -p dist
           cp target/tik.jar dist/tik.jar
           cp target/tik dist/tik-linux-amd64-glibc
-          cp darwin/tik dist/tik-darwin-aarch64
-          ( cd dist && sha256sum tik.jar tik-linux-amd64-glibc tik-darwin-aarch64 > SHA256SUMS )
+          cp native/tik-darwin-aarch64/tik dist/tik-darwin-aarch64
+          cp native/tik-linux-aarch64-glibc/tik dist/tik-linux-aarch64-glibc
+          ( cd dist && sha256sum tik.jar tik-linux-amd64-glibc tik-linux-aarch64-glibc tik-darwin-aarch64 > SHA256SUMS )
       - name: Sign the checksums (cosign keyless)
         uses: metio/ci/cosign-sign-blob@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
         with:
@@ -219,6 +220,7 @@ jobs:
             --notes-file "$NOTES" \
             dist/tik.jar \
             dist/tik-linux-amd64-glibc \
+            dist/tik-linux-aarch64-glibc \
             dist/tik-darwin-aarch64 \
             dist/SHA256SUMS \
             dist/SHA256SUMS.bundle \

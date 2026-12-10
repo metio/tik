@@ -43,7 +43,7 @@ class Rules(unittest.TestCase):
     def test_code_runs_everything_but_tla_and_image(self):
         self.assertEqual(running(["src/tik/stage.cljc"]), ci_changes.BINARY | {"lint"})
 
-    def test_what_the_binary_is_not_built_from_skips_the_darwin_build(self):
+    def test_what_the_binary_is_not_built_from_skips_the_arm64_builds(self):
         for path in ("test/tik/stage_test.clj", "corpus/x.edn", "dev/bench.clj"):
             self.assertEqual(running([path]), ci_changes.CODE | {"lint"}, path)
 
@@ -51,8 +51,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(running(["spec/MergeConvergence.tla"]), {"tla", "lint"})
         self.assertEqual(running(["formal/lean/TikModel/Counter.lean"]), {"lean", "lint"})
         self.assertEqual(running(["container/mkfifo/main.go"]), {"image", "lint"})
-        self.assertEqual(running(["dev/native-smoke.sh"]), {"native-smoke", "native-darwin", "lint"})
-        self.assertEqual(running(["dev/native-skill-smoke.sh"]), {"native-darwin", "lint"})
+        self.assertEqual(running(["dev/native-smoke.sh"]), {"native-smoke", "native-builds", "lint"})
+        self.assertEqual(running(["dev/native-skill-smoke.sh"]), {"native-builds", "lint"})
         self.assertEqual(running(["dev/native-smoke-controls.sh"]), {"native-smoke", "lint"})
 
     def test_unknown_path_runs_every_job(self):

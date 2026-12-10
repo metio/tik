@@ -34,7 +34,7 @@ JOBS = (
     "process-tests",
     "evidence",
     "native-smoke",
-    "native-darwin",
+    "native-builds",
     "image",
     "lint",
 )
@@ -50,10 +50,10 @@ ALWAYS = frozenset({"lint"})
 # checkout under babashka. TLA+ and the image read none of it.
 CODE = frozenset({"clojure", "lean", "process-tests", "evidence", "native-smoke"})
 
-# What the native binary is built from and what its smoke reads: the darwin
-# build compiles it, and the smoke copies sample processes into its store.
-BINARY = CODE | {"native-darwin"}
-SMOKE = frozenset({"native-smoke", "native-darwin"})
+# What the native binaries are built from and what their smoke reads: the
+# arm64 builds compile them, and the smoke copies sample processes into its store.
+BINARY = CODE | {"native-builds"}
+SMOKE = frozenset({"native-smoke", "native-builds"})
 
 # First match wins. `*` crosses directories, and a pattern without `/` matches
 # top-level paths only.
@@ -75,7 +75,7 @@ RULES: tuple[tuple[str, frozenset[str]], ...] = (
     ("container/*", frozenset({"image"})),
     ("dev/image-smoke.sh", frozenset({"image"})),
     ("dev/native-smoke.sh", SMOKE),
-    ("dev/native-skill-smoke.sh", frozenset({"native-darwin"})),
+    ("dev/native-skill-smoke.sh", frozenset({"native-builds"})),
     ("dev/native-smoke-controls.sh", frozenset({"native-smoke"})),
     ("dev/native-smoke/*", SMOKE),
     # The test suite reads these pages: guide_test the getting-started guide,
