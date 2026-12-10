@@ -28,6 +28,8 @@
             [tik.next :as next-lens]
             [tik.process :as process]
             [tik.reduce :as red]
+            [tik.register :as reg]
+            [tik.register-store :as register-store]
             [tik.render :refer [paint-stage sid]]
             [tik.pin-policy :as pin]
             [tik.pqsig :as pqsig]
@@ -294,15 +296,15 @@
            (throw e)))))
 
 (defn roles-file
-  "The store's role register, roles.edn."
+  "The store's unsigned role file, roles.edn, which a store without a
+  role register still derives under (ADR 0039 point 7)."
   ^File [] (io/file (root) "roles.edn"))
 
-(defn role-register
-  "The store's role register (`roles.edn`), or nil when the store keeps
-  none and every process's declared members stand as written.
+(defn read-roles-file
+  "The roles.edn role bindings, or nil when the store keeps none.
 
-  A malformed register is refused rather than ignored: it decides who
-  may sign, so silently falling back to the pinned members would widen
+  A malformed file is refused rather than ignored: it decides who may
+  sign, so silently falling back to the pinned members would widen
   authority exactly where a typo is most expensive. A file that does not
   parse is refused the same way as one that parses to the wrong shape."
   []
@@ -317,6 +319,94 @@
         (when-not (process/valid-role-bindings? register)
           (refuse nil))
         register))))
+
+(def ^:dynamic *run-memo*
+  "An atom one CLI invocation shares its store-wide reads through (the
+  role register, the role kinds, the register's cache token), or nil to
+  read afresh on every call. tik.cli binds it per dispatch."
+  nil)
+
+(def ^:private memo-ttl-ms
+  "How long a memoised store-wide read stays fresh. A long-running command
+  (serve, a bridge) is one dispatch, so a read it memoised must age out,
+  or an edit to the register would never reach it."
+  2000)
+
+(defn- memo
+  "`(f)`, computed at most once per `memo-ttl-ms` under `k` when
+  *run-memo* is bound."
+  [k f]
+  (if-let [m *run-memo*]
+    (let [k [(str (root)) k]
+          t (System/currentTimeMillis)
+          [v at] (get @m k)]
+      (if (and at (< (- t at) memo-ttl-ms))
+        v
+        (let [v (f)] (swap! m assoc k [v t]) v)))
+    (f)))
+
+(def ^:dynamic *register-at*
+  "The instant role membership is resolved at: the --at of the command
+  (ADR 0012), else nil for now. tik.cli binds it per dispatch."
+  nil)
+
+(defn kind-definitions
+  "Every definition the store holds, named in processes/ or archived in
+  processes/by-hash/: the set a role's store kind is read from (ADR 0039
+  point 5). A file that does not read is skipped; lint reports it."
+  []
+  (let [dir (io/file (root) "processes")
+        files (concat (filter #(and (str/ends-with? (.getName ^File %) ".edn")
+                                    (not (str/ends-with? (.getName ^File %) ".tests.edn")))
+                              (.listFiles dir))
+                      (filter #(str/ends-with? (.getName ^File %) ".edn")
+                              (.listFiles (io/file dir "by-hash"))))]
+    (keep #(when (.isFile ^File %)
+             (try (read-edn-file %) (catch Exception _ nil)))
+          files)))
+
+(defn role-kinds
+  "role -> its kind in this store (tik.process/role-kinds)."
+  []
+  (memo ::role-kinds #(process/role-kinds (kind-definitions))))
+
+(declare the-store)
+
+(defn store-register
+  "The store's role register folded at `at` (tik.register-store), or nil
+  when it has none. Dies on a register that is broken or differs from the
+  reader's pin, rather than falling back to the unsigned file."
+  [at]
+  (try (register-store/read-register {:root (root) :store (the-store)
+                                      :policy (verify/store-policy (root)) :at at})
+       (catch clojure.lang.ExceptionInfo e
+         (if (#{:register/malformed-marker :register/malformed-pins :register/missing
+                :register/pin-mismatch} (:reason (ex-data e)))
+           (die (ex-message e))
+           (throw e)))))
+
+(defn- role-register* [at]
+  (if-let [r (store-register at)]
+    {:register r :kinds (role-kinds)}
+    (when-let [f (read-roles-file)] {:file f})))
+
+(defn role-register
+  "Where role membership comes from in this store, at `at` (default: the
+  command's --at, else now): {:register <folded register> :kinds <role
+  kinds>} when the store holds a role register, {:file <roles.edn>} when
+  it keeps only the unsigned file, nil when it keeps neither and every
+  definition's declared members stand. Pass it to `roles-for`."
+  ([] (memo [::role-register (or *register-at* ::now)]
+             #(role-register* (or *register-at* (now)))))
+  ([at] (role-register* at)))
+
+(defn roles-for
+  "The role memberships a derivation of definition `proc` runs against,
+  under the role source `src` from `role-register`: the register's roles
+  with humans-only roles stripped of agents (tik.register/effective-roles),
+  else roles.edn over the definition's (tik.process/resolve-roles)."
+  [proc src]
+  (register-store/roles-for proc src))
 
 (defn process-name
   "The process name a ticket's state references, as a string. The event
@@ -562,10 +652,9 @@
     (cond-> {:events evs :state state :process proc
              ;; who is in a role is store state, not a rule of the
              ;; pinned definition (tik.process/resolve-roles)
-             :roles (process/resolve-roles (:process/roles proc {})
-                                           (if (contains? shared :register)
-                                             (:register shared)
-                                             (role-register)))
+             :roles (roles-for proc (if (contains? shared :register)
+                                      (:register shared)
+                                      (role-register)))
              :heads (dag/heads evs)}
       (seq absent) (assoc :missing-parents (vec (sort absent)))))))
 
@@ -624,13 +713,14 @@
   instead of re-implemented (or forgotten) per command. Cache-gated
   loops (cmd-next) that avoid the full fold on purpose do NOT use this."
   [s]
+  (let [src (delay (role-register))]
   (keep (fn [id]
-          (try (assoc (ticket-ctx s id) :id id :store s)
+          (try (assoc (ticket-ctx s id {:register @src}) :id id :store s)
                (catch clojure.lang.ExceptionInfo e
                  (binding [*out* *err*]
                    (println (str "skipping " (sid id) ": " (ex-message e))))
                  nil)))
-        (store/ticket-ids s)))
+        (store/ticket-ids s))))
 
 (def cache-state
   "The derived-row cache of every store this process has read, by store
@@ -799,6 +889,39 @@
          (when (some #(= "events.pack" (first %)) packs)
            (str "\n" (:pack (fstore/read-pack-index dir)))))))
 
+(defn- file-digest
+  "The SHA-256 of a regular file's bytes, or `absent`."
+  [^File f absent]
+  (if (.isFile f)
+    (canonical/sha256-hex-bytes (java.nio.file.Files/readAllBytes (.toPath f)))
+    absent))
+
+(defn register-token
+  "A digest of everything role resolution reads besides a ticket's own
+  log: roles.edn, the role-register file, the register ticket's event and
+  sidecar names, the reader's pin, and the definitions role kinds come
+  from. Computed once per invocation."
+  []
+  (memo ::register-token
+        (fn []
+         (let [marker (register-store/marker-file (root))
+               id (try (register-store/marker-id (root)) (catch Exception _ nil))
+               rdir (when id (io/file (root) "tickets" (str id) "events"))
+               pdir (io/file (root) "processes")
+               names (fn [^File dir pred]
+                       (sort (keep (fn [^File f] (let [n (.getName f)] (when (pred n) n)))
+                                   (.listFiles dir))))]
+           (canonical/sha256-hex
+            (str/join "\n"
+                      (concat
+                       [(file-digest (roles-file) "no-roles-file")
+                        (file-digest marker "no-register")
+                        (pr-str (try (register-store/pin-for (root)) (catch Exception e (ex-message e))))]
+                       (when rdir (names rdir (constantly true)))
+                       (for [n (names pdir #(str/ends-with? % ".edn"))]
+                         (str n " " (file-digest (io/file pdir n) "-")))
+                       (names (io/file pdir "by-hash") #(str/ends-with? % ".edn")))))))))
+
 (defn event-ids-fingerprint
   "sha256 over the ticket's sorted event filenames, its pack files and
   the store's role register — the input identity of one ticket's
@@ -811,15 +934,12 @@
   row whose pin fell back to the mutable named file. nil when the store
   is not file-backed (cache bypassed)."
   [id]
-  (let [d (io/file (root) "tickets" (str id) "events")
-        roles (roles-file)]
+  (let [d (io/file (root) "tickets" (str id) "events")]
     (when (and (nil? (db-path)) (.isDirectory d))
       (let [files (.listFiles d)]
         (canonical/sha256-hex
          (str (pack-token d files) "\n"
-              (if (.isFile roles)
-                (canonical/sha256-hex-bytes (java.nio.file.Files/readAllBytes (.toPath roles)))
-                "no-register")
+              (register-token)
               "\n"
               (str/join "\n" (sort (keep #(let [n (.getName ^File %)]
                                              (when (str/ends-with? n ".edn") n))
@@ -924,9 +1044,13 @@
   log never deletes the event that pinned them."
   [event opts]
   (case (:event/type event)
-    :ticket/create (require-pinnable! (get-in event [:event/body :ticket/process])
+    :ticket/create (when-not (= reg/definition-hash
+                                (get-in event [:event/body :ticket/process-hash]))
+                     ;; the built-in register definition is tik's own rules,
+                     ;; which nobody in the store authored or could publish
+                     (require-pinnable! (get-in event [:event/body :ticket/process])
                                       (get-in event [:event/body :ticket/process-hash])
-                                      (:event/actor event) opts)
+                                      (:event/actor event) opts))
     :process/migrate (require-pinnable! nil (get-in event [:event/body :process/hash])
                                         (:event/actor event) opts)
     nil))

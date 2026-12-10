@@ -11,7 +11,7 @@
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
             [tik.cli-core :refer [all-ticket-ctx die exit! load-process-arg load-ticket
-                                  now resolve-file role-register signed-event-ids
+                                  now resolve-file role-register roles-for signed-event-ids kind-definitions
                                   the-store]]
             [tik.draw :as draw]
             [tik.guard :as guard]
@@ -82,7 +82,17 @@
                   (when-let [n (seq (remove #(contains? signed (:event/id %)) events))]
                     (str short " has " (count n) " unsigned event(s) — tik sign " short " (or export TIK_KEY to sign as you write)")))]
                :when problem]
-           problem))]
+           problem))
+        ;; a role's kind is store-wide (ADR 0039 point 5): the strictest
+        ;; declaration wins, so a weaker one elsewhere reads as if it
+        ;; applied when it does not
+        findings (into findings
+                       (for [[role by-kind] (process/role-kind-disagreements (kind-definitions))]
+                         (str "role " (pr-str role) " is declared "
+                              (str/join " and " (for [[k ids] by-kind]
+                                                  (str ":admits " k " by " (str/join ", " (map pr-str ids)))))
+                              " — the store treats it as " (get (process/role-kinds (kind-definitions)) role)
+                              "; declare the same kind everywhere")))]
     (doseq [f findings] (println (str "[warning] " f)))
     (if (empty? findings)
       (println "store: clean")
@@ -99,9 +109,7 @@
   ;; from the definition being drawn (`tik show ./other.edn <id>`).
   (let [{:keys [events]} (load-ticket s tid)
         reached (stage/effective-reached proc events (now)
-                                         (process/resolve-roles
-                                          (:process/roles proc {})
-                                          (role-register)))]
+                                         (roles-for proc (role-register)))]
     (into {} (for [st (:process/stages proc)
                    :let [id (:stage/id st)]]
                [id (cond (reached id) :reached

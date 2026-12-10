@@ -59,6 +59,7 @@
             [tik.dag :as dag]
             [tik.process :as process]
             [tik.reduce :as red]
+            [tik.register-store :as register-store]
             [tik.sign :as sign]
             [tik.stage :as stage]
             [tik.store.file :as fstore]
@@ -379,6 +380,31 @@
           (refuse ::malformed-roles (str "malformed role register " f) {:file (str f)}))
         r))))
 
+(defn- kind-definitions
+  "Every definition in processes/ and processes/by-hash/ that reads, the
+  set role kinds come from (ADR 0039 point 5)."
+  [h]
+  (let [dir (io/file (::root h) "processes")
+        edn? #(str/ends-with? (.getName ^File %) ".edn")]
+    (keep #(when (.isFile ^File %) (try (read-edn h %) (catch Exception _ nil)))
+          (concat (filter #(and (edn? %) (not (str/ends-with? (.getName ^File %) ".tests.edn")))
+                          (.listFiles dir))
+                  (filter edn? (.listFiles (io/file dir "by-hash")))))))
+
+(defn- role-source
+  "Where membership comes from at `t` (tik.register-store/roles-for): the
+  store's role register when it has one, else roles.edn, else nil. A
+  register that is broken or differs from the reader's pin is refused,
+  never read as absent."
+  [h t]
+  (if-let [r (try (register-store/read-register {:root (::root h) :store (::store h)
+                                                 :policy (verify/store-policy (::root h))
+                                                 :at t})
+                  (catch clojure.lang.ExceptionInfo e
+                    (refuse ::malformed-roles (ex-message e) {:reason (:reason (ex-data e))} e)))]
+    {:register r :kinds (process/role-kinds (kind-definitions h))}
+    (when-let [f (role-register h)] {:file f})))
+
 (defn- instant! [at]
   (cond
     (nil? at) (Instant/now)
@@ -404,7 +430,7 @@
                     (str "the definition found for ticket " id " hashes to " actual
                          ", not to the pinned " (pr-str pin))
                     {:ticket id :pinned pin :actual actual :source source}))
-        roles (process/resolve-roles (:process/roles proc {}) (role-register h))
+        roles (register-store/roles-for proc (role-source h t))
         reached (stage/effective-reached proc evs t roles)
         current (stage/current-stages proc reached)
         absent (dag/missing-parents evs)]
@@ -438,7 +464,7 @@
 
 (def ^:private config-files
   "Files below the root the ladder reads whole."
-  ["actors" "pq-signers" "signatures.edn" "oidc.edn" "roles.edn"])
+  ["actors" "pq-signers" "signatures.edn" "oidc.edn" "roles.edn" "role-register"])
 
 (defn- check-config! [h]
   (let [limit (:max-file-bytes (::limits h))
@@ -546,7 +572,7 @@
                {:root (::root h) :store s :db (::db h) :id id
                 :trust trust
                 :load-process #(:process (load-definition h %))
-                :role-register #(role-register h)
+                :roles-for #(register-store/roles-for % (role-source h t))
                 :now (constantly t)})
         state (red/ticket-state (store/events s id))
         pin (:process-hash state)

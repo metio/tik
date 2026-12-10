@@ -16,7 +16,7 @@
             [tik.cli-core :refer [blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket
                                   cache-flush! now pq-signing-key put-signature! registry-events
                                   registry-tickets resolve-id
-                                  role-register root root-dir-roots
+                                  role-register roles-for root root-dir-roots
                                   with-registry-events
                                   signing-key sidecar-names-for store-root-doc
                                   the-store]]
@@ -1266,7 +1266,7 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
                {:root (root) :store s :db (db-path) :id id
                 :registry-events (registry-events s)
                 :load-process load-pinned-process
-                :role-register role-register
+                :roles-for #(roles-for % (role-register))
                 :now now})
         failures (count (verify/failures items))]
     (doseq [item items] (println (verify/line item)))

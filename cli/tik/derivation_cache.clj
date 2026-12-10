@@ -19,7 +19,8 @@
     is noticed; a ticket whose pin is not archived derives under the
     mutable named file and is never cached;
   - the store salt: the digests of roles.edn, actors, signatures.edn and
-    pq-signers, which change who counts without touching any ticket;
+    pq-signers, and the role register's token (tik.cli-core/register-token),
+    which change who counts without touching any ticket;
   - now: a record is valid from the instant it was derived until the next
     instant at which a guard could change its verdict (see `horizon`).
 
@@ -89,7 +90,8 @@
   every warm record of the store stale."
   []
   (canonical/sha256-hex
-   (str/join "\n" (map #(str % " " (file-digest (io/file (core/root) %))) salt-files))))
+   (str/join "\n" (concat (map #(str % " " (file-digest (io/file (core/root) %))) salt-files)
+                          [(str "register " (core/register-token))]))))
 
 (defn- stat
   "The size and modification time of `f`, for files whose name may be

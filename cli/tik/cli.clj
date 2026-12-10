@@ -17,7 +17,7 @@
             [tik.audit :as audit]
             [tik.authoring :as authoring]
             [tik.bridge :as bridge]
-            [tik.cli-core :refer [*exit-fn* exit!]]
+            [tik.cli-core :as core :refer [*exit-fn* exit!]]
             [tik.design :as design]
             [tik.effects :as effects]
             [tik.gallery :as gallery]
@@ -26,6 +26,7 @@
             [tik.linting :as linting]
             [tik.passkey :as passkey]
             [tik.query :as query]
+            [tik.register-cmd :as register-cmd]
             [tik.rederive :as rederive]
             [tik.reporter-cmd :as reporter-cmd]
             [tik.review :as review]
@@ -419,7 +420,22 @@
                                                 decides who is in one today, so a hire
                                                 or departure takes effect on in-flight
                                                 tickets with no version bump and no
-                                                per-ticket migration
+                                                per-ticket migration. Each edit is
+                                                signed by a register authority
+  tik register init --key <k>[,<k2>] [--dry-run] mint the signed role register
+                                                (ADR 0039): the genesis names your keys
+                                                as its authorities and is signed by
+                                                each; declares you human, imports
+                                                roles.edn
+  tik register pin [--yes]                      show the register's root fingerprints;
+                                                --yes pins them for this store
+  tik register show [--edn]                     authorities, humans, roles, and the
+                                                edits that do not count
+  tik register authorities add|remove <actor> <key.pub>
+                                                change who may edit the register
+  tik register humans add <actor> <key.pub>…    declare an actor human, with the keys
+  tik register humans remove <actor>            it signs with; every other actor is an
+                                                agent
   tik lint [<process.edn>]                      lint a process definition; with no
                                                 argument, lint the STORE — open tickets
                                                 missing descriptions/titles/signatures
@@ -550,11 +566,12 @@
       "gallery" (gallery/cmd-gallery parsed)
       "lint"    (linting/cmd-lint parsed)
       "actor"   (admin/cmd-actor parsed)
+      "register" (register-cmd/cmd-register parsed)
       "key"     (key-cmd/cmd-key parsed)
       ;; `tik roles` alone is the read-only view; a positional makes it
       ;; the register's add/remove, so one noun owns one subject
       "roles"   (if (seq (:pos parsed))
-                  (admin/cmd-role parsed)
+                  (register-cmd/cmd-role parsed)
                   (query/cmd-roles parsed))
       "attest"  (admin/cmd-attest parsed)
       "passkey" (passkey/cmd-passkey parsed)
@@ -616,9 +633,16 @@
   for the local runner), and :transport, the briko.http Transport its
   webhooks are sent through (nil for the JDK client)."
   [argv io]
-  (letfn [(run [] (let [[cmd & more] argv]
-                    (dispatch cmd (merge (parse-args (vec more))
-                                         (select-keys io [:runner :transport])))))]
+  (letfn [(run [] (let [[cmd & more] argv
+                        parsed (parse-args (vec more))
+                        at (get-in parsed [:opts :at])]
+                    ;; one invocation reads the role register once, at the
+                    ;; instant it evaluates at (ADR 0039 point 3)
+                    (binding [core/*run-memo* (atom {})
+                              core/*register-at* (when (string? at)
+                                                   (try (java.time.Instant/parse at)
+                                                        (catch Exception _ nil)))]
+                      (dispatch cmd (merge parsed (select-keys io [:runner :transport]))))))]
     (if (System/getenv "TIK_DEBUG")
       (run)
       (try

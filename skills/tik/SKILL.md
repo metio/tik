@@ -106,7 +106,14 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   definition declares which roles exist and who starts in them; the
   register decides who is in one today, for every ticket at once. Use it
   for a hire or a departure: it takes effect on in-flight tickets
-  immediately, with no definition version bump and no `reprocess`.
+  immediately, with no definition version bump and no `reprocess`. The
+  register is a signed log (`tik register init|pin|show|authorities|humans`):
+  an edit counts only when one of its authorities signed it, so an agent
+  without an authority key cannot change membership, and a role a
+  definition declares `:admits :humans` (or that no definition declares)
+  never admits an agent. `tik roles add` refuses an edit that would not
+  count; a store without a register is told to run `tik register init`,
+  which only the maintainer runs, with their own key.
 - `tik whatif <id> k=v +PT48H retract:k` — counterfactual stage diff,
   nothing written. Use to check what a fact *would* unlock before setting it.
 - `tik plan [<file.html>]` — the dependency-link roadmap: ready / blocked /

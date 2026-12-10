@@ -48,9 +48,9 @@
         ;; the definitions ship their roles empty — who is in one lives in
         ;; the store's register, so a store that means to reach a signature
         ;; stage has to say who is in the role
-        _ (doseq [[role who] [["triager" "seb"] ["billing" "seb"]
-                              ["maintainer" "seb"]]]
-            (run "roles" "add" role who))
+        _ (spit (io/file root "roles.edn")
+                (pr-str {:triager {:members ["seb"]} :billing {:members ["seb"]}
+                         :maintainer {:members ["seb"]}}))
         id (str/trim (:out (run "new" (name process) "--title" "bundled")))]
     (when (seq sets) (apply run "set" id sets))
     {:root root :id id :run run :key key :env env}))
@@ -164,7 +164,9 @@
         ;; :triaged on the REGISTER and nothing else
         ci (as-actor store "ci")
         _ (ci "set" (:id store) "category=:billing" "severity=:low")
-        _ ((:run store) "roles" "add" "triager" "ci")
+        _ (spit (io/file (:root store) "roles.edn")
+                (pr-str {:triager {:members ["ci" "seb"]} :billing {:members ["seb"]}
+                         :maintainer {:members ["seb"]}}))
         tgz (bundle! store)
         dest (h/temp-dir! "tik-rederive-roles")]
     (bundle/untar-gz! tgz dest)

@@ -96,16 +96,23 @@ signature timestamps the entire ancestry beneath it.
 ## Roles
 
 ```sh
+tik register init --key ~/.ssh/id_ed25519_sk --dry-run
+tik register init --key ~/.ssh/id_ed25519_sk
+tik register pin --yes
 tik roles
 tik roles add triager alice
 tik roles remove triager bob
+tik register humans add alice ~/keys/alice.pub
+tik register show
 ```
 
 A process definition declares which roles exist and who starts in them; the
-store's register decides who is in one today, for every ticket at once. Use
-it for a hire or a departure — it takes effect on in-flight tickets
+store's role register decides who is in one today, for every ticket at once.
+Use it for a hire or a departure — it takes effect on in-flight tickets
 immediately, with no definition version bump and no per-ticket migration.
-See [Roles and authority](/authoring/roles-and-authority/).
+Every register edit is signed by one of the register's authorities, whose
+keys the register's first event names; `tik register init` creates the
+register with yours. See [Roles and authority](/authoring/roles-and-authority/).
 
 ## Published definitions
 

@@ -14,7 +14,7 @@
             [tik.dag :as dag]
             [tik.cli-core :refer [die exit! load-process-arg load-ticket now
                                   parse-when resolve-file resolve-id-soft
-                                  role-register stage-delta the-store]]
+                                  role-register roles-for stage-delta the-store]]
             [tik.event :as event]
             [tik.explain :as explain]
             [tik.lint :as lint]
@@ -275,7 +275,7 @@
         hash (process/process-hash proc)
         state (or pinned-state red/empty-state)
         ;; who is in a role comes from the store's register, as for status
-        roles (process/resolve-roles (:process/roles proc {}) (role-register))
+        roles (roles-for proc (role-register))
         t (now)
         ;; status seeds the fixpoint with every sticky stage the fold ever
         ;; reached; without that carry this lens shows a different answer

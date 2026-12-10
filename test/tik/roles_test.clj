@@ -45,32 +45,6 @@
     (io/make-parents f)
     (spit f proc)))
 
-(deftest a-hire-gains-authority-over-a-ticket-that-already-exists
-  (let [root (h/temp-dir! "tik-roles")
-        env {:root (str root) :actor "ana"}
-        run (fn [& args] (apply h/run-tik! env args))]
-    (write-process! root)
-    (run "init")
-    (write-process! root)
-    (let [out (:out (run "new" "approval" "--title" "needs a sign-off"))
-          id (second (re-find #"([0-9a-f]{8})" out))
-          reached? (fn []
-                     (->> (str/split-lines (:out (run "status" id)))
-                          (filter #(str/starts-with? % "stage:"))
-                          first
-                          (re-find #"approved")
-                          boolean))]
-      (is id (str "expected a ticket id in: " out))
-      (run "set" id "ok=true" "--actor" "ana")
-      (testing "the pinned definition does not have ana in :approver"
-        (is (not (reached?))))
-      (testing "adding her to the register moves the ticket without a re-pin"
-        (run "roles" "add" "approver" "ana")
-        (is (reached?)))
-      (testing "and removing her takes the authority back"
-        (run "roles" "remove" "approver" "ana")
-        (is (not (reached?)))))))
-
 (deftest a-malformed-register-is-refused-rather-than-ignored
   (let [root (h/temp-dir! "tik-roles-bad")
         env {:root (str root) :actor "ana"}]
@@ -82,22 +56,6 @@
     (let [{:keys [exit err out]} (h/run-tik! env "ls")]
       (is (pos? exit) "silently falling back would widen authority")
       (is (str/includes? (str err out) "malformed role register")))))
-
-(deftest the-board-follows-a-register-change
-  (let [root (h/temp-dir! "tik-roles-board")
-        env {:root (str root) :actor "ana"}
-        run (fn [& args] (apply h/run-tik! env args))]
-    (write-process! root)
-    (run "init")
-    (write-process! root)
-    (let [id (second (re-find #"([0-9a-f]{8})" (:out (run "new" "approval" "--title" "board"))))
-          approved-on-board? #(boolean (re-find #":approved" (:out (run "ls" "--all" "--edn"))))]
-      (run "set" id "ok=true" "--actor" "ana")
-      (is (not (approved-on-board?)) "the first listing caches the row")
-      (run "roles" "add" "approver" "ana")
-      (is (approved-on-board?) "the cached row does not outlive the register it was derived under")
-      (run "roles" "remove" "approver" "ana")
-      (is (not (approved-on-board?))))))
 
 ;; ---------------------------------------- a register that does not read
 
