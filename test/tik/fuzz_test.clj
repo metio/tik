@@ -436,6 +436,12 @@
     :gen (one gen-garbage-definition)}
    {:sym 'tik.process/signing-roles :f tik.process/signing-roles
     :gen (one gen-garbage-guard)}
+   ;; every definition in a store feeds the role kinds, including ones
+   ;; nobody linted, so a garbage definition among them is a value out
+   {:sym 'tik.process/role-kinds :f tik.process/role-kinds
+    :gen (one (gen/one-of [(gen/vector gen-garbage-definition 0 3) gen/any-equatable]))}
+   {:sym 'tik.process/role-kind-disagreements :f tik.process/role-kind-disagreements
+    :gen (one (gen/one-of [(gen/vector gen-garbage-definition 0 3) gen/any-equatable]))}
    ;; a schema is arbitrary EDN out of a definition somebody else wrote,
    ;; and these three are what stands between one and the evaluator —
    ;; so garbage in must be a value out, every time
