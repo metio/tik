@@ -7,6 +7,25 @@ tags: [upgrade, operations]
 Releases that need nothing from you have no entry here; the release notes
 list every change.
 
+## 2026.12.11
+
+`tik roles add` and `tik roles remove` write signed edits of the role
+register and no longer write `roles.edn`. In a store without a register they
+refuse and name `tik register init`. A store that keeps `roles.edn` derives
+under it as before. To move a store to the signed register, the maintainer
+runs, with their own key:
+
+```sh
+tik register init --key ~/.ssh/id_ed25519_sk --dry-run
+tik register init --key ~/.ssh/id_ed25519_sk
+tik register pin --yes
+```
+
+`init` imports `roles.edn`, which is not read afterwards. A role that no
+definition declares, or that a definition declares `:admits :humans`, admits
+only actors the register declares human, so an agent listed in such a role in
+`roles.edn` is not imported and loses that membership.
+
 ## 2026.11.30
 
 `tik rederive --serve` binds 127.0.0.1 unless `--host` names another
