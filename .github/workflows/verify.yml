@@ -30,6 +30,7 @@ jobs:
       process-tests: ${{ steps.detect.outcome == 'success' && steps.detect.outputs.process-tests || 'true' }}
       evidence: ${{ steps.detect.outcome == 'success' && steps.detect.outputs.evidence || 'true' }}
       native-smoke: ${{ steps.detect.outcome == 'success' && steps.detect.outputs.native-smoke || 'true' }}
+      native-darwin: ${{ steps.detect.outcome == 'success' && steps.detect.outputs.native-darwin || 'true' }}
       image: ${{ steps.detect.outcome == 'success' && steps.detect.outputs.image || 'true' }}
       lint: ${{ steps.detect.outcome == 'success' && steps.detect.outputs.lint || 'true' }}
     steps:
@@ -225,6 +226,14 @@ jobs:
             bb prepare
             bb clojure -P -M:dev
       - run: sh dev/native-smoke-controls.sh
+  native-darwin:
+    needs: changes
+    if: needs.changes.outputs.native-darwin == 'true'
+    # The release publishes an Apple silicon binary that only an Apple
+    # silicon runner can build. Pull requests that change what it is built
+    # from build it and run the release's smoke scripts against it.
+    name: Native darwin
+    uses: ./.github/workflows/native-darwin.yml
   image:
     needs: changes
     if: needs.changes.outputs.image == 'true'
@@ -262,7 +271,7 @@ jobs:
     # Single required check: mark only this one required in branch
     # protection and new jobs are covered automatically.
     name: Verify
-    needs: [changes, clojure, tla, lean, process-tests, evidence, native-smoke, image, lint]
+    needs: [changes, clojure, tla, lean, process-tests, evidence, native-smoke, native-darwin, image, lint]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

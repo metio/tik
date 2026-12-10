@@ -13,6 +13,10 @@ set -eu
 cd "$(dirname "$0")/.."
 bin=${1:-target/tik}
 work=$(mktemp -d)
+# sha256: the SHA-256 digest of stdin, through coreutils or Perl's shasum.
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi
+}
 trap 'rm -rf "${work}"' EXIT
 
 meta='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
@@ -35,11 +39,11 @@ if [ "${want_list}" != "${got_list}" ]; then
   status=1
 fi
 for f in $(cd skills && find . -type f | sed 's|^\./||' | sort); do
-  want="sha256:$(sha256sum "skills/${f}" | cut -d' ' -f1)"
+  want="sha256:$(sha256 < "skills/${f}" | cut -d' ' -f1)"
   listed=$(jq -r --arg u "skill://${f}" \
     'select(.id==0) | .result.skills[].resources[] | select(.uri==$u) | .digest' "${work}/out.jsonl")
   served="sha256:$(jq -j --arg id "${f}" 'select(.id==$id) | .result.contents[0].text' "${work}/out.jsonl" \
-    | sha256sum | cut -d' ' -f1)"
+    | sha256 | cut -d' ' -f1)"
   if [ "${listed}" = "${want}" ] && [ "${served}" = "${want}" ]; then
     echo "ok   skill://${f} ${want}"
   else

@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: The tik Authors
+# SPDX-License-Identifier: 0BSD
+
+name: Native darwin
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  build:
+    # native-image cannot cross-compile, so the Apple silicon binary is
+    # built on an Apple silicon runner. macos-15 is arm64 and older than
+    # macos-latest, so the binary also runs on macOS 15. The binary goes
+    # to the calling run as the artifact tik-darwin-aarch64; the release
+    # publishes it, pull requests only build and smoke it.
+    name: tik-darwin-aarch64
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: The runner is Apple silicon
+        run: test "$(uname -s)-$(uname -m)" = Darwin-arm64
+      # Only the build's toolchain: the lint and docs tools of .breto.edn
+      # play no part here. A scratch project's clojure command would run in
+      # that project, so a clojure on PATH runs babashka's in the checkout.
+      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+        with:
+          registries: github:metio/toolchains
+          packages: "@graalvm @clojure"
+      - name: Run clojure through babashka in the checkout
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/clojure-bin"
+          mkdir -p "${dir}"
+          printf '#!/bin/sh\nexec bb clojure "$@"\n' > "${dir}/clojure"
+          chmod 0755 "${dir}/clojure"
+          echo "${dir}" >> "${GITHUB_PATH}"
+      - name: Build the uberjar and native binary
+        # macOS has no static linking, so zlib and libSystem link
+        # dynamically from the system.
+        env:
+          TIK_LINK: dynamic
+        run: sh dev/build-native.sh
+      - name: The binary is an arm64 Mach-O with an ad-hoc code signature
+        # Apple silicon runs no unsigned arm64 code; the linker signs the
+        # binary ad hoc, which codesign must find intact.
+        run: |
+          set -euo pipefail
+          file target/tik
+          file target/tik | grep -q 'Mach-O 64-bit executable arm64'
+          codesign -dv --verbose=2 target/tik 2>&1 | tee "${RUNNER_TEMP}/codesign.txt"
+          grep -q '^Signature=adhoc' "${RUNNER_TEMP}/codesign.txt"
+          codesign --verify --strict target/tik
+          otool -L target/tik
+          vtool -show-build target/tik
+      - name: The native binary serves the skills in skills/ byte for byte
+        run: sh dev/native-skill-smoke.sh target/tik
+      - name: The native binary runs the local service, the bridges, backend and notify
+        run: sh dev/native-smoke.sh target/tik
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tik-darwin-aarch64
+          path: target/tik
+          if-no-files-found: error
+          retention-days: 7

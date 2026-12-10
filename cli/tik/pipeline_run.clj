@@ -86,9 +86,15 @@
     (= "runtime" (get props "org.graalvm.nativeimage.imagecode"))
     (when-let [exe (get props "tik.self.exe")] [[exe] []])))
 
-(defn- own-executable []
-  (try (str (java.nio.file.Files/readSymbolicLink (.toPath (File. "/proc/self/exe"))))
-       (catch Exception _ nil)))
+(defn- own-executable
+  "This process's executable: the /proc link on Linux, and the process
+  table's command where there is no /proc, as on macOS."
+  []
+  (or (try (str (java.nio.file.Files/readSymbolicLink (.toPath (File. "/proc/self/exe"))))
+           (catch Exception _ nil))
+      (try (let [^java.util.Optional command (.command (.info (java.lang.ProcessHandle/current)))]
+             (.orElse command nil))
+           (catch Exception _ nil))))
 
 (defn runtime-properties
   "The properties `self-command` reads, from this process."
