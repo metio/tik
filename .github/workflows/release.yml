@@ -45,7 +45,7 @@ jobs:
     name: Native darwin
     needs: prepare
     if: needs.prepare.outputs.needed == 'true'
-    uses: ./.github/workflows/native-darwin.yml
+    uses: ./.github/workflows/native-darwin.yml # zizmor: ignore[self-repository] runs the copy in this commit
 
   release:
     name: Release

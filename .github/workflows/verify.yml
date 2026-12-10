@@ -233,7 +233,7 @@ jobs:
     # silicon runner can build. Pull requests that change what it is built
     # from build it and run the release's smoke scripts against it.
     name: Native darwin
-    uses: ./.github/workflows/native-darwin.yml
+    uses: ./.github/workflows/native-darwin.yml # zizmor: ignore[self-repository] runs the copy in this commit
   image:
     needs: changes
     if: needs.changes.outputs.image == 'true'
