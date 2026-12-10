@@ -145,11 +145,12 @@
             live (map :ticket per-ticket)]
         (is (= #{(:up ids) (:down ids) (:ready ids) (:dangling ids)} (set (map str live)))
             "the settled ticket is skipped")
-        (doseq [id [(:down ids) (:ready ids) (:dangling ids)]]
-          (is (= 1 (reads-of counts id)) (str "a ticket nothing depends on is read once: " id)))
-        (is (= 2 (reads-of counts (:up ids))) "once for itself, once as :down's upstream")
-        (is (= 1 (reads-of counts (:done ids))) "once as :ready's upstream")
+        (doseq [id [(:up ids) (:down ids) (:ready ids) (:dangling ids)]]
+          (is (= 1 (reads-of counts id))
+              (str "a live ticket is read once, never again as an upstream: " id)))
+        (is (zero? (reads-of counts (:done ids)))
+            "a settled upstream is read from its row, never from its log")
         (is (= (get counts 'tik.cli-core/ticket-ctx) (get counts 'tik.reduce/ticket-state))
             "every fold is the fold of a log read")
         (is (= (get counts 'tik.cli-core/ticket-ctx) (get counts 'tik.stage/effective-reached))
-            "and one stage evolution per read: contributions for a live ticket, settled? for an upstream")))))
+            "and one stage evolution per read, for a live ticket's contributions")))))

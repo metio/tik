@@ -10,9 +10,9 @@
   (:require [clojure.string :as str]
             [tik.args :refer [parse-value]]
             [tik.causal :as causal]
-            [tik.cli-core :refer [cache-flush! display-title eval-instant link-facts
-                                  link-row-lines link-rows load-ticket now resolve-id-soft
-                                  the-store ticket-ctx ticket-row]]
+            [tik.cli-core :refer [*chosen-instant?* cache-flush! call-with-cache-rows display-title eval-instant link-facts
+                                  link-row-lines link-rows link-target-ids load-ticket now resolve-id-soft
+                                  the-store ticket-ctx ticket-row ticket-row-alone]]
             [tik.derivation-cache :as dc]
             [tik.explain :as explain]
             [tik.next :as next-lens]
@@ -40,14 +40,15 @@
   many logs, so it lives in porcelain). A caller that already folded the
   ticket passes its `state`, which holds the link facts, and one that
   resolves the same targets again passes `resolve-target`, a memo of
-  resolve-id-soft over `s`."
+  resolve-id-soft over `s`. Whether an upstream is settled is read from
+  its derivation cache row, which ticket-row derives again whenever the
+  row does not answer for the upstream's log at `t`."
   ([s t id] (unmet-deps s t id (:state (ticket-ctx s id))))
   ([s t id state] (unmet-deps s t id state #(resolve-id-soft s %)))
   ([s t _id state resolve-target]
    (unmet-links (link-facts state)
                 resolve-target
-                #(let [{:keys [process events roles]} (ticket-ctx s %)]
-                   (next-lens/settled? process events t roles)))))
+                #(:settled? (ticket-row-alone s t %)))))
 
 (defn rows-resolver
   "resolve-id-soft over the ids of derived `rows` instead of the store:
@@ -63,7 +64,9 @@
               (let [hits (into [] (comp (filter #(str/starts-with? % p)) (take 2)) ids)]
                 (when (= 1 (count hits)) (get full (first hits))))))))))
 
-(defn cmd-status [{:keys [pos opts]}]
+(defn- status*
+  "cmd-status once the row cache is bound for its instant."
+  [{:keys [pos opts]}]
   (let [s (the-store)
         {:keys [id events state process roles missing-parents]}
         (load-ticket s (first pos))
@@ -74,8 +77,14 @@
         ;; or as text; each is resolved once for the whole command
         resolve-text (memoize #(resolve-id-soft s %))
         resolve-target #(resolve-text (str %))
-        blocked (vec (unmet-deps s t id state resolve-target))
-        shown-links (vec (sort-by :sort (link-rows s t (link-facts state) resolve-target)))
+        links (link-facts state)
+        ;; the dependencies are among the links, so one pass over the
+        ;; cache file reads every row both need
+        [blocked shown-links]
+        (call-with-cache-rows
+         (link-target-ids links resolve-target)
+         #(vector (vec (unmet-deps s t id state resolve-target))
+                  (vec (sort-by :sort (link-rows s t links resolve-target)))))
         blocks (explain/explain process events t roles reached state)
         fact-entry (fn [path]
                      (select-keys (red/fact-status state path)
@@ -154,6 +163,13 @@
     (print (paint-explain
             (explain/render blocks))))
     (cache-flush!)))
+
+(defn cmd-status
+  "tik status: one ticket's derived stage, facts, links and frontier. At
+  an --at instant nothing is read from or written to the row cache."
+  [{:keys [opts] :as argv}]
+  (binding [*chosen-instant?* (some? (:at opts))]
+    (status* argv)))
 
 (defn- no-frontier
   "Why explain has nothing to say. It covers the FRONTIER — unreached
