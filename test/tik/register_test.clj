@@ -6,6 +6,7 @@
   case here; the CLI half (reading sidecars, verifying them) has its own
   tests."
   (:require [clojure.set :as set]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
@@ -36,7 +37,7 @@
          out (ByteArrayOutputStream.)]
      (.write out (ssh-string (.getBytes ^String type "UTF-8")))
      (.write out (ssh-string point))
-     (when (.startsWith ^String type "sk-")
+     (when (str/starts-with? type "sk-")
        (.write out (ssh-string (.getBytes "ssh:" "UTF-8"))))
      (str type " " (.encodeToString (Base64/getEncoder) (.toByteArray out))))))
 

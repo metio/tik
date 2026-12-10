@@ -340,10 +340,11 @@
            entry (cond
                    (= id (:event/id genesis)) (first (filter #(= (:event/actor e) (:actor %))
                                                              (get-in e [:event/body :fact/value])))
-                   (nil? genesis) nil
-                   (contains? revoked id) nil
-                   (not (contains? (ancestry id) (:event/id genesis))) nil
-                   (not (valid-value? path (get-in e [:event/body :fact/value]))) nil
+                   (or (nil? genesis)
+                       (contains? revoked id)
+                       (not (contains? (ancestry id) (:event/id genesis)))
+                       (not (valid-value? path (get-in e [:event/body :fact/value]))))
+                   nil
                    :else (signing-entry sigs e auth))]
        (cond-> (assoc-in acc [:auth id] auth)
          entry (assoc-in [:credited id] entry))))
@@ -491,10 +492,10 @@
                 :let [kind (get kinds r)
                       entry (merge (get pinned-roles r) (get from-register r))
                       members (vec (:members entry))
-                      filtered (cond
-                                 (= :humans kind) (filterv human? members)
-                                 (and (nil? kind) (contains? from-register r)) (filterv human? members)
-                                 :else members)]]
+                      filtered (if (or (= :humans kind)
+                                       (and (nil? kind) (contains? from-register r)))
+                                 (filterv human? members)
+                                 members)]]
             [r (assoc entry :members filtered)]))))
 
 (defn kind-violations
