@@ -10,8 +10,8 @@
   (:require [clojure.string :as str]
             [tik.args :refer [parse-value]]
             [tik.causal :as causal]
-            [tik.cli-core :refer [*chosen-instant?* cache-flush! display-title eval-instant link-facts
-                                  link-row-lines link-rows load-ticket now resolve-id-soft
+            [tik.cli-core :refer [*chosen-instant?* cache-flush! call-with-cache-rows display-title eval-instant link-facts
+                                  link-row-lines link-rows link-target-ids load-ticket now resolve-id-soft
                                   the-store ticket-ctx ticket-row ticket-row-alone]]
             [tik.derivation-cache :as dc]
             [tik.explain :as explain]
@@ -77,8 +77,14 @@
         ;; or as text; each is resolved once for the whole command
         resolve-text (memoize #(resolve-id-soft s %))
         resolve-target #(resolve-text (str %))
-        blocked (vec (unmet-deps s t id state resolve-target))
-        shown-links (vec (sort-by :sort (link-rows s t (link-facts state) resolve-target)))
+        links (link-facts state)
+        ;; the dependencies are among the links, so one pass over the
+        ;; cache file reads every row both need
+        [blocked shown-links]
+        (call-with-cache-rows
+         (link-target-ids links resolve-target)
+         #(vector (vec (unmet-deps s t id state resolve-target))
+                  (vec (sort-by :sort (link-rows s t links resolve-target)))))
         blocks (explain/explain process events t roles reached state)
         fact-entry (fn [path]
                      (select-keys (red/fact-status state path)

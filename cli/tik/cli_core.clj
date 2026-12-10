@@ -745,18 +745,23 @@
 
 (defn call-with-cache-rows
   "Calls `f` with the derivation cache entries of tickets `ids` read in one
-  pass over the cache file, for a command that shows several tickets alone:
-  each such entry otherwise costs a scan of the whole file. A loaded cache,
-  fewer than two ids, or a file that cannot be read in one pass leave `f`
-  to read as it would alone."
+  pass over the cache file, for a command that looks up tickets alone:
+  each lookup otherwise costs a scan of the whole file, and a command may
+  look up the same ticket more than once (status asks a dependency both
+  whether it is settled and how to show it). Inside a reading that
+  already holds every one of `ids`, `f` reads from it. A loaded cache, no
+  ids, or a file that cannot be read in one pass leave `f` to read as it
+  would alone."
   [ids f]
   (let [ids (into #{} (map str) ids)]
-    (if-let [entries (when (and (< 1 (count ids))
-                                (not (get @cache-state (cache-key))))
-                       (read-cache-rows ids))]
-      (binding [*cache-rows* {:ids ids :entries entries}]
-        (f))
-      (f))))
+    (if (and *cache-rows* (every? (:ids *cache-rows*) ids))
+      (f)
+      (if-let [entries (when (and (seq ids)
+                                  (not (get @cache-state (cache-key))))
+                         (read-cache-rows ids))]
+        (binding [*cache-rows* {:ids ids :entries entries}]
+          (f))
+        (f)))))
 
 (defn cache-entries
   "The derivation cache entries of the current store, read from its cache file on first use."
@@ -1227,6 +1232,11 @@
        :rest (str (or (link/describe ref) target)
                   "  [" (safe-name rel) "]")}))))
 
+(defn link-target-ids
+  "The ticket ids `links` name, as `resolve-target` resolves their targets."
+  [links resolve-target]
+  (keep (comp resolve-target link-target :target) links))
+
 (defn link-rows
   "link-row of each of `links`, in order. Every target is resolved before
   any row is derived, so the targets' derivation cache entries are read in
@@ -1235,8 +1245,8 @@
   is resolved once."
   ([s t links] (link-rows s t links (memoize #(resolve-id-soft s %))))
   ([s t links resolve-target]
-   (let [ids (keep (comp resolve-target link-target :target) links)]
-     (call-with-cache-rows ids #(mapv (fn [l] (link-row s t l resolve-target)) links)))))
+   (call-with-cache-rows (link-target-ids links resolve-target)
+                         #(mapv (fn [l] (link-row s t l resolve-target)) links))))
 
 (defn link-row-lines
   "Link rows of link-row, already sorted, rendered for humans; `only`

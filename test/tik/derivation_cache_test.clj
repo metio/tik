@@ -317,7 +317,7 @@
     (is (nil? (core/horizon timed-process events (plus c "PT3H"))))
     (is (nil? (core/horizon (dissoc timed-process :process/stages) events (plus c "PT3H"))))
     (is (= c (core/horizon {:process/stages [{:guards [[:elapsed-since :ticket/create "soon"]]}]}
-                         events c))
+                           events c))
         "a duration that does not parse makes the record uncacheable")
     (is (= c (core/horizon timed-process [{:event/at "2031-01-01T00:00:00Z"}] c))
         "so does an instant that is not an Instant")))
