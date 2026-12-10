@@ -55,13 +55,14 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          umask 0002
+          # breto refuses a project in a directory others may write to, so
+          # only the install runs under the wider umask.
           project="${RUNNER_TEMP}/breto/graalvm"
           mkdir -p "${project}"
           printf '{:packages ["@graalvm"]}\n' > "${project}/.breto.edn"
           breto allow --dir "${project}"
           out="${RUNNER_TEMP}/breto/graalvm.env"
-          breto env --dir "${project}" --shell github > "${out}"
+          ( umask 0002 && breto env --dir "${project}" --shell github ) > "${out}"
           grep -E '^(JAVA_HOME|GRAALVM_HOME)=' "${out}" >> "${GITHUB_ENV}"
           sed -n 's/^BRETO_ENV_BIN=//p' "${out}" >> "${GITHUB_PATH}"
       - name: Run clojure through babashka in the checkout
