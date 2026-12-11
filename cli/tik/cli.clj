@@ -30,6 +30,7 @@
             [tik.reporter-cmd :as reporter-cmd]
             [tik.review :as review]
             [tik.storeops :as storeops]
+            [tik.submit :as submit]
             [tik.workcmd :as workcmd]
             [tik.write :as write]))
 
@@ -334,6 +335,13 @@
   tik agent actions|set|attest <id> --actor A   the GATED agent surface: only what the
                                                 frontier admits for the role; everything
                                                 else is refused with the derived reason
+  tik prepare set <id> k=v --actor A            the bytes of the event `tik agent` would
+          | attest <id> <claim-edn>             append for A, for A to sign with ssh-keygen
+                                                -Y sign -n tik-event (a key or a key.pub
+                                                ssh-agent holds); writes nothing
+  tik submit <id> <event-b64> <sig-b64>         store a client-signed event once the
+          [<pq-sig-b64>] [--as A]               admission gate admits it for actor A;
+                                                exits 3 when it refuses anything
   tik witness <id> [--key K]                    countersign the head(s): one signature
                                                 timestamps the entire ancestry
   tik anchor                                    countersign every ticket's heads with the
@@ -559,6 +567,8 @@
       "root"    (audit/cmd-root parsed)
       "import"  (audit/cmd-import parsed)
       "admit"   (audit/cmd-admit parsed)
+      "prepare" (submit/cmd-prepare parsed)
+      "submit"  (submit/cmd-submit parsed)
       "author"  (authoring/cmd-author parsed)
       "bundle"  (audit/cmd-bundle parsed)
       "rederive" (rederive/cmd-rederive parsed)
