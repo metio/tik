@@ -46,25 +46,7 @@ jobs:
       - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
         with:
           registries: github:metio/toolchains
-          packages: ${{ runner.os == 'macOS' && '@clojure' || '@graalvm @clojure' }}
-      - name: Install GraalVM under a umask that keeps its file modes
-        # GraalVM's macOS archive holds group-writable files. breto unpacks
-        # a file the umask narrowed by restoring its mode through
-        # /proc/self/fd, which macOS lacks, so under the runner's umask 022
-        # the unpack fails. Under 002 nothing needs restoring.
-        if: runner.os == 'macOS'
-        run: |
-          set -euo pipefail
-          # breto refuses a project in a directory others may write to, so
-          # only the install runs under the wider umask.
-          project="${RUNNER_TEMP}/breto/graalvm"
-          mkdir -p "${project}"
-          printf '{:packages ["@graalvm"]}\n' > "${project}/.breto.edn"
-          breto allow --dir "${project}"
-          out="${RUNNER_TEMP}/breto/graalvm.env"
-          ( umask 0002 && breto env --dir "${project}" --shell github ) > "${out}"
-          grep -E '^(JAVA_HOME|GRAALVM_HOME)=' "${out}" >> "${GITHUB_ENV}"
-          sed -n 's/^BRETO_ENV_BIN=//p' "${out}" >> "${GITHUB_PATH}"
+          packages: "@graalvm @clojure"
       - name: Run clojure through babashka in the checkout
         run: |
           set -euo pipefail
