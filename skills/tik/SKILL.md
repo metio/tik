@@ -18,8 +18,12 @@ stages **derive themselves**. You never set a status.
 ## Is this a tik store?
 
 A directory is a store if it (or an ancestor) holds `tickets/`, a `tik.db`,
-or `.tik/`. Commands find it git-style: `TIK_ROOT` env wins, else the
-nearest ancestor with such a marker, else the current directory. Signing
+or `.tik/`. Commands find it git-style: `TIK_ROOT` env wins, then the store
+`tik --store <name> …` (before the verb) or `TIK_STORE` names in the host's
+registry `~/.config/tik/stores.edn`, whose entry also supplies the actor,
+else the nearest ancestor with such a marker, else the current directory.
+`tik store which` names the registered store a command here acts on and
+exits 1 when there is none. Signing
 needs `TIK_KEY` (a path to an ed25519 private key) and `TIK_ACTOR` (your
 actor name, registered in the store's `actors` file: letters, digits and
 `._@+-` only). Confirm with `tik ls`. Post-quantum composite keys

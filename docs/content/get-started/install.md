@@ -95,8 +95,37 @@ outside the store.
 
 ## Where a store lives
 
-Commands find a store the way git does: `TIK_ROOT` wins, otherwise the
-nearest ancestor directory holding `tickets/`, `tik.db`, or `.tik/`,
-otherwise the current directory. `tik init` marks one explicitly —
+Commands find a store the way git does: `TIK_ROOT` wins, then the store
+`tik --store <name>` or `TIK_STORE` names in the host's store registry,
+otherwise the nearest ancestor directory holding `tickets/`, `tik.db`, or
+`.tik/`, otherwise the current directory. `tik init` marks one explicitly —
 `--sqlite` for the single-file backend, `--hidden` to keep everything
 inside `.tik/` when the store sits above several repositories.
+
+### Naming stores on one host
+
+`~/.config/tik/stores.edn` (below `$XDG_CONFIG_HOME` when it is set) names
+every store of the host, with its root, the organisation it belongs to
+and the actor you act as in it:
+
+```clojure
+{:stores {:work {:root "~/work/.tik" :org "work" :actor "alice"}
+          :home {:root "~/home/.tik" :org "home" :actor "alice"}}}
+```
+
+`tik --store work ls` and `TIK_STORE=work tik ls` then work from any
+directory, and sign as the entry's actor unless `--actor` or `TIK_ACTOR`
+names another. The flag goes before the command and beats `TIK_STORE`;
+`TIK_ROOT` beats both. `:root` names the store root itself, the `.tik`
+directory of a hidden store. A name the registry does not hold, or a
+malformed registry, is refused rather than falling back to the directory
+walk.
+
+`tik store ls` lists the registry and marks the store a command here acts
+on, and `tik store which` prints that store's name, or `--edn` its
+entry, and exits 1 when the registry does not name it. A wrapper that
+must sign only in a registered store runs it first.
+
+An entry may name a store on a tik server with `:url` (https, or http to
+a loopback address) instead of `:root`. This release has no remote mode
+to open it with, so a command given such a name is refused.

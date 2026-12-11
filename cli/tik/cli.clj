@@ -29,6 +29,7 @@
             [tik.rederive :as rederive]
             [tik.reporter-cmd :as reporter-cmd]
             [tik.review :as review]
+            [tik.store-registry :as registry]
             [tik.storeops :as storeops]
             [tik.workcmd :as workcmd]
             [tik.write :as write]))
@@ -50,8 +51,14 @@
                                                 (where events live; `tik reprocess`
                                                 moves a TICKET to newer rules)
                                                 Commands find the store git-style:
-                                                TIK_ROOT, else the nearest ancestor
-                                                with .tik/ or tickets/, else here
+                                                TIK_ROOT, else the store
+                                                `tik --store <name> …` or TIK_STORE
+                                                names in ~/.config/tik/stores.edn,
+                                                else the nearest ancestor with
+                                                .tik/ or tickets/, else here
+  tik store ls [--edn]                          the stores this host's registry names
+  tik store which [--edn]                       the registered store a command here
+                                                acts on; exit 1 when it is not named
   tik adopt <process|template.edn>              bring a library process into this store:
             [--params <p.edn>]                  a plain definition is copied; a template
                                                 (:tik/params) is filled — interactively by
@@ -599,6 +606,21 @@
 
     nil))
 
+(defn- store-prefix
+  "argv split into the store name a leading `--store <name>` (or
+  `--store=<name>`) gives and the rest. Only a flag BEFORE the verb names
+  the store: after it, `--store` is the verb's own option (notify, the
+  bridges). A leading `--store` without a name is an empty string, which
+  the caller refuses."
+  [argv]
+  (let [[a b & more] argv]
+    (cond
+      (= "--store" a) (if (and (string? b) (not (str/starts-with? b "--")))
+                        [b (vec more)]
+                        ["" (vec (rest argv))])
+      (and (string? a) (str/starts-with? a "--store=")) [(subs a 8) (vec (rest argv))]
+      :else [nil (vec argv)])))
+
 (defn- dispatch-guarded
   "dispatch with the standard escape handling every entry point shares:
   an ex-info becomes its own one-line message (the kernel already words
@@ -616,9 +638,14 @@
   for the local runner), and :transport, the briko.http Transport its
   webhooks are sent through (nil for the JDK client)."
   [argv io]
-  (letfn [(run [] (let [[cmd & more] argv]
-                    (dispatch cmd (merge (parse-args (vec more))
-                                         (select-keys io [:runner :transport])))))]
+  (letfn [(run [] (let [[store-name argv] (store-prefix argv)
+                        [cmd & more] argv]
+                    (when (or (= "" store-name) (and store-name (nil? cmd)))
+                      (throw (ex-info "--store needs a store name before the command: tik --store <name> <command> …"
+                                      {:reason :registry/bad-name})))
+                    (binding [registry/*selected* store-name]
+                      (dispatch cmd (merge (parse-args (vec more))
+                                           (select-keys io [:runner :transport]))))))]
     (if (System/getenv "TIK_DEBUG")
       (run)
       (try

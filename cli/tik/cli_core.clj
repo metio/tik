@@ -35,6 +35,7 @@
             [tik.stage :as stage]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
+            [tik.store-registry :as registry]
             [tik.text :refer [safe-name]]
             [tik.verify :as verify])
   (:import (java.io File)
@@ -70,7 +71,8 @@
   "The store root: the bound store context's (tik.context, one store of a
   multi-store backend) first; then a bound *root*, so one process can
   derive several stores in turn; then TIK_ROOT (scripts, multi-store
-  work); else discovery; else the cwd — which is what makes a fresh
+  work); then the store `--store` or TIK_STORE names in the host's
+  registry (tik.store-registry); else discovery; else the cwd — which is what makes a fresh
   directory become a store the moment `tik new` runs in it. A strict
   multi-store process outside any store context throws instead of
   discovering, so a write that forgot its store lands nowhere."
@@ -78,15 +80,15 @@
   (cond
     context/*store* (:root context/*store*)
     *root* *root*
-    :else (or (context/env "TIK_ROOT") @discovered-root ".")))
+    :else (or (context/env "TIK_ROOT") (:root (registry/named-entry)) @discovered-root ".")))
 
 (defn store-established?
   "Is a real store reachable — a marker found on the upward walk, or
-  TIK_ROOT pointing at one — versus `root` falling back to the cwd? The
+  TIK_ROOT or a registered store name pointing at one — versus `root` falling back to the cwd? The
   empty-board guidance leads with `tik init` only when it is NOT, so a
   fresh directory is told how to become a store deliberately."
   []
-  (boolean (or context/*store* (context/env "TIK_ROOT") @discovered-root)))
+  (boolean (or context/*store* (context/env "TIK_ROOT") (registry/named-entry) @discovered-root)))
 
 (def ^:private last-now
   "The last instant `now` handed out, so the next one is never the same."
