@@ -494,16 +494,22 @@
 (defn cmd-roles
   "Who gates what: every role on the open board with its members and
   the stages waiting on its signature — the admin's inverse of
-  next --role, derived from the definitions open tickets actually pin."
+  next --role, derived from the definitions open tickets actually pin.
+  Only the tickets whose derivation cache row is not settled are
+  derived."
   [{:keys [opts]}]
   (let [s (the-store)
         t (now)
         ;; pairs, not definitions: membership comes from the resolved
         ;; roles the ticket actually derives under, so the view reports
         ;; who can sign today rather than who the pin was minted with
+        ;; a settled ticket gates nothing, and its derivation cache row
+        ;; says so without its log being read; ticket-row derives again
+        ;; whenever the row does not answer for the log at `t`
+        open-ids (vec (remove #(:settled? (ticket-row s t %)) (store/ticket-ids s)))
+        _ (cache-flush!)
         procs (distinct
-               (for [{:keys [events process roles]} (all-ticket-ctx s)
-                     :when (not (next-lens/settled? process events t roles))]
+               (for [{:keys [process roles]} (all-ticket-ctx s open-ids)]
                  [process roles]))
         ;; distinct on the RENDERED row: several archived versions of
         ;; one process may be pinned; identical gating collapses

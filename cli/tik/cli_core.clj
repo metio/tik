@@ -621,15 +621,17 @@
   stderr, never taking a whole-store view down. This is the one-poisoned-
   ticket-never-hides-the-healthy invariant, shared by every consumer
   instead of re-implemented (or forgotten) per command. Cache-gated
-  loops (cmd-next) that avoid the full fold on purpose do NOT use this."
-  [s]
-  (keep (fn [id]
-          (try (assoc (ticket-ctx s id) :id id :store s)
-               (catch clojure.lang.ExceptionInfo e
-                 (binding [*out* *err*]
-                   (println (str "skipping " (sid id) ": " (ex-message e))))
-                 nil)))
-        (store/ticket-ids s)))
+  loops (cmd-next) that avoid the full fold on purpose do NOT use this.
+  With `ids`, only those tickets, in that order."
+  ([s] (all-ticket-ctx s (store/ticket-ids s)))
+  ([s ids]
+   (keep (fn [id]
+           (try (assoc (ticket-ctx s id) :id id :store s)
+                (catch clojure.lang.ExceptionInfo e
+                  (binding [*out* *err*]
+                    (println (str "skipping " (sid id) ": " (ex-message e))))
+                  nil)))
+         ids)))
 
 (def cache-state
   "The derived-row cache of every store this process has read, by store
