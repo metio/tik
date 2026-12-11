@@ -413,7 +413,9 @@ fi
 # holds it, and in-process where it does not, as on macOS. Each variant
 # sweeps once while another process holds the lock, which must defer the
 # commit, and once more after the holder is gone, which must commit the
-# files the first sweep left pending.
+# files the first sweep left pending. A blob the sweep stores beside a
+# ticket is written outside the store's recorded writes, so no bridge
+# commit names it, and the checks leave tickets/*/blobs/ out.
 git_store() {
   s="${work}/$1"
   mkdir -p "${s}/processes"
@@ -427,24 +429,28 @@ git_store() {
   git -C "${s}" commit -q -m "the store" >> "${s}.init" 2>&1
 }
 
-# hold_lock <kind> <file>: start a process holding the lock on <file> and
-# print its pid once it holds it. flock takes flock(2), bb a JVM file lock
-# (fcntl), perl flock(2) through Perl's own call. Each holder is one
-# process that keeps the lock until it ends, and none keeps this
-# function's output open, so the command substitution returns at once.
+# hold_lock <kind> <file>: start a process holding the lock on <file>,
+# true once it holds it. flock takes flock(2), bb a JVM file lock (fcntl),
+# perl flock(2) through Perl's own call. The holder lets go once
+# release_lock creates the release file and removes the held file after
+# it did; it never keeps this script's output open. A kill would not do:
+# bb is often a wrapper script whose child keeps the lock.
 hold_lock() {
-  rm -f "${work}/held"
+  rm -f "${work}/held" "${work}/release"
   case "$1" in
-    flock) sh -c 'exec 8> "$1" && flock 8 && touch "$2" && exec sleep 60' sh "$2" "${work}/held" > /dev/null 2>&1 & ;;
-    bb) bbx -e "(let [ch (java.nio.channels.FileChannel/open (.toPath (java.io.File. \"$2\")) (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))] (when (.tryLock ch) (spit \"${work}/held\" \"\") (Thread/sleep 60000)))" > /dev/null 2>&1 & ;;
-    perl) perl -e 'use Fcntl qw(:DEFAULT :flock); sysopen(my $f, $ARGV[0], O_RDWR|O_CREAT) or die; flock($f, LOCK_EX) or die; open(my $h, ">", $ARGV[1]); close $h; sleep 60' "$2" "${work}/held" > /dev/null 2>&1 & ;;
+    flock) sh -c 'exec 8> "$1" && flock 8 && touch "$2" && while [ ! -e "$3" ]; do sleep 0.1; done && exec 8>&- && rm -f "$2"' \
+             sh "$2" "${work}/held" "${work}/release" > /dev/null 2>&1 & ;;
+    bb) bbx -e "(let [ch (java.nio.channels.FileChannel/open (.toPath (java.io.File. \"$2\")) (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))] (when (.tryLock ch) (spit \"${work}/held\" \"\") (while (not (.exists (java.io.File. \"${work}/release\"))) (Thread/sleep 100)) (.close ch) (.delete (java.io.File. \"${work}/held\"))))" > /dev/null 2>&1 & ;;
+    perl) perl -e 'use Fcntl qw(:DEFAULT :flock); sysopen(my $f, $ARGV[0], O_RDWR|O_CREAT) or die; flock($f, LOCK_EX) or die; open(my $h, ">", $ARGV[1]); close $h; select(undef, undef, undef, 0.1) until -e $ARGV[2]; close $f; unlink $ARGV[1]' \
+            "$2" "${work}/held" "${work}/release" > /dev/null 2>&1 & ;;
   esac
-  holder=$!
-  if ! wait_on "${holder}" 30 test -e "${work}/held"; then
-    kill "${holder}" 2>/dev/null || true
-    return 1
-  fi
-  echo "${holder}"
+  wait_on $! 60 test -e "${work}/held"
+}
+
+# release_lock: let the holder go and wait until it has.
+release_lock() {
+  touch "${work}/release"
+  wait_for 30 test ! -e "${work}/held"
 }
 
 # commit_variant <name> <holder kind> [PATH]: the deferred and the
@@ -462,15 +468,17 @@ commit_variant() {
  :token {:command "printf %s gh-smoke-token"} :actions {:lookback "P14D"}
  :git {:lock "tik-bridge.lock" :lock-timeout 1}}
 CFG
-  if ! holder=$(hold_lock "${kind}" "${s}/.git/tik-bridge.lock"); then
+  if ! hold_lock "${kind}" "${s}/.git/tik-bridge.lock"; then
     fail "git commit ${name}: ${kind} could not take the lock"
     return 0
   fi
   held_exit=0
   PATH="${path}" TIK_ROOT="${s}" as_bridge bridge github --config "${out}.edn" > "${out}.held" 2>&1 \
     || held_exit=$?
-  kill "${holder}" 2>/dev/null || true
-  wait "${holder}" 2>/dev/null || true
+  if ! release_lock; then
+    fail "git commit ${name}: ${kind} did not let go of the lock"
+    return 0
+  fi
   if [ "${held_exit}" -ne 0 ] || ! grep -q '^git: commit deferred: the lock .* was not free within 1 s' "${out}.held"; then
     fail "git commit ${name}: a sweep did not defer while ${kind} held the lock" "${out}.held"
     return 0
@@ -482,8 +490,9 @@ CFG
   if ! PATH="${path}" TIK_ROOT="${s}" as_bridge bridge github --config "${out}.edn" > "${out}.free" 2>&1 \
      || ! grep -q '^git: committed [1-9][0-9]* file(s) of bridge github' "${out}.free" \
      || [ "$(git -C "${s}" rev-list --count HEAD)" != 2 ] \
-     || [ -n "$(git -C "${s}" status --porcelain -- tickets)" ]; then
-    fail "git commit ${name}: the sweep after ${kind} let go did not commit the pending files" "${out}.free"
+     || git -C "${s}" status --porcelain -- tickets | grep -v -q '/blobs/'; then
+    { git -C "${s}" log --oneline; git -C "${s}" status --porcelain; } > "${out}.git" 2>&1
+    fail "git commit ${name}: the sweep after ${kind} let go did not commit the pending files" "${out}.free" "${out}.git"
     return 0
   fi
   ok "git commit ${name}: deferred while ${kind} held the lock, committed once it was free"
