@@ -1,14 +1,14 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 {:paths ["src" "cli" "skills"]
- :deps {org.clojure/clojure {:mvn/version "1.12.7"}
-        metosin/malli {:mvn/version "0.20.3"}
+ :deps {org.clojure/clojure {:mvn/version "1.12.8"}
+        metosin/malli {:mvn/version "0.20.4"}
         ;; briko reads JSON strictly within bounds (briko.json) and makes
         ;; HTTP requests with deadlines and body limits (briko.http); it
         ;; brings babashka.fs and babashka.process for the JVM, which bb
         ;; carries itself
-        io.github.metio/briko {:git/tag "2026.12.5170227"
-                               :git/sha "ed3b173c9a1619930452d459de17d8e88142c155"}
+        io.github.metio/briko {:git/tag "2026.12.11001634"
+                               :git/sha "70661de3d3b0752c35d9a5eb0b4c27f1a64d5dcd"}
         ;; bb ships cheshire built-in; the JVM needs it declared. The
         ;; OIDC bridge and MCP server reach it via requiring-resolve so
         ;; the kernel never loads JSON machinery.
@@ -53,7 +53,7 @@
                       ;; an in-process real IMAP/POP3/SMTP server for the mail
                       ;; ingestion end-to-end tests (JVM suite only; never in
                       ;; the native binary or babashka)
-                      com.icegreen/greenmail {:mvn/version "2.1.15"}}
+                      com.icegreen/greenmail {:mvn/version "2.1.17"}}
          :main-opts ["-m" "kaocha.runner"]}
   :bench {:extra-paths ["dev"]
           :extra-deps {criterium/criterium {:mvn/version "0.4.6"}}
@@ -71,11 +71,11 @@
                           http-kit/http-kit {:mvn/version "2.8.1"}
                           ;; eastwood analyze+evals the test sources, so the mail
                           ;; e2e test's GreenMail must resolve on its classpath
-                          com.icegreen/greenmail {:mvn/version "2.1.15"}
+                          com.icegreen/greenmail {:mvn/version "2.1.17"}
                           com.github.clj-easy/graal-build-time {:mvn/version "1.0.6"}}
              :main-opts ["-m" "eastwood.lint"
                          "{:source-paths [\"src\" \"cli\"] :test-paths [\"test\"]}"]}
-  :splint {:extra-deps {io.github.noahtheduke/splint {:mvn/version "1.25.0"}}
+  :splint {:extra-deps {io.github.noahtheduke/splint {:mvn/version "1.26.0"}}
            :main-opts ["-m" "noahtheduke.splint" "src" "cli" "test"]}
   :cljfmt {:extra-deps {dev.weavejester/cljfmt {:mvn/version "0.16.6"}}
            :main-opts ["-m" "cljfmt.main"]}

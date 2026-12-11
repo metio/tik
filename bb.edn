@@ -2,9 +2,9 @@
 ;; SPDX-License-Identifier: 0BSD
 {:paths ["src" "cli" "skills"]
  ;; the same briko pin as deps.edn
- :deps {metosin/malli {:mvn/version "0.20.3"}
-        io.github.metio/briko {:git/tag "2026.12.5170227"
-                               :git/sha "ed3b173c9a1619930452d459de17d8e88142c155"}}
+ :deps {metosin/malli {:mvn/version "0.20.4"}
+        io.github.metio/briko {:git/tag "2026.12.11001634"
+                               :git/sha "70661de3d3b0752c35d9a5eb0b4c27f1a64d5dcd"}}
  :tasks
  {tik  {:doc "Run the tik CLI (bb tik -- status <id>)"
         :requires ([tik.cli])
