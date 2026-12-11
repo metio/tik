@@ -14,9 +14,11 @@
   somebody else's staged change stays staged and out of the commit
   (`git commit --only`).
 
-  Everything runs under the store's lock, an flock(2) on a file in the git
-  directory, the one the store's own scripts take, so a bridge never
-  races an agent's commit, fetch or rebase. A lock that is not free within
+  Everything runs under the store's lock on a file in the git directory,
+  the one the store's own scripts take, so a bridge never races an
+  agent's commit, fetch or rebase. Where the `flock` program exists the
+  lock is an flock(2) held by it; elsewhere, as on macOS, it is an
+  exclusive file lock this process holds itself (`store-lock`). A lock that is not free within
   the timeout, a branch other than the configured one, or a working tree
   with tracked changes defers the step and loses nothing: the files stay
   on disk, their paths stay pending, and a commit that could not be
@@ -28,7 +30,9 @@
             [tik.bridge-cursor :as cursor]
             [tik.commit-plan :as plan]
             [tik.store.protocol :as store])
-  (:import (java.io File)))
+  (:import (java.io File IOException)
+           (java.nio.channels FileChannel)
+           (java.nio.file OpenOption StandardOpenOption)))
 
 ;; ------------------------------------------------------------ recording
 
@@ -91,6 +95,11 @@
 
 ;; ------------------------------------------------------------ the lock
 
+(defn- unavailable!
+  "Throw the refusal `publish!` turns into a deferred commit."
+  [why]
+  (throw (ex-info "lock unavailable" {::unavailable why})))
+
 (defn flock-lock
   "A lock function over the file `lock-file`, held as flock(2) by the
   `flock` program for as long as the thunk it is given runs, so it
@@ -110,10 +119,102 @@
                             :settle-ms 0})
         (catch Exception e
           (proc/close h)
-          (throw (ex-info "lock unavailable" {::unavailable
-                                              (str "the lock " lock-file " was not free within "
-                                                   timeout-s " s (" (ex-message e) ")")}))))
+          (unavailable! (str "the lock " lock-file " was not free within "
+                             timeout-s " s (" (ex-message e) ")"))))
       (try (thunk) (finally (proc/close h))))))
+
+(defonce ^{:private true
+           :doc "The canonical paths of the lock files a thread of this
+  process holds through `file-lock`. The operating system's lock belongs
+  to the process, and the JVM refuses a second lock on a file the
+  process already holds, so threads take turns here first."}
+  claimed
+  (atom #{}))
+
+(defn- claim!
+  "Whether this call claimed `path` for its thread; false while another
+  thread of the process holds it."
+  [path]
+  (let [[before _] (swap-vals! claimed conj path)]
+    (not (contains? before path))))
+
+(defn- try-file-lock
+  "An open channel on `f` holding an exclusive lock over the whole file,
+  or nil when another process holds a lock on it. Closing the channel
+  releases the lock, and so does this process ending, however it ends.
+  Creates `f` when it is missing; its contents are never touched."
+  ^FileChannel [^File f]
+  (let [ch (FileChannel/open (.toPath f)
+                             ^"[Ljava.nio.file.OpenOption;"
+                             (into-array OpenOption [StandardOpenOption/CREATE
+                                                     StandardOpenOption/WRITE]))]
+    (try
+      (if (.tryLock ch)
+        ch
+        (do (.close ch) nil))
+      (catch Throwable t
+        (.close ch)
+        (throw t)))))
+
+(defn file-lock
+  "A lock function over the file `lock-file`, held by this process as an
+  exclusive lock on the whole file for as long as the thunk it is given
+  runs, so it excludes every other process taking the same lock this
+  way, and the threads of this one. The operating system releases it
+  when this process ends, however it ends, so a lock file left behind
+  by a process that died holds nothing. On macOS it also excludes
+  flock(2) holders, since there both calls take the same lock; on Linux
+  it does not, which is why `store-lock` prefers `flock-lock` where the
+  `flock` program exists. Returns the thunk's value, or
+  {::unavailable reason} when the lock is not free within `timeout-s`
+  seconds or the file cannot be opened."
+  [^File lock-file timeout-s]
+  (fn [thunk]
+    (let [f (.getAbsoluteFile lock-file)
+          path (try (.getCanonicalPath f)
+                    (catch IOException e
+                      (unavailable! (str "the lock " lock-file " cannot be resolved ("
+                                         (ex-message e) ")"))))
+          deadline (+ (System/currentTimeMillis) (* 1000 (long timeout-s)))
+          acquire (fn []
+                    (when (claim! path)
+                      (or (try (try-file-lock f)
+                               (catch Throwable t
+                                 (swap! claimed disj path)
+                                 (unavailable! (str "the lock " lock-file " cannot be taken ("
+                                                    (or (ex-message t) (.getName (class t))) ")"))))
+                          (do (swap! claimed disj path) nil))))
+          ch (loop []
+               (or (acquire)
+                   (if (< (System/currentTimeMillis) deadline)
+                     (do (Thread/sleep 50) (recur))
+                     (unavailable! (str "the lock " lock-file " was not free within "
+                                        timeout-s " s")))))]
+      (try (thunk)
+           (finally
+             (.close ^FileChannel ch)
+             (swap! claimed disj path))))))
+
+(defn flock-program
+  "The `flock` program on the search path `path` (a PATH value), or nil
+  when none of its directories holds one, as on macOS."
+  [path]
+  (some (fn [dir]
+          (let [f (io/file dir "flock")]
+            (when (and (.isFile f) (.canExecute f))
+              (str f))))
+        (remove str/blank? (str/split (str path) (re-pattern File/pathSeparator)))))
+
+(defn store-lock
+  "The lock function over the store's lock file `lock-file`: `flock-lock`
+  when `flock`, the flock program `flock-program` found, is set, so the
+  store's shell scripts are excluded on Linux, and `file-lock` when it
+  is nil. `runner` is the briko.process Runner the flock program runs
+  through."
+  [^File lock-file timeout-s runner flock]
+  (if flock
+    (flock-lock lock-file timeout-s runner)
+    (file-lock lock-file timeout-s)))
 
 (defn- with-lock
   "The value of `thunk` under `lock`, or {::unavailable reason}."
@@ -216,7 +317,7 @@
   "Commit what this run of the bridge `source` wrote to the store at
   `root`, and push when the :git settings `cfg` (tik.commit-plan/config)
   ask for it. `env` holds :writes (the recorded writes), :git (a
-  git-runner), :lock (a lock function, see `flock-lock`) and
+  git-runner), :lock (a lock function, see `store-lock`) and
   :pending-file. Never throws for a git or lock failure; returns
   {:outcome :committed|:nothing|:deferred|:failed :files n :push … :why
   :invalid [paths]}, which the caller reports.

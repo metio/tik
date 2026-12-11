@@ -53,9 +53,15 @@ facts without anybody committing them by hand:
   else staged stays staged and out of the commit. The message names the
   tickets; git adds the sign-off and signs the commit as its own config
   says.
-- Everything runs under an flock(2) on `:lock`, the same lock a shell
-  script takes with `flock .git/<name>`, so the bridge never commits,
-  fetches or rebases in the middle of somebody else's commit.
+- Everything runs under an exclusive lock on `:lock`, so the bridge
+  never commits, fetches or rebases in the middle of somebody else's
+  commit. Where the `flock` program is on the PATH, the lock is an
+  flock(2) held by it, the same lock a shell script takes with
+  `flock .git/<name>`. Where it is not, as on macOS, the bridge holds a
+  file lock itself; macOS makes flock(2) and that lock exclude each
+  other, so a script holding `.git/<name>` through flock(2) is still
+  waited for. Either lock ends with the process that holds it, so a lock
+  file left behind by a process that died blocks nobody.
 - With `:push true` the bridge fetches, rebases onto the remote branch
   and pushes whenever the branch holds commits the remote lacks. A
   working tree with tracked changes that are not the bridge's defers the

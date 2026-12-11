@@ -5,7 +5,9 @@
 # Drive a built binary through everything a long-running local install
 # uses: `serve` answering the board and MCP in both protocol eras, one
 # sweep of each sync bridge (github, gitlab, redmine, odoo) and of
-# `bridge imap`, `bridge pimdir`, `key generate` and `key public` on a
+# `bridge imap`, `bridge pimdir`, a bridge committing what it wrote to a
+# git-backed store under the store's lock, with and without the `flock`
+# program, `key generate` and `key public` on a
 # composite key, `backend` firing a scheduled bridge sweep, `notify`
 # delivering one hint to `notify watch`, `notify channel` bounding its
 # stdin, one multi-store backend
@@ -403,6 +405,129 @@ if "${bin}" ls --all --edn > "${work}/ls.edn" 2>&1 \
 else
   fail "ls does not list the minted tickets" "${work}/ls.edn"
 fi
+
+# ------------------------------------------------------------- git commit
+
+# A bridge config with a :git block commits what the sweep wrote, under
+# the store's lock in the git directory: held by flock(1) where the PATH
+# holds it, and in-process where it does not, as on macOS. Each variant
+# sweeps once while another process holds the lock, which must defer the
+# commit, and once more after the holder is gone, which must commit the
+# files the first sweep left pending. A blob the sweep stores beside a
+# ticket is written outside the store's recorded writes, so no bridge
+# commit names it, and the checks leave tickets/*/blobs/ out.
+git_store() {
+  s="${work}/$1"
+  mkdir -p "${s}/processes"
+  (cd "${s}" && "${bin}" init) > "${s}.init" 2>&1 || return 1
+  cp processes/ci-failure.edn "${s}/processes/"
+  cp "${store}/actors" "${store}/roles.edn" "${store}/definitions.edn" "${s}/"
+  printf '/tik.db*\n' > "${s}/.gitignore"
+  git -C "${s}" init -q
+  git -C "${s}" checkout -q -b main
+  git -C "${s}" add -A
+  git -C "${s}" commit -q -m "the store" >> "${s}.init" 2>&1
+}
+
+# hold_lock <kind> <file>: start a process holding the lock on <file>,
+# true once it holds it. flock takes flock(2), bb a JVM file lock (fcntl),
+# perl flock(2) through Perl's own call. The holder lets go once
+# release_lock creates the release file and removes the held file after
+# it did; it never keeps this script's output open. A kill would not do:
+# bb is often a wrapper script whose child keeps the lock.
+hold_lock() {
+  rm -f "${work}/held" "${work}/release"
+  case "$1" in
+    flock) sh -c 'exec 8> "$1" && flock 8 && touch "$2" && while [ ! -e "$3" ]; do sleep 0.1; done && exec 8>&- && rm -f "$2"' \
+             sh "$2" "${work}/held" "${work}/release" > /dev/null 2>&1 & ;;
+    bb) bbx -e "(let [ch (java.nio.channels.FileChannel/open (.toPath (java.io.File. \"$2\")) (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))] (when (.tryLock ch) (spit \"${work}/held\" \"\") (while (not (.exists (java.io.File. \"${work}/release\"))) (Thread/sleep 100)) (.close ch) (.delete (java.io.File. \"${work}/held\"))))" > /dev/null 2>&1 & ;;
+    perl) perl -e 'use Fcntl qw(:DEFAULT :flock); sysopen(my $f, $ARGV[0], O_RDWR|O_CREAT) or die; flock($f, LOCK_EX) or die; open(my $h, ">", $ARGV[1]); close $h; select(undef, undef, undef, 0.1) until -e $ARGV[2]; close $f; unlink $ARGV[1]' \
+            "$2" "${work}/held" "${work}/release" > /dev/null 2>&1 & ;;
+  esac
+  wait_on $! 60 test -e "${work}/held"
+}
+
+# release_lock: let the holder go and wait until it has.
+release_lock() {
+  touch "${work}/release"
+  wait_for 30 test ! -e "${work}/held"
+}
+
+# commit_variant <name> <holder kind> [PATH]: the deferred and the
+# committed sweep on a fresh store, with the lock first held by <holder kind>.
+commit_variant() {
+  name=$1; kind=$2; path=${3:-${PATH}}
+  out="${work}/commit-${name}"
+  if ! git_store "gstore-${name}"; then
+    fail "git commit ${name}: no git-backed store" "${work}/gstore-${name}.init"
+    return 0
+  fi
+  s="${work}/gstore-${name}"
+  cat > "${out}.edn" <<CFG
+{:repos ["acme/widgets"] :api "${fake}/github" :actor "bridge"
+ :token {:command "printf %s gh-smoke-token"} :actions {:lookback "P14D"}
+ :git {:lock "tik-bridge.lock" :lock-timeout 1}}
+CFG
+  if ! hold_lock "${kind}" "${s}/.git/tik-bridge.lock"; then
+    fail "git commit ${name}: ${kind} could not take the lock"
+    return 0
+  fi
+  held_exit=0
+  PATH="${path}" TIK_ROOT="${s}" as_bridge bridge github --config "${out}.edn" > "${out}.held" 2>&1 \
+    || held_exit=$?
+  if ! release_lock; then
+    fail "git commit ${name}: ${kind} did not let go of the lock"
+    return 0
+  fi
+  if [ "${held_exit}" -ne 0 ] || ! grep -q '^git: commit deferred: the lock .* was not free within 1 s' "${out}.held"; then
+    fail "git commit ${name}: a sweep did not defer while ${kind} held the lock" "${out}.held"
+    return 0
+  fi
+  if [ "$(git -C "${s}" rev-list --count HEAD)" != 1 ]; then
+    fail "git commit ${name}: a sweep committed while ${kind} held the lock" "${out}.held"
+    return 0
+  fi
+  if ! PATH="${path}" TIK_ROOT="${s}" as_bridge bridge github --config "${out}.edn" > "${out}.free" 2>&1 \
+     || ! grep -q '^git: committed [1-9][0-9]* file(s) of bridge github' "${out}.free" \
+     || [ "$(git -C "${s}" rev-list --count HEAD)" != 2 ] \
+     || git -C "${s}" status --porcelain -- tickets | grep -v -q '/blobs/'; then
+    { git -C "${s}" log --oneline; git -C "${s}" status --porcelain; } > "${out}.git" 2>&1
+    fail "git commit ${name}: the sweep after ${kind} let go did not commit the pending files" "${out}.free" "${out}.git"
+    return 0
+  fi
+  ok "git commit ${name}: deferred while ${kind} held the lock, committed once it was free"
+}
+
+(
+  # The commits are made by this script's git identity alone: no host
+  # config, so no signing and no hooks.
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  export GIT_AUTHOR_NAME=smoke GIT_AUTHOR_EMAIL=smoke@example.org
+  export GIT_COMMITTER_NAME=smoke GIT_COMMITTER_EMAIL=smoke@example.org
+  if command -v flock > /dev/null 2>&1; then
+    commit_variant flock flock
+    # The same binary on a PATH without flock takes the in-process lock,
+    # which a JVM file lock in another process excludes.
+    noflock="${work}/noflock-bin"
+    mkdir -p "${noflock}"
+    for d in $(printf '%s' "${PATH}" | tr ':' ' '); do
+      for f in "${d}"/*; do
+        b=$(basename "${f}")
+        [ "${b}" = flock ] || [ -e "${noflock}/${b}" ] || [ ! -x "${f}" ] || ln -s "${f}" "${noflock}/${b}"
+      done
+    done
+    commit_variant in-process bb "${noflock}"
+  else
+    commit_variant in-process bb
+  fi
+  # On macOS flock(2) and fcntl locks exclude each other, so the
+  # in-process lock also waits for a shell script holding flock(2).
+  if [ "$(uname -s)" = Darwin ] && ! command -v flock > /dev/null 2>&1; then
+    commit_variant in-process-vs-flock2 perl
+  fi
+  echo "${failures}" > "${work}/commit-failures"
+)
+failures=$(cat "${work}/commit-failures" 2>/dev/null || echo $((failures + 1)))
 
 # ------------------------------------------------------------- TLS
 

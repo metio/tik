@@ -49,6 +49,15 @@ its sweep, exactly the files it wrote, under the store's flock, and with
    Declined: a JVM `FileChannel.lock`, which on Linux is an fcntl lock
    that flock(2) does not see, so it would exclude nothing. The holder's
    death, or ours, releases the lock.
+   Amended on 2026-12-11 under ticket b4308894 of the metio store: a host
+   without the `flock` program, macOS among them, takes the lock as a
+   `FileChannel` lock on the same file, held by the bridge's own process,
+   instead of failing every commit. On macOS that lock and flock(2)
+   exclude each other (checked with Perl's `flock` against an fcntl lock
+   on macOS 27.2.1), so the store's scripts are still waited for; on Linux
+   they do not, so `flock` stays the lock wherever it is installed. Threads
+   of one process take turns before taking the file lock, which the JVM
+   grants a process only once.
 3. **Nothing is lost, nothing blocks.** A lock not free in time, or a
    branch other than `:branch`, defers the commit; the paths go to a
    pending list beside the bridge cursors, outside the store, and the

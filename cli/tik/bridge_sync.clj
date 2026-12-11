@@ -115,8 +115,9 @@
   (tik.bridge-commit) and returns the tally with the outcome added.
   Without :git the store is the plain one and commit! returns the tally
   as it was. Dies on a :git block it cannot read, and on one for a SQLite
-  store, which has no files to commit. git and `flock` run through the
-  briko.process Runner `runner` (the local one when nil)."
+  store, which has no files to commit. git, and `flock` where the PATH
+  holds it, run through the briko.process Runner `runner` (the local
+  one when nil); without `flock` the lock is held in-process."
   [cfg runner]
   (let [gcfg (try (commit-plan/config cfg)
                   (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
@@ -135,7 +136,9 @@
                            (commit/publish! r source gcfg
                                             {:writes @writes
                                              :git git
-                                             :lock (commit/flock-lock lf (:lock-timeout gcfg) runner)
+                                             :lock (commit/store-lock lf (:lock-timeout gcfg) runner
+                                                                     (commit/flock-program
+                                                                      (System/getenv "PATH")))
                                              :pending-file (commit/pending-file r)})
                            {:outcome :failed
                             :why (str r " lies in no git repository")})]
