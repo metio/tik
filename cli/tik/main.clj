@@ -24,7 +24,8 @@
             [tik.notifier]
             [tik.serve]
             [tik.skill-verify]
-            [tik.store.sqlite-jdbc])
+            [tik.store.sqlite-jdbc]
+            [tik.sync-server])
   (:gen-class))
 
 (defn -main

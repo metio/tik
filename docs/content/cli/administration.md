@@ -355,6 +355,60 @@ exactly as `tik agent set` does. An actor with `:writes` may append what
 its patterns match, `[type]` or `[fact-type path-prefix]`, and is gated
 for everything else. An actor the policy does not name gets `:default`.
 
+## Remote stores
+
+```sh
+tik serve --port 7777 --mcp-origin http://127.0.0.1:7777
+tik clone http://127.0.0.1:7777 ./replica
+cd replica && tik set 3184 outcome=shipped
+tik sync
+tik outbox
+tik remote trust --accept
+```
+
+A server with an origin answers the sync API below `/v1/`, or below
+`/s/<store>/v1/` for a store of a multi-store backend whose `:mcp-origin`
+is set. Every request carries a connection assertion signed by an actor of
+that store (`tik mcp-auth`), so the CLI needs `TIK_ACTOR` and `TIK_KEY`
+for a replica. The replica names the server's origin in its assertions;
+it is the store's URL unless `remote.edn` sets `:origin`, so a server is
+configured with that URL as its origin.
+
+`clone` shows the store's trust inputs (`actors`, `pq-signers`,
+`signatures.edn`, `definitions.edn`, `oidc.edn`, `roles.edn` and the
+issuer keys under `jwks/`) with their digests. It pins them in the
+replica's `remote.edn` once you accept them, or at once with
+`--accept-trust`, and then pulls every ticket. Each pulled event must have
+canonical bytes that hash to its id, parents the replica holds and the
+signatures `signatures.edn` requires, verified against the pinned inputs.
+The named and archived process definitions, and the signatures that
+publish them, come along. A pull whose trust inputs differ from the pins
+stops and names both digests until `tik remote trust --accept` pins the
+served ones. A pull is refused as a rollback when the server no longer
+holds an event the replica pulled from it.
+
+In a replica, every command reads and derives from the replica's own
+events. Before a command runs, the replica pulls when its last pull is
+older than `:freshness` (two seconds). It always pulls before
+`agent`, `probe`, `review`, `sign` and `verify`, which refuse to run when
+the pull fails. A write is signed, stored in the replica and named in
+`.tik-outbox/`, and the command submits it once it returns. The server
+judges it by the checks of `tik admit` for the actor the assertion proved.
+An event it refuses leaves the replica for `.tik-refused/`, and its
+reason is stored beside it. `outbox` lists what is still pending and what
+was refused, and `sync` submits and pulls at once. A replica that cannot
+reach its server keeps working from what it holds, and `TIK_OFFLINE=1`
+keeps every command off the network. Two replicas that wrote while apart
+hold the same events once both have synced, because the store only grows
+and every event is named by its content.
+
+`TIK_ROOT` may name the store's URL instead of a directory. The CLI then
+keeps the replica in `$XDG_STATE_HOME/tik/remotes/<host>_<port>/<store>/`
+and clones it on first use, pinning whatever trust inputs the server
+serves at that moment. `tik remote blob <id> <hash>` fetches one blob into
+the replica; blobs a replica attaches are uploaded with its next
+submission.
+
 ## Alerts out, mail in
 
 ```sh

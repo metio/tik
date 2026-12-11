@@ -19,7 +19,8 @@
             [tik.mcp]
             [tik.notifier]
             [tik.serve]
-            [tik.store.sqlite-jdbc])
+            [tik.store.sqlite-jdbc]
+            [tik.sync-server])
   (:gen-class))
 
 (def verbs
