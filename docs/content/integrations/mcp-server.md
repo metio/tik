@@ -45,7 +45,70 @@ beyond the machine. The board alone keeps listening on every address.
 
 `--surfaces` picks what the server offers: `http` for the read-only board
 and its EDN, `mcp` for the tools, or `http,mcp`. Without it, the server
-offers `http`, and `mcp` too when a token file is given.
+offers `http`, and `mcp` too when a token file or an origin is given.
+
+## Signed connection assertions
+
+```sh
+TIK_ACTOR=bot TIK_KEY=~/.config/tik/bot_ed25519 \
+  tik serve --port 7777 --mcp-origin http://127.0.0.1:7777
+```
+
+With `--mcp-origin`, `/mcp` also accepts a short-lived assertion signed
+by the client's own key, which proves which actor the connection is
+without the server holding that key. `tik mcp-auth` signs one and prints
+it as the JSON object of headers that Claude Code's `headersHelper`
+reads:
+
+```sh
+TIK_ACTOR=alice TIK_KEY=~/.config/tik/alice_ed25519 \
+  tik mcp-auth --origin http://127.0.0.1:7777
+```
+
+```json
+{
+  "mcpServers": {
+    "tik": {
+      "type": "http",
+      "url": "http://127.0.0.1:7777/mcp",
+      "headersHelper": "tik mcp-auth --origin http://127.0.0.1:7777"
+    }
+  }
+}
+```
+
+The assertion is the canonical EDN of a map with `:mcp-auth/actor`,
+`:mcp-auth/origin`, `:mcp-auth/nonce` (128 random bits),
+`:mcp-auth/issued-at` and `:mcp-auth/not-after`, signed with
+`ssh-keygen -Y sign -n tik-mcp-auth`, and travels as
+`Authorization: tik-mcp-auth <claims>.<signature>`, both parts in
+unpadded base64url. The server accepts it when:
+
+- the claims are exactly those five keys in canonical form;
+- the origin equals `--mcp-origin` exactly, so an assertion made for one
+  server, or for one store of a backend, opens no other;
+- it is valid for at most 15 minutes and the server's clock lies between
+  `issued-at` and `not-after`, give or take 60 seconds;
+- the signature verifies, in process, for the claimed actor against the
+  store's `actors` file or a key a verified binding grants that actor
+  now. An `actors` line with `namespaces="tik-*"` admits the namespace.
+
+Anything else answers `401` with `WWW-Authenticate: tik-mcp-auth` and
+the reason as a keyword (`expired`, `wrong-origin`, `unverified`, …), so
+a client re-runs its helper and retries. Within its validity an assertion
+is a bearer credential reused on every request, which the origin binding
+and the short expiry bound; it is never stored and makes no event count.
+
+A request carrying an assertion is answered for the actor it proves:
+`tik_next` is that actor's inbox, `tik_explain` and the `work-ticket`
+prompt narrow each stage's missing evidence to what that actor provides
+and count the rest as hidden, and `tik_actions` lists what the frontier
+admits for it. No tool takes an actor argument. The server signs writes
+only with `TIK_KEY` as `TIK_ACTOR`, so `tik_new`, `tik_assert` and
+`tik_attest` run only for a connection proven as that actor and are
+refused for every other. A request holding the bearer token is answered
+for `TIK_ACTOR`, as is every request over stdio. Both credentials may be
+offered at once.
 
 ## Prompt
 

@@ -6,9 +6,10 @@
   /board (query/cmd-board), /tickets.edn (query/cmd-ls), and
   /explain/<id>.edn (inspect/cmd-explain) for tools — every response is a rendering of the
   same derivation, so nothing here is authoritative. With
-  --mcp-token-file it also speaks MCP on /mcp (tik.mcp/http-endpoint), the
-  one writing surface, gated by the frontier like `tik mcp`. httpkit and
-  tik.mcp are resolved lazily so the namespace loads on babashka."
+  --mcp-token-file or --mcp-origin it also speaks MCP on /mcp
+  (tik.mcp/http-endpoint), the one writing surface, gated by the frontier
+  like `tik mcp`. httpkit and tik.mcp are resolved lazily so the
+  namespace loads on babashka."
   (:require [briko.loopback :as loopback]
             [clojure.string]
             [tik.board-http :as board-http]
@@ -194,15 +195,17 @@
   store's context, so its derivation reads only that store and an MCP
   write signs only with that store's key as that store's actor. Each
   store's MCP checks its own bearer token, so a token opens exactly one
-  store whichever path it is sent to. `stores` maps a name to
-  {:ctx :token :board?}."
+  store whichever path it is sent to, and its own connection assertions
+  against its own actors and origin. `stores` maps a name to
+  {:ctx :token :origin :board?}."
   [{:keys [host port stores]}]
-  (let [endpoint (when (some :token (vals stores)) (requiring-resolve 'tik.mcp/http-endpoint))
+  (let [endpoint (when (some #(or (:token %) (:origin %)) (vals stores)) (requiring-resolve 'tik.mcp/http-endpoint))
         handlers (into {}
-                       (for [[n {:keys [ctx token board?]}] stores]
+                       (for [[n {:keys [ctx token origin board?]}] stores]
                          [n {:ctx ctx
                              :handler (request-handler {:host host :port port :board? board?
-                                                        :mcp (when token (endpoint {:token token :port port :ctx ctx}))})}]))
+                                                        :mcp (when (or token origin)
+                                                               (endpoint {:token token :origin origin :port port :ctx ctx}))})}]))
         guard (loopback-guard host port)]
     (fn [{:keys [uri] :as request}]
       (if-let [refusal (guard request)]
@@ -231,12 +234,13 @@
     stop))
 
 (defn cmd-serve
-  "serve [--port N] [--host H] [--mcp-token-file F] [--surfaces http,mcp]:
-  the live board over HTTP, and MCP on /mcp. --surfaces names what to
-  serve: http (the board and its EDN) unless given, plus mcp when a token
-  file is; a surface left out answers 404. --host is the address it
-  listens on: 127.0.0.1 unless given when MCP is served, since /mcp writes
-  over plain HTTP, else 0.0.0.0. GET / is the per-role inbox and
+  "serve [--port N] [--host H] [--mcp-token-file F] [--mcp-origin URL]
+  [--surfaces http,mcp]: the live board over HTTP, and MCP on /mcp.
+  --surfaces names what to serve: http (the board and its EDN) unless
+  given, plus mcp when a token file or an origin is; a surface left out
+  answers 404. --host is the address it listens on: 127.0.0.1 unless
+  given when MCP is served, since /mcp writes over plain HTTP, else
+  0.0.0.0. GET / is the per-role inbox and
   GET /board the same HTML as `tik board`, both from records the warm derivation cache re-derives whenever
   one of their inputs changed (ADR 0052); on
   loopback a passkey signs a browser in as its bound actor (ADR 0047). /tickets.edn,
@@ -244,30 +248,38 @@
   inside babashka: zero new dependencies, and READ-ONLY on purpose —
   writes stay with the signed CLI/bridge/MCP surfaces where authorship
   is enforced. The MCP token is the first line of --mcp-token-file, a
-  file only its owner may access."
+  file only its owner may access. --mcp-origin is the origin this server
+  is reached at, as its clients name it in their signed connection
+  assertions (`tik mcp-auth`, ADR 0038): a request carrying one is
+  answered for the actor it proves instead of TIK_ACTOR."
   [{:keys [opts]}]
   (let [port (if-let [p (:port opts)]
                (or (parse-long (str p))
                    (die (str "serve --port must be a number, got " p)))
                7777)
         token-file (:mcp-token-file opts)
+        origin (:mcp-origin opts)
         surfaces (if-let [given (:surfaces opts)]
                    (set (clojure.string/split (str given) #","))
-                   (cond-> #{"http"} token-file (conj "mcp")))
+                   (cond-> #{"http"} (or token-file origin) (conj "mcp")))
         _ (when-let [unknown (seq (remove #{"http" "mcp"} surfaces))]
             (die (str "serve --surfaces knows http and mcp, not "
                       (clojure.string/join "," unknown))))
-        _ (when (and (surfaces "mcp") (not token-file))
-            (die "serve --surfaces mcp needs --mcp-token-file"))
+        _ (when (and (surfaces "mcp") (not (or token-file origin)))
+            (die "serve --surfaces mcp needs --mcp-token-file or --mcp-origin"))
         board? (contains? surfaces "http")
         ;; /mcp writes as TIK_ACTOR over plain HTTP, so without an explicit
         ;; --host it stays on this machine; the read-only board alone keeps
         ;; listening everywhere, as it always did.
         host (or (:host opts) (if (surfaces "mcp") "127.0.0.1" "0.0.0.0"))
-        mcp (when-let [f (when (surfaces "mcp") token-file)]
-              (try ((requiring-resolve 'tik.mcp/http-endpoint) {:token (loopback/read-token-file f) :port port})
+        token (when (and (surfaces "mcp") token-file)
+                (try (loopback/read-token-file token-file)
+                     (catch clojure.lang.ExceptionInfo e
+                       (die (str "serve --mcp-token-file: " (ex-message e))))))
+        mcp (when (surfaces "mcp")
+              (try ((requiring-resolve 'tik.mcp/http-endpoint) {:token token :origin origin :port port})
                    (catch clojure.lang.ExceptionInfo e
-                     (die (str "serve --mcp-token-file: " (ex-message e))))))
+                     (die (str "serve --mcp-origin: " (ex-message e))))))
         handler (request-handler {:host host :port port :board? board? :mcp mcp})]
     ;; resolved once every option is checked, so a refused option is
     ;; reported even where httpkit is not on the classpath (the JVM suite)

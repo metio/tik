@@ -122,9 +122,13 @@
                                                 HTML file — mail it, archive it
   tik serve [--port N] [--host H]               the live board over HTTP (read-only;
             [--mcp-token-file F]                /tickets.edn, /board.edn, /explain/<id>.edn),
-            [--surfaces http,mcp]               and MCP on /mcp behind a bearer token
+            [--mcp-origin URL]                  and MCP on /mcp behind a bearer token or a
+            [--surfaces http,mcp]               signed connection assertion for --mcp-origin
   tik mcp                                        MCP server over stdio: the frontier as an
                                                 agent's gated tool surface (TIK_ACTOR/TIK_KEY)
+  tik mcp-auth --origin URL [--actor A]         a signed connection assertion for the /mcp of
+            [--key F] [--ttl PT15M]             the server at URL, printed as the JSON headers
+                                                a headersHelper returns (TIK_ACTOR/TIK_KEY)
   tik skill verify <mcp-url|entry.json>         check the agent skills an MCP server serves:
             [--token-file F] [--signers F]      the manifest signature against the actors
                                                 file, and every file against the manifest
@@ -449,7 +453,7 @@
     "expect-bindings" "expect-definition" "expect-stage" "facts" "force"
     "format" "from" "github" "help" "hidden" "host" "intro" "issuer" "jwks" "jwks-url"
     "key"
-    "links" "list" "long" "mailbox" "mcp-token-file" "model" "name" "namespaces" "no-repo" "out" "params" "parent" "parent-title"
+    "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "origin" "out" "params" "parent" "parent-title"
     "password" "password-command" "password-file" "period" "population" "port" "pricing" "public-key" "published-only"
     "reason" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
     "threshold" "title"
@@ -531,6 +535,8 @@
       ;; resolve it lazily to avoid the require cycle — tik.main force-
       ;; requires tik.mcp so the native image can resolve it here too.
       "mcp"     ((requiring-resolve 'tik.mcp/-main))
+      ;; resolved lazily with tik.mcp, whose identity half it is
+      "mcp-auth" ((requiring-resolve 'tik.mcp-auth/cmd-mcp-auth) parsed)
       ;; the pipeline supervisor lives in tik.backend (which requires this
       ;; ns to reuse run-argv); resolve it lazily to avoid the require cycle,
       ;; exactly like mcp. tik.main force-requires it for the native image.

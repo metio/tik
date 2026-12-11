@@ -5,10 +5,15 @@
   definition as the agent's authorization boundary, spoken in the Model
   Context Protocol.
 
-  Tools: tik_board, tik_explain, tik_actions, tik_new, tik_assert,
-  tik_attest. tik_new mints only under a definition somebody other than
-  the agent published, and takes the ticket's repository as an argument:
-  the server's working directory says nothing about the ticket, so it is
+  Tools: tik_board, tik_explain, tik_actions, tik_next, tik_new,
+  tik_assert, tik_attest. tik_explain, tik_actions, tik_next and the
+  work-ticket prompt answer for the connection's actor and take no actor
+  argument: over /mcp with an origin configured, the actor a signed
+  connection assertion proves (tik.mcp-auth, ADR 0038), otherwise the
+  server's own (see `connection-actor`).
+  tik_new mints only under a definition somebody other than the agent
+  published, and takes the ticket's repository as an argument: the
+  server's working directory says nothing about the ticket, so it is
   never read.
   tik_assert/tik_attest are GATED — an action outside what the frontier
   admits for the agent's actor is refused with the admissible set, so
@@ -42,6 +47,7 @@
   `tik serve --mcp-token-file F` for one shared server on /mcp."
   (:require [briko.fs :as bfs]
             [briko.json :as json]
+            [briko.loopback :as loopback]
             [briko.mcp :as mcp]
             [briko.mcp.completion :as completion]
             [briko.mcp.http :as http]
@@ -55,6 +61,7 @@
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.context :as context]
+            [tik.mcp-auth :as mcp-auth]
             [tik.skills :as skills])
   (:import (java.nio.file Files LinkOption Path Paths)
            (java.util.concurrent TimeUnit)
@@ -147,7 +154,7 @@
     :annotations read-only
     :inputSchema {:type "object" :properties {}}}
    {:name "tik_explain"
-    :description "What evidence a ticket is missing, per frontier stage (JSON, ADR 0016 contract)."
+    :description "What evidence a ticket is missing, per frontier stage, for THIS agent (JSON, ADR 0016 contract; what other actors provide is counted as :hidden)."
     :annotations read-only
     :inputSchema {:type "object"
                   :properties {:ticket {:type "string"}}
@@ -158,6 +165,10 @@
     :inputSchema {:type "object"
                   :properties {:ticket {:type "string"}}
                   :required ["ticket"]}}
+   {:name "tik_next"
+    :description "The inbox of THIS agent: every action the frontier admits for the connection's actor across the open tickets, most unlocking first (JSON)."
+    :annotations read-only
+    :inputSchema {:type "object" :properties {}}}
    {:name "tik_new"
     :description "Mint a ticket of a process, signed as this agent. Refused unless the process definition is published (signed) by somebody other than this agent. Name the git repository directly below the store that the work happens in as repo; omit it for work without one. Returns the new id, the context facts it inherited and similar open tickets (JSON)."
     :annotations writes
@@ -187,9 +198,38 @@
   (into {} (map (fn [t] [(:name t) (get-in t [:inputSchema :required])])) tool-defs))
 
 (defn- actor
-  "The actor the agent acts as: TIK_ACTOR, `agent` without one."
+  "The server's own actor, the one its writes sign as: TIK_ACTOR, `agent`
+  without one."
   []
   (or (context/env "TIK_ACTOR") "agent"))
+
+(def ^:private writing-tools #{"tik_new" "tik_assert" "tik_attest"})
+
+(defn connection-actor
+  "Whom the briko.mcp `request` is answered for: {:actor a} or
+  {:refused reason}. With `origin` configured, a request whose
+  Authorization carries a connection assertion (tik.mcp-auth) is answered
+  for the actor it proves, judged against the store the current context
+  names; every other request (stdio, which runs as its caller, and the
+  shared bearer token) for the server's own actor. A tool argument never
+  names the actor, so an identity-dependent read answers only for an
+  actor proven by a signature or by holding the server's token."
+  [request origin]
+  (let [v (get-in request [:headers "authorization"])]
+    (if (and origin (mcp-auth/assertion? v))
+      (mcp-auth/check-request request origin)
+      {:actor (actor)})))
+
+(defn write-refusal
+  "Why the server does not run the writing tool `tool-name` for the
+  connection actor `who`, or nil. The server signs only with its own key
+  as its own actor, so a connection proven as anybody else may read but
+  not write through it: an event signed as the server's actor would
+  claim an authorship the connection never had."
+  [tool-name who]
+  (when (and (writing-tools tool-name) (not= who (actor)))
+    (str tool-name ": this server signs only as " (actor) "; the connection is " who
+         ", whose events it cannot sign")))
 
 ;; every tool speaks JSON: an MCP client is a JSON transport, so the tool
 ;; payload is JSON too (--format json), not tik's native EDN.
@@ -214,8 +254,9 @@
                                     "--published-only")
                           ["--" process])
         "tik_board" ["ls" "--format=json"]
-        "tik_explain" ["explain" "--format=json" "--" ticket]
+        "tik_explain" (concat ["explain"] (as-agent) ["--" ticket])
         "tik_actions" (concat ["agent"] (as-agent) ["--" "actions" ticket])
+        "tik_next" (concat ["next"] (as-agent))
         "tik_assert" (concat ["agent"] (as-agent) ["--" "set" ticket (str key "=" value)])
         "tik_attest" (concat ["agent"] (as-agent) ["--" "attest" ticket claim])))))
 
@@ -226,9 +267,14 @@
   notice. A request cancelled before its run began runs nothing and
   returns a tool error, which briko drops: a cancelled request is
   answered nothing."
-  [tool-name {:keys [run ctx]}]
+  [tool-name {:keys [run ctx origin]}]
   (fn [args request]
-    (let [argv (in-store ctx #(tool-argv tool-name args (actor)))
+    (let [argv (in-store ctx (fn []
+                               (let [{who :actor refused :refused} (connection-actor request origin)]
+                                 (cond
+                                   refused {:refused (str tool-name ": the connection assertion does not hold: " (name refused))}
+                                   (write-refusal tool-name who) {:refused (write-refusal tool-name who)}
+                                   :else (tool-argv tool-name args who)))))
           result (if (map? argv)
                    {:exit 1 :out "" :err (:refused argv)}
                    (run-for run ctx request argv))]
@@ -289,14 +335,18 @@
 (defn- work-ticket
   "The work-ticket prompt definition over the CLI runner `run`, reading
   runbooks below the store root of `ctx` with `runbook`."
-  [{:keys [run ctx runbook]}]
+  [{:keys [run ctx runbook origin]}]
   {:name "work-ticket"
    :title "Work a tik ticket"
    :description "The evidence a ticket still misses for each stage it can reach next, and the runbook of the first of them."
    :arguments [{:name "ticket" :description "The ticket id, or a prefix naming one ticket" :required true}]
    :get (fn [{:strs [ticket]} request]
           (when (str/blank? ticket) (mcp/rpc-error! mcp/invalid-params "work-ticket needs a ticket"))
-          (let [frontier (cli-json (run-for run ctx request ["explain" "--format=json" "--" ticket]) "tik explain")
+          (let [{who :actor refused :refused} (in-store ctx #(connection-actor request origin))
+                _ (when refused
+                    (mcp/rpc-error! mcp/invalid-params (str "work-ticket: the connection assertion does not hold: " (name refused))))
+                frontier (cli-json (run-for run ctx request ["explain" "--format=json" (str "--actor=" who) "--" ticket])
+                                   "tik explain")
                 root (in-store ctx core/root)]
             {:description (str "Work tik ticket " ticket)
              :messages [{:role "user"
@@ -411,20 +461,64 @@
 
 ;; ------------------------------------------------------------ over HTTP
 
+(defn- unauthorized
+  "The 401 answer to a connection assertion refused for `reason`: the
+  scheme in WWW-Authenticate, so a client such as Claude Code re-runs its
+  headers helper and retries, and the reason, a fixed keyword, in the
+  body."
+  [reason]
+  {:status 401
+   :headers {"Content-Type" "text/plain; charset=utf-8"
+             "X-Content-Type-Options" "nosniff"
+             "WWW-Authenticate" mcp-auth/scheme}
+   :body (str "the connection assertion does not hold: " (name reason) "\n")})
+
+(defn endpoint-guard
+  "The guard of /mcp: a request whose Origin is not this loopback
+  server's own is refused with 403, so a web page cannot drive the server
+  through DNS rebinding; then a request is admitted when it carries a
+  connection assertion that holds for `origin` (tik.mcp-auth, judged in
+  the store context `ctx`) or the bearer `token`, and refused with 401
+  otherwise. Either credential may be left out, not both."
+  [{:keys [port token origin ctx]}]
+  (when-not (or token origin)
+    (throw (ex-info "/mcp needs a bearer token, a connection-assertion origin, or both"
+                    {:reason :mcp/no-credential})))
+  (when (and origin (not (mcp-auth/origin? origin)))
+    (throw (ex-info (str "not an origin a connection assertion can name: " (pr-str origin))
+                    {:reason :mcp/bad-origin})))
+  (let [cfg (loopback/config {:host "127.0.0.1" :port port})
+        token (when token (loopback/token token))]
+    (fn [request]
+      (or (loopback/origin-refusal cfg request)
+          (let [v (get-in request [:headers "authorization"])]
+            (cond
+              (and origin (mcp-auth/assertion? v))
+              (when-let [reason (:refused (in-store ctx #(mcp-auth/check-request request origin)))]
+                (unauthorized reason))
+
+              token (loopback/bearer-refusal token request)
+
+              :else (unauthorized :mcp-auth/missing)))))))
+
 (defn http-endpoint
   "The ring handler of /mcp for one store: MCP's Streamable HTTP
   transport through briko.mcp.http/handler, each request answered whole
   on the thread that called the handler. `token` is the bearer token,
-  refused unless it is an RFC 6750 token of at least 32 characters,
-  `port` the port served, and `ctx` the store context of a multi-store
-  backend, nil otherwise. `overrides` replaces any of `options`, for
-  tests.
+  refused unless it is an RFC 6750 token of at least 32 characters;
+  `origin` the server's configured origin, which turns on connection
+  assertions (ADR 0038, tik.mcp-auth); at least one of them is given.
+  `port` is the port served, and `ctx` the store context of a
+  multi-store backend, nil otherwise. `overrides` replaces any of
+  `options`, for tests.
 
-  briko.mcp.http/loopback-guard refuses a request whose Origin is not
-  this server's own with 403, so a web page cannot drive the server
-  through DNS rebinding, and then one without the token with 401. The
-  calls write as TIK_ACTOR, so the token is what stands between
-  anything that can reach the port and that actor's signature.
+  `endpoint-guard` admits a request. One that holds the token is
+  answered for the server's own actor, TIK_ACTOR, and writes as it, so
+  the token is what stands between anything that can reach the port and
+  that actor's signature. One that carries an assertion is answered for
+  the actor the assertion proves: tik_next, tik_explain, tik_actions and
+  the work-ticket prompt answer for that actor, and the writing tools
+  run only when it is the server's own (see `write-refusal`).
 
   Requests run under the in-flight registry of `options`: at most its
   :max-requests at once (503 beyond), each answered with an error past
@@ -436,10 +530,11 @@
   client went away, so such a request runs until it ends or its
   deadline passes."
   ([cfg] (http-endpoint cfg nil))
-  ([{:keys [token port ctx]} overrides]
-   (let [{:keys [sessions inflight] :as opts} (merge (options ctx) overrides)]
+  ([{:keys [ctx origin] :as cfg} overrides]
+   (let [guard (endpoint-guard cfg)
+         {:keys [sessions inflight] :as opts} (merge (options ctx) {:origin origin} overrides)]
      (http/handler (server opts)
-                   (cond-> {:guard (http/loopback-guard {:port port :token token})
+                   (cond-> {:guard guard
                             :max-message-bytes max-message-bytes
                             :sessions sessions}
                      inflight (assoc :inflight inflight))))))

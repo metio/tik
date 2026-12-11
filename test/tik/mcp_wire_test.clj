@@ -81,14 +81,14 @@
 (deftest ping-answers-an-empty-result-in-the-legacy-era
   (is (= {"jsonrpc" "2.0" "id" 7 "result" {}} (wire (request "ping" nil 7)))))
 
-(deftest tools-list-names-the-six-tools-and-nothing-else
+(deftest tools-list-names-the-seven-tools-and-nothing-else
   (let [tools (get-in (wire (request "tools/list" nil)) ["result" "tools"])]
-    (is (= ["tik_board" "tik_explain" "tik_actions" "tik_new" "tik_assert" "tik_attest"]
+    (is (= ["tik_board" "tik_explain" "tik_actions" "tik_next" "tik_new" "tik_assert" "tik_attest"]
            (mapv #(get % "name") tools)))
     (is (every? #(= #{"name" "description" "inputSchema" "annotations"} (set (keys %))) tools))
     (is (every? #(false? (get-in % ["inputSchema" "additionalProperties"])) tools)
         "the listed schema states that an unknown parameter is refused")
-    (is (= {"tik_board" true "tik_explain" true "tik_actions" true
+    (is (= {"tik_board" true "tik_explain" true "tik_actions" true "tik_next" true
             "tik_new" false "tik_assert" false "tik_attest" false}
            (into {} (map (fn [t] [(get t "name") (get-in t ["annotations" "readOnlyHint"])])) tools)))))
 
@@ -352,7 +352,8 @@
                                        :runbook (fn [root hint] (swap! runbooks conj [root hint]) "Open the pull request.")}))
         r (get (wire srv (request "prompts/get" {"name" "work-ticket" "arguments" {"ticket" "6e16dd33"}})) "result")
         text (get-in r ["messages" 0 "content" "text"])]
-    (is (= [["explain" "--format=json" "--" "6e16dd33"]] @seen) "the ticket travels behind a lone --")
+    (is (= [["explain" "--format=json" (str "--actor=" (or (System/getenv "TIK_ACTOR") "agent")) "--" "6e16dd33"]] @seen)
+        "the frontier is the connection actor's, and the ticket travels behind a lone --")
     (is (= ["kb/runbooks/p.md"] (map second @runbooks)) "only the first stage's runbook is read")
     (is (= "user" (get-in r ["messages" 0 "role"])))
     (is (str/includes? text "Work tik ticket 6e16dd33."))

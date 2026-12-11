@@ -14,6 +14,7 @@
             [tik.cache-row]
             [tik.cli :as cli]
             [tik.cli-core :refer [process-exit!]]
+            [tik.mcp-auth]
             [tik.skill-verify]
             [tik.store.sqlite-jdbc])
   (:gen-class))

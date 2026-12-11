@@ -231,9 +231,9 @@
       (println (str "tik backend: " (count opened) " store(s) (" (str/join ", " (sort (keys opened))) "), "
                     (count watchers) " continuous, " (count scheduled) " scheduled pipeline(s)"
                     (when stop (str "; serving http://" host ":" port "/s/<store>/"))))
-      (doseq [[n {:keys [ctx token]}] (sort opened)]
+      (doseq [[n {:keys [ctx token origin]}] (sort opened)]
         (println (str "  " n ": " (:root ctx) " as " (:actor ctx) " (" (:org ctx) ")"
-                      (when stop (str ", board /s/" n "/")) (when token (str ", MCP /s/" n "/mcp")))))
+                      (when stop (str ", board /s/" n "/")) (when (or token origin) (str ", MCP /s/" n "/mcp")))))
       (flush)
       (when (:notify cfg) (start-notifier! (:notify cfg) opened))
       (let [env (run-env cfg)]
