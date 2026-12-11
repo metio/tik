@@ -97,6 +97,27 @@
    :signers-at (identity-trust/signer-view root registry-events)
    :delegations (delegation-trust/assess root s registry-events)})
 
+(defn signature-verdict
+  "How one classical sidecar `sig` over event `e`, whose stored bytes are
+  `ev-bytes`, stands against `trust` (as `trust` returns it):
+  {:verdict :verified} when a key `actors` or a live identity binding
+  grants the event's actor at its claimed instant made it,
+  {:verdict :delegated :delegation d} when only the trusted delegation
+  `d` (ADR 0037) covers it, {:verdict :unchecked} when nothing could
+  judge it, and {:verdict :failed} otherwise."
+  [{:keys [signers-at delegations]} e ^bytes ev-bytes ^bytes sig]
+  (let [verdict (when (and ev-bytes sig signers-at)
+                  (when-let [signers (signers-at (:event/at e))]
+                    (sign/verify-text signers ev-bytes sig (:event/actor e)
+                                      sign/namespace-event)))
+        direct (true? verdict)
+        delegated (when (and (not direct) ev-bytes sig)
+                    (delegation-trust/credit delegations e ev-bytes sig))]
+    (cond direct {:verdict :verified}
+          delegated {:verdict :delegated :delegation delegated}
+          (nil? verdict) {:verdict :unchecked}
+          :else {:verdict :failed})))
+
 (defn line
   "The text `tik verify` prints for one ladder item."
   [{:keys [kind ok? text]}]
@@ -203,8 +224,8 @@
   (let [classical-ok (atom #{})
         ;; ADR 0037: a key outside the registry still counts for a
         ;; verdict a trusted delegation covers, and for nothing else
-        {:keys [signers-at delegations]} (or (:trust ctx)
-                                             (trust root store registry-events))]
+        {:keys [signers-at delegations] :as trust*} (or (:trust ctx)
+                                                        (trust root store registry-events))]
     (doseq [d delegations
             :when (not (:trusted? d))]
       (item! {:kind :note :level :l1 :note :delegation-untrusted
@@ -221,28 +242,19 @@
             (let [ev-bytes (store/event-bytes store id (:event/id e))]
               (doseq [name names
                       :let [sig (store/read-sidecar store id name)
-                            verdict (when (and ev-bytes sig)
-                                      (when-let [signers (signers-at (:event/at e))]
-                                        (sign/verify-text signers ev-bytes sig
-                                                          (:event/actor e)
-                                                          sign/namespace-event)))
-                            direct (true? verdict)
-                            delegated (when (and (not direct) ev-bytes sig)
-                                        (delegation-trust/credit delegations e ev-bytes sig))]]
-                (when (or direct (some? delegated))
+                            {:keys [verdict delegation]} (signature-verdict trust* e ev-bytes sig)
+                            counts? (contains? #{:verified :delegated} verdict)]]
+                (when counts?
                   (swap! classical-ok conj (:event/id e)))
-                (check (or direct (some? delegated)) :signature (:event/id e)
+                (check counts? :signature (:event/id e)
                        (str (shash (:event/id e)) "… signed by "
                             (:event/actor e)
-                            (when delegated
-                              (str " (delegated by " (shash (:event delegated)) "…)")))
+                            (when delegation
+                              (str " (delegated by " (shash (:event delegation)) "…)")))
                        {:actor (:event/actor e)
                         :sidecar name
-                        :verdict (cond direct :verified
-                                       delegated :delegated
-                                       (nil? verdict) :unchecked
-                                       :else :failed)
-                        :delegation (:event delegated)})))))
+                        :verdict verdict
+                        :delegation (:event delegation)})))))
         (when (pos? @unsigned)
           (item! {:kind :note :level :l1 :note :unsigned :count @unsigned
                   :text (str @unsigned " event(s) unsigned"

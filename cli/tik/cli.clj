@@ -368,7 +368,15 @@
                                                 that cares. Union by content address, so
                                                 importing twice is a no-op; every event's
                                                 bytes are checked against its own name
-                                                before it is believed
+                                                before it is believed. --verify sends
+                                                every event and sidecar through the
+                                                admission gate and stores only what it
+                                                admits; --as A names the actor
+  tik admit <bundle.tgz|dir> [--as A] [--edn]   judge a batch by the admission gate a
+                                                server runs before storing (ADR 0050):
+                                                bytes, parents, signatures, actor and
+                                                write-policy.edn. Writes nothing; exits
+                                                3 when it refuses anything
   tik bundle <id> [--out file.tgz]              ONE ticket as a portable evidence
                                                 bundle: events, signatures, witness
                                                 marks, pinned ruleset, verify.sh —
@@ -457,7 +465,7 @@
     "password" "password-command" "password-file" "period" "population" "port" "pricing" "public-key" "published-only"
     "reason" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
     "threshold" "title"
-    "to" "token-env" "token-file" "ttl" "until" "user" "verbose" "watch" "webhook" "where"
+    "to" "token-env" "token-file" "ttl" "until" "user" "verbose" "verify" "watch" "webhook" "where"
     "withdraw"
     "witness" "yes"})
 
@@ -550,6 +558,7 @@
       "verify"  (audit/cmd-verify parsed)
       "root"    (audit/cmd-root parsed)
       "import"  (audit/cmd-import parsed)
+      "admit"   (audit/cmd-admit parsed)
       "author"  (authoring/cmd-author parsed)
       "bundle"  (audit/cmd-bundle parsed)
       "rederive" (rederive/cmd-rederive parsed)
