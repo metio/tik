@@ -10,7 +10,8 @@
               :org \"metio\"
               :actor \"claude\"
               :key {:command [\"pasejo\" \"secret\" \"show\" \"tik/metio/claude\"]}
-              :mcp-token-file \"~/.config/tik/mcp-token-metio\"}
+              :mcp-token-file \"~/.config/tik/mcp-token-metio\"
+              :mcp-origin \"http://127.0.0.1:7777/s/metio\"}
       :personal {:root \"~/git/.tik\" :org \"default\" :actor \"claude\"
                  :key {:credential \"tik-default-key\"}}}
      :serve {:host \"127.0.0.1\" :port 7777}
@@ -22,7 +23,10 @@
   finds, so a config is judged as a whole and each refusal is tested on
   its own. `open-stores!` does the I/O: it resolves each key into a
   private runtime directory, proves the key signs as the store's actor
-  against that store's own actors file, and reads the MCP tokens. Any
+  against that store's own actors file, and reads the MCP tokens. A
+  store's :mcp-origin turns on signed connection assertions on its /mcp
+  (ADR 0038, tik.mcp-auth), judged against that store's actors; no two
+  stores share one, so an assertion opens exactly one store. Any
   problem refuses the whole backend (fail closed); see the ADR for why a
   half-up backend is not offered."
   (:require [briko.fs :as bfs]
@@ -35,6 +39,7 @@
             [tik.context :as context]
             [tik.identity :as identity]
             [tik.mailbox :as mailbox]
+            [tik.mcp-auth :refer [origin?]]
             [tik.pimdir :as pimdir]
             [tik.pipeline-run :as run]
             [tik.schedule :as schedule]
@@ -46,7 +51,7 @@
 (def store-name-pattern #"[a-z0-9][a-z0-9._-]{0,62}")
 
 (def ^:private top-keys #{:stores :pipelines :serve :notify :allow-shared-keys :exec :on-failure})
-(def ^:private store-keys #{:root :org :actor :key :mcp-token-file :board})
+(def ^:private store-keys #{:root :org :actor :key :mcp-token-file :mcp-origin :board})
 (def ^:private serve-keys #{:host :port})
 (def ^:private notify-keys #{:socket :state-dir :poll :window :rate :sinks})
 (def ^:private pipeline-keys #{:id :store :run :every :watch :period :as :key :config :jitter :timeout})
@@ -168,6 +173,9 @@
       (and (map? s) (some? (:mcp-token-file s))
            (not (and (string? (:mcp-token-file s)) (not (str/blank? (:mcp-token-file s))))))
       (conj (str p ": :mcp-token-file must be a path"))
+
+      (and (map? s) (some? (:mcp-origin s)) (not (origin? (:mcp-origin s))))
+      (conj (str p ": :mcp-origin must be an http(s) URL with a host and no query or fragment"))
 
       (and (map? s) (contains? s :board) (not (boolean? (:board s))))
       (conj (str p ": :board must be true or false")))))
@@ -306,6 +314,11 @@
           (into problems (for [[t ns] dupes]
                            (str "stores " (str/join " and " (map name ns))
                                 " share the MCP token file " t "; a token opens exactly one store"))))
+        (let [origins (keep #(let [o (:mcp-origin (val %))] (when (string? o) [(key %) o])) stores-map)
+              dupes (for [[o ns] (group-by second origins) :when (< 1 (count ns))] [o (map first ns)])]
+          (into problems (for [[o ns] dupes]
+                           (str "stores " (str/join " and " (map name ns))
+                                " share the MCP origin " o "; an assertion opens exactly one store"))))
         (if (sequential? pipelines)
           (let [ps (reduce (fn [acc [i pl]] (check-pipeline acc stores-map i pl))
                            problems (map-indexed vector pipelines))
@@ -327,8 +340,8 @@
           (and (map? serve) (contains? serve :host) (not (string? (:host serve))))
           (conj ":serve :host must be a string")
 
-          (and (nil? serve) (some :mcp-token-file (vals stores-map)))
-          (conj "a store has :mcp-token-file but the backend has no :serve to answer MCP on")
+          (and (nil? serve) (some #(or (:mcp-token-file %) (:mcp-origin %)) (vals stores-map)))
+          (conj "a store has :mcp-token-file or :mcp-origin but the backend has no :serve to answer MCP on")
 
           (and (some? notify) (not (map? notify)))
           (conj ":notify must be a map of notify.edn settings")
@@ -406,8 +419,9 @@
 
 (defn- open-store
   "Open one store: its root, its resolved key and what it is checked
-  against. Returns {:ctx … :fingerprint … :token …} or {:problems […]}."
-  [dir sname {:keys [root org actor key mcp-token-file board]}]
+  against. Returns {:ctx … :fingerprint … :token … :origin …} or
+  {:problems […]}."
+  [dir sname {:keys [root org actor key mcp-token-file mcp-origin board]}]
   (let [p (str "store " (name sname))
         r (.getCanonicalFile (io/file (expand-home root)))
         key-path (try (secret/materialize-file (str p " :key") key dir (str (name sname) ".key"))
@@ -430,6 +444,7 @@
       {:ctx {:name (name sname) :root (str r) :key (str key-path) :actor actor :org org}
        :fingerprint fpr
        :token (:token tok)
+       :origin mcp-origin
        :board? (if (some? board) board true)})))
 
 (defn- shared-key-problems
@@ -606,5 +621,5 @@
                 problems (concat (mapcat :problems pls) key-problems)]
             (if (seq problems)
               {:problems (vec problems)}
-              {:stores (into {} (for [[n o] opened] [(name n) (select-keys o [:ctx :token :board?])]))
+              {:stores (into {} (for [[n o] opened] [(name n) (select-keys o [:ctx :token :origin :board?])]))
                :pipelines (mapv :pipeline pls)})))))))

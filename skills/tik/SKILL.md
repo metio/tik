@@ -544,6 +544,15 @@ which admits exactly the actions its actor may take on a ticket right now.
   `/?who=me` needs a human's passkey sign-in, which no agent can perform. When such a
   server is registered in your session (its `tik_*` tools are listed), use
   it rather than shelling out: every call is signed as the server's actor.
+- `tik serve --mcp-origin URL` also accepts a signed connection assertion
+  instead of the token: `tik mcp-auth --origin URL` (your own `TIK_ACTOR`
+  and `TIK_KEY`) prints `{"Authorization": "tik-mcp-auth …"}`, valid for
+  at most 15 minutes, which is what a `headersHelper` returns. `tik_next`
+  (your inbox), `tik_explain` and `tik_actions` then answer for the actor
+  the assertion proves, never for one named in an argument, and the
+  writing tools run only when that actor is the server's own. A `401`
+  names why the assertion was refused (`expired`, `wrong-origin`,
+  `unverified`, …); sign a fresh one.
 - Both servers also serve this skill over MCP (the Skills extension,
   `skill://tik/SKILL.md`), so a client that registers one lists it as
   `<server>:tik`, the copy matching that server's version. Its manifest

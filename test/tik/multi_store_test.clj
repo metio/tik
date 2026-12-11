@@ -17,6 +17,7 @@
             [tik.context :as context]
             [tik.args]
             [tik.harness :as h]
+            [tik.mcp-auth :as mcp-auth]
             [tik.notifier :as notifier]
             [tik.serve :as serve]
             [tik.sign :as sign]
@@ -135,6 +136,13 @@
            ["shared root" (assoc-in good [:stores :beta :root] "/a") "share the root /a"]
            ["shared token" (assoc-in good [:stores :beta :mcp-token-file] "/t/a") "a token opens exactly one store"]
            ["token without serve" (dissoc good :serve) "no :serve to answer MCP on"]
+           ["bad origin" (assoc-in good [:stores :alpha :mcp-origin] "127.0.0.1:7777") ":mcp-origin must be an http(s) URL"]
+           ["shared origin" (-> good (assoc-in [:stores :alpha :mcp-origin] "http://127.0.0.1:7777/s/a")
+                                (assoc-in [:stores :beta :mcp-origin] "http://127.0.0.1:7777/s/a"))
+            "an assertion opens exactly one store"]
+           ["origin without serve" (-> good (dissoc :serve) (update :stores update-vals #(dissoc % :mcp-token-file))
+                                       (assoc-in [:stores :beta :mcp-origin] "http://127.0.0.1:7777/s/b"))
+            "no :serve to answer MCP on"]
            ["bad port" (assoc good :serve {:port 0}) ":serve :port must be a port number"]
            ["unknown serve key" (assoc good :serve {:port 1 :tls true}) ":serve has unknown key(s) :tls"]
            ["notify names stores" (assoc good :notify {:stores {}}) "the notifier watches the backend's :stores"]
@@ -414,6 +422,60 @@
           (is (not-any? #(= (:fpr (:claude other)) (:fpr %)) sigs) "never the other store's key")
           (is (not (str/includes? (:out (in (ctx-of s) "ls" "--all")) (str (:name other) "-write-")))
               "and no write landed in the other store"))))))
+
+(defn- origin-of [sname] (str "http://127.0.0.1:7777/s/" sname))
+
+(defn- assertion-router
+  "The store router of the fixture's two stores, each answering signed
+  connection assertions for its own origin and no token."
+  [{:keys [a b]}]
+  (serve/store-router {:host "127.0.0.1" :port 7777
+                       :stores {"alpha" {:ctx (ctx-of a) :origin (origin-of "alpha") :board? true}
+                                "beta" {:ctx (ctx-of b) :origin (origin-of "beta") :board? true}}}))
+
+(defn- rpc-as
+  "`rpc` with the Authorization value `auth` in place of a bearer token."
+  [handler store auth method params]
+  (let [r (handler {:uri (str "/s/" store "/mcp") :request-method :post
+                    :headers (cond-> {"host" "127.0.0.1:7777" "authorization" auth
+                                      "mcp-protocol-version" "2026-07-28" "mcp-method" method}
+                               (:name params) (assoc "mcp-name" (:name params)))
+                    :body (json/generate-string {:jsonrpc "2.0" :id 1 :method method
+                                                 :params (assoc params :_meta modern-meta)})})]
+    (cond-> r (= 200 (:status r)) (update :body json/parse-string true))))
+
+(defn- assertion
+  "A fresh assertion for `actor` on `origin`, signed with the key file `key`."
+  [key actor origin]
+  (mcp-auth/mint {:key key :actor actor :origin origin
+                  :now (java.time.Instant/now) :ttl (java.time.Duration/ofMinutes 5)}))
+
+(deftest an-assertion-opens-its-own-store-only-and-reads-as-its-actor
+  (let [{:keys [a] :as fx} (two-stores!)
+        handler (assertion-router fx)
+        maint-a (assertion (:key (:maint a)) "maintainer" (origin-of "alpha"))]
+    (testing "the store's own actors file proves the actor"
+      (let [r (rpc-as handler "alpha" maint-a "tools/call" {:name "tik_next" :arguments {}})]
+        (is (= 200 (:status r)))
+        (is (false? (get-in r [:body :result :isError])) (pr-str r))
+        (is (map? (json/parse-string (get-in r [:body :result :content 0 :text]))) "tik next's inbox as JSON")))
+    (testing "an assertion for alpha's origin is refused on beta's path"
+      (let [r (rpc-as handler "beta" maint-a "tools/list" {})]
+        (is (= 401 (:status r)))
+        (is (str/includes? (:body r) "wrong-origin"))))
+    (testing "alpha's key is granted to nobody in beta, even for beta's origin"
+      (let [r (rpc-as handler "beta" (assertion (:key (:maint a)) "maintainer" (origin-of "beta")) "tools/list" {})]
+        (is (= 401 (:status r)))
+        (is (str/includes? (:body r) "unverified"))))
+    (testing "the maintainer may read but the server signs only as claude"
+      (let [r (rpc-as handler "alpha" maint-a "tools/call" {:name "tik_new" :arguments {:process "track" :title "as maintainer"}})]
+        (is (true? (get-in r [:body :result :isError])))
+        (is (not (str/includes? (:out (in (ctx-of a) "ls" "--all")) "as maintainer")) "nothing was written")))
+    (testing "a connection proven as claude writes with the store's key"
+      (let [r (rpc-as handler "alpha" (assertion (:key (:claude a)) "claude" (origin-of "alpha"))
+                      "tools/call" {:name "tik_new" :arguments {:process "track" :title "as claude"}})]
+        (is (false? (get-in r [:body :result :isError])) (pr-str r))
+        (is (every? :ok? (every-signature (:root a))))))))
 
 ;; ------------------------------------------------------------ the backend
 
