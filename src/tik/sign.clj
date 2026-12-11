@@ -63,6 +63,15 @@
                       ^String (second (str/split pubkey-line #"\s+")))]
     (subs (canonical/sha256-hex-bytes blob) 0 16)))
 
+(defn signature-fingerprint
+  "The `fingerprint` of the public key an armored SSHSIG signature (bytes
+  or text) carries, which is what a sidecar name ends in; nil when it is
+  not a signature. Says nothing about whether the signature verifies."
+  [sig]
+  (let [text (if (bytes? sig) (String. ^bytes sig "UTF-8") (str sig))]
+    (when-let [pk (:public-key (some-> (sshsig/unarmor text) sshsig/parse))]
+      (subs (canonical/sha256-hex-bytes pk) 0 16))))
+
 (def ^:dynamic *ssh-keygen-fallback*
   "Whether a key type briko.sshsig cannot read may be judged by ssh-keygen.
   True for the CLI. tik.api binds it false, because a library call must

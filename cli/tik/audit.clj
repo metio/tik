@@ -11,6 +11,7 @@
             [briko.process :as proc]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [tik.admit :as admit]
             [tik.bundle :as bundle]
             [tik.canonical :as canonical]
             [tik.cli-core :refer [blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket
@@ -26,7 +27,7 @@
             [tik.identity-trust :as identity-trust]
             [tik.jwks :as jwks]
             [tik.pqsig :as pqsig]
-            [tik.render :refer [shash sid tint]]
+            [tik.render :refer [emit-data shash sid tint]]
             [tik.sign :as sign]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
@@ -68,6 +69,43 @@
                   (= "processes" (some-> f .getParentFile .getParentFile .getName))))
            (file-seq root-dir)))
 
+(defn- import-definitions!
+  "Copy the definitions the bundle at `root-dir` archives, with their
+  publication signatures, into this store. Each must hash to its own
+  name, checked before anything is written."
+  [^File root-dir]
+  (let [defs (bundle-definitions root-dir)]
+    (doseq [^File d defs
+            :let [want (subs (.getName d) 0 (- (count (.getName d)) 4))
+                  have (canonical/address-of-bytes (java.nio.file.Files/readAllBytes (.toPath d)))]
+            :when (not= want have)]
+      (die (str "the bundle's definition " (.getName d) " does not hash to its name"
+                " (" have ") — nothing imported")))
+    ;; with each definition, its publication signatures <hash>.sig.*
+    (doseq [^File d defs
+            :let [sig-prefix (str (subs (.getName d) 0 (- (count (.getName d)) 4)) ".sig.")]
+            ^File f (cons d (filter #(str/starts-with? (.getName ^File %) sig-prefix)
+                                    (or (.listFiles (.getParentFile d)) [])))
+            :let [dest (io/file (root) "processes" "by-hash" (.getName f))]
+            :when (not (.exists dest))]
+      (io/make-parents dest)
+      (io/copy f dest))))
+
+(defn- import-blobs!
+  "Copy the blobs under the bundle at `root-dir` into this store. Blobs
+  are addressed by hash like everything else, so a re-import writes the
+  same bytes to the same name."
+  [^File root-dir]
+  (doseq [^File bd (filter #(and (.isDirectory ^File %)
+                                 (= "blobs" (.getName ^File %)))
+                           (file-seq root-dir))
+          ^File b (.listFiles bd)
+          :when (.isFile b)
+          :let [tid (.getName (.getParentFile bd))
+                dest (io/file (blob-dir tid) (.getName b))]]
+    (io/make-parents dest)
+    (io/copy b dest)))
+
 (defn- import-dir!
   "The import of the bundle `src`, unpacked at `root-dir`."
   [src ^File root-dir opts]
@@ -78,24 +116,8 @@
         new-events (remove #(contains? present (:event/id (:event %))) found)]
     (when (empty? found)
       (die (str "no events found under " src)))
-    ;; the definitions the tickets pin travel with them; each must hash
-    ;; to its own name, checked before anything is written
-    (let [defs (bundle-definitions root-dir)]
-      (doseq [^File d defs
-              :let [want (subs (.getName d) 0 (- (count (.getName d)) 4))
-                    have (canonical/address-of-bytes (java.nio.file.Files/readAllBytes (.toPath d)))]
-              :when (not= want have)]
-        (die (str "the bundle's definition " (.getName d) " does not hash to its name"
-                  " (" have ") — nothing imported")))
-      ;; with each definition, its publication signatures <hash>.sig.*
-      (doseq [^File d defs
-              :let [sig-prefix (str (subs (.getName d) 0 (- (count (.getName d)) 4)) ".sig.")]
-              ^File f (cons d (filter #(str/starts-with? (.getName ^File %) sig-prefix)
-                                      (or (.listFiles (.getParentFile d)) [])))
-              :let [dest (io/file (root) "processes" "by-hash" (.getName f))]
-              :when (not (.exists dest))]
-        (io/make-parents dest)
-        (io/copy f dest)))
+    ;; the definitions the tickets pin travel with them
+    (import-definitions! root-dir)
     (doseq [{:keys [event dir]} new-events
             :let [tid (:event/ticket event)]]
       (store/append! s event)
@@ -104,23 +126,13 @@
       (doseq [^File sc (.listFiles ^File dir)
               :when (and (.isFile sc)
                          (str/starts-with? (.getName sc)
-                                           (str (:event/id event) ".")) 
+                                           (str (:event/id event) "."))
                          (not (str/ends-with? (.getName sc) ".edn")))]
         (store/put-sidecar! s tid (.getName sc)
                             (java.nio.file.Files/readAllBytes (.toPath sc))))
       (when (:verbose opts)
         (println (str "  + " (shash (:event/id event)) "… " (:event/type event)))))
-    ;; blobs are addressed by hash like everything else, so a re-import
-    ;; writes the same bytes to the same name
-    (doseq [^File bd (filter #(and (.isDirectory ^File %)
-                                   (= "blobs" (.getName ^File %)))
-                             (file-seq root-dir))
-            ^File b (.listFiles bd)
-            :when (.isFile b)
-            :let [tid (.getName (.getParentFile bd))
-                  dest (io/file (blob-dir tid) (.getName b))]]
-      (io/make-parents dest)
-      (io/copy b dest))
+    (import-blobs! root-dir)
     (cache-flush!)
     (println (str "imported " (count new-events) " event(s)"
                   (let [dup (- (count found) (count new-events))]
@@ -132,8 +144,79 @@
       (println "run `tik verify` to check signatures and re-derive"))
     (exit! 0)))
 
+(defn- admission-ctx
+  "What admission reads about this store, for the actor `--as` names."
+  [opts]
+  (let [s (the-store)]
+    {:root (root) :store s
+     :trust (verify/trust (root) s (registry-events s))
+     :actor (:as opts)
+     :load-process load-pinned-process
+     :role-register role-register
+     :now now}))
+
+(defn- print-admission
+  "Print `result` for people: each refusal with its step and reason, then
+  the counts. `verb` names what happened to admitted entries."
+  [result verb]
+  (doseq [{:keys [id name step reason detail]} (admit/refused result)]
+    (println (str "  REFUSED " (if id (str (shash id) "…") name)
+                  " step " step " " reason ": " detail)))
+  (let [by (frequencies (map :verdict (:events result)))
+        sc (frequencies (map :verdict (:sidecars result)))]
+    (println (str (get by :admitted 0) " event(s) " verb ", "
+                  (get by :present 0) " already present, "
+                  (get by :refused 0) " refused; "
+                  (get sc :admitted 0) " sidecar(s) " verb ", "
+                  (get sc :present 0) " already present, "
+                  (get sc :refused 0) " refused"))))
+
+(defn- import-verified!
+  "The import of the bundle `src`, unpacked at `root-dir`, through the
+  admission gate: what it admits is stored, what it refuses is named."
+  [src ^File root-dir opts]
+  (let [s (the-store)
+        batch (admit/read-batch root-dir)]
+    (when (empty? (:events batch))
+      (die (str "no events found under " src)))
+    ;; the gate derives the frontier of gated actors, which needs the
+    ;; definitions the tickets pin
+    (import-definitions! root-dir)
+    (let [result (admit/admit (admission-ctx opts) batch)]
+      (doseq [e (admit/admitted-events batch result)]
+        (store/append! s e)
+        (when (:verbose opts)
+          (println (str "  + " (shash (:event/id e)) "… " (:event/type e)))))
+      (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars batch result)]
+        (store/put-sidecar! s ticket name bytes))
+      (import-blobs! root-dir)
+      (cache-flush!)
+      (when-not (emit-data opts result)
+        (print-admission result "imported"))
+      (exit! (if (seq (admit/refused result)) 3 0)))))
+
+(defn- with-batch-dir
+  "(f dir) on the batch `src` names: a directory as it is, a bundle
+  unpacked into a temporary directory."
+  [src f]
+  (let [file (io/file src)]
+    (when-not (.exists file) (die (str "no such bundle: " src)))
+    (if (.isDirectory file)
+      (f file)
+      (call-with-temp-dir
+       "tik-import"
+       (fn [d]
+         ;; unpacked by tik.bundle rather than by `tar`: an import reads an
+         ;; archive somebody else produced, and a path that climbs out of
+         ;; the temp directory would write wherever it liked
+         (try (bundle/untar-gz! file d)
+              (catch clojure.lang.ExceptionInfo e
+                (die (str "cannot unpack " src ": " (ex-message e)))))
+         (f d))))))
+
 (defn cmd-import
-  "import <bundle.tgz|dir>: bring somebody else's events into this store.
+  "import <bundle.tgz|dir> [--verify] [--as A]: bring somebody else's
+  events into this store.
 
   The inverse of `export`, and the reason an evidence bundle is worth
   more than an archive: a release records itself in a store CI cannot
@@ -148,23 +231,35 @@
   Verification happens on the way IN. Every event's bytes must hash to
   its own name before it is appended; `tik verify` afterwards re-checks
   signatures and re-derives, and a binding imported alongside makes a
-  foreign signer's events verifiable here (ADR 0023)."
+  foreign signer's events verifiable here (ADR 0023). With --verify each
+  event and sidecar goes through the admission gate (`tik admit`) and
+  only what it admits is stored; the refusals are named and the command
+  exits 3."
   [{:keys [pos opts]}]
-  (let [src (or (first pos) (die "usage: tik import <bundle.tgz|dir>"))
-        f (io/file src)]
-    (when-not (.exists f) (die (str "no such bundle: " src)))
-    (if (.isDirectory f)
-      (import-dir! src f opts)
-      (call-with-temp-dir
-       "tik-import"
-       (fn [d]
-         ;; unpacked by tik.bundle rather than by `tar`: an import reads an
-         ;; archive somebody else produced, and a path that climbs out of
-         ;; the temp directory would write wherever it liked
-         (try (bundle/untar-gz! f d)
-              (catch clojure.lang.ExceptionInfo e
-                (die (str "cannot unpack " src ": " (ex-message e)))))
-         (import-dir! src d opts))))))
+  (let [src (or (first pos) (die "usage: tik import <bundle.tgz|dir> [--verify] [--as A]"))]
+    (with-batch-dir src (fn [d]
+                          (if (:verify opts)
+                            (import-verified! src d opts)
+                            (import-dir! src d opts))))))
+
+(defn cmd-admit
+  "admit <bundle.tgz|dir> [--as A] [--edn]: judge a batch by the
+  admission gate of ADR 0050 part 3 against this store, and write
+  nothing. Prints every refusal with its step and reason and exits 3 when
+  there is one; --edn prints every verdict. --as names the actor the
+  connection proved, which every event of the batch must be by."
+  [{:keys [pos opts]}]
+  (let [src (or (first pos) (die "usage: tik admit <bundle.tgz|dir> [--as A] [--edn]"))]
+    (with-batch-dir
+      src
+      (fn [d]
+        (let [batch (admit/read-batch d)]
+          (when (empty? (:events batch))
+            (die (str "no events found under " src)))
+          (let [result (admit/admit (admission-ctx opts) batch)]
+            (when-not (emit-data opts result)
+              (print-admission result "admissible"))
+            (exit! (if (seq (admit/refused result)) 3 0))))))))
 
 (defn cmd-export
   "Materialize the current store (whatever backend) as a file/git store

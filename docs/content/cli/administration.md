@@ -305,6 +305,43 @@ coreutils. `import` brings someone else's events into this store, merging
 by content address so importing twice is a no-op. `rederive` recomputes
 what a bundle's facts imply without importing anything.
 
+## Admission
+
+```sh
+tik admit outbox/ --as bot
+tik import --verify evidence.tgz
+```
+
+`admit` judges a batch of events and sidecars the way a server judges what
+a client submits, and writes nothing. Each event is refused at the first
+check it fails: its bytes must be canonical and hash to its id, every
+parent must be in the store, every signature `signatures.edn` requires
+must verify as its actor, its actor must be the one `--as` names, and
+`write-policy.edn` must admit it. A refused event refuses its descendants.
+A sidecar is admitted only when it verifies over its event's bytes for a
+key of that event's actor and no other bytes are stored under its name.
+Every refusal is printed with its step and reason, and the command exits 3
+when there is one; `--edn` prints every verdict.
+
+`import --verify` runs the same checks on a bundle or another store's
+directory and stores only what they admit.
+
+`write-policy.edn` decides who may append at all. Without it every actor
+may append any event it signed, as on a local store:
+
+```clojure
+{:default :gated
+ :actors {"seb"    :open
+          "github" {:writes [[:fact/assert [:pr]]]}
+          "bot"    {:writes [[:ticket/create]]}}}
+```
+
+An open actor may append anything it signed. A gated actor may append a
+fact or an attestation only when the frontier admits it for that actor,
+exactly as `tik agent set` does. An actor with `:writes` may append what
+its patterns match, `[type]` or `[fact-type path-prefix]`, and is gated
+for everything else. An actor the policy does not name gets `:default`.
+
 ## Alerts out, mail in
 
 ```sh
