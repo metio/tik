@@ -1,10 +1,12 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.store-contract-test
-  "ADR 0020 as a test both backends must pass: append-only and
-  idempotent by id, unordered reads, exact canonical bytes preserved
-  (hash(stored bytes) = id, checked against RAW storage, not this
-  code's parsing), and identical derivation from either backend."
+  "ADR 0020 and part 7 of ADR 0050 as a test every backend must pass:
+  append-only and idempotent by id, unordered reads, exact canonical bytes
+  preserved (hash(stored bytes) = id, checked against RAW storage, not
+  this code's parsing), identical derivation from either backend,
+  add-only sidecars beside stored events, and the definition, trust-input
+  and blob seams."
   (:require [briko.fs.fake :as fsfake]
             [tik.harness :as h]
             [clojure.java.io :as io]
@@ -42,6 +44,16 @@
            (for [[id hex] (sqlite/raw-rows (:db s) tid)]
              [id (String. ^bytes (sqlite/hex->bytes hex) "UTF-8")]))}])
 
+(defn- utf8 ^bytes [^String s] (.getBytes s "UTF-8"))
+
+(defn- text [^bytes b] (when b (String. b "UTF-8")))
+
+(defn- refusal
+  "The :reason of the ex-info `f` throws, or ::returned when it returns."
+  [f]
+  (try (f) ::returned
+       (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))
+
 (deftest both-backends-honor-the-contract
   (let [events (ge/ops->events [[:assert "seb" [:category] :technical 60]
                                 [:assert "seb" [:severity] :high 120]
@@ -59,8 +71,10 @@
                  (set (map :event/id (store/events store tid))))))
         (testing "ticket-ids and has-event?"
           (is (= [tid] (store/ticket-ids store)))
-          (is (every? #(store/has-event? store (:event/id %)) events))
-          (is (not (store/has-event? store "sha256-0000"))))
+          (is (every? #(store/has-event? store tid (:event/id %)) events))
+          (is (not (store/has-event? store tid "sha256-0000")))
+          (is (not-any? #(store/has-event? store (random-uuid) (:event/id %)) events)
+              (str name ": has-event? answers for the ticket it names")))
         (testing "RAW stored bytes are the exact hashed region"
           (doseq [[id raw-bytes] (raw store tid)]
             (is (= id (str "sha256-" (canonical/sha256-hex raw-bytes)))
@@ -70,19 +84,158 @@
             (is (= raw-bytes (String. ^bytes (store/event-bytes store tid id)
                                       "UTF-8"))
                 (str name ": event-bytes = stored bytes"))))
-        (testing "sidecars round-trip, and put is idempotent by name"
-          (store/put-sidecar! store tid "x.sig.aa" (.getBytes "sig-a" "UTF-8"))
-          (store/put-sidecar! store tid "x.witness.bb" (.getBytes "wit-b" "UTF-8"))
-          (is (= #{"x.sig.aa" "x.witness.bb"}
-                 (set (store/sidecar-names store tid))))
-          (is (= "sig-a" (String. ^bytes (store/read-sidecar store tid "x.sig.aa")
-                                  "UTF-8")))
-          (is (nil? (store/read-sidecar store tid "missing")))
-          (store/put-sidecar! store tid "x.sig.aa" (.getBytes "sig-a2" "UTF-8"))
-          (is (= "sig-a2"
-                 (String. ^bytes (store/read-sidecar store tid "x.sig.aa")
-                          "UTF-8"))
-              (str name ": put overwrites by name")))))))
+        (testing "sidecars round-trip, and put is add-only by name"
+          (let [id (:event/id (first events))
+                sig (str id ".sig.aa")
+                wit (str (:event/id (last events)) ".witness.bb")]
+            (is (= :stored (store/put-sidecar! store tid sig (utf8 "sig-a"))))
+            (is (= :stored (store/put-sidecar! store tid wit (utf8 "wit-b"))))
+            (is (= #{sig wit} (set (store/sidecar-names store tid))))
+            (is (= "sig-a" (text (store/read-sidecar store tid sig))))
+            (is (nil? (store/read-sidecar store tid (str id ".sig.cc"))))
+            (is (= :present (store/put-sidecar! store tid sig (utf8 "sig-a")))
+                (str name ": the same bytes again are present"))
+            (is (= :sidecar/exists
+                   (refusal #(store/put-sidecar! store tid sig (utf8 "sig-a2"))))
+                (str name ": a second sidecar under an existing name is refused"))
+            (is (= "sig-a" (text (store/read-sidecar store tid sig)))
+                (str name ": and the first one stays"))))))))
+
+(defn- one-event-store
+  "A backend's store holding one event, and that event."
+  [{:keys [store]}]
+  (let [e (first (ge/ops->events [[:assert "seb" [:category] :technical 60]]))]
+    (store/append! store e)
+    [store e]))
+
+(deftest every-backend-refuses-a-sidecar-it-cannot-place
+  (doseq [{:keys [name] :as b} (backends)]
+    (testing name
+      (let [[store e] (one-event-store b)
+            tid (:event/ticket e)
+            other (last (ge/ops->events [[:assert "seb" [:other] 1 30]]))]
+        (testing "a name outside the sidecar grammar"
+          (doseq [n ["x.sig.aa" (str (:event/id e) ".edn") (str (:event/id e) ".sig.")
+                     (str (:event/id e) ".sig.a/b") (str "../" (:event/id e) ".sig.aa")
+                     (str (:event/id e) ".notes.aa") nil]]
+            (is (= :sidecar/malformed-name
+                   (refusal #(store/put-sidecar! store tid n (utf8 "s"))))
+                (pr-str n))))
+        (testing "a sidecar whose event the ticket does not hold"
+          (is (= :sidecar/no-event
+                 (refusal #(store/put-sidecar! store tid (str (:event/id other) ".sig.aa")
+                                               (utf8 "s"))))))
+        (testing "content that is no byte array"
+          (is (= :store/malformed-bytes
+                 (refusal #(store/put-sidecar! store tid (str (:event/id e) ".sig.aa") "s")))))
+        (is (empty? (store/sidecar-names store tid)) "nothing refused was stored")))))
+
+(deftest racing-sidecar-writers-store-exactly-one
+  (doseq [{:keys [name] :as b} (backends)]
+    (testing name
+      (let [[store e] (one-event-store b)
+            tid (:event/ticket e)
+            sc (str (:event/id e) ".pqsig.ab12")
+            writers 8
+            gate (promise)
+            results (mapv (fn [i]
+                            (future @gate
+                                    (try (store/put-sidecar! store tid sc (utf8 (str "sig-" i)))
+                                         (catch clojure.lang.ExceptionInfo x (:reason (ex-data x))))))
+                          (range writers))]
+        (deliver gate true)
+        (let [answers (frequencies (map deref results))]
+          (is (= {:stored 1 :sidecar/exists (dec writers)} answers))
+          (is (re-matches #"sig-[0-9]" (text (store/read-sidecar store tid sc)))))))))
+
+(deftest every-backend-archives-definitions-by-their-hash
+  (doseq [{:keys [name store]} (backends)]
+    (testing name
+      (let [a (utf8 (canonical/emit {:process/name :a :process/version 1}))
+            b (utf8 (canonical/emit {:process/name :b :process/version 1}))
+            ha (canonical/address-of-bytes a)
+            hb (canonical/address-of-bytes b)]
+        (is (= [] (vec (store/definition-hashes store))))
+        (is (nil? (store/definition-bytes store ha)))
+        (is (= :stored (store/put-definition! store ha a)))
+        (is (= :present (store/put-definition! store ha a)))
+        (is (= :stored (store/put-definition! store hb b)))
+        (is (= (vec a) (vec (store/definition-bytes store ha))) "exact bytes round-trip")
+        (is (= #{ha hb} (set (store/definition-hashes store))))
+        (is (= :definition/mismatch (refusal #(store/put-definition! store ha b)))
+            "bytes that do not hash to the name are refused")
+        (is (= (vec a) (vec (store/definition-bytes store ha))))
+        (doseq [h ["sha256-00" "../actors" (str/upper-case ha) nil]]
+          (is (= :store/malformed-address (refusal #(store/put-definition! store h a))) (pr-str h))
+          (is (= :store/malformed-address (refusal #(store/definition-bytes store h))) (pr-str h)))))))
+
+(deftest every-backend-holds-trust-inputs-by-name
+  (doseq [{:keys [name store]} (backends)]
+    (testing name
+      (is (= [] (vec (store/trust-input-names store))))
+      (is (nil? (store/trust-input-bytes store "actors")))
+      (store/put-trust-input! store "actors" (utf8 "seb ssh-ed25519 AAAA\n"))
+      (store/put-trust-input! store "jwks/token.actions.githubusercontent.com.json" (utf8 "{}"))
+      (store/put-trust-input! store "oidc.edn" (utf8 "{}"))
+      (is (= ["actors" "jwks/token.actions.githubusercontent.com.json" "oidc.edn"]
+             (vec (store/trust-input-names store))))
+      (is (= "seb ssh-ed25519 AAAA\n" (text (store/trust-input-bytes store "actors"))))
+      (store/put-trust-input! store "actors" (utf8 "seb ssh-ed25519 BBBB\n"))
+      (is (= "seb ssh-ed25519 BBBB\n" (text (store/trust-input-bytes store "actors")))
+          "the maintainer's edit replaces a trust input")
+      (doseq [n ["../actors" "jwks/../actors" "jwks/.json" "jwks/a/b.json" "tik.db"
+                 "tickets" "processes/x.edn" nil]]
+        (is (= :trust/malformed-name (refusal #(store/put-trust-input! store n (utf8 "x"))))
+            (pr-str n))
+        (is (= :trust/malformed-name (refusal #(store/trust-input-bytes store n)))
+            (pr-str n))))))
+
+(deftest every-backend-stores-and-deletes-blobs-by-hash
+  (doseq [{:keys [name store]} (backends)]
+    (testing name
+      (let [tid (random-uuid)
+            other (random-uuid)
+            a (utf8 "a comment")
+            b (utf8 "another comment")
+            ha (canonical/address-of-bytes a)
+            hb (canonical/address-of-bytes b)]
+        (is (= [] (vec (store/blob-hashes store tid))))
+        (is (= :stored (store/put-blob! store tid ha a)))
+        (is (= :present (store/put-blob! store tid ha a)))
+        (is (= :stored (store/put-blob! store tid hb b)))
+        (is (= "a comment" (text (store/blob-bytes store tid ha))))
+        (is (= #{ha hb} (set (store/blob-hashes store tid))))
+        (is (nil? (store/blob-bytes store other ha)) "blobs belong to their ticket")
+        (is (= :blob/mismatch (refusal #(store/put-blob! store tid ha b))))
+        (testing "a blob may be deleted, and its absence is reported"
+          (is (true? (store/delete-blob! store tid ha)))
+          (is (nil? (store/blob-bytes store tid ha)))
+          (is (false? (store/delete-blob! store tid ha)))
+          (is (= [hb] (vec (store/blob-hashes store tid)))))
+        (is (= :store/malformed-address (refusal #(store/put-blob! store tid "../x" a))))))))
+
+(deftest a-sidecar-of-a-packed-event-is-placed-beside-its-pack
+  (let [root (tmp "tik-pack-sidecar")
+        store (fstore/file-store root)
+        events (ge/ops->events [[:assert "seb" [:a] 1 10] [:assert "seb" [:b] 2 20]])
+        tid (:event/ticket (first events))]
+    (doseq [e events] (store/append! store e))
+    (fstore/pack! root tid)
+    (is (every? #(store/has-event? store tid (:event/id %)) events))
+    (is (= :stored (store/put-sidecar! store tid (str (:event/id (first events)) ".sig.aa")
+                                       (utf8 "sig"))))))
+
+(deftest a-read-only-sqlite-store-refuses-every-seam-write
+  (let [db (str (tmp "tik-sqlite-ro") "/tik.db")
+        _ (sqlite/sqlite-store db)
+        ro (sqlite/read-only-store db)
+        b (utf8 "x")
+        h (canonical/address-of-bytes b)]
+    (is (= :store/read-only (refusal #(store/put-definition! ro h b))))
+    (is (= :store/read-only (refusal #(store/put-trust-input! ro "actors" b))))
+    (is (= :store/read-only (refusal #(store/put-blob! ro (random-uuid) h b))))
+    (is (= :store/read-only (refusal #(store/delete-blob! ro (random-uuid) h))))
+    (is (nil? (store/definition-bytes ro h)))))
 
 (deftest file-store-event-bytes-survives-packing
   ;; pack! deletes the loose <id>.edn after folding it into events.pack;

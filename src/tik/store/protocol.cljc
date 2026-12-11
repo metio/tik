@@ -6,7 +6,13 @@
   (Phase 0), SQLite (all-in-one container), PostgreSQL, XTDB.
 
   Sync between any two stores is git-style have/want set reconciliation over
-  event ids — the server is just a well-connected replica."
+  event ids — the server is just a well-connected replica.
+
+  Beside the events, a store holds three kinds of input that derivation and
+  verification read: the process definitions tickets pin, the trust inputs
+  signatures are checked against, and the blobs artifacts name. Each has a
+  protocol of its own, so a backend without a filesystem per store can hold
+  them as well as one with."
   (:require [clojure.string :as str]))
 
 (defprotocol EventStore
@@ -17,17 +23,25 @@
     "All events for a ticket, unordered (the reducer orders).")
   (ticket-ids [store]
     "All known ticket ids.")
-  (has-event? [store event-id]
-    "Membership test — the primitive of have/want reconciliation.")
+  (has-event? [store ticket-id event-id]
+    "Whether ticket `ticket-id` holds the event `event-id` — the primitive
+    of have/want reconciliation. Every caller in a sync knows the ticket,
+    and naming it lets a backend answer from that ticket alone.")
   (event-bytes [store ticket-id event-id]
     "The EXACT stored bytes of one event (the hashed region), for
     signature verification, or nil if absent. Bytes, not a parsed event —
     signatures endorse bytes.")
   (put-sidecar! [store ticket-id name bytes]
     "Persist a detached sidecar (an ssh-keygen signature or witness) under
-    `name` for `ticket-id`. Idempotent by name. Sidecars are endorsements
-    OF stored bytes, never events themselves (ADR 0007) — where they live
-    is the backend's business: files beside the event, or a table row.")
+    `name` for `ticket-id`, and answer :stored, or :present when the same
+    bytes already stand under `name`. Add-only: other bytes under a name
+    already taken are refused with :sidecar/exists, so no writer replaces
+    another's endorsement. A name outside the sidecar grammar
+    (`sidecar-target`) is refused with :sidecar/malformed-name, and one
+    whose event the ticket does not hold with :sidecar/no-event (`check-sidecar!`).
+    Sidecars are endorsements OF stored bytes, never events themselves
+    (ADR 0007) — where they live is the backend's business: files beside
+    the event, or a table row.")
   (sidecar-names [store ticket-id]
     "All sidecar names stored for `ticket-id` (callers filter by the
     `<id>.sig.`/`<head>.witness.` prefix they care about).")
@@ -48,3 +62,117 @@
   (ticket-ids-with-prefix [store prefix]
     (let [p (str prefix)]
       (filterv #(str/starts-with? (str %) p) (ticket-ids store)))))
+
+(defprotocol DefinitionStore
+  (put-definition! [store hash bytes]
+    "Archive the canonical bytes of the process definition whose content
+    hash is `hash`, and answer :stored or :present. Content-addressed:
+    bytes that do not hash to `hash` are refused with :definition/mismatch,
+    a malformed hash with :store/malformed-address.")
+  (definition-bytes [store hash]
+    "The archived bytes of the definition `hash`, or nil when none is
+    archived.")
+  (definition-hashes [store]
+    "The hashes of every archived definition."))
+
+(defprotocol TrustInputs
+  (put-trust-input! [store name bytes]
+    "Replace the trust input `name` with `bytes`. Trust inputs are the
+    files the maintainer edits (the actors registry, the pq-signers, the
+    issuer keys), so a write replaces; a client pins them by digest. A
+    name outside `trust-input-name?` is refused with
+    :trust/malformed-name.")
+  (trust-input-bytes [store name]
+    "The bytes of the trust input `name`, or nil when the store has none.")
+  (trust-input-names [store]
+    "The names of every trust input the store holds."))
+
+(defprotocol BlobStore
+  (put-blob! [store ticket-id hash bytes]
+    "Store the blob `hash` of ticket `ticket-id` and answer :stored or
+    :present. Content-addressed: bytes that do not hash to `hash` are
+    refused with :blob/mismatch, a malformed hash with
+    :store/malformed-address.")
+  (blob-bytes [store ticket-id hash]
+    "The bytes of one blob, or nil when the store does not hold it — a
+    blob may be deleted (ADR 0017), and its absence is reported, never an
+    error.")
+  (blob-hashes [store ticket-id]
+    "The hashes of every blob ticket `ticket-id` holds.")
+  (delete-blob! [store ticket-id hash]
+    "Remove one blob, the only deletion a store performs (ADR 0017).
+    Answers true when a blob was removed."))
+
+(def ^:private address-re #"sha256-[0-9a-f]{64}")
+
+(defn address?
+  "Whether `s` is a content address, sha256-<64 lowercase hex>: the name
+  of every event, definition and blob."
+  [s]
+  (and (string? s) (boolean (re-matches address-re s))))
+
+(defn check-address!
+  "`s` when it is a content address, else an ex-info with
+  :store/malformed-address. Every name a backend turns into a path or a
+  key passes here first, so no name reaches storage that could escape it."
+  [s]
+  (if (address? s)
+    s
+    (throw (ex-info "not a content address" {:reason :store/malformed-address
+                                             :value (pr-str s)}))))
+
+(def ^:private sidecar-re
+  #"(sha256-[0-9a-f]{64})\.(sig|pqsig|witness|pqwitness)\.[0-9A-Za-z_-]{1,100}")
+
+(defn sidecar-target
+  "The id of the event the sidecar `name` endorses, or nil when `name` is
+  not a sidecar name: <event id>.<sig|pqsig|witness|pqwitness>.<fingerprint>."
+  [name]
+  (when (string? name)
+    (second (re-matches sidecar-re name))))
+
+(defn check-sidecar!
+  "The checks every backend runs before it stores a sidecar: `name` is a
+  sidecar name, and the event it endorses is one `store` holds for
+  `ticket-id`, so a sidecar always lies beside bytes it can be verified
+  against. Whether the signature verifies is the admission's question,
+  which knows the trust inputs; the store only refuses what can never
+  verify."
+  [store ticket-id name]
+  (let [target (sidecar-target name)]
+    (when-not target
+      (throw (ex-info "not a sidecar name" {:reason :sidecar/malformed-name
+                                            :name (pr-str name)})))
+    (when-not (has-event? store ticket-id target)
+      (throw (ex-info "the sidecar names an event the ticket does not hold"
+                      {:reason :sidecar/no-event :ticket (str ticket-id)
+                       :name name :event target})))
+    target))
+
+(defn sidecar-exists!
+  "The refusal of a sidecar whose name holds other bytes."
+  [ticket-id name]
+  (throw (ex-info "a different sidecar already stands under this name"
+                  {:reason :sidecar/exists :ticket (str ticket-id) :name name})))
+
+(def trust-input-files
+  "The trust inputs that live as single files at the store root."
+  #{"actors" "pq-signers" "signatures.edn" "oidc.edn" "roles.edn"})
+
+(defn trust-input-name?
+  "Whether `name` names a trust input: one of `trust-input-files`, or an
+  issuer's pinned key set jwks/<slug>.json, its slug as
+  tik.identity-trust/issuer-slug makes it."
+  [name]
+  (and (string? name)
+       (or (contains? trust-input-files name)
+           (boolean (re-matches #"jwks/[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.json" name)))))
+
+(defn check-trust-input-name!
+  "`name` when it names a trust input, else an ex-info with
+  :trust/malformed-name."
+  [name]
+  (if (trust-input-name? name)
+    name
+    (throw (ex-info "not a trust input" {:reason :trust/malformed-name
+                                         :name (pr-str name)}))))

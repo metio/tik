@@ -54,7 +54,7 @@
            r))
        (events [_ ticket-id] (store/events s ticket-id))
        (ticket-ids [_] (store/ticket-ids s))
-       (has-event? [_ event-id] (store/has-event? s event-id))
+       (has-event? [_ ticket-id event-id] (store/has-event? s ticket-id event-id))
        (event-bytes [_ ticket-id event-id] (store/event-bytes s ticket-id event-id))
        (put-sidecar! [_ ticket-id name bytes]
          (let [r (store/put-sidecar! s ticket-id name bytes)]

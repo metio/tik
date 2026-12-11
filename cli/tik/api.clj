@@ -194,7 +194,7 @@
     (check-ticket! h ticket-id)
     (store/events inner ticket-id))
   (ticket-ids [_] (store/ticket-ids inner))
-  (has-event? [_ event-id] (store/has-event? inner event-id))
+  (has-event? [_ ticket-id event-id] (store/has-event? inner ticket-id event-id))
   (event-bytes [_ ticket-id event-id]
     (check-ticket! h ticket-id)
     (store/event-bytes inner ticket-id event-id))

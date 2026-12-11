@@ -22,10 +22,17 @@
   BLOB parameter (the EXACT canonical hashed region), verify reads them
   back as hex; ids are fixed-charset asserted.
 
+  Definitions, trust inputs and blobs stay files below the directory
+  that holds the database, laid out as the CLI reads them there:
+  processes/by-hash/<hash>.edn, the trust files at the root, and
+  blobs/<ticket>/<hash>, since a tickets/ directory beside tik.db would make
+  the store's shape ambiguous.
+
   The file store remains the auditor-grade interchange format
   (sha256sum(file) = filename needs files); `tik export` materializes
   any store as one."
-  (:require [tik.canonical :as canonical]
+  (:require [clojure.java.io :as io]
+            [tik.canonical :as canonical]
             [tik.store.file :as fstore]
             [tik.store.protocol :as p]))
 
@@ -91,7 +98,20 @@
   [[id hex]]
   (fstore/parse-event (String. ^bytes (hex->bytes hex) "UTF-8") id {:id id}))
 
-(defrecord SqliteStore [db]
+(defn- refuse-read-only!
+  "The refusal of a write to a store opened read-only."
+  []
+  (throw (ex-info "this store was opened read-only" {:reason :store/read-only})))
+
+(defn- blob-dir
+  "The blob directory of ticket `ticket-id` below `root`: blobs/<ticket>/."
+  ^java.io.File [root ticket-id]
+  (io/file root "blobs" (safe-id ticket-id)))
+
+;; `root` is the directory holding the database, where the definitions,
+;; trust inputs and blobs live; `read-only?` refuses writes to them as the
+;; connection refuses writes to the database.
+(defrecord SqliteStore [db root read-only?]
   p/EventStore
   (append! [_ event]
     (let [bytes (.getBytes (canonical/emit (dissoc event :event/id))
@@ -109,24 +129,66 @@
                                    {:reason :store/corrupt :value t}
                                    e)))))
           (query db "SELECT DISTINCT ticket FROM events")))
-  (has-event? [_ event-id]
-    (boolean (seq (query db "SELECT 1 FROM events WHERE id=?"
-                         (safe-id event-id)))))
+  (has-event? [_ ticket-id event-id]
+    (boolean (seq (query db "SELECT 1 FROM events WHERE id=? AND ticket=?"
+                         (safe-id event-id) (safe-id ticket-id)))))
   (event-bytes [_ _ticket-id event-id]
     (query-blob db "SELECT bytes FROM events WHERE id=?" (safe-id event-id)))
-  (put-sidecar! [_ ticket-id name bytes]
-    (exec! db "INSERT OR REPLACE INTO sidecars(name,ticket,bytes) VALUES(?,?,?)"
-           name (safe-id ticket-id) bytes))
+  (put-sidecar! [this ticket-id name bytes]
+    (p/check-sidecar! this ticket-id name)
+    (when-not (bytes? bytes)
+      (throw (ex-info "stored content must be a byte array"
+                      {:reason :store/malformed-bytes :value (pr-str (type bytes))})))
+    ;; the primary key decides: of two writers racing on one name the
+    ;; insert of exactly one lands, and the other compares what it finds
+    (if (pos? (long (exec! db "INSERT OR IGNORE INTO sidecars(name,ticket,bytes) VALUES(?,?,?)"
+                           name (safe-id ticket-id) bytes)))
+      :stored
+      (if (java.util.Arrays/equals ^bytes bytes
+                                   ^bytes (query-blob db "SELECT bytes FROM sidecars WHERE name=?" name))
+        :present
+        (p/sidecar-exists! ticket-id name))))
   (sidecar-names [_ ticket-id]
     (mapv first (query db "SELECT name FROM sidecars WHERE ticket=?"
                        (safe-id ticket-id))))
   (read-sidecar [_ ticket-id name]
     (query-blob db "SELECT bytes FROM sidecars WHERE ticket=? AND name=?"
-                (safe-id ticket-id) name)))
+                (safe-id ticket-id) name))
+
+  p/DefinitionStore
+  (put-definition! [_ hash bytes]
+    (when read-only? (refuse-read-only!))
+    (fstore/put-definition-file! root nil hash bytes))
+  (definition-bytes [_ hash] (fstore/definition-file-bytes root hash))
+  (definition-hashes [_] (fstore/definition-file-hashes root))
+
+  p/TrustInputs
+  (put-trust-input! [_ name bytes]
+    (when read-only? (refuse-read-only!))
+    (fstore/put-trust-file! root nil name bytes))
+  (trust-input-bytes [_ name] (fstore/trust-file-bytes root name))
+  (trust-input-names [_] (fstore/trust-file-names root))
+
+  p/BlobStore
+  (put-blob! [_ ticket-id hash bytes]
+    (when read-only? (refuse-read-only!))
+    (fstore/put-blob-file! (blob-dir root ticket-id) nil hash bytes))
+  (blob-bytes [_ ticket-id hash]
+    (fstore/blob-file-bytes (blob-dir root ticket-id) hash))
+  (blob-hashes [_ ticket-id]
+    (fstore/blob-file-hashes (blob-dir root ticket-id)))
+  (delete-blob! [_ ticket-id hash]
+    (when read-only? (refuse-read-only!))
+    (fstore/delete-blob-file! (blob-dir root ticket-id) hash)))
+
+(defn- root-of
+  "The directory holding the database file `db-path`."
+  [db-path]
+  (str (.getParentFile (.getAbsoluteFile (io/file (str db-path))))))
 
 (defn sqlite-store [db-path]
   (init! db-path)
-  (->SqliteStore (str db-path)))
+  (->SqliteStore (str db-path) (root-of db-path) false))
 
 (defn read-only-db
   "The database spec that opens `db-path` read-only: an SQLite URI with
@@ -140,7 +202,7 @@
   "A SqliteStore over an existing `db-path` that never creates a table or
   writes a row: the connection itself is read-only (read-only-db)."
   [db-path]
-  (->SqliteStore (read-only-db db-path)))
+  (->SqliteStore (read-only-db db-path) (root-of db-path) true))
 
 (defn sizes
   "What ticket `ticket-id` holds in `db`, as stored:

@@ -73,6 +73,130 @@
   (and (.isFile f)
        (= id (canonical/address-of-bytes (file-bytes f)))))
 
+(defn- check-bytes!
+  "`b` when it is a byte array, else an ex-info with :store/malformed-bytes."
+  ^bytes [b]
+  (if (bytes? b)
+    b
+    (throw (ex-info "stored content must be a byte array"
+                    {:reason :store/malformed-bytes :value (pr-str (type b))}))))
+
+(defn- check-ticket-id!
+  "The text of `ticket-id` when it can name a directory below the store,
+  else an ex-info with :store/malformed-ticket: a ticket id is a uuid, and
+  nothing with a separator or a dot reaches a path."
+  ^String [ticket-id]
+  (let [t (str ticket-id)]
+    (if (re-matches #"[A-Za-z0-9][A-Za-z0-9-]{0,99}" t)
+      t
+      (throw (ex-info "not a ticket id" {:reason :store/malformed-ticket
+                                         :value (pr-str ticket-id)})))))
+
+(defn- put-addressed!
+  "Write the content-addressed `bytes` named `hash` to `f`, and answer
+  :stored, or :present when `f` already holds them. Bytes that do not hash
+  to `hash` are refused with `reason`; a torn or foreign file under the
+  name is replaced, since only one content can carry the name."
+  [^File f hash b ops reason]
+  (p/check-address! hash)
+  (check-bytes! b)
+  (when-not (= hash (canonical/address-of-bytes b))
+    (throw (ex-info "the bytes do not hash to their name" {:reason reason :hash hash})))
+  (if (holds-event? f hash)
+    :present
+    (do (.mkdirs (.getParentFile f))
+        (write-atomically! f b ops)
+        :stored)))
+
+(defn- addressed-names
+  "The content addresses `dir` holds as files named <address><suffix>."
+  [^File dir suffix]
+  (into []
+        (keep (fn [^File f]
+                (let [n (.getName f)]
+                  (when (and (str/ends-with? n suffix) (.isFile f))
+                    (let [a (subs n 0 (- (count n) (count suffix)))]
+                      (when (p/address? a) a))))))
+        (or (.listFiles dir) [])))
+
+(defn definition-file
+  "Where the store at `root` archives the definition `hash`:
+  processes/by-hash/<hash>.edn, its canonical bytes, so sha256sum(file) =
+  filename as for events (ADR 0007)."
+  ^File [root hash]
+  (io/file root "processes" "by-hash" (str (p/check-address! hash) ".edn")))
+
+(defn put-definition-file!
+  "p/put-definition! for the store at `root`, written through the briko.fs
+  FileOps `ops`."
+  [root ops hash b]
+  (put-addressed! (definition-file root hash) hash b ops :definition/mismatch))
+
+(defn definition-file-bytes
+  "p/definition-bytes for the store at `root`."
+  [root hash]
+  (file-bytes (definition-file root hash)))
+
+(defn definition-file-hashes
+  "p/definition-hashes for the store at `root`."
+  [root]
+  (addressed-names (io/file root "processes" "by-hash") ".edn"))
+
+(defn put-trust-file!
+  "p/put-trust-input! for the store at `root`: the file of that name below
+  the root, replaced whole."
+  [root ops name b]
+  (let [f (io/file root (p/check-trust-input-name! name))]
+    (check-bytes! b)
+    (.mkdirs (.getParentFile f))
+    (write-atomically! f b ops)
+    nil))
+
+(defn trust-file-bytes
+  "p/trust-input-bytes for the store at `root`."
+  [root name]
+  (file-bytes (io/file root (p/check-trust-input-name! name))))
+
+(defn trust-file-names
+  "p/trust-input-names for the store at `root`, sorted."
+  [root]
+  (sort (concat (filter #(.isFile (io/file root ^String %)) p/trust-input-files)
+                (keep (fn [^File f]
+                        (let [n (str "jwks/" (.getName f))]
+                          (when (and (.isFile f) (p/trust-input-name? n)) n)))
+                      (or (.listFiles (io/file root "jwks")) [])))))
+
+(defn blob-file
+  "The file of blob `hash` in the blob directory `dir` of one ticket."
+  ^File [^File dir hash]
+  (io/file dir (p/check-address! hash)))
+
+(defn put-blob-file!
+  "p/put-blob! into the blob directory `dir` of one ticket."
+  [^File dir ops hash b]
+  (put-addressed! (blob-file dir hash) hash b ops :blob/mismatch))
+
+(defn blob-file-bytes
+  "p/blob-bytes from the blob directory `dir` of one ticket."
+  [^File dir hash]
+  (file-bytes (blob-file dir hash)))
+
+(defn blob-file-hashes
+  "p/blob-hashes of the blob directory `dir` of one ticket."
+  [^File dir]
+  (addressed-names dir ""))
+
+(defn delete-blob-file!
+  "p/delete-blob! from the blob directory `dir` of one ticket."
+  [^File dir hash]
+  (Files/deleteIfExists (.toPath (blob-file dir hash))))
+
+(defn ticket-blob-dir
+  "The blob directory of ticket `ticket-id` in a file store at `root`:
+  tickets/<id>/blobs/, the ticket's own tree."
+  ^File [root ticket-id]
+  (io/file root "tickets" (check-ticket-id! ticket-id) "blobs"))
+
 (defn- ticket-dir
   "The events directory of ticket `ticket-id` below `root`."
   ^File [root ticket-id]
@@ -212,6 +336,30 @@
          (doseq [^File f (pack-files dir) :when (not= f current)] (.delete f))
          {:packed (count events) :pack address})))))
 
+(defn- create-once!
+  "Create `f` holding `b` through briko.fs/atomic-create!, which links the
+  staged file into place and refuses when anything holds the name, so a
+  file is never replaced. Answers true when this call created `f`, false
+  when the name was taken. The file is rw-r--r--, readable like a file
+  written under the usual umask; where the umask removes part of that and
+  the open file cannot be reached to add it back, as on macOS, it is
+  created rw-------, the narrower of the two."
+  [^File f ^bytes b ops]
+  (let [create (fn [mode]
+                 (bfs/atomic-create! (str f) b (cond-> {:mode mode} ops (assoc :ops ops))))
+        refused? (fn [e type] (= type (:type (ex-data e))))]
+    (try
+      (try (create "rw-r--r--")
+           (catch clojure.lang.ExceptionInfo e
+             (if (refused? e :briko.fs/not-posix)
+               (create "rw-------")
+               (throw e))))
+      true
+      (catch clojure.lang.ExceptionInfo e
+        (if (refused? e :briko.fs/exists)
+          false
+          (throw e))))))
+
 (defn- ticket-dir?
   "Whether `f`, an entry of the tickets directory, is a directory. The one
   stat a listing makes per ticket it reports."
@@ -284,16 +432,13 @@
         [])))
   (ticket-ids [_]
     (ticket-entries root (constantly true)))
-  (has-event? [_ event-id]
-    (let [dir (io/file root "tickets")]
+  (has-event? [_ ticket-id event-id]
+    ;; loose or packed, in this ticket's directory alone
+    (let [dir (ticket-dir root ticket-id)]
       (boolean
-       (when (.isDirectory dir)
-         (some (fn [^File t]
-                 (let [evdir (io/file t "events")]
-                   (or (.exists (io/file evdir (str event-id ".edn")))
-                       (some #(= event-id (:id %))
-                             (:entries (read-pack-index evdir))))))
-               (filter #(.isDirectory ^File %) (.listFiles dir)))))))
+       (or (.isFile (io/file dir (str event-id ".edn")))
+           (some #(= event-id (:id %))
+                 (:entries (read-pack-index dir)))))))
   (event-bytes [_ ticket-id event-id]
     ;; pack-aware, like `events`/`has-event?`: `pack!` deletes the loose
     ;; <id>.edn after folding it into events.pack, so a packed event's
@@ -306,13 +451,23 @@
         (some->> (:entries (read-pack-index dir))
                  (some #(when (= event-id (:id %)) %))
                  (pack-slice dir)))))
-  (put-sidecar! [_ ticket-id name bytes]
-    ;; a sidecar lives beside the event it endorses, exactly as before —
-    ;; sha256sum(<id>.edn) still auditable, the .sig./.pqsig./.witness./.pqwitness. sidecar
-    ;; alongside; the store seam simply names the operation.
-    (let [dir (ticket-dir root ticket-id)]
-      (.mkdirs dir)
-      (write-atomically! (io/file dir name) bytes ops)))
+  (put-sidecar! [this ticket-id name bytes]
+    ;; a sidecar lives beside the event it endorses, so sha256sum(<id>.edn)
+    ;; stays auditable with the .sig./.pqsig./.witness./.pqwitness. file
+    ;; alongside. Of two writers racing on one name exactly one creates
+    ;; the file (create-once!), and the other compares what it finds.
+    (p/check-sidecar! this ticket-id name)
+    (check-bytes! bytes)
+    (let [f (io/file (ticket-dir root ticket-id) name)
+          existing (fn []
+                     (when (.isFile f)
+                       (if (java.util.Arrays/equals ^bytes bytes (file-bytes f))
+                         :present
+                         (p/sidecar-exists! ticket-id name))))]
+      (or (existing)
+          (if (create-once! f bytes ops)
+            :stored
+            (existing)))))
   (sidecar-names [_ ticket-id]
     (let [dir (ticket-dir root ticket-id)]
       (if (.isDirectory dir)
@@ -329,6 +484,26 @@
         [])))
   (read-sidecar [_ ticket-id name]
     (file-bytes (io/file (ticket-dir root ticket-id) name)))
+
+  p/DefinitionStore
+  (put-definition! [_ hash bytes] (put-definition-file! root ops hash bytes))
+  (definition-bytes [_ hash] (definition-file-bytes root hash))
+  (definition-hashes [_] (definition-file-hashes root))
+
+  p/TrustInputs
+  (put-trust-input! [_ name bytes] (put-trust-file! root ops name bytes))
+  (trust-input-bytes [_ name] (trust-file-bytes root name))
+  (trust-input-names [_] (trust-file-names root))
+
+  p/BlobStore
+  (put-blob! [_ ticket-id hash bytes]
+    (put-blob-file! (ticket-blob-dir root ticket-id) ops hash bytes))
+  (blob-bytes [_ ticket-id hash]
+    (blob-file-bytes (ticket-blob-dir root ticket-id) hash))
+  (blob-hashes [_ ticket-id]
+    (blob-file-hashes (ticket-blob-dir root ticket-id)))
+  (delete-blob! [_ ticket-id hash]
+    (delete-blob-file! (ticket-blob-dir root ticket-id) hash))
 
   p/TicketLookup
   ;; the id a prefix is matched against is the directory's name, so only

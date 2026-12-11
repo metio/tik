@@ -67,7 +67,7 @@
 (defn- append-fresh!
   "Append the events this store lacks, in order; returns how many."
   [s events opts]
-  (let [fresh (remove #(store/has-event? s (:event/id %)) events)]
+  (let [fresh (remove #(store/has-event? s (:event/ticket %) (:event/id %)) events)]
     (doseq [e fresh] (append!* s e opts))
     (count fresh)))
 
