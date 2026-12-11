@@ -196,7 +196,7 @@
                       (append! [_ _] (throw (ex-info "disk full" {})))
                       (events [_ id] (tik.store.protocol/events real id))
                       (ticket-ids [_] (tik.store.protocol/ticket-ids real))
-                      (has-event? [_ id] (tik.store.protocol/has-event? real id))
+                      (has-event? [_ t id] (tik.store.protocol/has-event? real t id))
                       (event-bytes [_ t id] (tik.store.protocol/event-bytes real t id))
                       (put-sidecar! [_ t n b] (tik.store.protocol/put-sidecar! real t n b))
                       (sidecar-names [_ t] (tik.store.protocol/sidecar-names real t))
