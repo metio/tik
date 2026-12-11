@@ -4,29 +4,45 @@ description: Run the native binary or the uberjar, run from source with babashka
 tags: [install, binary, babashka, breto]
 ---
 
-Each release publishes two downloads, a `SHA256SUMS` file covering both,
-and a cosign keyless signature over those checksums.
+Each release publishes four downloads, a `SHA256SUMS` file covering all
+of them, and a cosign keyless signature over those checksums.
 
 ## Download a release
 
 From the [releases page](https://github.com/metio/tik/releases):
 
-- **`tik-linux-amd64-glibc`** — the native binary, no runtime needed. It is
-  labelled for exactly what it is: linux/amd64 against glibc.
-- **`tik.jar`** — the uberjar, for macOS, Windows, and arm. Runs on any
-  JDK 21: `java -jar tik.jar --help`. The container image is the universal
-  deployment path.
+- **`tik-linux-amd64-glibc`** — the native binary for linux/amd64 against
+  glibc, no runtime needed.
+- **`tik-linux-aarch64-glibc`** — the native binary for linux/arm64 against
+  glibc, no runtime needed.
+- **`tik-darwin-aarch64`** — the native binary for macOS on Apple silicon,
+  no runtime needed. It carries an ad-hoc code signature and is not
+  notarised.
+- **`tik.jar`** — the uberjar, for Windows and Intel Macs. Runs
+  on any JDK 21: `java -jar tik.jar --help`. The container image is the
+  universal deployment path.
 
 ```sh
 chmod +x tik-linux-amd64-glibc
 ./tik-linux-amd64-glibc --help
 ```
 
+A browser marks what it downloads on macOS as quarantined, and Gatekeeper
+refuses to start a quarantined binary that is not notarised. Remove the
+mark after checking the download; `curl` and breto set none:
+
+```sh
+xattr -d com.apple.quarantine tik-darwin-aarch64
+chmod +x tik-darwin-aarch64
+./tik-darwin-aarch64 --help
+```
+
 Verify before trusting. The checksums cover the downloads, and the cosign
 bundle covers the checksums:
 
 ```sh
-sha256sum --check SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+grep " tik-darwin-aarch64$" SHA256SUMS | shasum -a 256 --check   # macOS
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.bundle \
   --certificate-identity-regexp '^https://github.com/metio/tik/' \

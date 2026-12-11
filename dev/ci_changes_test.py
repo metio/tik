@@ -41,13 +41,19 @@ class Rules(unittest.TestCase):
             self.assertEqual(running([page]), {"clojure", "lint"}, page)
 
     def test_code_runs_everything_but_tla_and_image(self):
-        self.assertEqual(running(["src/tik/stage.cljc"]), ci_changes.CODE | {"lint"})
+        self.assertEqual(running(["src/tik/stage.cljc"]), ci_changes.BINARY | {"lint"})
+
+    def test_what_the_binary_is_not_built_from_skips_the_arm64_builds(self):
+        for path in ("test/tik/stage_test.clj", "corpus/x.edn", "dev/bench.clj"):
+            self.assertEqual(running([path]), ci_changes.CODE | {"lint"}, path)
 
     def test_single_job_paths(self):
         self.assertEqual(running(["spec/MergeConvergence.tla"]), {"tla", "lint"})
         self.assertEqual(running(["formal/lean/TikModel/Counter.lean"]), {"lean", "lint"})
         self.assertEqual(running(["container/mkfifo/main.go"]), {"image", "lint"})
-        self.assertEqual(running(["dev/native-smoke.sh"]), {"native-smoke", "lint"})
+        self.assertEqual(running(["dev/native-smoke.sh"]), {"native-smoke", "native-builds", "lint"})
+        self.assertEqual(running(["dev/native-skill-smoke.sh"]), {"native-builds", "lint"})
+        self.assertEqual(running(["dev/native-smoke-controls.sh"]), {"native-smoke", "lint"})
 
     def test_unknown_path_runs_every_job(self):
         self.assertEqual(running(["something-new/file.txt"]), set(ci_changes.JOBS))
@@ -61,7 +67,7 @@ class Rules(unittest.TestCase):
     def test_top_level_patterns_do_not_match_nested_paths(self):
         # `*.md` names top-level prose; a Markdown file inside the code or the
         # skill is not prose the jobs may ignore.
-        self.assertEqual(running(["skills/tik/SKILL.md"]), ci_changes.CODE | {"lint"})
+        self.assertEqual(running(["skills/tik/SKILL.md"]), ci_changes.BINARY | {"lint"})
         self.assertEqual(running(["kb/runbooks/x.md"]), {"clojure", "lint"})
 
     def test_no_paths_runs_lint_alone(self):

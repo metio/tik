@@ -42,7 +42,7 @@ manifest `tik skill verify` checks.
 
 ## Running it as a local service
 
-The native binary (`tik-linux-amd64-glibc` on the releases page) runs the
+The native binary (`tik-linux-amd64-glibc`, `tik-linux-aarch64-glibc` or `tik-darwin-aarch64` on the releases page) runs the
 board, MCP, the bridges, `tik backend` and `tik notify` on its own:
 
 ```sh

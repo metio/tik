@@ -93,6 +93,14 @@ wait_on() {
   return 1
 }
 
+# file_mode <path>: the permission bits in octal, through GNU or BSD stat.
+file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+
+# sha256: the SHA-256 digest of stdin, through coreutils or Perl's shasum.
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi
+}
+
 # babashka runs outside the checkout, whose bb.edn would otherwise load.
 bbx() { (cd "${work}" && exec bb "$@"); }
 
@@ -293,7 +301,7 @@ sweep imap imap --config "${work}/imap.edn"
 # through openssl, which needs ML-DSA-87 (3.5 or later) for this check;
 # only that backend may skip it, so a native binary always runs it.
 if "${bin}" key generate "${work}/composite_key" > "${work}/composite.pub" 2> "${work}/composite.err"; then
-  if [ "$(stat -c %a "${work}/composite_key")" != 600 ]; then
+  if [ "$(file_mode "${work}/composite_key")" != 600 ]; then
     fail "key generate: the key file is not rw-------" "${work}/composite.err"
   elif ! grep -q '^mldsa87-p384 [A-Za-z0-9+/]*=*$' "${work}/composite.pub"; then
     fail "key generate: no mldsa87-p384 public key line" "${work}/composite.pub" "${work}/composite.err"
@@ -577,7 +585,7 @@ backend_env() {
 # Store alpha's key arrives through {:command …} and lands in a private
 # runtime file; beta's is a plain path. The backend refuses TIK_ROOT in
 # its environment, so it runs without the one this script exports.
-fpr() { awk '{print $2}' "$1" | base64 -d | sha256sum | cut -c1-16; }
+fpr() { awk '{print $2}' "$1" | base64 -d | sha256 | cut -c1-16; }
 for s in alpha beta; do
   mkdir -p "${work}/ms/${s}"
   (cd "${work}/ms/${s}" && "${bin}" init) > "${work}/ms-init-${s}.out" 2>&1 \
@@ -777,7 +785,7 @@ if grep -q '^\[bp/mail\] support-smoke: uid 1: new ticket [0-9a-f]* from hmac-sh
    && ! grep -q 'pest@example.org' "${work}/bp-backend.out" \
    && grep -rq 'Please send help' "${bp}" \
    && ! grep -rq 'alice@example.org' "${bp}" \
-   && [ "$(stat -c %a "${work}/reporters")" = 700 ] \
+   && [ "$(file_mode "${work}/reporters")" = 700 ] \
    && (cd "${bp}" && env -u TIK_ROOT "${bin}" reporter stats --table "${work}/reporters") > "${work}/bp-reporters.out" 2>&1 \
    && grep -q '^ *1  hmac-sha256:[0-9a-f]\{64\}  alice@example.org$' "${work}/bp-reporters.out" \
    && grep -q '^ *1  hmac-sha256:[0-9a-f]\{64\}  carol@example.org$' "${work}/bp-reporters.out"; then

@@ -34,6 +34,7 @@ JOBS = (
     "process-tests",
     "evidence",
     "native-smoke",
+    "native-builds",
     "image",
     "lint",
 )
@@ -48,6 +49,11 @@ ALWAYS = frozenset({"lint"})
 # the evidence job run tik itself, and the native smoke controls run this
 # checkout under babashka. TLA+ and the image read none of it.
 CODE = frozenset({"clojure", "lean", "process-tests", "evidence", "native-smoke"})
+
+# What the native binaries are built from and what their smoke reads: the
+# arm64 builds compile them, and the smoke copies sample processes into its store.
+BINARY = CODE | {"native-builds"}
+SMOKE = frozenset({"native-smoke", "native-builds"})
 
 # First match wins. `*` crosses directories, and a pattern without `/` matches
 # top-level paths only.
@@ -68,9 +74,10 @@ RULES: tuple[tuple[str, frozenset[str]], ...] = (
     (".dockerignore", frozenset({"image"})),
     ("container/*", frozenset({"image"})),
     ("dev/image-smoke.sh", frozenset({"image"})),
-    ("dev/native-smoke.sh", frozenset({"native-smoke"})),
+    ("dev/native-smoke.sh", SMOKE),
+    ("dev/native-skill-smoke.sh", frozenset({"native-builds"})),
     ("dev/native-smoke-controls.sh", frozenset({"native-smoke"})),
-    ("dev/native-smoke/*", frozenset({"native-smoke"})),
+    ("dev/native-smoke/*", SMOKE),
     # The test suite reads these pages: guide_test the getting-started guide,
     # docs_index_test the two indexes of the knowledge bundle.
     ("docs/getting-started.md", frozenset({"clojure"})),
@@ -97,10 +104,10 @@ RULES: tuple[tuple[str, frozenset[str]], ...] = (
     ("oidc.edn", frozenset({"clojure"})),
     # The code, the skill it serves and the processes and corpus that the
     # process tests, the evidence job and the Lean oracle run.
-    ("src/*", CODE),
-    ("cli/*", CODE),
-    ("skills/*", CODE),
-    ("processes/*", CODE),
+    ("src/*", BINARY),
+    ("cli/*", BINARY),
+    ("skills/*", BINARY),
+    ("processes/*", BINARY),
     ("corpus/*", CODE),
     ("dev/*.clj", CODE),
     # Prose, licences and lint configuration, which only lint and the
