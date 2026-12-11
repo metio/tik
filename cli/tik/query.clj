@@ -12,7 +12,7 @@
             [tik.cli-core :refer [all-ticket-ctx cache-flush! die display-title
                                   link-facts link-lines now open-ticket-rows
                                   resolve-id-soft signed-event-ids store-established?
-                                  the-store ticket-row]]
+                                  the-store ticket-ctx ticket-row]]
             [tik.derivation-cache :as dc]
             [tik.dupe :as dupe]
             [tik.explain :as explain]
@@ -27,30 +27,52 @@
             [tik.stats :as stats]
             [tik.store.protocol :as store]))
 
+(defn- row-title
+  "A row's title as its derivation renders it: the cache stores a text
+  starting with a colon as a keyword, whose printed form is that text."
+  [{:keys [title]}]
+  (if (keyword? title) (str title) title))
+
 (defn plan-graph
   "The cross-ticket dependency graph from the store as tik.plan input:
   edges keyed by ticket id -> the set of resolved `:depends-on` target
   ids, the settled set, and a display-title per node. An unresolvable
   target is kept as its raw string — a node with no prerequisites that
-  is never settled, so it blocks conservatively (matching `next`)."
+  is never settled, so it blocks conservatively (matching `next`).
+
+  Titles, links and settled states come from each ticket's derivation
+  cache row, which ticket-row derives again whenever it does not answer
+  for the ticket's log at `t`. A ticket that cannot derive is skipped
+  and named on stderr, as all-ticket-ctx does. A link whose target is
+  not text is read from the ticket's log instead, because the cache
+  does not keep the types inside a map target."
   [s t]
-  (let [ctx (into {} (map (juxt :id identity)) (all-ticket-ctx s))
-        ids (vec (keys ctx))
+  (let [rows (into {}
+                   (keep (fn [id]
+                           (let [row (ticket-row s t id)]
+                             (if-let [e (:error row)]
+                               (binding [*out* *err*]
+                                 (println (str "skipping " (sid id) ": " e)))
+                               [id row]))))
+                   (store/ticket-ids s))
+        ids (vec (keys rows))
+        links (fn [id]
+                (let [ls (:links (rows id))]
+                  (if (every? (comp string? :target) ls)
+                    ls
+                    (link-facts (:state (ticket-ctx s id))))))
         edges (into {}
                     (for [id ids]
-                      [id (->> (link-facts (:state (ctx id)))
+                      [id (->> (links id)
                                (filter #(= :depends-on (:rel %)))
                                (map #(or (resolve-id-soft s (:target %))
                                          (:target %)))
                                set)]))
-        settled (set
-                 (for [id ids
-                       :let [{:keys [process events roles]} (ctx id)]
-                       :when (next-lens/settled? process events t roles)]
-                   id))
-        title (fn [n] (if-let [c (ctx n)]
-                        (display-title (:state c))
+        settled (set (filter (comp :settled? rows) ids))
+        title (fn [n] (if-let [r (rows n)]
+                        (row-title r)
                         (str n)))]
+    (cache-flush!)
     {:edges edges :settled settled :title title}))
 
 (defn short-title
