@@ -407,7 +407,8 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   add `--facts merge.queue,merge.commit` to wake also on a fact that moves
   no stage, such as leaving the merge queue. A `:git {:push true}` block
   (also in the gitlab, redmine and odoo configs) commits exactly the files
-  the sweep wrote, under an flock on `:lock` in the git directory, then
+  the sweep wrote, under a lock on `:lock` in the git directory (flock(1)
+  where the PATH has it, an in-process file lock elsewhere, as on macOS), then
   rebases and pushes; a busy lock, another branch or a failed push loses
   nothing and is retried next sweep. Never commit a bridge's files by hand
   in such a store: they arrive by themselves.
