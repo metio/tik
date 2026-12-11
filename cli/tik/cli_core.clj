@@ -28,6 +28,7 @@
             [tik.process :as process]
             [tik.reduce :as red]
             [tik.render :refer [paint-stage sid]]
+            [tik.replica-store :as replica]
             [tik.pin-policy :as pin]
             [tik.pqsig :as pqsig]
             [tik.sigpolicy :as sigpolicy]
@@ -44,7 +45,8 @@
 (defn discover-root
   "Git-style upward search from cwd: the nearest ancestor holding a
   hidden `.tik` store wins, else the nearest holding a classic
-  `tickets/` directory (file store) or a `tik.db` (SQLite store). The
+  `tickets/` directory (file store), a `tik.db` (SQLite store) or a
+  `remote.edn` (a replica of a remote store, ADR 0050). The
   walk never climbs past $HOME — a stray store high in the tree must not
   silently capture unrelated work — though it checks $HOME itself;
   outside $HOME it walks to the filesystem root like git does."
@@ -56,11 +58,34 @@
           (.isDirectory (io/file d ".tik")) (str (io/file d ".tik"))
           ;; a store root is a dir holding tickets/ (file store) or tik.db (sqlite)
           (or (.isDirectory (io/file d "tickets"))
-              (.isFile (io/file d "tik.db"))) (str d)
+              (.isFile (io/file d "tik.db"))
+              (.isFile (io/file d "remote.edn"))) (str d)
           (= (str d) home) nil
           :else (recur (.getParentFile d)))))))
 
 (def ^:private discovered-root (delay (discover-root)))
+
+(defn url-root?
+  "Whether TIK_ROOT's value `v` names a remote store by URL instead of a
+  directory (ADR 0050 part 1)."
+  [v]
+  (boolean (and (string? v) (re-find #"^https?://" v))))
+
+(defn url-replica-dir
+  "The replica directory a URL in TIK_ROOT stands for:
+  $XDG_STATE_HOME/tik/remotes/<host>[_<port>]/<store>/, the store being
+  the name after /s/ in its path, or _ for a server serving one store.
+  Created and cloned on first use (tik.remote)."
+  [url]
+  (let [u (java.net.URI. (str url))
+        host (str (.getHost u) (when (pos? (.getPort u)) (str "_" (.getPort u))))
+        store (or (second (re-find #"/s/([^/]+)" (str (.getPath u)))) "_")
+        ;; one path segment each, never . or .., so no URL climbs out
+        safe #(let [v (str/replace % #"[^A-Za-z0-9._-]" "_")]
+                (if (re-matches #"\.*" v) "_" v))
+        state (or (not-empty (System/getenv "XDG_STATE_HOME"))
+                  (str (io/file (System/getProperty "user.home") ".local" "state")))]
+    (str (io/file state "tik" "remotes" (safe host) (safe store)))))
 
 (def ^:dynamic *root*
   "A store root bound for one stretch of work inside a process that serves
@@ -80,7 +105,11 @@
   (cond
     context/*store* (:root context/*store*)
     *root* *root*
-    :else (or (context/env "TIK_ROOT") (:root (registry/named-entry)) @discovered-root ".")))
+    :else (let [r (context/env "TIK_ROOT")]
+            (cond
+              (url-root? r) (url-replica-dir r)
+              r r
+              :else (or (:root (registry/named-entry)) @discovered-root ".")))))
 
 (defn store-established?
   "Is a real store reachable — a marker found on the upward walk, or
@@ -383,14 +412,26 @@
                   " one (the file store's tickets/ or the SQLite tik.db)")))
       (str db))))
 
+(defn replica?
+  "Whether the store root is a replica of a remote store: it holds a
+  remote.edn (ADR 0050 part 1)."
+  []
+  (.isFile (io/file (root) "remote.edn")))
+
 (defn the-store
   "The store backing THIS root: a SQLite single-file store when the root
-  holds a tik.db (ADR 0020), else the file/git store. Blobs and the
-  actors registry stay filesystem-side under the root either way."
+  holds a tik.db (ADR 0020), a replica's file store with its outbox when
+  it holds a remote.edn (tik.replica-store), else the file/git store.
+  Blobs and the actors registry stay filesystem-side under the root
+  either way."
   []
   (if-let [db (db-path)]
     (sqlite/sqlite-store db)
-    (fstore/file-store (root))))
+    (let [r (root)
+          fs (fstore/file-store r)]
+      (if (.isFile (io/file r "remote.edn"))
+        (replica/replica-store r fs)
+        fs))))
 
 (defn signing-key
   "The key file a write signs with: --key, else TIK_KEY. Inside a store

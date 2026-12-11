@@ -540,11 +540,12 @@
   "A superset of the :ticket/create events of ticket `ticket-id` in store
   `s`, read without parsing the rest of its log. On a file store that is
   every loose event file whose bytes hold :ticket/create, parsed, plus
-  every packed event; any other store returns the whole log. Throws when
-  a candidate cannot be read, as `events` does for any file it reads."
+  every packed event; any other store returns the whole log. A store
+  that wraps a file store (p/backing-store) is read through it. Throws
+  when a candidate cannot be read, as `events` does for any file it reads."
   [s ticket-id]
-  (if (instance? FileStore s)
-    (let [dir (ticket-dir (:root s) ticket-id)]
+  (if (instance? FileStore (p/backing-store s))
+    (let [dir (ticket-dir (:root (p/backing-store s)) ticket-id)]
       (if (.isDirectory dir)
         (into (read-packed-events dir)
               (keep (fn [^File f]
