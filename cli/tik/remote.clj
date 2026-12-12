@@ -171,9 +171,17 @@
   (ex-info (str "cannot reach " (:url c) ": " (ex-message e))
            {:reason :remote/unreachable :url (:url c)} e))
 
+(defn- malformed [c path]
+  (ex-info (str (:url c) " answered " path " with a malformed message")
+           {:reason :remote/malformed}))
+
 (defn call
   "Send one request of the sync API and answer [status message-or-bytes].
-  `body` is a message to encode, or bytes sent as they are."
+  `body` is a message to encode, or bytes sent as they are. Only a `raw?`
+  request takes an answer's bytes as they are; any other answer is a sync
+  message, so a 200 of another content type, such as a proxy's sign-in
+  page, is refused as malformed, and a refusal of another content type
+  carries no message."
   [c method path & [body {:keys [raw?]}]]
   (let [resp (try (http/request method (str (:url c) "/" path)
                                 (cond-> {:headers (cond-> {"Authorization" (authorization c)}
@@ -186,19 +194,22 @@
                     (if (http/refusal? e) (throw (unreachable c e)) (throw e))))
         status (long (:status resp))
         bs (:body resp)]
-    [status (if (or raw? (not (str/starts-with? (str (http/header resp "content-type")) wire/content-type)))
-              bs
+    [status (cond
+              raw? bs
+              (str/starts-with? (str (http/header resp "content-type")) wire/content-type)
               (try (wire/decode bs)
-                   (catch clojure.lang.ExceptionInfo _
-                     (throw (ex-info (str (:url c) " answered " path " with a malformed message")
-                                     {:reason :remote/malformed})))))]))
+                   (catch clojure.lang.ExceptionInfo _ (throw (malformed c path))))
+              (= 200 status) (throw (malformed c path))
+              :else nil)]))
 
 (defn- ok!
-  "The message of a 200 answer, else an ex-info naming the server's
-  reason."
+  "The message of a 200 answer, which is always a map, else an ex-info
+  naming the server's reason."
   [c path [status msg]]
-  (if (= 200 status)
-    msg
+  (cond
+    (and (= 200 status) (map? msg)) msg
+    (= 200 status) (throw (malformed c path))
+    :else
     (throw (ex-info (str (:url c) " refused " path " (" status "): "
                          (or (when (map? msg) (str (get msg "error") (some->> (get msg "detail") (str ": "))))
                              "no reason given"))
@@ -266,8 +277,7 @@
     (when-not (and (sequential? inputs)
                    (every? #(and (map? %) (string? (get % "name")) (bytes? (get % "bytes"))) inputs)
                    (or (empty? inputs) (apply distinct? (map #(get % "name") inputs))))
-      (throw (ex-info (str (:url c) " answered v1/trust with a malformed message")
-                      {:reason :remote/malformed})))
+      (throw (malformed c "v1/trust")))
     (doseq [{:strs [name bytes digest]} inputs
             :let [real (canonical/address-of-bytes bytes)]
             :when (not= digest real)]
