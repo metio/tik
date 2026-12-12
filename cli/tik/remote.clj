@@ -567,13 +567,21 @@
 (defn- ensure-url-replica!
   "Clone the replica a URL in TIK_ROOT, or the :url of the registry entry
   --store or TIK_STORE names, stands for on first use, pinning the trust
-  inputs it serves then and saying so (trust on first use)."
+  inputs it serves then and saying so (trust on first use). A replica
+  already there whose :url names another store is refused: its pins, its
+  outbox and the credentials it sends belong to that store."
   [opts transport]
   (let [r (context/env "TIK_ROOT")
-        url (if (replica/url-root? r) r (:url (registry/named-entry)))]
-    (when (and url (not (.isFile (remote-file (core/root)))))
-      (warn "cloning " url " into " (core/root) " and pinning the trust inputs it serves now")
-      (clone! url (core/root) (assoc opts :accept-trust true) transport))))
+        url (if (replica/url-root? r) r (:url (registry/named-entry)))
+        root (core/root)]
+    (when url
+      (if (.isFile (remote-file root))
+        (let [had (:url (read-remote root))]
+          (when-not (= (replica/normal-url had) (replica/normal-url url))
+            (die (str root " is the replica of " had ", not of " url
+                      "; move it away to clone " url " there"))))
+        (do (warn "cloning " url " into " root " and pinning the trust inputs it serves now")
+            (clone! url root (assoc opts :accept-trust true) transport))))))
 
 (defn before-command!
   "Bring the replica in line before `cmd` runs: submit its outbox and pull

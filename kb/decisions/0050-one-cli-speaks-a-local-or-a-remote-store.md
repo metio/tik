@@ -52,8 +52,8 @@ replica of the store the file names.**
 - `:freshness` bounds how old a pull may be before a read pulls again.
 
 `TIK_ROOT` may also name a URL directly. The CLI then uses a replica
-directory below `$XDG_STATE_HOME/tik/remotes/<host>/<store>/`, created
-on first use, so a script can address a store without a clone step. The
+directory below `$XDG_STATE_HOME/tik/remotes/<host>/<store>-<digest>/`,
+the digest taken over the whole normalised URL, created on first use, so a script can address a store without a clone step. The
 replica directory is the store root in both forms, and every verb
 resolves the store the way `tik.cli-core/root` does now
 (`cli/tik/cli_core.clj:68`).
