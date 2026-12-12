@@ -17,6 +17,7 @@
             [tik.audit :as audit]
             [tik.authoring :as authoring]
             [tik.bridge :as bridge]
+            [tik.build-info :as build-info]
             [tik.cli-core :refer [*exit-fn* exit!]]
             [tik.design :as design]
             [tik.effects :as effects]
@@ -129,33 +130,17 @@
                                                 instead, and says so when they differ)
   tik board [<file.html>]                       the whole board as ONE dependency-free
                                                 HTML file — mail it, archive it
-  tik serve [--port N] [--host H]               the live board over HTTP (read-only;
-            [--mcp-token-file F]                /tickets.edn, /board.edn, /explain/<id>.edn),
-            [--mcp-origin URL]                  and MCP on /mcp behind a bearer token or a
-            [--surfaces http,mcp]               signed connection assertion for --mcp-origin
-  tik mcp                                        MCP server over stdio: the frontier as an
-                                                agent's gated tool surface (TIK_ACTOR/TIK_KEY)
+  tik-server serve|backend|notify|mcp|webhook   the listeners live in tik-server, built
+             |rederive|version                  from the same commit; `tik-server help`
+                                                lists them. For one release, tik serve,
+                                                backend, notify and mcp still run them
+                                                through tik-server, saying so on stderr
   tik mcp-auth --origin URL [--actor A]         a signed connection assertion for the /mcp of
             [--key F] [--ttl PT15M]             the server at URL, printed as the JSON headers
                                                 a headersHelper returns (TIK_ACTOR/TIK_KEY)
   tik skill verify <mcp-url|entry.json>         check the agent skills an MCP server serves:
             [--token-file F] [--signers F]      the manifest signature against the actors
                                                 file, and every file against the manifest
-  tik backend [--config pipelines.edn]          the supervised server: run your pipelines as
-                                                a delegate — continuous (serve, imap --watch)
-                                                and scheduled (recur/probe/pop3/effects on an
-                                                :every interval). signs with TIK_KEY;
-                                                a config with :stores serves several stores,
-                                                each with its own key, actor, board and MCP
-  tik notify [run] [--config notify.edn]       push a HINT of every verified stage change
-             [--socket P]                       to local subscribers on a private Unix
-                                                socket (no network); restarts resume from
-                                                a cursor instead of repeating old hints
-  tik notify watch [--store S] [--where SEL]    subscribe: one JSON line per hint, for
-                   [--facts a.b,c]              Claude Code's Monitor tool or a script;
-                   [--socket P] [--ttl PT1H]    --facts also wakes on changes of those facts
-  tik notify channel [--store S] [--where SEL]  subscribe as a Claude Code channel: a stdio
-                                                MCP server forwarding each hint
   tik notify desktop [--config desktop.edn]    one desktop notification of what waits for
                    [--actor A]                  your review (freedesktop, replaced, never
                                                 stacked); a click opens a confirming review
@@ -183,10 +168,11 @@
   tik reporter stats [--mailbox ID]             tickets per reporter pseudonym, resolved
                                                 where a row exists, else (forgotten)
   tik bridge github [--config github.edn]       failed GitHub Actions runs -> ci-failure
-                    [--webhook [--port N]]      tickets, one per failure streak of a
+                    [--delivery FILE]           tickets, one per failure streak of a
                                                 workflow on a branch; a green run closes
-                                                the streak. polls once, or --webhook serves
-                                                workflow_run deliveries (HMAC-checked);
+                                                the streak. polls once, or syncs the one
+                                                workflow_run delivery tik-server webhook
+                                                github authenticated and handed over;
                                                 a repository whose runs answer 304 to
                                                 the ETag of its last sync is skipped;
                                                 with :pulls, an open ticket whose
@@ -390,6 +376,8 @@
                                                 --apply
   tik export <dir>                              materialize any store as the file/git
                                                 format (the audit interchange)
+  tik version [--edn]                           this build: its commit and the digest of
+                                                its kernel sources
   tik import <bundle.tgz|dir> [--verbose]       bring somebody else's events in: the
                                                 inverse of export, and how a release
                                                 that CI could not push reaches the store
@@ -414,7 +402,7 @@
               [--expect-stage :a,:b]            recompute what its facts imply under
               [--expect-definition sha256-…]    the rules it pinned. verify.sh proves
               [--expect-bindings oidc.edn]      the bytes; this says what they add up
-              [--serve [--port N] [--host H]]   to, at the instant you ask. The
+                                                to, at the instant you ask. The
                                                 expectations make it a gate for a
                                                 consumer's CI. Stage and definition
                                                 belong together: a supplier picks the
@@ -485,7 +473,7 @@
   signed facts nobody asked for. A verb that can write to every ticket
   in the store has earned the stricter reading of its arguments."
   #{"accept" "accept-trust" "actor" "all" "anchor" "apply" "assets" "at" "audience" "batch" "body" "by" "changed"
-    "as" "client-id" "command" "config" "credential" "derived-from" "dry-run" "edn"
+    "as" "client-id" "command" "config" "credential" "delivery" "derived-from" "dry-run" "edn"
     "expect-bindings" "expect-definition" "expect-stage" "facts" "force"
     "format" "from" "github" "help" "hidden" "host" "intro" "issuer" "jwks" "jwks-url"
     "key"
@@ -585,26 +573,25 @@
       "whatif"  (design/cmd-whatif parsed)
       "debug"   (design/cmd-debug parsed)
       "board"   (query/cmd-board parsed)
-      ;; the board's HTTP server is resolved lazily so an image built
-      ;; without it (tik.main.cli) carries no HTTP or WebAuthn parsing;
-      ;; tik.main and tik.main.server force-require it.
+      ;; serve, mcp, backend, notify and webhook are tik-server's verbs
+      ;; (ADR 0048), resolved lazily so this namespace never links them:
+      ;; the tik binary (tik.main.cli) hands them to tik-server before
+      ;; dispatch, and a runtime that links both (babashka, tik.jar's
+      ;; tik.main) runs them here.
       "serve"   ((requiring-resolve 'tik.serve/cmd-serve) parsed)
       ;; resolved lazily so no other verb loads the served skill's bytes;
       ;; tik.main force-requires it for the native image.
       "skill"   ((requiring-resolve 'tik.skill-verify/cmd-skill) parsed)
-      ;; the MCP stdio loop lives in tik.mcp (which requires this ns);
-      ;; resolve it lazily to avoid the require cycle — tik.main force-
-      ;; requires tik.mcp so the native image can resolve it here too.
       "mcp"     ((requiring-resolve 'tik.mcp/-main))
       ;; resolved lazily with tik.mcp, whose identity half it is
       "mcp-auth" ((requiring-resolve 'tik.mcp-auth/cmd-mcp-auth) parsed)
-      ;; the pipeline supervisor lives in tik.backend (which requires this
-      ;; ns to reuse run-argv); resolve it lazily to avoid the require cycle,
-      ;; exactly like mcp. tik.main force-requires it for the native image.
       "backend" ((requiring-resolve 'tik.backend/cmd-backend) parsed)
-      ;; the notifier holds a socket and threads; resolved lazily so no
-      ;; other verb loads it. tik.main force-requires it for the native image.
-      "notify"  ((requiring-resolve 'tik.notifier/cmd-notify) parsed)
+      ;; the desktop subscriber signs reviews and is the one form of
+      ;; notify the CLI runs itself
+      "notify"  (if (= "desktop" (first (:pos parsed)))
+                  ((requiring-resolve 'tik.desktop-notifier/cmd-desktop) (:opts parsed) (:runner parsed))
+                  ((requiring-resolve 'tik.notifier/cmd-notify) parsed))
+      "webhook" ((requiring-resolve 'tik.webhook-github/cmd-webhook) parsed)
       "bridge"  (bridge/cmd-bridge parsed)
       "reporter" (reporter-cmd/cmd-reporter parsed)
       "effects" (effects/cmd-effects parsed)
@@ -637,6 +624,7 @@
       "sign"    (admin/cmd-sign parsed)
       "reprocess" (admin/cmd-reprocess parsed)
       "export"  (audit/cmd-export parsed)
+      "version" (build-info/cmd-version parsed)
       "sim"     (design/cmd-sim parsed)
       "test"    (design/cmd-test parsed)
       ("help" "--help" "-h" nil) (println usage)

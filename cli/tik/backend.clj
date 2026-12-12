@@ -1,7 +1,7 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.backend
-  "`tik backend`: one supervised process that runs your PIPELINES as a
+  "`tik-server backend`: one supervised process that runs your PIPELINES as a
   delegate — the long-running server the CLI and web UI are clients of. It
   is porcelain, not kernel: it never changes what a fact means, it only
   decides WHEN to run a porcelain verb, and every verb produces ordinary
@@ -28,13 +28,14 @@
       {:id :dashboard   :every \"PT1H\" :run [\"probe\"] :as \"tik-backend\"}
       {:id :notify      :every \"PT5M\" :run [\"effects\"] :as \"tik-backend\"}]}"
   (:require [briko.backoff :as backoff]
+            [briko.process :as process]
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
             [tik.backend-stores :as stores]
-            [tik.cli :as cli]
             [tik.cli-core :refer [die now root]]
             [tik.context :as context]
             [tik.pipeline-run :as run]
+            [tik.self :as self]
             [tik.store-export :as export]
             [tik.store-registry :as registry])
   (:import (java.io File)
@@ -70,6 +71,52 @@
     as (into ["--actor" (str as)])
     period (into ["--period" (period-label today period)])))
 
+(def ^:dynamic *run-verb*
+  "nil in production, where every verb runs as a child process (see
+  `run-child`); in tests a function (argv out err) -> exit code that runs
+  the verb in process instead."
+  nil)
+
+(defn- verb-command
+  "[command argv] of the run of `argv`: tik-server with the server form of
+  a server verb such as serve or `bridge github --webhook` (see
+  tik.self/server-form), the tik CLI with `argv` for every other. The
+  command is nil when this build cannot name it."
+  [argv]
+  (if-let [server-argv (self/server-form argv)]
+    [(self/command! :server) server-argv]
+    [(self/cli-command!) argv]))
+
+(defn- write-line!
+  "Write `line` to the writer `w`, flushed."
+  [^java.io.Writer w line]
+  (locking w (.write w (str line "\n")) (.flush w)))
+
+(defn run-child
+  "Run the pipeline verb `argv` as a child process of this build's tik
+  (ADR 0048), with the environment of this thread's store context, its
+  stdout and stderr written line by line to the writers `out` and `err`
+  as they come. Returns the exit code: 127 when it cannot start."
+  [argv out err]
+  (let [[cmd run-argv] (verb-command argv)]
+    (if cmd
+      (let [r (process/run (self/argv cmd (self/runtime-properties) run-argv)
+                           (merge (context/child-env-options)
+                                  {:timeout-ms :none :max-out-bytes 0 :max-err-bytes 0
+                                   :on-out-line #(write-line! out %)
+                                   :on-err-line #(write-line! err %)}))]
+        (when-not (:launched? r)
+          (write-line! err (str "cannot start " (ffirst cmd) ": " (:err r))))
+        (:exit r))
+      (do (write-line! err (str "this tik cannot name the executable that runs " (first argv)
+                                "; put tik and tik-server side by side or on PATH"))
+          127))))
+
+(defn- run-verb
+  "Run `argv` with *run-verb*, else as a child process."
+  [argv out err]
+  ((or *run-verb* run-child) argv out err))
+
 (defn- label [p] (str "[" (when-let [s (:tik/store p)] (str (:name s) "/")) (name (:id p)) "]"))
 
 (defn- in-store
@@ -85,14 +132,18 @@
   moves on, never aborting the loop (atom-bomb proof, like mail ingest)."
   [p]
   (let [argv (tick-argv (LocalDate/now ZoneOffset/UTC) p)
-        {:keys [exit out err]} (try (in-store p #(cli/run-argv argv))
-                                    (catch Throwable e {:exit 1 :err (ex-message e)}))
+        o (java.io.StringWriter.)
+        e (java.io.StringWriter.)
+        exit (try (in-store p #(run-verb argv o e))
+                  (catch Throwable t (.write e (str (ex-message t))) 1))
+        out (str o)
+        err (str e)
         tail (some-> out str/split-lines first str/trim not-empty)]
     (println (str (label p) " " (str/join " " argv) " -> "
                   (if (zero? (long exit)) "ok" (str "exit " exit))
                   (when tail (str " · " tail))))
     (when-not (zero? (long exit))
-      (binding [*out* *err*] (println (label p) "failed:" (str/trim (str err)))))))
+      (binding [*out* *err*] (println (label p) "failed:" (str/trim err))))))
 
 (defn watch-once!
   "Run a CONTINUOUS pipeline's verb once, its output streaming to `out`
@@ -101,7 +152,7 @@
   captured run would hold a bad config's message until the verb ends and
   then drop it."
   [p out err]
-  (let [code (try (in-store p #(cli/run-argv-to (tick-argv (LocalDate/now ZoneOffset/UTC) p) out err))
+  (let [code (try (in-store p #(run-verb (tick-argv (LocalDate/now ZoneOffset/UTC) p) out err))
                   (catch Throwable e
                     (binding [*out* err] (println (label p) "watcher threw:" (ex-message e)))
                     1))]
@@ -194,7 +245,7 @@
                       run/restart-policy)))))
 
 (defn- self-of [cfg]
-  (run/self-command (:exec cfg) (run/runtime-properties)))
+  (self/command! :cli (:exec cfg)))
 
 (defn- run-env
   "What the pipeline runner needs from the config: how to start this tik,
@@ -202,16 +253,59 @@
   and how often a pipeline that keeps failing is reported again."
   [cfg]
   {:self (self-of cfg)
-   :props (run/runtime-properties)
+   :props (self/runtime-properties)
    :tick-argv tick-argv
    :on-failure (:on-failure cfg)
    :repeat-ms (or (some-> cfg :on-failure :repeat Duration/parse .toMillis) 3600000)})
 
+(defn- run-opened!
+  "The opened stores of `cfg` served, notified, exported and their
+  `pipelines` run, once this build's CLI is known to be the one
+  configured."
+  [cfg cfg-file opened pipelines]
+  (when-let [problem (self/cli-build-problem)]
+    (die (str "refusing to start " cfg-file ": " problem)))
+  (context/strict!)
+  (let [{export-problems :problems exports :jobs}
+        (if (:export cfg)
+          (stores/open-exports cfg opened (stores/private-runtime-dir!))
+          {:jobs []})
+        _ (when (seq export-problems)
+            (die (str "refusing to start " cfg-file "; no store was started:\n  "
+                      (str/join "\n  " export-problems))))
+        remaining (atom *backend-ticks*)
+        more? #(or (nil? @remaining) (pos? (long @remaining)))
+        on-fire #(when @remaining (swap! remaining dec))
+        {watchers true scheduled false} (group-by (comp boolean :watch) pipelines)
+        {:keys [host port] :or {host "127.0.0.1" port 7777}} (:serve cfg)
+        stop (when (:serve cfg)
+               ((requiring-resolve 'tik.serve/start-store-router!)
+                {:host host :port port :stores opened}))]
+    (println (str "tik backend: " (count opened) " store(s) (" (str/join ", " (sort (keys opened))) "), "
+                  (count watchers) " continuous, " (count scheduled) " scheduled pipeline(s)"
+                  (when stop (str "; serving http://" host ":" port "/s/<store>/"))))
+    (doseq [[n {:keys [ctx token origin]}] (sort opened)]
+      (println (str "  " n ": " (:root ctx) " as " (:actor ctx) " (" (:org ctx) ")"
+                    (when stop (str ", board /s/" n "/")) (when (or token origin) (str ", MCP /s/" n "/mcp")))))
+    (doseq [{:keys [ctx settings]} exports]
+      (println (str "  " (:name ctx) ": git export to " (:remote settings) "/" (:branch settings)
+                    " every " (:every settings) (when-not (:push settings) " (commits only)"))))
+    (flush)
+    (when (:notify cfg) (start-notifier! (:notify cfg) opened))
+    (let [env (run-env cfg)]
+      (doseq [job exports] (export/start-job! job env))
+      (doseq [p watchers] (run/start-watcher! p env))
+      (cond
+        (seq scheduled) (run/run-scheduled! scheduled (assoc env :more? more? :on-fire on-fire))
+        (and *backend-ticks* (empty? scheduled)) nil
+        :else @(promise)))
+    (when stop (stop))))
+
 (defn- run-checked-stores
   "Run a multi-store backend config (ADR 0041) until killed: check it,
-  open every store or refuse them all, then serve, notify and run the
-  pipelines, each inside its store's context. Returns only in tests, when
-  *backend-ticks* caps the scheduler and nothing else blocks."
+  open every store or refuse them all, then serve, notify, export and run
+  the pipelines, each inside its store's context. Returns only in tests,
+  when *backend-ticks* caps the scheduler and nothing else blocks."
   [cfg cfg-file]
   (when-let [problems (seq (stores/check cfg))]
     (die (str "refusing to start " cfg-file ":\n  " (str/join "\n  " problems))))
@@ -219,43 +313,15 @@
     (when (seq problems)
       (die (str "refusing to start " cfg-file "; no store was started:\n  " (str/join "\n  " problems))))
     (when (and (or (seq pipelines) (:export cfg)) (nil? (self-of cfg)))
-      (die (str "refusing to start " cfg-file ": this tik cannot name its own executable to run"
-                " pipelines and imports with; set :exec [\"/path/to/tik\"]")))
-    (context/strict!)
-    (let [{export-problems :problems exports :jobs}
-          (if (:export cfg)
-            (stores/open-exports cfg opened (stores/private-runtime-dir!))
-            {:jobs []})
-          _ (when (seq export-problems)
-              (die (str "refusing to start " cfg-file "; no store was started:\n  "
-                        (str/join "\n  " export-problems))))
-          remaining (atom *backend-ticks*)
-          more? #(or (nil? @remaining) (pos? (long @remaining)))
-          on-fire #(when @remaining (swap! remaining dec))
-          {watchers true scheduled false} (group-by (comp boolean :watch) pipelines)
-          {:keys [host port] :or {host "127.0.0.1" port 7777}} (:serve cfg)
-          stop (when (:serve cfg)
-                 ((requiring-resolve 'tik.serve/start-store-router!)
-                  {:host host :port port :stores opened}))]
-      (println (str "tik backend: " (count opened) " store(s) (" (str/join ", " (sort (keys opened))) "), "
-                    (count watchers) " continuous, " (count scheduled) " scheduled pipeline(s)"
-                    (when stop (str "; serving http://" host ":" port "/s/<store>/"))))
-      (doseq [[n {:keys [ctx token origin]}] (sort opened)]
-        (println (str "  " n ": " (:root ctx) " as " (:actor ctx) " (" (:org ctx) ")"
-                      (when stop (str ", board /s/" n "/")) (when (or token origin) (str ", MCP /s/" n "/mcp")))))
-      (doseq [{:keys [ctx settings]} exports]
-        (println (str "  " (:name ctx) ": git export to " (:remote settings) "/" (:branch settings)
-                      " every " (:every settings) (when-not (:push settings) " (commits only)"))))
-      (flush)
-      (when (:notify cfg) (start-notifier! (:notify cfg) opened))
-      (let [env (run-env cfg)]
-        (doseq [job exports] (export/start-job! job env))
-        (doseq [p watchers] (run/start-watcher! p env))
-        (cond
-          (seq scheduled) (run/run-scheduled! scheduled (assoc env :more? more? :on-fire on-fire))
-          (and *backend-ticks* (empty? scheduled)) nil
-          :else @(promise)))
-      (when stop (stop)))))
+      (die (str "refusing to start " cfg-file ": this tik server cannot name the tik executable to run"
+                " pipelines and imports with; put tik beside tik-server or on PATH, or set :exec [\"/path/to/tik\"]")))
+    ;; The configured CLI outlives this call only while the call runs: a
+    ;; backend that returns (under *backend-ticks*) hands back the command
+    ;; it found, so later children in the same process run the CLI again.
+    (let [prev-exec (self/use-exec! (:exec cfg))]
+      (try
+        (run-opened! cfg cfg-file opened pipelines)
+        (finally (self/use-exec! prev-exec))))))
 
 (defn run-stores
   "run-checked-stores, once a :stores vector of names is replaced by the
@@ -287,6 +353,11 @@
       (let [pipelines (:pipelines cfg)
             _ (when-not (seq pipelines) (die (str "no :pipelines in " cfg-file)))
             _ (validate! pipelines)
+            _ (when-not (or *run-verb* (every? #(first (verb-command (mapv str (:run %)))) pipelines))
+                (die (str "refusing to start " cfg-file ": this tik cannot name the executables to run"
+                          " pipelines with; put tik and tik-server side by side or on PATH")))
+            _ (when-let [problem (self/cli-build-problem)]
+                (die (str "refusing to start " cfg-file ": " problem)))
             {watchers true scheduled false} (group-by (comp boolean :watch) pipelines)]
         (println (str "tik backend: " (count watchers) " continuous, "
                       (count scheduled) " scheduled pipeline(s)"))

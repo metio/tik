@@ -34,7 +34,7 @@
             [tik.agent :as agent]
             [tik.audit :as audit]
             [tik.canonical :as canonical]
-            [tik.cli-core :refer [cache-flush! die exit! resolve-id root the-store]]
+            [tik.cli-core :as core :refer [cache-flush! die exit! resolve-id root the-store]]
             [tik.pqsig :as pqsig]
             [tik.render :refer [emit-data]]
             [tik.sign :as sign]
@@ -143,7 +143,7 @@
         sig (or (unb64 sig) (die "the signature is not base64 - nothing was stored"))
         pq (when pq (or (unb64 pq) (die "the ML-DSA-65 signature is not base64 - nothing was stored")))
         b (batch tid bs sig pq)
-        result (admit/admit (assoc (audit/admission-ctx opts) :require-signatures #{:ssh-ed25519}) b)]
+        result (admit/admit (assoc (core/admission-ctx opts) :require-signatures #{:ssh-ed25519}) b)]
     (doseq [e (admit/admitted-events b result)]
       (store/append! s e))
     (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars b result)]

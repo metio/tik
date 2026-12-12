@@ -18,17 +18,29 @@
 # nothing real is contacted. native-image carries only what its build
 # reached, so a namespace, class or resource the build missed fails here
 # and not on somebody's machine. The release workflow runs this against
-# target/tik after dev/build-native.sh.
+# target/tik and target/tik-server after dev/build-native.sh.
 #
-#   sh dev/native-smoke.sh [binary]
+#   sh dev/native-smoke.sh [cli] [server]
 #
-# Prints one ok/FAIL line per check and exits 1 when any check failed.
+# serve, backend and notify run on the server binary, which defaults to
+# tik-server beside the CLI and to the CLI itself when there is none, as
+# for a babashka wrapper that links both; every other verb runs on the
+# CLI. Prints one ok/FAIL line per check and exits 1 when any check failed.
 set -eu
 cd "$(dirname "$0")/.."
 repo=$(pwd)
 bin=${1:-target/tik}
 case "${bin}" in /*) ;; *) bin="${repo}/${bin}" ;; esac
 [ -x "${bin}" ] || { echo "FAIL ${bin} is not an executable file"; exit 1; }
+if [ -n "${2:-}" ]; then
+  server=$2
+elif [ -x "$(dirname "${bin}")/tik-server" ]; then
+  server="$(dirname "${bin}")/tik-server"
+else
+  server=${bin}
+fi
+case "${server}" in /*) ;; *) server="${repo}/${server}" ;; esac
+[ -x "${server}" ] || { echo "FAIL ${server} is not an executable file"; exit 1; }
 
 # Unix socket paths hold at most 108 bytes, so the work directory stays short.
 work=$(mktemp -d /tmp/tik-smoke.XXXXXX)
@@ -156,6 +168,38 @@ if "${bin}" --help > "${work}/help.out" 2>&1; then
   ok "--help"
 else
   fail "--help" "${work}/help.out"
+fi
+
+# ------------------------------------------------------------- two binaries
+
+# The CLI and the server name one build, which carries its commit and the
+# digest of the kernel it derives with; the server checks that before it
+# starts a tik child.
+if "${bin}" version --edn > "${work}/version-cli.edn" 2>&1 \
+   && "${server}" version --edn > "${work}/version-server.edn" 2>&1 \
+   && grep -q ':kernel "sha256-' "${work}/version-cli.edn" \
+   && cmp -s "${work}/version-cli.edn" "${work}/version-server.edn"; then
+  ok "version --edn: the CLI and the server name one build and kernel"
+else
+  fail "version --edn" "${work}/version-cli.edn" "${work}/version-server.edn"
+fi
+if [ "${server}" != "${bin}" ]; then
+  if "${server}" ls > "${work}/server-ls.out" 2>&1; then
+    fail "tik-server ran the CLI verb ls" "${work}/server-ls.out"
+  elif grep -q 'the tik CLI runs it' "${work}/server-ls.out"; then
+    ok "tik-server refuses a CLI verb and names the CLI"
+  else
+    fail "tik-server ls: no pointer to the CLI" "${work}/server-ls.out"
+  fi
+  # A server verb given to the CLI still runs, through tik-server, for one
+  # deprecation period; help exits 0 there.
+  if "${bin}" serve --help > "${work}/shim.out" 2> "${work}/shim.err" \
+     && grep -q 'moved to tik-server' "${work}/shim.err" \
+     && grep -q 'tik-server webhook github' "${work}/shim.out"; then
+    ok "tik serve runs through tik-server and says so"
+  else
+    fail "tik serve did not reach tik-server" "${work}/shim.err" "${work}/shim.out"
+  fi
 fi
 
 # ------------------------------------------------------------- deep EDN
@@ -570,7 +614,7 @@ fi
 port=$(free_port)
 openssl rand -hex 32 > "${work}/mcp-token"
 chmod 600 "${work}/mcp-token"
-TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" "${bin}" serve --host 127.0.0.1 --port "${port}" \
+TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" "${server}" serve --host 127.0.0.1 --port "${port}" \
   --mcp-token-file "${work}/mcp-token" --surfaces http,mcp > "${work}/serve.out" 2>&1 &
 serve_pid=$!
 pids="${pids} ${serve_pid}"
@@ -637,7 +681,7 @@ cat > "${store}/pipelines.edn" <<EOF
 {:pipelines [{:id :redmine :every "PT1H" :as "bridge"
               :run ["bridge" "redmine" "--config" "${work}/redmine.edn"]}]}
 EOF
-TIK_KEY="${work}/bridge_key" "${bin}" backend > "${work}/backend.out" 2>&1 &
+TIK_KEY="${work}/bridge_key" "${server}" backend > "${work}/backend.out" 2>&1 &
 backend_pid=$!
 pids="${pids} ${backend_pid}"
 if wait_on "${backend_pid}" 60 grep -q '^\[redmine\] bridge redmine .* -> ok' "${work}/backend.out"; then
@@ -653,11 +697,11 @@ sock="${XDG_RUNTIME_DIR}/tik/notify.sock"
 cat > "${work}/notify.edn" <<EOF
 {:stores {"smoke" "${store}"} :socket "${sock}" :window "PT1S"}
 EOF
-"${bin}" notify --config "${work}/notify.edn" > "${work}/notify.out" 2>&1 &
+"${server}" notify --config "${work}/notify.edn" > "${work}/notify.out" 2>&1 &
 notify_pid=$!
 pids="${pids} ${notify_pid}"
 if wait_on "${notify_pid}" 30 test -S "${sock}"; then
-  "${bin}" notify watch --socket "${sock}" --store smoke > "${work}/watch.out" 2>"${work}/watch.err" &
+  "${server}" notify watch --socket "${sock}" --store smoke > "${work}/watch.out" 2>"${work}/watch.err" &
   watch_pid=$!
   pids="${pids} ${watch_pid}"
   sleep 2
@@ -681,7 +725,7 @@ fi
   printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"server/discover"}'
   head -c 2097152 /dev/zero | tr '\0' x
   printf '\n%s\n' '{"jsonrpc":"2.0","id":3,"method":"ping"}'
-} | "${bin}" notify channel --socket "${sock}" --store smoke > "${work}/channel.out" 2>"${work}/channel.err" || true
+} | "${server}" notify channel --socket "${sock}" --store smoke > "${work}/channel.out" 2>"${work}/channel.err" || true
 if jq -s -e 'length == 4
              and .[0].result.capabilities.experimental["claude/channel"] == {}
              and .[1].error.code == -32601
@@ -702,7 +746,7 @@ fi
 backend_env() {
   exec env -u TIK_ROOT -u TIK_KEY -u TIK_ACTOR -u TIK_PQ_KEY -u JOURNAL_STREAM \
     -u GITHUB_TOKEN -u GITHUB_WEBHOOK_SECRET -u GITLAB_TOKEN -u REDMINE_API_KEY -u ODOO_PASSWORD \
-    "${bin}" "$@"
+    "${server}" "$@"
 }
 
 # One backend serves two stores, each signing with its own key as its own
@@ -761,7 +805,7 @@ if wait_on "${ms_pid}" 60 curl -fsS -o /dev/null "${ms_base}/s/alpha/" \
   ok "multi-store: one backend serves alpha and beta"
   ms_watch_pid=""
   if wait_on "${ms_pid}" 30 test -S "${ms_sock}"; then
-    "${bin}" notify watch --socket "${ms_sock}" --store alpha > "${work}/ms-watch.out" 2>"${work}/ms-watch.err" &
+    "${server}" notify watch --socket "${ms_sock}" --store alpha > "${work}/ms-watch.out" 2>"${work}/ms-watch.err" &
     ms_watch_pid=$!
     pids="${pids} ${ms_watch_pid}"
     sleep 2
@@ -939,7 +983,7 @@ rs_id=$(TIK_ROOT="${rs}" as_smoke new track --title "remote" --no-repo --edn 2>"
   | sed -n 's/.*:id "\{0,1\}\([0-9a-f-]\{36\}\).*/\1/p' | head -n 1)
 rs_port=$(free_port)
 rs_url="http://127.0.0.1:${rs_port}"
-TIK_ROOT="${rs}" "${bin}" serve --host 127.0.0.1 --port "${rs_port}" --mcp-origin "${rs_url}" \
+TIK_ROOT="${rs}" "${server}" serve --host 127.0.0.1 --port "${rs_port}" --mcp-origin "${rs_url}" \
   --surfaces sync > "${work}/rs-serve.out" 2>&1 &
 rs_pid=$!
 pids="${pids} ${rs_pid}"

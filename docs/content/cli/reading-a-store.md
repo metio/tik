@@ -91,7 +91,7 @@ waiting on its signature.
 
 ```sh
 tik board board.html
-tik serve --port 8080
+tik-server serve --port 8080
 tik bundle 3184 --out ticket-3184.tgz
 tik rederive ticket-3184.tgz
 ```

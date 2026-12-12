@@ -44,23 +44,6 @@
            (run/run-argv [["bb"] ["--config" "/repo/bb.edn" "tik"]] {} today backend/tick-argv
                          {:id :w :run ["recur" "track"] :as "claude" :period :iso-week})))))
 
-(deftest this_tik_names_itself_or_asks_for_exec
-  (is (= [["/x/tik"] []] (run/self-command ["/x/tik"] {})) ":exec wins")
-  (is (= [["/opt/tik"] []] (run/self-command nil {"org.graalvm.nativeimage.imagecode" "runtime"
-                                                  "tik.self.exe" "/opt/tik"}))
-      "a native image runs its own executable")
-  (is (= [["/bin/bb"] ["--config" "/r/bb.edn" "tik"]]
-         (run/self-command nil {"babashka.version" "1" "babashka.config" "/r/bb.edn" "tik.self.exe" "/bin/bb"}))
-      "babashka runs its checkout")
-  (is (= [["/bin/bb"] ["--config" "/r/bb.edn" "tik"]]
-         (run/self-command nil {"babashka.version" "1" "babashka.config" "/r/bb.edn" "tik.self.exe" "/bin/bb"
-                                "org.graalvm.nativeimage.imagecode" "runtime"}))
-      "babashka is a native image as well, and still runs its checkout")
-  (is (nil? (run/self-command nil {"babashka.version" "1" "tik.self.exe" "/bin/bb"}))
-      "babashka without a config cannot name the checkout")
-  (is (nil? (run/self-command nil {"tik.self.exe" "/usr/lib/jvm/bin/java"}))
-      "a JVM cannot name its own command line, so the backend refuses to guess"))
-
 (deftest a_failure_report_fills_its_placeholders_in_separate_arguments
   (is (= ["notify-send" "tik: metio/github-metio failed" "exited with code 1 (exit 1)"]
          (run/report-argv ["notify-send" "tik: {store}/{pipeline} failed" "{reason} (exit {exit})"]

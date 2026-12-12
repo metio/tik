@@ -41,7 +41,6 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.admit :as admit]
-            [tik.audit :as audit]
             [tik.canonical :as canonical]
             [tik.cli-core :as core :refer [die]]
             [tik.context :as context]
@@ -52,7 +51,6 @@
             [tik.store.file :as fstore]
             [tik.store-registry :as registry]
             [tik.store.protocol :as store]
-            [tik.sync-server :as server]
             [tik.sync-wire :as wire])
   (:import (java.io File)
            (java.time Duration Instant)))
@@ -214,7 +212,7 @@
   (into (sorted-map) (map (juxt #(get % "name") #(canonical/address-of-bytes (get % "bytes")))) inputs))
 
 (defn- pins-digest [pins]
-  (server/trust-digest (map (fn [[n d]] {"name" n "digest" d}) pins)))
+  (wire/trust-digest (map (fn [[n d]] {"name" n "digest" d}) pins)))
 
 (defn- local-matches-pins?
   "Whether the replica holds exactly the pinned trust inputs, each with
@@ -303,13 +301,13 @@
     (let [msg (ok! c "v1/definitions" (call c :get "v1/definitions"))
           dir (io/file (str root) "processes")]
       (doseq [{:strs [name bytes]} (get msg "named")
-              :when (server/named-definition? name)
+              :when (wire/named-definition? name)
               :let [f (io/file dir name)]
               :when (not (and (.isFile f) (java.util.Arrays/equals ^bytes bytes (java.nio.file.Files/readAllBytes (.toPath f)))))]
         (.mkdirs dir)
         (bfs/atomic-write! (str f) bytes {}))
       (doseq [{:strs [name bytes]} (get msg "archived")]
-        (if (server/archived-sidecar-target name)
+        (if (wire/archived-sidecar-target name)
           (let [f (io/file dir "by-hash" name)]
             (when-not (.isFile f)
               (.mkdirs (.getParentFile f))
@@ -340,7 +338,7 @@
   [inner batch]
   (if (and (empty? (:events batch)) (empty? (:sidecars batch)))
     []
-    (let [result (admit/admit (audit/admission-ctx {}) batch)]
+    (let [result (admit/admit (core/admission-ctx {}) batch)]
       (doseq [e (admit/admitted-events batch result)]
         (store/append! inner e))
       (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars batch result)]

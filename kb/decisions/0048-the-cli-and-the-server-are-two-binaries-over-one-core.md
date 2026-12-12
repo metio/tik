@@ -13,8 +13,9 @@ supersedes: null
 Proposed on 2026-12-02 and accepted by the maintainer on 2026-12-03.
 This ADR, two measuring entry points (`tik.main.cli`, `tik.main.server`)
 and the tooling that measures them landed under ticket 1d77dcda of the
-metio store; nothing is split for users yet, and the order in which the
-split lands is under "Consequences". Choices are ranked by security first, then reusability, then
+metio store. The migration's first three steps, the split release
+included, landed under ticket d245b232; how the build differs from the
+plan below is under "As built". Choices are ranked by security first, then reusability, then
 performance.
 
 **tik is split into three modules, core, cli and server, defined by what
@@ -272,6 +273,42 @@ that gain, before `tik.mailbox` leaves too.
 5. **The shim is removed** in the first release after the deprecation
     period named on `docs/content/installation/upgrading.md`.
 
+### As built
+
+The split follows the steps above, with these differences:
+
+- **The shim starts `tik-server` as a child instead of `exec`.**
+  Neither the JVM nor a native image can replace its own process. The
+  shim runs `tik-server <verb> <args…>` with the shim's stdin, stdout
+  and stderr, stops it when it is stopped itself and exits with its
+  code, so units and agent clients see the same output and exit codes,
+  but two processes.
+- **The server checks the commit and the kernel digest,** and checks
+  them before `serve`, `mcp` and `webhook` as well as `backend`, since
+  each of them starts `tik`. A `tik` that prints no build identity, as
+  every one before the split, is refused too.
+- **The GitHub webhook hands each delivery to the CLI.**
+  `tik-server webhook github` checks the HMAC signature and the event
+  kind, then runs `tik bridge github --delivery FILE` on one queue, so
+  the GitHub client and the store writes stay in `tik`.
+- **`tik notify desktop` stays in the CLI.** The desktop subscriber
+  signs reviews with the maintainer's key, which is CLI work; every
+  other form of `notify` is the server's.
+- **`tik-server rederive` links the bundle reader** (`tik.bundle`),
+  which it needs to open a bundle it re-derives; it links neither the
+  importer nor `tik.audit`.
+- **The closure check is a test,** `tik.module-closure-test`, which
+  reads the `ns` forms of tik and of its libraries from the class path,
+  so it sees `briko.mcp` behind `briko.skill-catalog` without an AOT
+  compile. It follows `requiring-resolve` for the server as well, since
+  a server verb that named the CLI would fail at run time.
+- **`tik.jar` stays one uberjar of both** (`tik.main`), the portable
+  download that runs every verb on any JDK; only the native images are
+  split.
+- **The one-shot derivation cache is keyed by the kernel digest**
+  (`tik.cli-core/event-ids-fingerprint`); the warm in-memory cache lives
+  only as long as its process and needs no key of its own.
+
 ### The derivation cache
 
 The warm derivation cache of ticket 029b706a (metio/tik#208 at 848ada8,
@@ -333,16 +370,17 @@ closure check plays the role Cargo's dependency graph plays for pasejo.
 
 ## Consequences
 
-- No user-visible change until the split release; then two binaries,
-  one package, one image, and the shim for one deprecation period.
+- Two binaries, one package, one image, and the shim for one
+  deprecation period.
 - The split release adds one native build to the release job, about
   6 minutes on `ubuntu-latest`.
 - `tik.cli` resolves `serve` lazily, like `mcp`, `backend` and `notify`,
   so an entry point that does not require `tik.serve` does not carry
   it.
-- `dev/build-native.sh` takes `TIK_MAIN`, `TIK_TARGET` and `TIK_LINK`,
-  and `build.clj`'s `uber` takes `:main` and `:target`; without them
-  both build today's binary as before.
+- `dev/build-native.sh` builds `target/tik`, `target/tik-server` and
+  `target/tik.jar`; with `TIK_MAIN` (and `TIK_TARGET`) it builds one
+  image of another entry point, and `build.clj`'s `uber` takes `:main`
+  and `:target`.
 - `dev/measure_split.clj` and `dev/ns_closure.clj` measure any entry
   point, so what a later change does to either binary is one build and
   one command away.

@@ -31,9 +31,16 @@
     (is (= ["probe"] (backend/tick-argv d {:id :dash :run ["probe"]}))
         "no :as / :period → the bare verb")))
 
+(defn- in-process
+  "A backend/*run-verb* that runs each verb in this JVM, where the
+  test's store root is pinned, instead of as a child process."
+  [argv out err]
+  (cli/run-argv-to argv out err))
+
 (defn- run-backend [root]
   (h/with-cli-root root
-    (fn [] (cli/run-argv ["backend" "--config" (str (io/file root "pipelines.edn"))]))))
+    (fn [] (binding [backend/*run-verb* in-process]
+             (cli/run-argv ["backend" "--config" (str (io/file root "pipelines.edn"))])))))
 
 (deftest scheduler_fires_recur_as_a_delegate_and_dedups
   (let [{:keys [root store]} (h/temp-store!)]
@@ -97,9 +104,10 @@
 (deftest a-watcher-that-exits-says-why
   (let [out (java.io.StringWriter.)
         err (java.io.StringWriter.)
-        code (backend/watch-once! {:id :inbox :watch true
-                                   :run ["bridge" "imap" "--watch" "--config" "/nonexistent/imap.edn"]}
-                                  out err)]
+        code (binding [backend/*run-verb* in-process]
+               (backend/watch-once! {:id :inbox :watch true
+                                     :run ["bridge" "imap" "--watch" "--config" "/nonexistent/imap.edn"]}
+                                    out err))]
     (is (= 1 code))
     (is (re-find #"no imap config at /nonexistent/imap.edn" (str err))
         "the verb's own message reaches the backend's stream")

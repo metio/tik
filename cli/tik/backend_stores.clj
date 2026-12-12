@@ -1,7 +1,7 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.backend-stores
-  "One `tik backend` serving several stores (ADR 0041): reading and
+  "One `tik-server backend` serving several stores (ADR 0041): reading and
   checking a `backend.edn` with `:stores`, and opening each store's
   context before anything runs.
 
@@ -282,11 +282,11 @@
           (conj (str p ": :every must be a positive duration")))))))
 
 (defn- check-exec
-  "problems with that of :exec, the command that runs this tik."
+  "problems with that of :exec, the command that runs this build's tik CLI."
   [problems exec]
   (cond-> problems
     (not (and (vector? exec) (seq exec) (every? #(and (string? %) (not (str/blank? %))) exec)))
-    (conj ":exec must be a non-empty vector of strings: the command that runs this tik")))
+    (conj ":exec must be a non-empty vector of strings: the command that runs this build's tik CLI")))
 
 (defn- unknown-report-keys
   "The lowercase placeholders the :on-failure command run names beyond

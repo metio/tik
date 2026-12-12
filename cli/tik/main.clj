@@ -1,13 +1,15 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.main
-  "The AOT entry point for the native binary. Its one job is closing
-  the dynamic seams: the CLI reaches cheshire, httpkit and the
-  derivation cache's entry reader tik.cache-row, briko.json reaches cheshire.core and cheshire.factory, and
-  briko.composite reaches its BouncyCastle backend briko.composite.bc, via
-  requiring-resolve (so babashka loads them lazily from its builtins),
-  but GraalVM's closed world needs every namespace on the table at build
-  time — required here, resolvable there."
+  "The AOT entry point of tik.jar, which runs every verb of both native
+  binaries, tik (tik.main.cli) and tik-server (tik.main.server), in one
+  JVM (ADR 0048). Its one job is closing the dynamic seams: the CLI
+  reaches cheshire, httpkit and the derivation cache's entry reader
+  tik.cache-row, briko.json reaches cheshire.core and cheshire.factory,
+  and briko.composite reaches its BouncyCastle backend briko.composite.bc,
+  via requiring-resolve (so babashka loads them lazily from its
+  builtins), but an AOT build needs every namespace on the table at
+  build time — required here, resolvable there."
   (:require [briko.composite.bc]
             [briko.http]
             [briko.json]
@@ -22,10 +24,12 @@
             [tik.desktop-notifier]
             [tik.mcp]
             [tik.notifier]
+            [tik.rederive-service]
             [tik.serve]
             [tik.skill-verify]
             [tik.store.sqlite-jdbc]
-            [tik.sync-server])
+            [tik.sync-server]
+            [tik.webhook-github])
   (:gen-class))
 
 (defn -main

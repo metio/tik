@@ -431,7 +431,7 @@
 (defn import-argv
   "The argv that imports `dir` through the admission gate into the store
   a child's environment names, with the backend's own command `self` and
-  forwarded properties `props` (tik.pipeline-run/self-command)."
+  forwarded properties `props` (tik.self/command)."
   [self props dir]
   (run/run-argv self props nil (fn [_ _] ["import" (str dir) "--verify"]) {}))
 

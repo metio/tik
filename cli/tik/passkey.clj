@@ -15,6 +15,7 @@
   (:require [clojure.string :as str]
             [tik.args :refer [actor]]
             [tik.cli-core :as core :refer [append!* die now resolve-id the-store]]
+            [tik.cose :as cose]
             [tik.dag :as dag]
             [tik.event :as event]
             [tik.identity :as identity]
@@ -23,8 +24,7 @@
             [tik.render :refer [shash]]
             [tik.sign :as sign]
             [tik.store.protocol :as store]
-            [tik.verify :as verify]
-            [tik.webauthn :as webauthn]))
+            [tik.verify :as verify]))
 
 (def bind-claim
   "The attestation :claim of a passkey binding."
@@ -67,10 +67,10 @@
   [c]
   (and (identity/principal? (:actor c))
        (= (:actor c) (:signer c))
-       (webauthn/credential-id? (:credential-id c))
+       (cose/credential-id? (:credential-id c))
        (or (= revoke-claim (:claim c))
            (and (= rp-id (:rp-id c))
-                (try (webauthn/cose-key (webauthn/unb64url (:public-key c)))
+                (try (cose/cose-key (cose/unb64url (:public-key c)))
                      (catch Exception _ nil))))))
 
 (defn- signed-by-its-actor?
@@ -131,9 +131,9 @@
       "bind"
       (do (when-not (and ticket cred cose)
             (die "usage: tik passkey bind <registry-ticket> <credential-id> <public-key>"))
-          (when-not (webauthn/credential-id? cred)
+          (when-not (cose/credential-id? cred)
             (die "passkey bind: the credential id is not base64url of 16 to 1023 bytes"))
-          (try (webauthn/cose-key (or (webauthn/unb64url cose) (byte-array 0)))
+          (try (cose/cose-key (or (cose/unb64url cose) (byte-array 0)))
                (catch Exception e
                  (die (str "passkey bind: the public key is not a usable COSE key: " (ex-message e)))))
           (let [id (registry-ticket s ticket)

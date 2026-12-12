@@ -20,9 +20,9 @@
             [briko.template :as template]
             [clojure.string :as str]
             [tik.context :as context]
-            [tik.schedule :as schedule])
-  (:import (java.io File)
-           (java.time LocalDate ZoneOffset)
+            [tik.schedule :as schedule]
+            [tik.self :as self])
+  (:import (java.time LocalDate ZoneOffset)
            (java.util.concurrent LinkedBlockingQueue TimeUnit)))
 
 ;; ------------------------------------------------------------ output
@@ -65,55 +65,20 @@
 
 ;; ------------------------------------------------------------ the command
 
-(def forwarded-properties
-  "System properties a run inherits from the backend as `-D` arguments:
-  the trust store a private CA needs reaches every sweep."
-  ["javax.net.ssl.trustStore" "javax.net.ssl.trustStorePassword" "javax.net.ssl.trustStoreType"])
-
-(defn self-command
-  "How the backend starts itself: [prefix suffix], with the forwarded
-  `-D` properties going between them. `exec` from the config wins;
-  otherwise a native image runs its own executable and babashka its
-  checkout. Any other runtime (a JVM REPL, the test suite) has no way to
-  name itself, and nil asks the caller to refuse."
-  [exec props]
-  (cond
-    (seq exec) [(vec exec) []]
-    ;; babashka is a native image too, so it is asked first
-    (get props "babashka.version")
-    (when (and (get props "babashka.config") (get props "tik.self.exe"))
-      [[(get props "tik.self.exe")] ["--config" (get props "babashka.config") "tik"]])
-    (= "runtime" (get props "org.graalvm.nativeimage.imagecode"))
-    (when-let [exe (get props "tik.self.exe")] [[exe] []])))
-
-(defn- own-executable
-  "This process's executable: the /proc link on Linux, and the process
-  table's command where there is no /proc, as on macOS."
-  []
-  (or (try (str (java.nio.file.Files/readSymbolicLink (.toPath (File. "/proc/self/exe"))))
-           (catch Exception _ nil))
-      (try (let [^java.util.Optional command (.command (.info (java.lang.ProcessHandle/current)))]
-             (.orElse command nil))
-           (catch Exception _ nil))))
-
-(defn runtime-properties
-  "The properties `self-command` reads, from this process."
-  []
-  (cond-> (into {} (for [k (concat ["org.graalvm.nativeimage.imagecode" "babashka.version" "babashka.config"]
-                                   forwarded-properties)
-                         :let [v (System/getProperty k)] :when v] [k v]))
-    (own-executable) (assoc "tik.self.exe" (own-executable))))
-
 (defn run-argv
-  "The full argv of one run: the backend's own command, the forwarded
-  properties, the pipeline's verb with its delegate and period, and its
-  config file."
-  [[prefix suffix] props ^LocalDate today tick-argv {:keys [config-path] :as p}]
-  (vec (concat prefix
-               (for [k forwarded-properties :let [v (get props k)] :when v] (str "-D" k "=" v))
-               suffix
-               (tick-argv today p)
-               (when config-path ["--config" config-path]))))
+  "The full argv of one run: the CLI command `self` ([prefix suffix], see
+  tik.self/command), the forwarded properties of `props`, the pipeline's
+  verb with its delegate and period, and its config file. A server verb
+  such as `bridge github --webhook` runs on tik-server in its server form
+  (tik.self/server-form), and through the CLI's shim when this build
+  cannot name tik-server."
+  [self props ^LocalDate today tick-argv {:keys [config-path] :as p}]
+  (let [argv (vec (concat (tick-argv today p) (when config-path ["--config" config-path])))
+        server-argv (self/server-form argv)
+        server (when server-argv (self/command! :server))]
+    (if server
+      (self/argv server props server-argv)
+      (self/argv self props argv))))
 
 (def dropped-variables
   "Variables a run never inherits: its output is a pipe read by the

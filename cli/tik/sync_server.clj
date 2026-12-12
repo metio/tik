@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.sync-server
   "The sync API of ADR 0050 part 2, below /s/<store>/v1/ (or /v1/ of a
-  single-store `tik serve`): the object exchange through which a replica
+  single-store `tik-server serve`): the object exchange through which a replica
   pulls a store and submits what its actor signed.
 
     GET  v1/heads                 per ticket, its sorted head ids and the
@@ -40,9 +40,8 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.admit :as admit]
-            [tik.audit :as audit]
             [tik.canonical :as canonical]
-            [tik.cli-core :refer [cache-flush! root the-store]]
+            [tik.cli-core :as core :refer [cache-flush! root the-store]]
             [tik.dag :as dag]
             [tik.derivation-cache :as dc]
             [tik.identity-trust :as identity-trust]
@@ -158,19 +157,7 @@
              :when b]
          {"name" n "bytes" b "digest" (canonical/address-of-bytes b)})))
 
-(defn trust-digest
-  "One digest over every trust input's name and digest, so a client
-  tells from one value whether any of them changed."
-  [inputs]
-  (canonical/address-of-bytes
-   (.getBytes (str/join "\n" (map #(str (get % "name") " " (get % "digest")) inputs)) "UTF-8")))
-
 ;; ------------------------------------------------------------ definitions
-
-(def ^:private named-re #"[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.edn")
-
-(def ^:private archived-sidecar-re
-  #"(sha256-[0-9a-f]{64})\.(sig|pqsig)\.[0-9A-Za-z_-]{1,100}")
 
 (defn- files-in [^java.io.File dir re]
   (vec (for [^java.io.File f (sort (or (.listFiles dir) []))
@@ -187,9 +174,9 @@
   (let [dir (io/file (str (root)) "processes")
         entry (fn [^java.io.File f] {"name" (.getName f)
                                      "bytes" (java.nio.file.Files/readAllBytes (.toPath f))})]
-    {"named" (mapv entry (files-in dir named-re))
+    {"named" (mapv entry (files-in dir wire/named-definition-re))
      "archived" (mapv entry (concat (files-in (io/file dir "by-hash") #"sha256-[0-9a-f]{64}\.edn")
-                                     (files-in (io/file dir "by-hash") archived-sidecar-re)))}))
+                                     (files-in (io/file dir "by-hash") wire/archived-sidecar-re)))}))
 
 (defn definitions-digest
   "One digest over every file `definition-files` would serve."
@@ -199,13 +186,6 @@
                                 (str k "/" name " " (canonical/address-of-bytes bytes))))
               "UTF-8")))
 
-(defn archived-sidecar-target
-  "The definition hash the archived signature `name` signs, or nil."
-  [name]
-  (when (string? name) (second (re-matches archived-sidecar-re name))))
-
-(defn named-definition? [name] (boolean (and (string? name) (re-matches named-re name))))
-
 (defn- row [t {:keys [heads sidecars]}]
   {"ticket" (str t) "heads" heads "sidecars" sidecars})
 
@@ -214,7 +194,7 @@
 (defn- heads [s]
   (let [idx (refresh! s)]
     (answer 200 {"cursor" (cursor-of idx)
-                 "trust" (trust-digest (trust-inputs s))
+                 "trust" (wire/trust-digest (trust-inputs s))
                  "definitions" (definitions-digest (definition-files))
                  "tickets" (mapv (fn [[t e]] (row t e)) (sort-by (comp str key) (:tickets idx)))})))
 
@@ -224,7 +204,7 @@
         idx (refresh! s)]
     (if (and epoch (= epoch (:epoch idx)) (<= (long n) (long (:seq idx))))
       (answer 200 {"cursor" (cursor-of idx)
-                   "trust" (trust-digest (trust-inputs s))
+                   "trust" (wire/trust-digest (trust-inputs s))
                    "definitions" (definitions-digest (definition-files))
                    "tickets" (vec (for [[t e] (sort-by (comp str key) (:tickets idx))
                                         :when (> (long (:seq e)) (long n))]
@@ -337,7 +317,7 @@
       (refusal 413 "sync/too-many-entries" (str "at most " max-entries-per-submit " events and sidecars per submit"))
 
       :else
-      (let [result (admit/admit (assoc (audit/admission-ctx {:as actor}) :require-signatures #{:ssh-ed25519}) b)]
+      (let [result (admit/admit (assoc (core/admission-ctx {:as actor}) :require-signatures #{:ssh-ed25519}) b)]
         (doseq [e (admit/admitted-events b result)]
           (store/append! s e))
         (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars b result)]
@@ -348,7 +328,7 @@
 
 (defn- trust [s]
   (let [inputs (trust-inputs s)]
-    (answer 200 {"digest" (trust-digest inputs) "inputs" inputs})))
+    (answer 200 {"digest" (wire/trust-digest inputs) "inputs" inputs})))
 
 (defn- blob [s method t h request]
   (let [tid (parse-uuid t)]

@@ -358,7 +358,7 @@ for everything else. An actor the policy does not name gets `:default`.
 ## Remote stores
 
 ```sh
-tik serve --port 7777 --mcp-origin http://127.0.0.1:7777
+tik-server serve --port 7777 --mcp-origin http://127.0.0.1:7777
 tik clone http://127.0.0.1:7777 ./replica
 cd replica && tik set 3184 outcome=shipped
 tik sync

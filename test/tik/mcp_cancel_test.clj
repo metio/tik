@@ -72,7 +72,7 @@
   (let [port (stdio-fake/pipe)
         reg (inflight/registry)
         done (future (mcp/serve-stdio (merge (mcp/options nil)
-                                             {:sign (constantly (sm/unsigned "test")) :inflight reg :port port}
+                                             {:sign (constantly (sm/unsigned "test")) :run h/in-process-cli :inflight reg :port port}
                                              opts)))]
     {:port port :reg reg :done done}))
 

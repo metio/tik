@@ -1,7 +1,7 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.mcp
-  "An MCP server over stdio, and over HTTP inside `tik serve`: the process
+  "An MCP server over stdio, and over HTTP inside `tik-server serve`: the process
   definition as the agent's authorization boundary, spoken in the Model
   Context Protocol.
 
@@ -48,9 +48,9 @@
   request of the connection, over /mcp a request of the legacy session
   the notification names (see `http-endpoint`).
 
-  Run: TIK_ROOT=… TIK_ACTOR=agent-x TIK_KEY=… tik mcp
+  Run: TIK_ROOT=… TIK_ACTOR=agent-x TIK_KEY=… tik-server mcp
   (or `bb mcp` from the dev shell — the same loop on either runtime), or
-  `tik serve --mcp-token-file F` for one shared server on /mcp."
+  `tik-server serve --mcp-token-file F` for one shared server on /mcp."
   (:require [briko.fs :as bfs]
             [briko.json :as json]
             [briko.loopback :as loopback]
@@ -64,10 +64,10 @@
             [briko.mcp.stdio :as stdio]
             [briko.skill-catalog :as catalog]
             [clojure.string :as str]
-            [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.context :as context]
             [tik.mcp-auth :as mcp-auth]
+            [tik.self :as self]
             [tik.skills :as skills]
             [tik.store-export :as export])
   (:import (java.nio.file Files LinkOption Path Paths)
@@ -91,9 +91,8 @@
 ;; ------------------------------------------------------------ the CLI
 
 (def ^:private ^ReentrantLock cli-lock
-  "Held around every in-process CLI run: the CLI was written for one
-  invocation per process, so two runs never overlap. Fair, so waiting
-  requests take it in the order they began to wait."
+  "Held around every CLI run, so one server's writes land one after
+  another, in the order their requests began to wait (the lock is fair)."
   (ReentrantLock. true))
 
 (def ^:private lock-poll-ms
@@ -124,16 +123,27 @@
         (finally (.unlock lock)))
       :else (recur))))
 
+(defn child-cli
+  "Runs `argv` with this build's tik CLI as a child process (ADR 0048),
+  with the environment of this thread's store context, and returns
+  {:exit :out :err}. What a tool may do is decided by the CLI's gate in
+  that child, the one place it is decided; this server parses no verb."
+  [argv]
+  (if-let [cmd (self/cli-command!)]
+    (self/run-captured (self/argv cmd (self/runtime-properties) (mapv str argv))
+                       (context/child-env-options))
+    {:exit 1 :out ""
+     :err "tik: this server cannot name the tik executable to run; put tik beside tik-server or on PATH\n"}))
+
 (defn run-cli
-  "Runs a tik CLI invocation IN-PROCESS (cli/run-argv), one at a time
-  under cli-lock: the same dispatch the binary uses, output captured,
-  exit trapped — no subprocess, so an MCP tool call costs a function
-  call, not a fresh babashka startup. Returns {:exit :out :err}, or
-  :cancelled when `cancelled?` (never true unless given) held before
-  the run began (see `run-locked`)."
+  "Runs a tik CLI invocation with `cli` (argv -> {:exit :out :err},
+  child-cli unless given), one at a time under cli-lock. Returns
+  {:exit :out :err}, or :cancelled when `cancelled?` (never true unless
+  given) held before the run began (see `run-locked`)."
   ([argv] (run-cli argv (constantly false)))
-  ([argv cancelled?]
-   (run-locked cli-lock #(cli/run-argv (mapv str %)) argv cancelled?)))
+  ([argv cancelled?] (run-cli child-cli argv cancelled?))
+  ([cli argv cancelled?]
+   (run-locked cli-lock cli argv cancelled?)))
 
 (defn- in-store
   "`f` called inside the store context `ctx`, or as it is without one. A
@@ -433,7 +443,7 @@
 
 (defn options
   "The options of `server` and the transports, the real implementation
-  of each: the in-process CLI, the store's manifest signer, runbooks
+  of each: the CLI as a child process, the store's manifest signer, runbooks
   read from disk, the skill catalog of this build, a fresh session
   registry, a log limiter and a fresh in-flight registry. `ctx` is the
   store context a multi-store backend serves, nil otherwise.
@@ -610,9 +620,9 @@
       (.flush out))))
 
 (defn -main
-  "tik mcp: the MCP server over stdio for the store TIK_ROOT names or
+  "tik-server mcp: the MCP server over stdio for the store TIK_ROOT names or
   discovery finds, reading *in* and writing *out*, so a caller that
-  binds them, such as tik.cli/run-argv capturing the output, talks to
-  the same loop the binary runs."
+  binds them, such as an in-process runner capturing the output, talks
+  to the same loop the binary runs."
   [& _]
   (serve-stdio (assoc (options nil) :port (reader-port *in* *out*))))

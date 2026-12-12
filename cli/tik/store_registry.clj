@@ -13,7 +13,7 @@
   itself: a `.tik` directory or one holding `tickets/` or `tik.db`) or a
   store a tik server serves (`:url`), the organisation it belongs to and
   the actor this host acts as in it. For a store on disk, `:key`,
-  `:mcp-token-file` and `:board` are read only by `tik backend`, which
+  `:mcp-token-file` and `:board` are read only by `tik-server backend`, which
   serves the stores its config names from here.
 
   A store named by `:url` is opened through its replica, the same
@@ -30,7 +30,7 @@
   host without one, or a command run without a name, behaves as if the
   registry did not exist. A malformed registry refuses every lookup by
   name rather than resolving a name it may have misread."
-  (:require [briko.loopback :as loopback]
+  (:require [briko.net :as net]
             [briko.paths :as paths]
             [briko.secret :as secret]
             [clojure.java.io :as io]
@@ -56,7 +56,7 @@
 
 (defn url-problem
   "Why `s` cannot name a store on a tik server, or nil: it must be an
-  absolute https URL, or http to a loopback address, where `tik serve`
+  absolute https URL, or http to a loopback address, where `tik-server serve`
   listens, with no credentials, query or fragment."
   [s]
   (let [^URI u (try (URI. (str s)) (catch Exception _ nil))
@@ -66,7 +66,7 @@
       (or (nil? u) (not (.isAbsolute u)) (str/blank? (.getHost u)))
       "is not an absolute URL with a host"
       (not (#{"https" "http"} scheme)) "must use https"
-      (and (= "http" scheme) (not (loopback/loopback-literal? (.getHost u))))
+      (and (= "http" scheme) (not (net/loopback-host? (.getHost u))))
       "must use https; http is accepted only to a loopback address"
       (.getRawUserInfo u) "may not carry credentials"
       (or (.getRawQuery u) (.getRawFragment u)) "may not carry a query or fragment")))

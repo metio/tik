@@ -83,8 +83,8 @@
 (deftest run_argv_is_the_in_process_entry_point
   ;; the second entry beside -main: same dispatch, output captured, and
   ;; every exit! trapped into a CODE instead of killing the process —
-  ;; this is what lets the MCP server reuse the whole CLI without a
-  ;; subprocess (cli/tik/mcp.clj)
+  ;; this is what lets a test or an embedder drive the whole CLI without
+  ;; a subprocess
   (let [root (h/temp-dir! "tik-runargv")]
     (System/setProperty "user.name" "tester")
     (testing "a successful command returns exit 0 and captures stdout"

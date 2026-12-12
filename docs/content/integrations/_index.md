@@ -4,7 +4,7 @@ description: Agent surfaces and machine-readable views of a tik store.
 ---
 
 A tik store is meant to be read by tools as readily as by people. Every
-lens takes `--edn` or `--format json`, `tik serve` publishes
+lens takes `--edn` or `--format json`, `tik-server serve` publishes
 `/tickets.edn`, `/board.edn` and `/explain/<id>.edn`, and the frontier doubles as an
 agent's authorization boundary.
 

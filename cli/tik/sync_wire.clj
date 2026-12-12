@@ -21,7 +21,8 @@
   another tag, a map with a key that is not a string, or nesting deeper
   than `max-depth` is an ex-info with :reason :sync/malformed."
   (:require [briko.edn :as bedn]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [tik.canonical :as canonical])
   (:import (java.util Base64)))
 
 (set! *warn-on-reflection* true)
@@ -123,3 +124,29 @@
                        (= ::bedn/too-deep (:type (ex-data e))) (throw (malformed "nests too deep"))
                        :else (throw (malformed (or (ex-message e) "unreadable")))))))]
       (check x 0))))
+
+(defn trust-digest
+  "One digest over every trust input's name and digest, so a client
+  tells from one value whether any of them changed."
+  [inputs]
+  (canonical/address-of-bytes
+   (.getBytes (str/join "\n" (map #(str (get % "name") " " (get % "digest")) inputs)) "UTF-8")))
+
+(def named-definition-re
+  "The name of a named process definition, processes/<name>.edn."
+  #"[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.edn")
+
+(def archived-sidecar-re
+  "The name of a signature beside an archived definition: the hash it
+  signs, its kind and the signer's fingerprint."
+  #"(sha256-[0-9a-f]{64})\.(sig|pqsig)\.[0-9A-Za-z_-]{1,100}")
+
+(defn archived-sidecar-target
+  "The definition hash the archived signature `name` signs, or nil."
+  [name]
+  (when (string? name) (second (re-matches archived-sidecar-re name))))
+
+(defn named-definition?
+  "Whether `name` names a named process definition."
+  [name]
+  (boolean (and (string? name) (re-matches named-definition-re name))))

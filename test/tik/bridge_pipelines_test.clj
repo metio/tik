@@ -14,7 +14,8 @@
             [tik.backend-stores :as stores]
             [tik.cli :as cli]
             [tik.context :as context]
-            [tik.harness :as h]))
+            [tik.harness :as h]
+            [tik.self :as self]))
 
 (use-fixtures :each (fn [t] (try (t) (finally (context/strict! false)))))
 
@@ -251,14 +252,15 @@
 
 ;; ------------------------------------------------------------ the backend runs children
 
-(deftest a_backend_without_a_way_to_start_itself_refuses
+(deftest a_backend_without_a_way_to_start_tik_refuses
   (let [{:keys [ks base] :as e} (estate!)
         f (io/file base "backend.edn")]
     (spit f (pr-str (cfg e {:id :github-metio :store :metio :every "PT10M" :as "github"
                             :key (:key (ks "github-metio")) :run ["bridge" "github"]})))
-    (let [r (binding [backend/*backend-ticks* 1] (cli/run-argv ["backend" "--config" (str f)]))]
+    (let [r (with-redefs [self/command! (constantly nil)]
+              (binding [backend/*backend-ticks* 1] (cli/run-argv ["backend" "--config" (str f)])))]
       (is (= 1 (:exit r)))
-      (is (str/includes? (:err r) "cannot name its own executable")))))
+      (is (str/includes? (:err r) "cannot name the tik executable")))))
 
 (deftest each_run_is_a_child_that_sees_only_its_own_store
   (let [{:keys [ks base metio infra] :as e} (estate!)

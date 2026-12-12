@@ -16,6 +16,7 @@
             [clojure.string :as str]
             [clojure.walk :as walk]
             [tik.args :refer [read-edn-file]]
+            [tik.build-info :as build-info]
             [tik.canonical :as canonical]
             [tik.composite-key :as composite-key]
             [tik.context :as context]
@@ -625,6 +626,19 @@
   [s f]
   (binding [*registry-events* (delay (verify/registry-tickets s))] (f)))
 
+(defn admission-ctx
+  "What the admission gate (tik.admit) reads about this store, for the
+  actor `--as` names: shared by `tik import --verify`, `tik submit`, a
+  remote's outbox and tik-server's sync API."
+  [opts]
+  (let [s (the-store)]
+    {:root (root) :store s
+     :trust (verify/trust (root) s (registry-events s))
+     :actor (:as opts)
+     :load-process load-pinned-process
+     :role-register role-register
+     :now now}))
+
 (defn display-title
   "The title a lens shows: a [:title] fact supersedes the created
   title — creation is immutable, names are corrections like any other
@@ -740,7 +754,7 @@
   "The derivation cache entries one command read together for the tickets
   it is about to show, as {:ids #{id} :entries {id entry}} with ids as
   strings; nil outside call-with-cache-rows. It is bound for the extent of
-  that one command, so a long-running process (the MCP server, tik serve)
+  that one command, so a long-running process (the MCP server, tik-server serve)
   never answers a later command from an earlier command's reading."
   nil)
 
@@ -838,7 +852,10 @@
   pack files count by name, size and time (`pack-token`), so a warm
   read opens no pack index. The register decides who counts in a
   :signed-by guard for every ticket at once, so a row derived under
-  another register is stale. The definition is the other input; a
+  another register is stale. The kernel digest of this build names the
+  derivation itself, so a row another build of tik derived, such as the
+  one a running server started from before an update replaced it on
+  disk, is a miss (ADR 0048). The definition is the other input; a
   pinned hash names it immutably, and compute-row refuses to cache a
   row whose pin fell back to the mutable named file. nil when the store
   is not file-backed (cache bypassed)."
@@ -848,7 +865,8 @@
     (when (and (nil? (db-path)) (.isDirectory d))
       (let [files (.listFiles d)]
         (canonical/sha256-hex
-         (str (pack-token d files) "\n"
+         (str (:kernel (build-info/build-identity)) "\n"
+              (pack-token d files) "\n"
               (if (.isFile roles)
                 (canonical/sha256-hex-bytes (java.nio.file.Files/readAllBytes (.toPath roles)))
                 "no-register")

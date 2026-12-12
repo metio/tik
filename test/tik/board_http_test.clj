@@ -11,7 +11,7 @@
             [tik.passkey :as passkey]
             [tik.serve :as serve]
             [tik.store.file :as fstore]
-            [tik.webauthn :as webauthn]))
+            [tik.cose :as cose]))
 
 (def ^:private port 7777)
 (def ^:private origin "http://localhost:7777")
@@ -41,7 +41,7 @@
 (defn- bind!
   "Bind credential `cred` to `who` through the CLI."
   [{:keys [as registry]} who cred]
-  (as who "passkey" "bind" registry (webauthn/b64url (:id cred)) (webauthn/b64url (:cose cred))))
+  (as who "passkey" "bind" registry (cose/b64url (:id cred)) (cose/b64url (:cose cred))))
 
 (defn- set-cookies
   "name -> value of the cookies response `r` sets."
@@ -117,7 +117,7 @@
         revoked (a/credential)
         shared (a/credential)]
     (bind! st "alice" revoked)
-    (as "alice" "passkey" "revoke" registry (webauthn/b64url (:id revoked)))
+    (as "alice" "passkey" "revoke" registry (cose/b64url (:id revoked)))
     (bind! st "alice" shared)
     (bind! st "bob" shared)
     (h/with-cli-root root
@@ -139,7 +139,7 @@
               r (b :post "/passkey/register" (a/registration cred (get o "challenge") {:origin origin}))]
           (is (= "localhost" (get o "rpId")))
           (is (= 200 (:status r)) (:body r))
-          (is (= (str "tik passkey bind " (subs registry 0 8) " " (webauthn/b64url (:id cred)) " " (webauthn/b64url (:cose cred)))
+          (is (= (str "tik passkey bind " (subs registry 0 8) " " (cose/b64url (:id cred)) " " (cose/b64url (:cose cred)))
                  (get (body-json r) "command")))
           (testing "nothing is stored: the key signs nobody in until it is bound"
             (is (= 403 (:status (first (sign-in b cred)))))))))))

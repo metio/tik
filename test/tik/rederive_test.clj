@@ -23,6 +23,7 @@
             [tik.cli]
             [tik.harness :as h]
             [tik.rederive :as rederive]
+            [tik.rederive-service :as service]
             [tik.sign])
   (:import (java.io File)
            (java.nio.file Files)
@@ -283,10 +284,10 @@
 
 (deftest the_service_refuses_a_bundle_whose_register_does_not_read
   (let [tgz (bundle! (departed-triager-store!))
-        post (fn [^File f] (rederive/handler {:request-method :post :uri "/rederive"
-                                              :body (io/input-stream f)}))
+        post (fn [^File f] (service/handler {:request-method :post :uri "/rederive"
+                                             :body (io/input-stream f)}))
         fetched (fn [uri ^File f]
-                  (let [handler (rederive/make-handler
+                  (let [handler (service/make-handler
                                  {:transport (fake/transport [[[:get "https://example.org/b.tgz"]
                                                                {:status 200 :body (java.nio.file.Files/readAllBytes (.toPath f))}]])
                                   :resolver (net-fake/resolver {"example.org" ["93.184.216.34"]})})]
@@ -551,81 +552,81 @@
   ;; content alone would be wrong: a guard with a freshness window makes
   ;; a derivation a function of the instant too, so memoizing on bytes
   ;; would serve last week's answer forever
-  (let [c (rederive/new-cache)
+  (let [c (service/new-cache)
         calls (atom 0)
         f (fn [] (swap! calls inc))
         t (Instant/parse "2026-08-06T12:00:00Z")]
-    (rederive/cached c "sha256-a" t f)
-    (rederive/cached c "sha256-a" (.plusSeconds t 30) f)
+    (service/cached c "sha256-a" t f)
+    (service/cached c "sha256-a" (.plusSeconds t 30) f)
     (is (= 1 @calls) "the same minute reuses the answer")
-    (rederive/cached c "sha256-a" (.plusSeconds t 90) f)
+    (service/cached c "sha256-a" (.plusSeconds t 90) f)
     (is (= 2 @calls) "a later minute derives again")
-    (rederive/cached c "sha256-b" t f)
+    (service/cached c "sha256-b" t f)
     (is (= 3 @calls) "different bytes derive again")
     (testing "a directory has no content address, so it is never cached"
-      (rederive/cached c nil t f)
-      (rederive/cached c nil t f)
+      (service/cached c nil t f)
+      (service/cached c nil t f)
       (is (= 5 @calls)))))
 
 (deftest a_flood_of_distinct_bundles_neither_grows_the_cache_nor_evicts_a_hot_answer
   ;; the service answers whoever asks, so a client sending many distinct
   ;; bundles must not grow memory, nor wipe every cached derivation at once
-  (let [c (rederive/new-cache)
+  (let [c (service/new-cache)
         t (Instant/parse "2026-08-06T12:00:00Z")
         hot-calls (atom 0)
         hot #(swap! hot-calls inc)]
-    (rederive/cached c "sha256-hot" t hot)
+    (service/cached c "sha256-hot" t hot)
     (dotimes [i 10000]
-      (rederive/cached c (str "sha256-flood-" i) t (constantly i))
+      (service/cached c (str "sha256-flood-" i) t (constantly i))
       (when (zero? (mod i 100))
-        (rederive/cached c "sha256-hot" t hot)))
-    (is (<= (lru/size c) rederive/cache-limit) "the cache stays within its bound")
+        (service/cached c "sha256-hot" t hot)))
+    (is (<= (lru/size c) service/cache-limit) "the cache stays within its bound")
     (is (= 1 @hot-calls) "an answer in use survives the flood")))
 
 (deftest a_derivation_expires_once_its_minute_cannot_be_asked_for_again
   (let [now (clock-fake/clock)
-        c (rederive/new-cache {:clock now})
+        c (service/new-cache {:clock now})
         calls (atom 0)
         f #(swap! calls inc)
         t (Instant/parse "2026-08-06T12:00:00Z")]
-    (rederive/cached c "sha256-a" t f)
+    (service/cached c "sha256-a" t f)
     (clock-fake/advance! now 119999)
-    (rederive/cached c "sha256-a" t f)
+    (service/cached c "sha256-a" t f)
     (is (= 1 @calls) "kept within its lifetime")
     (clock-fake/advance! now 1)
     (is (zero? (lru/size c)) "expired, so its memory is free")
-    (rederive/cached c "sha256-a" t f)
+    (service/cached c "sha256-a" t f)
     (is (= 2 @calls))))
 
 (deftest a_failed_derivation_is_not_cached
-  (let [c (rederive/new-cache)
+  (let [c (service/new-cache)
         t (Instant/parse "2026-08-06T12:00:00Z")
         calls (atom 0)]
     (is (thrown? clojure.lang.ExceptionInfo
-                 (rederive/cached c "sha256-a" t #(do (swap! calls inc) (throw (ex-info "bad bundle" {}))))))
-    (is (= 2 (rederive/cached c "sha256-a" t #(swap! calls inc))))))
+                 (service/cached c "sha256-a" t #(do (swap! calls inc) (throw (ex-info "bad bundle" {}))))))
+    (is (= 2 (service/cached c "sha256-a" t #(swap! calls inc))))))
 
 (deftest the_service_answers_hostile_requests_instead_of_dying
   (testing "an unknown path"
-    (is (= 404 (:status (rederive/handler {:request-method :get :uri "/nope"})))))
+    (is (= 404 (:status (service/handler {:request-method :get :uri "/nope"})))))
   (testing "a badge request with no bundle"
-    (is (= 400 (:status (rederive/handler {:request-method :get
-                                           :uri "/badge.svg"})))))
+    (is (= 400 (:status (service/handler {:request-method :get
+                                          :uri "/badge.svg"})))))
   (testing "a badge request naming a private host"
-    (let [r (rederive/handler {:request-method :get :uri "/badge.svg"
-                               :query-string "bundle=https%3A%2F%2Flocalhost%2Fb"})]
+    (let [r (service/handler {:request-method :get :uri "/badge.svg"
+                              :query-string "bundle=https%3A%2F%2Flocalhost%2Fb"})]
       (is (= 400 (:status r)))
       (is (str/includes? (:body r) "private network"))))
   (testing "the index says the service is not needed"
-    (let [r (rederive/handler {:request-method :get :uri "/"})]
+    (let [r (service/handler {:request-method :get :uri "/"})]
       (is (= 200 (:status r)))
       (is (str/includes? (:body r) "You do not need this service")))))
 
 (deftest a_posted_bundle_is_re_derived_in_full
   (let [store (signed-store! :support-request "category=:billing" "severity=:low")
         tgz (bundle! store)
-        r (rederive/handler {:request-method :post :uri "/rederive"
-                             :body (io/input-stream tgz)})
+        r (service/handler {:request-method :post :uri "/rederive"
+                            :body (io/input-stream tgz)})
         parsed (canonical/parse (:body r))]
     (is (= 200 (:status r)))
     (is (:verified? parsed))
@@ -747,7 +748,7 @@
           (is (re-find #"larger than 33554432 bytes" (ex-message e))))))))
 
 (deftest every_answer_carries_the_security_headers
-  (let [handler (rederive/make-handler nil)
+  (let [handler (service/make-handler nil)
         csp-of #(get-in % [:headers "Content-Security-Policy"])
         digest (.digest (java.security.MessageDigest/getInstance "SHA-256")
                         (.getBytes ^String badge/page-css java.nio.charset.StandardCharsets/UTF_8))
@@ -765,7 +766,7 @@
 
 (deftest a_query_that_is_not_url_encoded_answers_400
   (let [{:keys [transport] :as opts} (fetch-opts [[(constantly true) {:status 200}]])
-        handler (rederive/make-handler opts)]
+        handler (service/make-handler opts)]
     (doseq [q ["bundle=%zz" "bundle=%FF"]]
       (let [r (handler {:request-method :get :uri "/badge.svg" :query-string q})]
         (is (= 400 (:status r)) q)
@@ -774,8 +775,8 @@
 
 (deftest the_service_refuses_a_bundle_url_inside_its_network
   (let [{:keys [transport] :as opts} (fetch-opts [[(constantly true) {:status 200}]])
-        r ((rederive/make-handler opts) {:request-method :get :uri "/derivation"
-                                         :query-string "bundle=https%3A%2F%2Finternal.example.org%2Fb.tgz"})]
+        r ((service/make-handler opts) {:request-method :get :uri "/derivation"
+                                        :query-string "bundle=https%3A%2F%2Finternal.example.org%2Fb.tgz"})]
     (is (= 400 (:status r)))
     (is (re-find #"resolves inside a private network" (:body r)))
     (is (empty? (fake/calls transport)) "nothing is requested")))

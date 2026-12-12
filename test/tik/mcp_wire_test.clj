@@ -24,9 +24,9 @@
 
 (defn- test-options
   "The server options of a test: the real ones with an unsigned
-  manifest, and `overrides` over them."
+  manifest and the CLI run in process, and `overrides` over them."
   [overrides]
-  (merge (mcp/options nil) {:sign (constantly (sm/unsigned "test"))} overrides))
+  (merge (mcp/options nil) {:sign (constantly (sm/unsigned "test")) :run h/in-process-cli} overrides))
 
 (def ^:private server (delay (mcp/server (test-options nil))))
 
