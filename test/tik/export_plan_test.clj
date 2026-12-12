@@ -70,11 +70,11 @@
              nil]]
     (is (not (plan/exportable? p)) (pr-str p))))
 
-(deftest content-addressed-files-carry-the-digest-they-must-have
-  (is (= h (plan/digest-of (str "tickets/" t "/events/sha256-" h ".edn"))))
-  (is (= h (plan/digest-of (str "tickets/" t "/blobs/sha256-" h))))
-  (is (= h (plan/digest-of (str "processes/by-hash/sha256-" h ".edn"))))
-  (is (nil? (plan/digest-of (str "tickets/" t "/events/sha256-" h ".sig.ab")))))
+(deftest content-addressed-files-carry-the-address-they-must-have
+  (is (= (str "sha256-" h) (plan/address-of (str "tickets/" t "/events/sha256-" h ".edn"))))
+  (is (= (str "sha256-" h) (plan/address-of (str "tickets/" t "/blobs/sha256-" h))))
+  (is (= (str "sha256-" h) (plan/address-of (str "processes/by-hash/sha256-" h ".edn"))))
+  (is (nil? (plan/address-of (str "tickets/" t "/events/sha256-" h ".sig.ab")))))
 
 (deftest the-message-names-each-ticket-and-its-event-count
   (let [u "0b0a6e2c-50ad-4c3e-9d6a-000000000002"

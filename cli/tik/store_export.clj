@@ -181,10 +181,10 @@
   below `dir` hashes to its name."
   [^File dir paths]
   (doseq [p paths
-          :let [want (plan/digest-of p)]
+          :let [want (plan/address-of p)]
           :when want
           :let [have (canonical/address-of-bytes (Files/readAllBytes (.toPath (io/file dir p))))]
-          :when (not= (str "sha256-" want) have)]
+          :when (not= want have)]
     (stop! :refused (str "the remote's " p " does not hash to its name (" have ")"))))
 
 (defn- take-in!

@@ -119,8 +119,8 @@
 (def ^:private exportable-re
   "Every path an export may commit or take in, relative to the store
   root, with the ticket (group 1) and, for a content-addressed file, the
-  hex digest its bytes must have (group 2, 3 or 4)."
-  #"tickets/([0-9A-Za-z][0-9A-Za-z-]{0,99})/(?:events/sha256-(?:([0-9a-f]{64})\.edn|[0-9a-f]{64}\.(?:sig|pqsig|witness|pqwitness)\.[0-9A-Za-z_-]{1,100})|blobs/sha256-([0-9a-f]{64}))|processes/by-hash/sha256-(?:([0-9a-f]{64})\.edn|[0-9a-f]{64}\.sig\.[0-9A-Za-z_-]{1,100})")
+  content address its bytes must have (group 2, 3 or 4)."
+  #"tickets/([0-9A-Za-z][0-9A-Za-z-]{0,99})/(?:events/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.(?:sig|pqsig|witness|pqwitness)\.[0-9A-Za-z_-]{1,100})|blobs/(sha256-[0-9a-f]{64}))|processes/by-hash/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.sig\.[0-9A-Za-z_-]{1,100})")
 
 (defn exportable?
   "Whether `p` is a store path an export may commit, push or take in."
@@ -133,8 +133,8 @@
   [p]
   (second (re-matches exportable-re (str p))))
 
-(defn digest-of
-  "The sha256 hex digest the bytes at the exportable path `p` must have,
+(defn address-of
+  "The content address the bytes at the exportable path `p` must have,
   or nil for a sidecar, whose name is its key's and not its content's."
   [p]
   (let [[_ _ ev blob dfn] (re-matches exportable-re (str p))]
