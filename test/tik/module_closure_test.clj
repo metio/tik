@@ -75,7 +75,7 @@
   namespace that listens or serves."
   '#{org.httpkit.server briko.http.server briko.loopback
      briko.mcp.http briko.mcp.stdio briko.mcp.session briko.mcp.inflight
-     tik.serve tik.board-http tik.webauthn tik.mcp tik.backend tik.backend-stores
+     tik.serve tik.body-gate tik.board-http tik.webauthn tik.mcp tik.backend tik.backend-stores
      tik.pipeline-run tik.schedule tik.notifier tik.webhook-github tik.rederive-service
      tik.sync-server tik.server tik.main.server})
 

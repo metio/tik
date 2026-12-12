@@ -1,11 +1,11 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.serve-body-limit-test
-  "The HTTP server in front of the sync API reads every body the sync API
-  accepts. httpkit refuses a body over its :max-body with 413 before any
-  handler runs, so these tests start the real server in a babashka
-  process, the way tik serve and tik-server backend run it, and upload a
-  blob above httpkit's 8 MiB default."
+  "The HTTP server in front of the sync API reads a body past the small
+  unauthenticated limit only once the request's connection assertion
+  holds, and then every body the sync API accepts. The limits are
+  enforced before any handler runs, so these tests start the real server
+  in a babashka process, the way tik serve and tik-server backend run it."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -70,40 +70,73 @@
       (finally (.destroy proc)
                (.waitFor proc 5 TimeUnit/SECONDS)))))
 
+(defn- assertion
+  "A connection assertion of alice for `origin`."
+  [origin {:keys [key]}]
+  (auth/mint {:key key :actor "alice" :origin origin :now (Instant/now) :ttl (Duration/ofMinutes 5)}))
+
 (defn- put-blob
   "PUT `body` as the blob of `ticket` at `origin`'s sync API, with an
-  assertion of alice for `origin`; the status and body of the answer."
-  [origin {:keys [key ticket]} ^bytes body]
-  (let [c ^HttpURLConnection (.openConnection
-                              (.toURL (URI. (str origin "/v1/blob/" ticket "/" (address body)))))]
-    (doto c
-      (.setRequestMethod "PUT")
-      (.setDoOutput true)
-      (.setFixedLengthStreamingMode (alength body))
-      (.setConnectTimeout 5000)
-      (.setReadTimeout 60000)
-      (.setRequestProperty "Content-Type" "application/octet-stream")
-      (.setRequestProperty "Authorization"
-                           (auth/mint {:key key :actor "alice" :origin origin :now (Instant/now)
-                                       :ttl (Duration/ofMinutes 5)})))
-    (try
-      (with-open [out (.getOutputStream c)] (.write out body))
-      (let [status (.getResponseCode c)
-            ^java.io.InputStream in (or (if (< status 400) (.getInputStream c) (.getErrorStream c))
-                                        (java.io.ByteArrayInputStream. (byte-array 0)))]
-        {:status status :body (with-open [in in] (slurp in))})
-      (finally (.disconnect c)))))
+  assertion of alice for `origin` unless `anonymous?`; the status and
+  body of the answer, or :reset when the server stopped reading."
+  ([origin srv body] (put-blob origin srv body false))
+  ([origin {:keys [ticket] :as srv} ^bytes body anonymous?]
+   (let [c ^HttpURLConnection (.openConnection
+                               (.toURL (URI. (str origin "/v1/blob/" ticket "/" (address body)))))]
+     (doto c
+       (.setRequestMethod "PUT")
+       (.setDoOutput true)
+       (.setFixedLengthStreamingMode (alength body))
+       (.setConnectTimeout 5000)
+       (.setReadTimeout 120000)
+       (.setRequestProperty "Content-Type" "application/octet-stream"))
+     (when-not anonymous?
+       (.setRequestProperty c "Authorization" (assertion origin srv)))
+     (try
+       (with-open [out (.getOutputStream c)] (.write out body))
+       (let [status (.getResponseCode c)
+             ^java.io.InputStream in (or (if (< status 400) (.getInputStream c) (.getErrorStream c))
+                                         (java.io.ByteArrayInputStream. (byte-array 0)))]
+         {:status status :body (with-open [in in] (slurp in))})
+       (catch java.io.IOException e
+         (let [status (try (.getResponseCode c) (catch java.io.IOException _ nil))]
+           {:status (or status :reset) :body (ex-message e)}))
+       (finally (.disconnect c))))))
 
-(defn- blob-of [size]
+(defn- declare-only
+  "Send only the head of a PUT of `length` bytes to `origin`'s sync API,
+  with alice's assertion, and read the answer without sending any of the
+  body: the server can only answer by refusing it unread."
+  [origin srv length]
+  (let [u (URI. origin)]
+    (with-open [s (java.net.Socket. (.getHost u) (.getPort u))]
+      (.setSoTimeout s 30000)
+      (let [out (.getOutputStream s)]
+        (.write out (.getBytes (str "PUT " (.getPath u) "/v1/blob/" (:ticket srv) "/" (address (byte-array 0)) " HTTP/1.1\r\n"
+                                    "Host: " (.getHost u) ":" (.getPort u) "\r\n"
+                                    "Authorization: " (assertion origin srv) "\r\n"
+                                    "Content-Length: " length "\r\n\r\n")
+                               "ISO-8859-1"))
+        (.flush out)
+        (let [text (String. (.readAllBytes (.getInputStream s)) "ISO-8859-1")]
+          {:status (some-> (re-find #"^HTTP/1\.1 (\d{3})" text) second parse-long) :body text})))))
+
+(defn- blob-of
+  "`size` bytes that are the same in every run."
+  [size]
   (let [b (byte-array size)]
     (.nextBytes (java.util.Random. 42) b)
     b))
 
-(deftest the-store-router-reads-a-blob-the-sync-api-accepts
+(defn- stored?
+  "Whether the served store holds `body` as a blob of its ticket."
+  [srv ^bytes body]
+  (java.util.Arrays/equals body ^bytes (store/blob-bytes (:store srv) (:ticket srv) (address body))))
+
+(deftest the-store-router-reads-a-body-past-the-small-limit-only-once-authenticated
   (let [srv (served-store)
         port (free-port)
         origin (str "http://127.0.0.1:" port "/s/t")
-        body (blob-of nine-mib)
         stores (pr-str {"t" {:ctx {:name "t" :root (:root srv) :actor "alice"}
                              :origin origin :board? false}})]
     (with-server port {} ["-e" (str "(require 'tik.serve)"
@@ -111,17 +144,27 @@
                                     " :stores (quote " stores ")})"
                                     "@(promise)")]
       (fn []
-        (testing "a 9 MiB blob reaches the sync API and is stored"
-          (let [r (put-blob origin srv body)]
+        (testing "an unauthenticated 1 MiB body is refused with 413"
+          (let [r (put-blob origin srv (blob-of (* 1024 1024)) true)]
+            (is (contains? #{413 :reset} (:status r)) (pr-str r))))
+        (testing "an unauthenticated body within the small limit reaches the sync API, which answers 401"
+          (let [r (put-blob origin srv (blob-of 1024) true)]
+            (is (= 401 (:status r)) (:body r))))
+        (testing "an authenticated 9 MiB blob is stored"
+          (let [body (blob-of nine-mib)
+                r (put-blob origin srv body)]
             (is (= 200 (:status r)) (:body r))
-            (is (java.util.Arrays/equals ^bytes body ^bytes (store/blob-bytes (:store srv) (:ticket srv) (address body)))
-                "the store holds the uploaded bytes")))
-        (testing "a body over the sync API's limit is still refused"
-          (let [r (try (put-blob origin srv (byte-array (inc sync-server/max-request-bytes)))
-                       (catch java.io.IOException e {:status :reset :body (ex-message e)}))]
-            (is (contains? #{413 :reset} (:status r)) (pr-str r))))))))
+            (is (stored? srv body) "the store holds the uploaded bytes")))
+        (testing "an authenticated blob of the sync API's whole limit is stored"
+          (let [body (blob-of sync-server/max-request-bytes)
+                r (put-blob origin srv body)]
+            (is (= 200 (:status r)) (:body r))
+            (is (stored? srv body) "the store holds the uploaded bytes")))
+        (testing "an authenticated body over the limit is refused before it is sent"
+          (let [r (declare-only origin srv (inc sync-server/max-request-bytes))]
+            (is (= 413 (:status r)) (:body r))))))))
 
-(deftest tik-serve-reads-a-blob-the-sync-api-accepts
+(deftest tik-serve-reads-a-body-past-the-small-limit-only-once-authenticated
   (let [srv (served-store)
         port (free-port)
         origin (str "http://127.0.0.1:" port)
@@ -131,6 +174,13 @@
                  "(tik.serve/cmd-serve {:opts {:port " port
                  " :mcp-origin " (pr-str origin) " :surfaces \"sync\"}})")]
       (fn []
-        (let [r (put-blob origin srv body)]
-          (is (= 200 (:status r)) (:body r))
-          (is (str/includes? (:body r) "verdict")))))))
+        (testing "an unauthenticated 1 MiB body is refused with 413"
+          (let [r (put-blob origin srv (blob-of (* 1024 1024)) true)]
+            (is (contains? #{413 :reset} (:status r)) (pr-str r))))
+        (testing "an authenticated 9 MiB blob is stored"
+          (let [r (put-blob origin srv body)]
+            (is (= 200 (:status r)) (:body r))
+            (is (str/includes? (:body r) "verdict"))))
+        (testing "an authenticated body over the limit is refused before it is sent"
+          (let [r (declare-only origin srv (inc sync-server/max-request-bytes))]
+            (is (= 413 (:status r)) (:body r))))))))

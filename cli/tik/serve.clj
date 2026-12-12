@@ -13,12 +13,17 @@
   (:require [briko.loopback :as loopback]
             [clojure.string]
             [tik.board-http :as board-http]
+            [tik.body-gate :as gate]
             [tik.cli-core :refer [*exit-fn* die now resolve-id-soft the-store]]
             [tik.context :as context]
             [tik.derivation-cache :as dc]
             [tik.inspect :as inspect]
             [tik.query :as query])
   (:import (java.io ByteArrayInputStream ByteArrayOutputStream)
+           (java.net StandardProtocolFamily UnixDomainSocketAddress)
+           (java.nio.channels ServerSocketChannel)
+           (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)
            (java.util.zip GZIPOutputStream)))
 
 (def ^:private gzip-threshold
@@ -231,20 +236,69 @@
              :headers {"Content-Type" "text/plain; charset=utf-8"}
              :body "tik: not found; a store answers below /s/<store>/\n"}))))))
 
-(defn- http-options
-  "httpkit's options for a server on host:port. httpkit answers a body
-  over :max-body with 413 before any handler runs, so it is the sync
-  API's own limit: a submit or blob that API accepts reaches it, and
-  every other surface caps its body below that itself."
-  [host port]
-  {:port port :ip host :max-body @(requiring-resolve 'tik.sync-server/max-request-bytes)})
+(def unauthenticated-max-body
+  "The largest request body read before the request's credentials are
+  verified, in bytes: room for the board's sign-in posts (16 KiB) and
+  small MCP calls, far below what a client may make the server hold once
+  it is known."
+  (* 64 1024))
+
+(defn- credentialed?
+  "Whether the request head `request` carries a connection assertion
+  that holds for `origin` in the current store context, or the bearer
+  `token` of /mcp. Judged from the headers alone, before the body is
+  read."
+  [request origin token]
+  (let [v (get-in request [:headers "authorization"])
+        assertion? (requiring-resolve 'tik.mcp-auth/assertion?)]
+    (boolean
+     (or (and origin (assertion? v)
+              (:actor ((requiring-resolve 'tik.mcp-auth/check-request) request origin)))
+         (and token (loopback/token-matches? (loopback/token token) v))))))
+
+(defn serve-http!
+  "Serve the ring `handler` on host:port and return the function that
+  stops it. httpkit runs behind tik.body-gate on a Unix domain socket in
+  a directory only this user may enter, with the sync API's limit as its
+  :max-body; the gate listens on host:port and lets a request send more
+  than unauthenticated-max-body only when `authenticated?` holds for its
+  head, so a client nobody has verified cannot make the server read a
+  large body."
+  [handler {:keys [host port authenticated?]}]
+  (let [run-server (requiring-resolve 'org.httpkit.server/run-server)
+        large @(requiring-resolve 'tik.sync-server/max-request-bytes)
+        dir (Files/createTempDirectory "tik-http" (make-array FileAttribute 0))
+        path (.resolve dir "s")
+        address (UnixDomainSocketAddress/of path)
+        stop-http (run-server handler {:address-finder (fn [] address)
+                                       :channel-factory (fn [_] (ServerSocketChannel/open StandardProtocolFamily/UNIX))
+                                       :max-body large})
+        stop-gate (try (gate/start! {:host host :port port :backend address
+                                     :small-limit unauthenticated-max-body :large-limit large
+                                     :authenticated? authenticated?})
+                       (catch Exception e
+                         (stop-http)
+                         (Files/deleteIfExists path)
+                         (Files/deleteIfExists dir)
+                         (throw e)))]
+    (fn stop []
+      (stop-gate)
+      (stop-http)
+      (Files/deleteIfExists path)
+      (Files/deleteIfExists dir)
+      nil)))
 
 (defn start-store-router!
   "Serve `stores` on host:port and start warming each board's records;
   returns the function that stops it."
   [{:keys [host port stores] :as opts}]
-  (let [run-server (requiring-resolve 'org.httpkit.server/run-server)
-        stop (run-server (store-router opts) (http-options host port))]
+  (let [stop (serve-http! (store-router opts)
+                          {:host host :port port
+                           :authenticated? (fn [request]
+                                             (let [[_ n] (re-matches #"/s/([^/]+)(/.*)?" (str (:uri request)))]
+                                               (if-let [{:keys [ctx token origin]} (get stores n)]
+                                                 (context/with-store ctx (credentialed? request origin token))
+                                                 false)))})]
     (doseq [{:keys [ctx board?]} (vals stores) :when board?]
       (context/with-store ctx (dc/warm-in-background!)))
     stop))
@@ -309,7 +363,8 @@
         handler (request-handler {:host host :port port :board? board? :mcp mcp :sync-api sync-api})]
     ;; resolved once every option is checked, so a refused option is
     ;; reported even where httpkit is not on the classpath (the JVM suite)
-    ((requiring-resolve 'org.httpkit.server/run-server) handler (http-options host port))
+    (serve-http! handler {:host host :port port
+                          :authenticated? #(credentialed? % origin token)})
     (when board? (dc/warm-in-background!))
     (println (str "tik serves on http://" host ":" port ": "
                   (clojure.string/join ", " (cond-> []

@@ -374,6 +374,16 @@ for a replica. The replica names the server's origin in its assertions;
 it is the store's URL unless `remote.edn` sets `:origin`, so a server is
 configured with that URL as its origin.
 
+The server reads a request body of up to 64 KiB from anybody. A larger
+body, up to the sync API's 64 MiB, is read only when the request's
+connection assertion holds, or it carries the `/mcp` bearer token; the
+server checks that from the headers before it reads the body. Any other
+body over the limit answers `413` before it is read: at once for a
+declared `Content-Length`, and for a chunked body before the chunk that
+passes the limit. A request that frames its body with both
+`Content-Length` and `Transfer-Encoding`, or with a transfer coding other
+than `chunked`, answers `400`. Each connection carries one request.
+
 `clone` shows the store's trust inputs (`actors`, `pq-signers`,
 `signatures.edn`, `definitions.edn`, `oidc.edn`, `roles.edn` and the
 issuer keys under `jwks/`) with the digests of their bytes. It pins them in the
