@@ -155,6 +155,18 @@
     (query-blob db "SELECT bytes FROM sidecars WHERE ticket=? AND name=?"
                 (safe-id ticket-id) name))
 
+  p/Inventory
+  (inventory [_]
+    ;; two queries for the whole store: a connection per ticket would
+    ;; cost more than the rows
+    (let [add (fn [m k rows]
+                (reduce (fn [m [t x]] (update-in m [t k] conj x)) m rows))
+          empty-ticket {:events #{} :sidecars #{}}
+          evs (query db "SELECT ticket, id FROM events")]
+      (-> (zipmap (map first evs) (repeat empty-ticket))
+          (add :events evs)
+          (add :sidecars (query db "SELECT ticket, name FROM sidecars")))))
+
   p/DefinitionStore
   (put-definition! [_ hash bytes]
     (when read-only? (refuse-read-only!))

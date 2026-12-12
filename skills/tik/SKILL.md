@@ -628,8 +628,12 @@ which admits exactly the actions its actor may take on a ticket right now.
   backend starts: DKIM at a pinned verifier, a secret-spec password, and a
   key the store grants to every actor a mailbox records mail as.
   `:export {<store> {:every "PT1M" :remote "origin" :branch "main" :key
-  <deploy key secret spec>}}` beside `:serve` gives a file store's git
-  history to the backend (ADR 0050 phase 1): every `:every`, and two seconds
+  <deploy key secret spec>}}` beside `:serve` gives a store's git
+  history to the backend (ADR 0050 phase 1). A file store exports from its
+  own checkout; a store of any backend, SQLite among them, names the git
+  checkout it is exported into as `:checkout`, and each run first writes
+  the store's new files into it in the file store's layout, committing only
+  files the store holds with the same bytes. Every `:every`, and two seconds
   after a write through that store's MCP, it commits the new event,
   sidecar, blob and archived-definition files as the store's actor, naming
   each ticket and its event count, and pushes without ever forcing. A

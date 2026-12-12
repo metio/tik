@@ -287,8 +287,9 @@
     (doseq [[n {:keys [ctx token origin]}] (sort opened)]
       (println (str "  " n ": " (:root ctx) " as " (:actor ctx) " (" (:org ctx) ")"
                     (when stop (str ", board /s/" n "/")) (when (or token origin) (str ", MCP /s/" n "/mcp")))))
-    (doseq [{:keys [ctx settings]} exports]
-      (println (str "  " (:name ctx) ": git export to " (:remote settings) "/" (:branch settings)
+    (doseq [{:keys [ctx settings checkout]} exports]
+      (println (str "  " (:name ctx) ": git export" (when checkout (str " through " checkout))
+                    " to " (:remote settings) "/" (:branch settings)
                     " every " (:every settings) (when-not (:push settings) " (commits only)"))))
     (flush)
     (when (:notify cfg) (start-notifier! (:notify cfg) opened))

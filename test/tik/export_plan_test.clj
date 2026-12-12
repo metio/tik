@@ -24,7 +24,8 @@
   (is (empty? (plan/problems :metio {} key-spec?)))
   (is (empty? (plan/problems :metio {:every "PT30S" :remote "origin" :branch "main" :push false
                                      :key {:file "/k"} :author {:name "tik" :email "tik@x"}
-                                     :lock "claude-loops.lock" :lock-timeout 60}
+                                     :lock "claude-loops.lock" :lock-timeout 60
+                                     :checkout "~/git/github.com/metio/.tik"}
                              key-spec?)))
   (doseq [[why x want] [["not a map" [] "must be a map"]
                         ["unknown key" {:force true} "unknown key(s) :force"]
@@ -37,7 +38,9 @@
                         ["a lock timeout out of range" {:lock-timeout 0} ":lock-timeout"]
                         ["a key that is no secret spec" {:key 1} ":key"]
                         ["an author with angle brackets" {:author {:name "a <b>" :email "a@b"}} ":author"]
-                        ["an author missing an email" {:author {:name "a"}} ":author"]]]
+                        ["an author missing an email" {:author {:name "a"}} ":author"]
+                        ["a checkout that is no path" {:checkout 1} ":checkout"]
+                        ["a blank checkout" {:checkout " "} ":checkout"]]]
     (testing why
       (let [ps (plan/problems :metio x key-spec?)]
         (is (some #(str/includes? % want) ps) (pr-str ps))))))
@@ -109,3 +112,13 @@
     (is (plan/push-rejected? "! [rejected]        HEAD -> main (fetch first)"))
     (is (plan/push-rejected? " ! [rejected] HEAD -> main (non-fast-forward)"))
     (is (not (plan/push-rejected? "fatal: Could not read from remote repository.")))))
+
+(deftest each-exportable-path-names-what-the-store-holds-there
+  (is (= [:event t (str "sha256-" h)] (plan/store-file (str "tickets/" t "/events/sha256-" h ".edn"))))
+  (is (= [:sidecar t (str "sha256-" h ".sig.ab")]
+         (plan/store-file (str "tickets/" t "/events/sha256-" h ".sig.ab"))))
+  (is (= [:blob t (str "sha256-" h)] (plan/store-file (str "tickets/" t "/blobs/sha256-" h))))
+  (is (= [:definition (str "sha256-" h ".edn")] (plan/store-file (str "processes/by-hash/sha256-" h ".edn"))))
+  (is (= [:definition (str "sha256-" h ".sig.ab")] (plan/store-file (str "processes/by-hash/sha256-" h ".sig.ab"))))
+  (doseq [p ["actors" (str "tickets/" t "/notes.txt") (str "tickets/" t "/events/../x") nil]]
+    (is (nil? (plan/store-file p)) (pr-str p))))

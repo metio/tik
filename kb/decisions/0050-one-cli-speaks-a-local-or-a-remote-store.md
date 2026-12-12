@@ -19,6 +19,12 @@ ranked by security first, then extensibility and re-use, then
 performance, and what this record could not check is listed under
 "Unverified".
 
+Revised on 2026-12-12 by the maintainer's decision under ticket
+2fdcbbec of the metio store: metio phase 1 serves the store from SQLite
+instead of from its git checkout, and the git export writes the file
+layout of a store of any backend into a separate checkout (parts 7
+and 9).
+
 **The tik server becomes a product that serves stores over HTTPS, and the
 `tik` CLI speaks a local store as today or a remote store through a local
 replica it keeps in sync. The same verbs work in both modes, because in
@@ -345,13 +351,19 @@ The backends:
 A backend must not keep parsed columns that it re-serialises on read
 (ADR 0020); every one stores the bytes it was given.
 
-**Git becomes an export and backup.** A server writes a file-store
-export of each store and commits and pushes it to a git remote with the
-commit code of ADR 0049 (`tik.commit-plan`, `tik.bridge-commit`), on a
-schedule. Git as the live backend of a server is declined for anything
-but the local phase of part 9: every write would wait on one flock and a
-push, which serialises writers behind a lock, and a hosted server would
-carry a git client and credentials in the listening process.
+**Git becomes an export and backup.** A server writes the file layout
+of each store it exports into a git checkout of its own and commits and
+pushes it to a git remote under the lock of ADR 0049
+(`tik.bridge-commit`), on a schedule and shortly after each write. The
+store itself may have any backend: the export writes the event files,
+their signature and witness sidecars, the blobs and the archived
+definitions the checkout lacks, with the bytes `tik export` writes, and
+commits only files the store holds with the same bytes. Git as the live
+backend of a server is declined: every write would wait on one flock
+and a push, which serialises writers behind a lock, and a hosted server
+would carry a git client and credentials in the listening process. A
+file store may still be exported from its own checkout, which the
+export then commits in place.
 
 ### 8. Tenancy for a hosted offering and the cloud-portal
 
@@ -390,12 +402,19 @@ verifiable copy of everything.**
 git-pushed store remains the backup until the last one ends.**
 
 1. **A local server on the metio host.** `tik-server` serves the metio
-   store from today's checkout (`~/git/github.com/metio/.tik`) on
-   loopback, with the file store as its backend. Agents use replicas
-   cloned from `http://127.0.0.1:7777/s/metio` and stop writing the
-   checkout. The server's export job commits and pushes the checkout to
+   store on loopback from a SQLite store: the server's store root holds
+   `tik.db` beside the store's trust files, definitions and blobs, made
+   once from a copy of today's checkout with `tik store migrate --to
+   sqlite`. The checkout (`~/git/github.com/metio/.tik`) is no longer
+   served; it becomes the export target and the backup. Agents use
+   replicas cloned from `http://127.0.0.1:7777/s/metio` and stop
+   writing the checkout. The server's export job writes the store's new
+   files into the checkout and commits and pushes them to
    `metio/tik-store`, which replaces the per-agent `flock`, `git add
-   tickets/<id>*`, rebase and push. The scripts change:
+   tickets/<id>*`, rebase and push. Serving SQLite from the first phase
+   keeps git off every write, so no write waits on the checkout's lock,
+   and phase 3 moves a store that already runs on a database. The
+   scripts change:
    - `tik-claude` signs the connection assertion and runs `tik` against
      the replica; its key handling stays as ADR 0038 describes;
    - `tik-merge`, `tik-infra` and `tik-pr` read stages by local
@@ -407,9 +426,10 @@ git-pushed store remains the backup until the last one ends.**
      directly as they do today, since they share the host.
 
    Exit: for seven days no event reaches the checkout except through
-   `submit` or the server's own pipelines (checked from the export
-   commits' authors), `tik verify` on the export is clean, and every
-   refusal in the server's log names a reason an agent acted on.
+   the export job (checked from the commits' authors), `tik verify` on
+   the checkout is clean, the checkout holds the same ticket files as
+   `tik export` of a replica by `sha256sum`, and every refusal in the
+   server's log names a reason an agent acted on.
 2. **Trust and identity.** ADR 0039's register is implemented and the
    metio store has a register; replicas pin its root keys. ADR 0038's
    worker identities and roles are in use. Exit: a register edit signed

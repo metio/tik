@@ -403,6 +403,35 @@
       (when (and (= p (str id)) (ticket-dir? (io/file root "tickets" p)))
         [id]))))
 
+(defn- file-names
+  "The names of the files in `dir`, none when it is no directory. A file
+  briko.fs staged and a killed write left behind carries its target's
+  name and is left out."
+  [^File dir]
+  (if (.isDirectory dir)
+    (into [] (comp (filter #(.isFile ^File %))
+                   (remove #(bfs/staged? (str %)))
+                   (map #(.getName ^File %)))
+          (.listFiles dir))
+    []))
+
+(defn- sidecar-file-name?
+  "Whether the file name `n` in an events directory names a sidecar."
+  [n]
+  (or (str/includes? n ".sig.")
+      (str/includes? n ".pqsig.")
+      (str/includes? n ".witness.")
+      (str/includes? n ".pqwitness.")))
+
+(defn- held-events
+  "The ids of the events the events directory `dir` holds, loose or
+  packed, read from its listing and its pack index alone."
+  [^File dir]
+  (into (set (keep #(when (str/ends-with? % ".edn") (subs % 0 (- (count %) 4)))
+                   (file-names dir)))
+        (map :id)
+        (:entries (read-pack-index dir))))
+
 (defrecord FileStore [root ops]
   p/EventStore
   (append! [_ event]
@@ -474,21 +503,17 @@
             :stored
             (existing)))))
   (sidecar-names [_ ticket-id]
-    (let [dir (ticket-dir root ticket-id)]
-      (if (.isDirectory dir)
-        ;; a file briko.fs staged and a killed write left behind carries
-        ;; its target's name, .sig. included, and is no sidecar
-        (into [] (comp (filter #(.isFile ^File %))
-                       (remove #(bfs/staged? (str %)))
-                       (map #(.getName ^File %))
-                       (filter #(or (str/includes? % ".sig.")
-                                    (str/includes? % ".pqsig.")
-                                    (str/includes? % ".witness.")
-                                    (str/includes? % ".pqwitness."))))
-              (.listFiles dir))
-        [])))
+    (filterv sidecar-file-name? (file-names (ticket-dir root ticket-id))))
   (read-sidecar [_ ticket-id name]
     (file-bytes (io/file (ticket-dir root ticket-id) name)))
+
+  p/Inventory
+  (inventory [_]
+    (into {}
+          (for [t (ticket-entries root (constantly true))
+                :let [dir (ticket-dir root t)]]
+            [(str t) {:events (held-events dir)
+                      :sidecars (into #{} (filter sidecar-file-name?) (file-names dir))}])))
 
   p/DefinitionStore
   (put-definition! [_ hash bytes] (put-definition-file! root ops hash bytes))

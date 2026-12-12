@@ -63,6 +63,23 @@
     (let [p (str prefix)]
       (filterv #(str/starts-with? (str %) p) (ticket-ids store)))))
 
+(defprotocol Inventory
+  (inventory [store]
+    "What the store holds, by ticket: {<ticket id as a string> {:events
+    #{event id} :sidecars #{sidecar name}}}. It names what a copy of the
+    store must hold without reading an event, so comparing two stores
+    costs a listing of each rather than a parse of every event."))
+
+;; Any EventStore answers from its reads; a backend that can list without
+;; parsing implements the protocol itself.
+(extend-protocol Inventory
+  #?(:clj Object :cljs default)
+  (inventory [store]
+    (into {}
+          (for [t (ticket-ids store)]
+            [(str t) {:events (into #{} (map :event/id) (events store t))
+                      :sidecars (set (sidecar-names store t))}]))))
+
 (defprotocol Backing
   (backing-store [store]
     "The store whose files this one reads: itself, unless it is a
