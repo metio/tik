@@ -183,11 +183,18 @@
       (store/put-trust-input! store "actors" (utf8 "seb ssh-ed25519 BBBB\n"))
       (is (= "seb ssh-ed25519 BBBB\n" (text (store/trust-input-bytes store "actors")))
           "the maintainer's edit replaces a trust input")
+      (is (true? (store/delete-trust-input! store "oidc.edn")))
+      (is (false? (store/delete-trust-input! store "oidc.edn")) "a second delete finds nothing")
+      (is (true? (store/delete-trust-input! store "jwks/token.actions.githubusercontent.com.json")))
+      (is (= ["actors"] (vec (store/trust-input-names store))))
+      (is (nil? (store/trust-input-bytes store "oidc.edn")))
       (doseq [n ["../actors" "jwks/../actors" "jwks/.json" "jwks/a/b.json" "tik.db"
                  "tickets" "processes/x.edn" nil]]
         (is (= :trust/malformed-name (refusal #(store/put-trust-input! store n (utf8 "x"))))
             (pr-str n))
         (is (= :trust/malformed-name (refusal #(store/trust-input-bytes store n)))
+            (pr-str n))
+        (is (= :trust/malformed-name (refusal #(store/delete-trust-input! store n)))
             (pr-str n))))))
 
 (deftest every-backend-stores-and-deletes-blobs-by-hash
@@ -233,6 +240,7 @@
         h (canonical/address-of-bytes b)]
     (is (= :store/read-only (refusal #(store/put-definition! ro h b))))
     (is (= :store/read-only (refusal #(store/put-trust-input! ro "actors" b))))
+    (is (= :store/read-only (refusal #(store/delete-trust-input! ro "actors"))))
     (is (= :store/read-only (refusal #(store/put-blob! ro (random-uuid) h b))))
     (is (= :store/read-only (refusal #(store/delete-blob! ro (random-uuid) h))))
     (is (nil? (store/definition-bytes ro h)))))

@@ -609,7 +609,7 @@ which admits exactly the actions its actor may take on a ticket right now.
   its own `actors` file does not grant to its actor refuses the whole
   backend. Through the MCP server of such a backend you are that store's
   actor and no other store's. In such a backend every run is a child
-  process of the same binary (ADR 0042) that sees only its store's root,
+  process of the tik CLI of the same build (ADR 0042, ADR 0048) that sees only its store's root,
   key and actor: bridges and mailboxes run there as pipelines instead of
   systemd timers, with `:config` (relative to the store), `:jitter`
   (default one minute), `:timeout` (default `:every`), no overlapping runs
@@ -619,6 +619,18 @@ which admits exactly the actions its actor may take on a ticket right now.
   `{reason}`; any other refuses the configuration). An IMAP pipeline's mailboxes are checked before the
   backend starts: DKIM at a pinned verifier, a secret-spec password, and a
   key the store grants to every actor a mailbox records mail as.
+  `:export {<store> {:every "PT1M" :remote "origin" :branch "main" :key
+  <deploy key secret spec>}}` beside `:serve` gives a file store's git
+  history to the backend (ADR 0050 phase 1): every `:every`, and two seconds
+  after a write through that store's MCP, it commits the new event,
+  sidecar, blob and archived-definition files as the store's actor, naming
+  each ticket and its event count, and pushes without ever forcing. A
+  remote that moved is fetched, its new ticket files go through `tik import
+  --verify`, and a merge joins it; a rewritten remote, a remote change to
+  anything but new ticket files, or a file the gate refuses stops the
+  export with `EXPORT refused` under `[<store>/export]`. When a store is
+  exported this way, write through the server and never commit or push its
+  checkout yourself.
 - `tik-server notify [--config notify.edn]` — a local notifier (ADR 0040) that
   re-derives and verifies every changed ticket, then pushes a **hint** of
   each stage change to subscribers on a private Unix socket. A hint carries

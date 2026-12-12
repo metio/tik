@@ -98,7 +98,11 @@
   (trust-input-bytes [store name]
     "The bytes of the trust input `name`, or nil when the store has none.")
   (trust-input-names [store]
-    "The names of every trust input the store holds."))
+    "The names of every trust input the store holds.")
+  (delete-trust-input! [store name]
+    "Remove the trust input `name`, so the store holds exactly the trust
+    inputs a client pinned. Answers true when one was removed. A name
+    outside `trust-input-name?` is refused with :trust/malformed-name."))
 
 (defprotocol BlobStore
   (put-blob! [store ticket-id hash bytes]
@@ -113,7 +117,8 @@
   (blob-hashes [store ticket-id]
     "The hashes of every blob ticket `ticket-id` holds.")
   (delete-blob! [store ticket-id hash]
-    "Remove one blob, the only deletion a store performs (ADR 0017).
+    "Remove one blob, the only deletion a store performs on a ticket's
+    record (ADR 0017).
     Answers true when a blob was removed."))
 
 (def ^:private address-re #"sha256-[0-9a-f]{64}")

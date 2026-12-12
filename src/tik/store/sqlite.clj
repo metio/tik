@@ -168,6 +168,9 @@
     (fstore/put-trust-file! root nil name bytes))
   (trust-input-bytes [_ name] (fstore/trust-file-bytes root name))
   (trust-input-names [_] (fstore/trust-file-names root))
+  (delete-trust-input! [_ name]
+    (when read-only? (refuse-read-only!))
+    (fstore/delete-trust-file! root name))
 
   p/BlobStore
   (put-blob! [_ ticket-id hash bytes]

@@ -209,10 +209,12 @@
   (wire/trust-digest (map (fn [[n d]] {"name" n "digest" d}) pins)))
 
 (defn- local-matches-pins?
-  "Whether the replica's copy of every pinned trust input has its pinned
-  digest."
+  "Whether the replica holds exactly the pinned trust inputs, each with
+  its pinned digest. A trust input the replica holds without a pin would
+  go on deciding signers, roles and issuers the server no longer grants."
   [s pins]
-  (every? (fn [[n d]] (some-> (store/trust-input-bytes s n) canonical/address-of-bytes (= d))) pins))
+  (and (= (set (keys pins)) (set (store/trust-input-names s)))
+       (every? (fn [[n d]] (some-> (store/trust-input-bytes s n) canonical/address-of-bytes (= d))) pins)))
 
 (defn trust-changed
   "The ex-info of a pull refused because the served trust inputs are not
@@ -226,11 +228,17 @@
                 "\n  check the change, then: tik remote trust --accept")
            {:reason :remote/trust-changed :pinned pinned :served served}))
 
-(defn- write-trust! [s inputs]
+(defn- write-trust!
+  "Make the replica's trust inputs exactly the served `inputs`: write each
+  whose bytes differ and remove every one the server no longer serves."
+  [s inputs]
   (doseq [{:strs [name bytes]} inputs]
     (when-not (let [^bytes held (store/trust-input-bytes s name)]
                 (and held (java.util.Arrays/equals held ^bytes bytes)))
-      (store/put-trust-input! s name bytes))))
+      (store/put-trust-input! s name bytes)))
+  (let [served (set (map #(get % "name") inputs))]
+    (doseq [n (store/trust-input-names s) :when (not (contains? served n))]
+      (store/delete-trust-input! s n))))
 
 (defn- fetch-trust [c] (get (ok! c "v1/trust" (call c :get "v1/trust")) "inputs"))
 
@@ -442,7 +450,10 @@
     (drop-empty-ticket! root t)))
 
 (defn- upload-blobs!
-  "PUT every blob the outbox names; answers how many were uploaded."
+  "PUT every blob the outbox names; answers how many were uploaded.
+  The server takes a blob only for a ticket it holds, so this runs after
+  the events are submitted. A ticket it still does not hold then had
+  every event refused, and its blob stays in the replica alone."
   [c root inner pending]
   (reduce + 0
           (for [[t names] pending
@@ -452,9 +463,13 @@
                       b (store/blob-bytes inner t h)]]
             (if (nil? b)
               (do (replica/unmark! root t n) 0)
-              (do (ok! c (str "v1/blob/" t "/" h) (call c :put (str "v1/blob/" t "/" h) b))
-                  (replica/unmark! root t n)
-                  1)))))
+              (let [path (str "v1/blob/" t "/" h)
+                    [status msg :as answer] (call c :put path b)]
+                (if (and (= 404 status) (map? msg) (= "sync/no-ticket" (get msg "error")))
+                  (do (replica/unmark! root t n) 0)
+                  (do (ok! c path answer)
+                      (replica/unmark! root t n)
+                      1)))))))
 
 (defn- submit-entries [inner pending]
   (for [[t names] pending
@@ -476,9 +491,8 @@
       {:stored 0 :present 0 :refused 0 :blobs 0}
       (let [c (client (read-remote root) opts transport)
             inner (fstore/file-store root)
-            blobs (upload-blobs! c root inner pending)
-            groups (submit-entries inner (replica/pending root))
-            counts (atom {:stored 0 :present 0 :refused 0 :blobs blobs})]
+            groups (submit-entries inner pending)
+            counts (atom {:stored 0 :present 0 :refused 0 :blobs 0})]
         ;; an entry whose bytes are gone was removed by hand; nothing is left to submit
         (doseq [{:keys [entries]} groups
                 e entries :when (vector? e)]
@@ -497,6 +511,7 @@
               (if (= "refused" verdict)
                 (refuse-entry! root t n v)
                 (replica/unmark! root t n)))))
+        (swap! counts assoc :blobs (upload-blobs! c root inner (replica/pending root)))
         (core/cache-flush!)
         @counts))))
 
