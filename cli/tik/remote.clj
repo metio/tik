@@ -509,7 +509,9 @@
   The server takes a blob only for a ticket it holds, so this runs after
   the events are submitted. A ticket it still does not hold then had
   every event refused, and its blob left with them for .tik-refused/ or
-  stays in the replica alone."
+  stays in the replica alone. It also takes a blob only when it holds
+  an event of the replica's actor that attaches it, so the blob of an
+  attachment it refused stays in the replica alone as well."
   [c root inner pending]
   (reduce + 0
           (for [[t names] pending
@@ -521,7 +523,8 @@
               (do (replica/unmark! root t n) 0)
               (let [path (str "v1/blob/" t "/" h)
                     [status msg :as answer] (call c :put path b)]
-                (if (and (= 404 status) (map? msg) (= "sync/no-ticket" (get msg "error")))
+                (if (and (map? msg) (or (and (= 404 status) (= "sync/no-ticket" (get msg "error")))
+                                         (and (= 403 status) (= "sync/blob-not-attached" (get msg "error")))))
                   (do (replica/unmark! root t n) 0)
                   (do (ok! c path answer)
                       (replica/unmark! root t n)

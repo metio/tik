@@ -24,7 +24,10 @@
                                   archived ones and the signatures that
                                   publish them (ADR 0054)
     GET  v1/blob/<ticket>/<hash>  one blob
-    PUT  v1/blob/<ticket>/<hash>  one blob, checked against its hash
+    PUT  v1/blob/<ticket>/<hash>  one blob, checked against its hash and
+                                  stored only when an event of the ticket
+                                  that the connection's actor signed
+                                  attaches it
 
   Every request carries the signed connection assertion of ADR 0038
   (tik.mcp-auth) for the server's origin, verified against the actors of
@@ -330,15 +333,30 @@
   (let [inputs (trust-inputs s)]
     (answer 200 {"digest" (wire/trust-digest inputs) "inputs" inputs})))
 
-(defn- blob [s method t h request]
-  (let [tid (parse-uuid t)]
+(defn- attached-by?
+  "Whether an event of `evs` by `actor` attaches the blob `h`. That event
+  passed the admission gate, the write policy included, so a blob enters
+  the store only as the content of an event the policy let its actor
+  append."
+  [evs actor h]
+  (some #(and (= :artifact/attach (:event/type %))
+              (= actor (:event/actor %))
+              (= h (get-in % [:event/body :artifact/hash])))
+        evs))
+
+(defn- blob [s actor method t h request]
+  (let [tid (parse-uuid t)
+        evs (when tid (store/events s tid))]
     (cond
       (not (and tid (store/address? h))) (refusal 400 "sync/malformed" "blob/<ticket uuid>/<sha256-hex>")
-      (empty? (store/events s tid)) (refusal 404 "sync/no-ticket")
+      (empty? evs) (refusal 404 "sync/no-ticket")
       (= method :get) (if-let [b (store/blob-bytes s tid h)]
                         {:status 200 :headers {"Content-Type" "application/octet-stream"}
                          :body (ByteArrayInputStream. b)}
                         (refusal 404 "sync/no-blob"))
+      (not (attached-by? evs actor h))
+      (refusal 403 "sync/blob-not-attached"
+               (str "no event of ticket " tid " by " actor " attaches " h))
       :else (if-let [b (read-body request)]
               (try (answer 200 {"verdict" (name (store/put-blob! s tid h b))})
                    (catch clojure.lang.ExceptionInfo e
@@ -356,7 +374,7 @@
         (answer 200 (assoc defs "digest" (definitions-digest defs))))
       (and (#{:get :put} request-method) (re-matches #"blob/[^/]+/[^/]+" path))
       (let [[_ t h] (re-matches #"blob/([^/]+)/([^/]+)" path)]
-        (blob s request-method t h request))
+        (blob s actor request-method t h request))
 
       (and (= :post request-method) (#{"want" "submit"} path))
       (let [bs (read-body request)

@@ -16,6 +16,7 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [tik.cli :as cli]
+            [tik.canonical :as canonical]
             [tik.cli-core :as core]
             [tik.context :as context]
             [tik.dag :as dag]
@@ -659,6 +660,57 @@
                 "the blob is kept in .tik-refused/ beside the events")))
         (let [res (run a "sync")]
           (is (zero? (:exit res)) (:err res)))))))
+
+(defn- put-blob
+  "The router's answer to `actor`'s PUT of `bytes` as a blob of ticket `t`
+  under their hash: [status message]."
+  [srv actor t ^bytes bytes]
+  (let [h (canonical/address-of-bytes bytes)
+        r ((:router srv) {:request-method :put
+                          :uri (str "/s/t/v1/blob/" t "/" h)
+                          :headers {"host" "127.0.0.1:7777"
+                                    "authorization" (auth/mint {:key (get-in srv [:keys actor]) :actor actor
+                                                                :origin url :now (Instant/now)
+                                                                :ttl (Duration/ofMinutes 5)})}
+                          :body (ByteArrayInputStream. bytes)})]
+    [(:status r) (wire/decode (.readAllBytes ^InputStream (:body r)))]))
+
+(deftest a-blob-put-is-stored-only-for-an-event-of-its-actor-that-attaches-it
+  (let [srv (server)
+        [t1 t2] (:tickets srv)
+        stray (.getBytes "bytes no event attaches" "UTF-8")]
+    (testing "an actor the write policy gates stores nothing"
+      (spit (io/file (:root srv) "write-policy.edn") "{:default :gated :actors {\"alice\" :open}}")
+      (let [[status msg] (put-blob srv "bob" t1 stray)]
+        (is (= 403 status))
+        (is (= "sync/blob-not-attached" (get msg "error"))))
+      (is (empty? (get (blob-set (:root srv)) t1))))
+    (testing "an open actor stores no bytes that no event of theirs attaches"
+      (let [[status _] (put-blob srv "alice" t1 stray)]
+        (is (= 403 status)))
+      (is (empty? (get (blob-set (:root srv)) t1))))
+    (testing "the blob of an attachment its actor submitted is stored"
+      (let [a (clone! (replica srv "alice"))]
+        (is (zero? (:exit (run a "comment" t2 "hello"))))
+        (let [h (first (get (blob-set (:root a)) t2))
+              b (store/blob-bytes (fstore/file-store (:root a)) t2 h)]
+          (is (= #{h} (get (blob-set (:root srv)) t2)))
+          (is (= 200 (first (put-blob srv "alice" t2 b))) "a repeated PUT is answered as present")
+          (testing "and only for the actor whose event attaches it"
+            (spit (io/file (:root srv) "write-policy.edn") "{:default :open}")
+            (is (= 403 (first (put-blob srv "bob" t2 b))))
+            (is (= 403 (first (put-blob srv "alice" t1 b))) "nor in another ticket")))))))
+
+(deftest the-blob-of-a-refused-attachment-stays-in-the-replica
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))]
+    (spit (io/file (:root srv) "write-policy.edn") "{:default :gated :actors {\"bob\" :open}}")
+    (run a "comment" t "refused")
+    (let [res (run a "sync")]
+      (is (zero? (:exit res)) (:err res)))
+    (is (empty? (replica/pending (:root a))))
+    (is (empty? (get (blob-set (:root srv)) t)) "the server holds no blob of the refused comment")))
 
 ;; ------------------------------------------------------------ a store named in the registry
 
