@@ -7,6 +7,7 @@
   router in process. A replica's network can be cut, so writing while
   disconnected and converging afterwards is tested end to end."
   (:require [briko.http.fake :as fake]
+            [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -26,7 +27,8 @@
             [tik.sync-wire :as wire])
   (:import (java.io ByteArrayInputStream InputStream)
            (java.net URI)
-           (java.time Duration Instant)))
+           (java.time Duration Instant)
+           (java.util Base64)))
 
 (def ^:private url "http://127.0.0.1:7777/s/t")
 
@@ -198,6 +200,24 @@
           (is (= 1 (count (filter #(store/sidecar-target (:name %)) (:refused o))))
               "its signature follows it"))
         (is (= (get (event-ids (:root srv)) t2) (get (event-ids (:root a)) t2)))))))
+
+(deftest a-verb-that-ends-through-exit-submits-what-it-wrote
+  ;; tik submit, import --verify and the bridges end with exit! even on
+  ;; success; the outbox must leave the replica all the same
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))
+        p (let [{:keys [exit out err]} (run a "prepare" "set" t "outcome=shipped it" "--format" "json")]
+            (is (zero? exit) err)
+            (json/parse-string out))
+        ev (get p "event-base64")
+        sig (.encodeToString (Base64/getEncoder)
+                             (sign/sign-bytes (:key a) (.decode (Base64/getDecoder) ^String ev)))
+        res (run a "submit" t ev sig "--as" "alice")]
+    (is (zero? (:exit res)) (str (:out res) (:err res)))
+    (is (empty? (replica/pending (:root a))) "the event and its signature left the outbox")
+    (is (contains? (get (event-ids (:root srv)) t) (get p "id")))
+    (is (= (sidecar-set (:root srv)) (sidecar-set (:root a))))))
 
 (deftest a-replica-works-offline-and-submits-on-sync
   (let [srv (server)
