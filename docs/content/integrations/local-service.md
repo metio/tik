@@ -279,6 +279,59 @@ tik backend --config ~/.config/tik/backend.edn
 Any problem with any store refuses the whole backend and lists every
 problem, so a running backend always serves every store it names.
 
+### The git export
+
+A file store that is a git checkout can leave its git history to the
+backend: `:export` commits the ticket files the store gains and pushes
+them to the checkout's remote, so nobody who writes through the backend
+commits or pushes the store.
+
+```clojure
+{:stores {:metio {:root "~/git/github.com/metio/.tik" :org "metio" :actor "tik-server"
+                  :key {:credential "tik-metio-key"}}}
+ :serve {:host "127.0.0.1" :port 7777}
+ :export {:metio {:every "PT1M" :remote "origin" :branch "main"
+                  :key {:file "~/.config/tik/deploy-key-metio"}
+                  :lock "claude-loops.lock"}}}
+```
+
+| Key | Meaning | Default |
+|---|---|---|
+| `:every` | How often the export runs, as an ISO-8601 duration. It also runs at start, and two seconds after a write through the store's MCP endpoint. | `PT1M` |
+| `:remote`, `:branch` | Where it pushes. The checkout must be on that branch; on any other the run is deferred. | `origin`, `main` |
+| `:push` | `false` commits without pushing. | `true` |
+| `:key` | The SSH deploy key git reaches the remote with, alone and in batch mode: a path, `{:file …}`, `{:credential …}` or `{:command …}`. Without it git uses its own configuration. | |
+| `:author` | `{:name … :email …}` of the commits. | the store's `:actor`, at `tik.invalid` |
+| `:lock`, `:lock-timeout` | The lock file in the git directory the run holds, and how many seconds it waits for it. Name the lock the store's other committers take. | `tik-bridge.lock`, `120` |
+
+Each run commits the new event files, their signature and witness
+sidecars, blobs and archived definitions under `tickets/` and
+`processes/by-hash/` in one commit, whose message names every ticket with
+its event count, and makes no commit when there is nothing new. Every
+other change in the checkout is left alone and logged. The store root must
+be the top of its checkout.
+
+The push is a plain `git push`, never forced. Before it, everything
+between what the remote last held and the branch must add such files, so
+a commit that changes anything else, by whoever, is never pushed. When the
+remote refuses the push because it moved, the run fetches and checks what
+the remote's new commits hold:
+
+- They must descend from what the backend pushed last. A rewritten remote
+  is refused, and stays refused until a person decides which history is the
+  store's.
+- They may only add ticket files. A remote that changes `actors`, a
+  definition or a runbook is refused.
+- The files the store lacks are imported through the admission gate
+  (`tik import --verify`). Unless every one is admitted, nothing is merged
+  or pushed.
+
+Then a merge commit joins the remote's tip, built without switching the
+checkout, and the push is tried again. A push that fails for any other
+reason, such as an unreachable remote, leaves the store's files as they
+are and the commit waits for the next run. A refused or failed run is
+logged as `EXPORT refused` or `EXPORT failed` under `[<store>/export]`.
+
 ## Bridges and mailboxes as pipelines
 
 A multi-store backend replaces one systemd timer per bridge. Each run of
