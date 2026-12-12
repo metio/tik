@@ -231,12 +231,20 @@
              :headers {"Content-Type" "text/plain; charset=utf-8"}
              :body "tik: not found; a store answers below /s/<store>/\n"}))))))
 
+(defn- http-options
+  "httpkit's options for a server on host:port. httpkit answers a body
+  over :max-body with 413 before any handler runs, so it is the sync
+  API's own limit: a submit or blob that API accepts reaches it, and
+  every other surface caps its body below that itself."
+  [host port]
+  {:port port :ip host :max-body @(requiring-resolve 'tik.sync-server/max-request-bytes)})
+
 (defn start-store-router!
   "Serve `stores` on host:port and start warming each board's records;
   returns the function that stops it."
   [{:keys [host port stores] :as opts}]
   (let [run-server (requiring-resolve 'org.httpkit.server/run-server)
-        stop (run-server (store-router opts) {:port port :ip host})]
+        stop (run-server (store-router opts) (http-options host port))]
     (doseq [{:keys [ctx board?]} (vals stores) :when board?]
       (context/with-store ctx (dc/warm-in-background!)))
     stop))
@@ -301,7 +309,7 @@
         handler (request-handler {:host host :port port :board? board? :mcp mcp :sync-api sync-api})]
     ;; resolved once every option is checked, so a refused option is
     ;; reported even where httpkit is not on the classpath (the JVM suite)
-    ((requiring-resolve 'org.httpkit.server/run-server) handler {:port port :ip host})
+    ((requiring-resolve 'org.httpkit.server/run-server) handler (http-options host port))
     (when board? (dc/warm-in-background!))
     (println (str "tik serves on http://" host ":" port ": "
                   (clojure.string/join ", " (cond-> []
