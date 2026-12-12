@@ -228,7 +228,9 @@ inputs differ from the pin until the user accepts the change.**
   register edit signed by them moves the trust base without asking.
   Without pins, a server that serves its own `actors` file could add a
   key for any actor and forge events that verify; the pin is what makes
-  client-side derivation worth more than the server's word.
+  client-side derivation worth more than the server's word. The
+  client computes every digest over the bytes it receives; a digest
+  the server states is checked against them, never believed.
 - **Rollback.** The replica only grows. A pull whose heads for a ticket
   are not a superset of the heads the replica holds is refused as a
   rollback, so a server cannot take back an event a client has seen.

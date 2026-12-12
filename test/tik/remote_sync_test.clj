@@ -18,6 +18,7 @@
             [tik.dag :as dag]
             [tik.harness :as h]
             [tik.mcp-auth :as auth]
+            [tik.remote :as remote]
             [tik.replica-store :as replica]
             [tik.serve :as serve]
             [tik.sign :as sign]
@@ -249,6 +250,54 @@
       (spit held "{:reviewer #{\"alice\"}}")
       (is (zero? (:exit (run a "sync"))))
       (is (not (.exists held))))))
+
+(defn- misstating
+  "A transport to `srv` whose v1/trust answers name the digests of
+  `stated` (name → digest) in place of the ones of the bytes beside them,
+  as a lying server or anything on an http path would."
+  [srv stated]
+  (fake/transport [[(constantly true)
+                    (fn [hop]
+                      (let [a (hop-answer ((:router srv) (ring-request hop)))]
+                        (if (str/ends-with? (.getRawPath (URI. (:url hop))) "/v1/trust")
+                          (let [msg (wire/decode (:body a))
+                                lie (fn [in] (assoc in "digest" (get stated (get in "name") (get in "digest"))))]
+                            (assoc a :body (wire/encode (update msg "inputs" #(mapv lie %)))))
+                          a)))]]))
+
+(defn- run-through
+  "tik `argv` in the replica `r` as its actor, through `transport`."
+  [{:keys [root actor key]} transport & argv]
+  (binding [core/*root* root]
+    (cli/run-argv (into (mapv str argv) ["--actor" actor "--key" key]) {:transport transport})))
+
+(deftest a-trust-input-under-a-misstated-digest-is-refused
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        eve (get-in srv [:keys "eve"])
+        actors (io/file (:root a) "actors")
+        pinned (:trust (remote/read-remote (:root a)))
+        lying (misstating srv pinned)]
+    (spit (io/file (:root srv) "actors")
+          (str (sign/allowed-signers-line "alice" (sign/pubkey eve)) "\n") :append true)
+    (testing "a pull refuses actors served under the pinned digest of other bytes"
+      (let [held (slurp actors)
+            res (run-through a lying "sync")]
+        (is (= 1 (:exit res)) (str (:out res) (:err res)))
+        (is (str/includes? (:err res) "actors") (:err res))
+        (is (= held (slurp actors)) "the replica keeps its pinned actors")))
+    (testing "remote trust --accept pins nothing a lying server states"
+      (let [held (slurp actors)]
+        (is (= 1 (:exit (run-through a lying "remote" "trust" "--accept"))))
+        (is (= held (slurp actors)))
+        (is (= pinned (:trust (remote/read-remote (:root a)))))))
+    (testing "a clone refuses an input whose stated digest is not that of its bytes"
+      (let [b (replica srv "bob")
+            res (binding [core/*root* nil]
+                  (cli/run-argv ["clone" url (:root b) "--accept-trust" "--actor" "bob" "--key" (:key b)]
+                                {:transport lying}))]
+        (is (= 1 (:exit res)) (str (:out res) (:err res)))
+        (is (not (.exists (io/file (:root b) "remote.edn"))))))))
 
 (deftest a-server-that-takes-back-an-event-is-refused-as-a-rollback
   (let [srv (server)
