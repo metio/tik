@@ -68,7 +68,8 @@
             [tik.cli-core :as core]
             [tik.context :as context]
             [tik.mcp-auth :as mcp-auth]
-            [tik.skills :as skills])
+            [tik.skills :as skills]
+            [tik.store-export :as export])
   (:import (java.nio.file Files LinkOption Path Paths)
            (java.util.concurrent TimeUnit)
            (java.util.concurrent.locks ReentrantLock)))
@@ -294,6 +295,11 @@
         "tik_submit" (concat ["submit" (str "--as=" actor-name) "--format=json" "--" ticket event signature]
                              (when-not (str/blank? pq_signature) [pq_signature]))))))
 
+(def ^:private write-tools
+  "The tools whose run may store events, after which the store's git
+  export, when the backend runs one, is asked to run soon."
+  #{"tik_new" "tik_assert" "tik_attest" "tik_submit"})
+
 (defn- tool-call
   "The briko.mcp :call of the tool `tool-name`: the CLI's output as
   text, a refusal or a failed run as a tool error. A refusal is also
@@ -317,6 +323,10 @@
         (let [{:keys [exit out err]} result
               failed? (not (zero? exit))
               text (if failed? (str out err) out)]
+          ;; a write may have stored events even when it exits non-zero (a
+          ;; submit that admits part of its batch), so any run of one nudges
+          (when (write-tools tool-name)
+            (export/nudge! (in-store ctx core/root)))
           (cond
             failed? (logging/log! request "warning" {:tool tool-name :refused text} {:logger "tik"})
             (not (str/blank? err)) (logging/log! request "notice" {:tool tool-name :stderr err} {:logger "tik"}))
