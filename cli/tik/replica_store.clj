@@ -119,6 +119,7 @@
   (put-trust-input! [_ name bytes] (p/put-trust-input! inner name bytes))
   (trust-input-bytes [_ name] (p/trust-input-bytes inner name))
   (trust-input-names [_] (p/trust-input-names inner))
+  (delete-trust-input! [_ name] (p/delete-trust-input! inner name))
 
   p/BlobStore
   (put-blob! [_ ticket-id hash bytes]

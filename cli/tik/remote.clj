@@ -211,10 +211,12 @@
   (server/trust-digest (map (fn [[n d]] {"name" n "digest" d}) pins)))
 
 (defn- local-matches-pins?
-  "Whether the replica's copy of every pinned trust input has its pinned
-  digest."
+  "Whether the replica holds exactly the pinned trust inputs, each with
+  its pinned digest. A trust input the replica holds without a pin would
+  go on deciding signers, roles and issuers the server no longer grants."
   [s pins]
-  (every? (fn [[n d]] (some-> (store/trust-input-bytes s n) canonical/address-of-bytes (= d))) pins))
+  (and (= (set (keys pins)) (set (store/trust-input-names s)))
+       (every? (fn [[n d]] (some-> (store/trust-input-bytes s n) canonical/address-of-bytes (= d))) pins)))
 
 (defn trust-changed
   "The ex-info of a pull refused because the served trust inputs are not
@@ -228,11 +230,17 @@
                 "\n  check the change, then: tik remote trust --accept")
            {:reason :remote/trust-changed :pinned pinned :served served}))
 
-(defn- write-trust! [s inputs]
+(defn- write-trust!
+  "Make the replica's trust inputs exactly the served `inputs`: write each
+  whose bytes differ and remove every one the server no longer serves."
+  [s inputs]
   (doseq [{:strs [name bytes]} inputs]
     (when-not (let [^bytes held (store/trust-input-bytes s name)]
                 (and held (java.util.Arrays/equals held ^bytes bytes)))
-      (store/put-trust-input! s name bytes))))
+      (store/put-trust-input! s name bytes)))
+  (let [served (set (map #(get % "name") inputs))]
+    (doseq [n (store/trust-input-names s) :when (not (contains? served n))]
+      (store/delete-trust-input! s n))))
 
 (defn- fetch-trust [c] (get (ok! c "v1/trust" (call c :get "v1/trust")) "inputs"))
 
