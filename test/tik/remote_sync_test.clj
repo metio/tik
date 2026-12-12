@@ -494,17 +494,24 @@
     (spit (io/file (:root srv) "definitions.edn") "{:pin :published-by-another}\n")
     (is (zero? (:exit (binding [core/*root* (:root srv)]
                         (cli/run-argv ["process" "sign" "track" "--key" srv-key "--actor" "srv"])))))
-    (let [a (clone! (replica srv "alice"))]
+    (let [a (clone! (replica srv "alice"))
+          before (set (store/ticket-ids (fstore/file-store (:root a))))]
       (spit (io/file (:root srv) "write-policy.edn") "{:default :gated :actors {\"bob\" :open}}")
       (reset! (:up a) false)
       (is (zero? (:exit (run a "new" "track" "--title" "refused later"))))
       (let [t (first (remove (set (:tickets srv)) (keys (event-ids (:root a)))))]
         (is (zero? (:exit (run a "comment" t "hello"))))
-        (reset! (:up a) true)
-        (run a "sync")
-        (is (empty? (replica/pending (:root a))) "nothing is left that the server would take")
-        (is (not (contains? (event-ids (:root srv)) t)))
-        (is (= 1 (count (get (blob-set (:root a)) t))) "the blob stays in the replica")
+        (let [h (first (get (blob-set (:root a)) t))]
+          (reset! (:up a) true)
+          (run a "sync")
+          (is (empty? (replica/pending (:root a))) "nothing is left that the server would take")
+          (is (not (contains? (event-ids (:root srv)) t)))
+          (testing "the refused ticket leaves the replica with its blob"
+            (is (= before (set (store/ticket-ids (fstore/file-store (:root a))))))
+            (is (not (.exists (io/file (:root a) "tickets" (str t)))))
+            (is (not (str/includes? (:out (run a "ls")) (str t))))
+            (is (.isFile (io/file (replica/refused-dir (:root a)) (str t) "blobs" h))
+                "the blob is kept in .tik-refused/ beside the events")))
         (let [res (run a "sync")]
           (is (zero? (:exit res)) (:err res)))))))
 
