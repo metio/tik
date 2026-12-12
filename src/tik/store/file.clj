@@ -166,6 +166,11 @@
                           (when (and (.isFile f) (p/trust-input-name? n)) n)))
                       (or (.listFiles (io/file root "jwks")) [])))))
 
+(defn delete-trust-file!
+  "p/delete-trust-input! for the store at `root`."
+  [root name]
+  (Files/deleteIfExists (.toPath (io/file root (p/check-trust-input-name! name)))))
+
 (defn blob-file
   "The file of blob `hash` in the blob directory `dir` of one ticket."
   ^File [^File dir hash]
@@ -494,6 +499,7 @@
   (put-trust-input! [_ name bytes] (put-trust-file! root ops name bytes))
   (trust-input-bytes [_ name] (trust-file-bytes root name))
   (trust-input-names [_] (trust-file-names root))
+  (delete-trust-input! [_ name] (delete-trust-file! root name))
 
   p/BlobStore
   (put-blob! [_ ticket-id hash bytes]

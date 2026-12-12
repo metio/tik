@@ -231,6 +231,25 @@
     (is (zero? (:exit (run a "remote" "trust" "--accept"))))
     (is (zero? (:exit (run a "sync"))))))
 
+(deftest accepting-the-served-trust-inputs-removes-the-ones-no-longer-served
+  (let [srv (server)
+        _ (spit (io/file (:root srv) "roles.edn") "{:reviewer #{\"alice\"}}")
+        a (clone! (replica srv "alice"))
+        held (io/file (:root a) "roles.edn")
+        pins #(set (keys (:trust (read-string (slurp (io/file (:root a) "remote.edn"))))))]
+    (is (.isFile held))
+    (is (= #{"actors" "definitions.edn" "roles.edn"} (pins)))
+    (io/delete-file (io/file (:root srv) "roles.edn"))
+    (is (= 1 (:exit (run a "sync"))))
+    (is (zero? (:exit (run a "remote" "trust" "--accept"))))
+    (is (= #{"actors" "definitions.edn"} (pins)))
+    (is (not (.exists held)) "a trust input the server dropped leaves the replica with the accept")
+    (is (zero? (:exit (run a "sync"))))
+    (testing "a trust input the replica holds without a pin is drift, and a pull removes it"
+      (spit held "{:reviewer #{\"alice\"}}")
+      (is (zero? (:exit (run a "sync"))))
+      (is (not (.exists held))))))
+
 (deftest a-server-that-takes-back-an-event-is-refused-as-a-rollback
   (let [srv (server)
         a (clone! (replica srv "alice"))

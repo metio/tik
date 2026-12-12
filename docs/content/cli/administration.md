@@ -384,7 +384,10 @@ signatures `signatures.edn` requires, verified against the pinned inputs.
 The named and archived process definitions, and the signatures that
 publish them, come along. A pull whose trust inputs differ from the pins
 stops and names both digests until `tik remote trust --accept` pins the
-served ones. A pull is refused as a rollback when the server no longer
+served ones. The replica then holds exactly the served trust inputs: the
+accept writes the changed ones and removes those the server no longer
+serves, and a pull removes any trust input the replica holds without a
+pin. A pull is refused as a rollback when the server no longer
 holds an event the replica pulled from it.
 
 In a replica, every command reads and derives from the replica's own
