@@ -30,7 +30,8 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.store.protocol :as p])
-  (:import (java.io File)))
+  (:import (java.io File)
+           (java.security MessageDigest)))
 
 (set! *warn-on-reflection* true)
 
@@ -40,19 +41,40 @@
   [v]
   (boolean (and (string? v) (re-find #"^https?://" v))))
 
-(defn url-replica-dir
-  "The replica directory the store at `url` has on this host:
-  $XDG_STATE_HOME/tik/remotes/<host>[_<port>]/<store>/, the store being
-  the name after /s/ in its path, or _ for a server serving one store.
-  Created and cloned on first use (tik.remote)."
+(defn normal-url
+  "The store `url` names, spelled one way: scheme and host in lower case,
+  the port only when it is not the scheme's default, the path as written
+  (percent escapes kept) without trailing slashes. Two URLs name the same
+  store exactly when their normal forms are equal."
   [url]
   (let [u (java.net.URI. (str url))
+        scheme (str/lower-case (str (.getScheme u)))
+        port (.getPort u)
+        default? (or (neg? port) (= port ({"http" 80 "https" 443} scheme)))]
+    (str scheme "://" (str/lower-case (str (.getHost u)))
+         (when-not default? (str ":" port))
+         (str/replace (str (.getRawPath u)) #"/+$" ""))))
+
+(defn url-replica-dir
+  "The replica directory the store at `url` has on this host:
+  $XDG_STATE_HOME/tik/remotes/<host>[_<port>]/<store>-<digest>/, the
+  store being the name after /s/ in its path, or _ for a server serving
+  one store, and the digest the first 16 hex digits of the SHA-256 of
+  the URL's `normal-url`. Host and store keep the directory readable; the
+  digest keeps apart every pair of URLs that name different stores, even
+  ones differing only in scheme or in a path prefix before /s/. Created
+  and cloned on first use (tik.remote)."
+  [url]
+  (let [^String n (normal-url url)
+        u (java.net.URI. n)
         host (str (.getHost u) (when (pos? (.getPort u)) (str "_" (.getPort u))))
         store (or (second (re-find #"/s/([^/]+)" (str (.getPath u)))) "_")
+        digest (subs (format "%064x" (BigInteger. 1 (.digest (MessageDigest/getInstance "SHA-256")
+                                                             (.getBytes n "UTF-8")))) 0 16)
         ;; one path segment each, never . or .., so no URL climbs out
         safe #(let [v (str/replace % #"[^A-Za-z0-9._-]" "_")]
                 (if (re-matches #"\.*" v) "_" v))]
-    (str (io/file (paths/state-home) "tik" "remotes" (safe host) (safe store)))))
+    (str (io/file (paths/state-home) "tik" "remotes" (safe host) (str (safe store) "-" digest)))))
 
 (defn outbox-dir
   "The outbox of the replica at `root`."
