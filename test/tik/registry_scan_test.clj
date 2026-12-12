@@ -19,7 +19,7 @@
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
             [tik.verify :as verify]
-            [tik.webauthn :as webauthn]))
+            [tik.cose :as cose]))
 
 (def ^:private task-process
   "A ticket settles once it records a result."
@@ -98,12 +98,12 @@
           revoked (a/credential)
           bind! (fn [cred]
                   (tik! st "passkey" "bind" unusual
-                        (webauthn/b64url (:id cred)) (webauthn/b64url (:cose cred))))]
+                        (cose/b64url (:id cred)) (cose/b64url (:cose cred))))]
       (bind! revoked)
-      (tik! st "passkey" "revoke" unusual (webauthn/b64url (:id revoked)))
+      (tik! st "passkey" "revoke" unusual (cose/b64url (:id revoked)))
       (bind! kept)
       (assoc st :tasks tasks :registry registry :unusual unusual
-             :kept (webauthn/b64url (:id kept)) :revoked (webauthn/b64url (:id revoked))))))
+             :kept (cose/b64url (:id kept)) :revoked (cose/b64url (:id revoked))))))
 
 (def ^:private store-fixture
   "One store shared by the tests below; minting it signs ~20 events."

@@ -1,14 +1,17 @@
 ---
 title: Local service
-description: Run the board, MCP, the bridges, backend and notify from the native binary, under systemd or by hand.
+description: Run the board, MCP, the bridges, backend and notify from the native binaries, under systemd or by hand.
 tags: [serve, bridge, backend, notify, systemd, install]
 ---
 
-The native binary runs everything a long-running local install needs:
-`tik serve` for the board and MCP, `tik bridge <kind>` sweeps, `tik
-backend` for scheduled pipelines and `tik notify` for hints. It needs no
-JVM, no babashka and no checkout. Every release checks this with
-`dev/native-smoke.sh`, which drives the built binary through each of
+The native binaries `tik` and `tik-server` run everything a long-running
+local install needs: `tik bridge <kind>` sweeps, `tik-server serve` for
+the board and MCP, `tik-server backend` for scheduled pipelines and
+`tik-server notify` for hints. Install both from one release in one
+directory, such as `~/.local/bin`: `tik-server` starts the `tik` beside it
+for every write and pipeline run and refuses one of another build. They
+need no JVM, no babashka and no checkout. Every release checks this with
+`dev/native-smoke.sh`, which drives the built binaries through each of
 these against loopback stand-ins for GitHub, GitLab, Redmine, Odoo and an
 IMAP mailbox.
 
@@ -20,7 +23,7 @@ IMAP mailbox.
 | `TIK_ACTOR` | every write | The actor events are signed as. `--actor` overrides it. |
 | `TIK_KEY` | every write | The ed25519 private key that signs. `--key` overrides it. |
 | `GITHUB_TOKEN` | `bridge github` | The token when `github.edn` names neither `:token` nor `:tokens`. |
-| `GITHUB_WEBHOOK_SECRET` | `bridge github --webhook` | The HMAC secret when `github.edn` has no `:webhook {:secret …}`. |
+| `GITHUB_WEBHOOK_SECRET` | `tik-server webhook github` | The HMAC secret when `github.edn` has no `:webhook {:secret …}`. |
 | `GITLAB_TOKEN` | `bridge gitlab` | The token when `gitlab.edn` has no `:token`. |
 | `REDMINE_API_KEY` | `bridge redmine` | The key when `redmine.edn` has no `:key`. |
 | `ODOO_PASSWORD` | `bridge odoo` | The password when `odoo.edn` has no `:password`. |
@@ -43,7 +46,7 @@ is refused.
 ```sh
 (umask 077; openssl rand -hex 32 > ~/.local/state/tik/mcp-token)
 TIK_ROOT=~/work/.tik TIK_ACTOR=claude TIK_KEY=~/.config/tik/claude_ed25519 \
-  tik serve --host 127.0.0.1 --port 7777 \
+  tik-server serve --host 127.0.0.1 --port 7777 \
     --mcp-token-file ~/.local/state/tik/mcp-token --surfaces http,mcp
 ```
 
@@ -185,7 +188,7 @@ Environment=TIK_ROOT=%h/work/.tik TIK_ACTOR=claude
 LoadCredential=tik-key:%h/.config/tik/claude_ed25519
 LoadCredential=mcp-token:%h/.local/state/tik/mcp-token
 Environment=TIK_KEY=%d/tik-key
-ExecStart=%h/.local/bin/tik serve --host 127.0.0.1 --port 7777 \
+ExecStart=%h/.local/bin/tik-server serve --host 127.0.0.1 --port 7777 \
   --mcp-token-file %d/mcp-token --surfaces http,mcp
 # tik exits with 143 on the SIGTERM of a stop, which is no failure.
 SuccessExitStatus=143
@@ -197,7 +200,7 @@ WantedBy=default.target
 
 ## Pipelines instead of timers
 
-`tik backend` runs the same sweeps from one process on an interval. Each
+`tik-server backend` runs the same sweeps from one process on an interval. Each
 pipeline runs as the actor its `:as` names, passed as `--actor`, which
 takes precedence over a bridge config's `:actor`. `TIK_KEY` is that
 actor's key, so one backend process signs as one actor, and the bridge
@@ -212,7 +215,7 @@ role of each process (`roles.edn`) has to include it. Put
 ```
 
 ```sh
-TIK_ROOT=~/work/.tik TIK_KEY=~/.config/tik/backend_ed25519 tik backend
+TIK_ROOT=~/work/.tik TIK_KEY=~/.config/tik/backend_ed25519 tik-server backend
 ```
 
 A probe pipeline for one process passes a selector, so it runs no other
@@ -248,7 +251,7 @@ answer below `/s/<store>/` with that store's own token:
 ```
 
 ```sh
-tik backend --config ~/.config/tik/backend.edn
+tik-server backend --config ~/.config/tik/backend.edn
 ```
 
 - `:key` is a path, `{:file …}`, `{:credential …}` or `{:command …}`.
@@ -282,7 +285,7 @@ problem, so a running backend always serves every store it names.
 ## Bridges and mailboxes as pipelines
 
 A multi-store backend replaces one systemd timer per bridge. Each run of
-a pipeline is a child process of the same binary that sees only its own
+a pipeline is a child process of the `tik` of the same build that sees only its own
 store's root, key and actor, so a bridge signs as its own delegate in its
 own store, and nothing one run keeps in memory reaches another store's.
 
@@ -327,8 +330,9 @@ The backend's own keys:
 - **The journal.** Every line is labelled `[store/pipeline]`, and under
   systemd it carries a priority, so `journalctl --user -u tik-backend -p
   warning` shows the pipelines' error output and the failure reports.
-- **`:exec`** names the command that runs this tik. The native binary and
-  babashka find themselves; set it when neither applies.
+- **`:exec`** names the command that runs this build's `tik`. The native
+  `tik-server` finds the `tik` beside it or on `PATH`, and babashka and
+  the JVM find themselves; set it when none applies.
 
 Two pipelines of stores with different `:org` may not sign with the same
 key unless `:allow-shared-keys` names the pair of stores: one
@@ -538,7 +542,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/tik backend --config %h/.config/tik/backend.edn
+ExecStart=%h/.local/bin/tik-server backend --config %h/.config/tik/backend.edn
 LoadCredential=github-work-key:%h/.config/tik/github-work_ed25519
 LoadCredential=redmine-work-key:%h/.config/tik/redmine-work_ed25519
 LoadCredential=mail-work-key:%h/.config/tik/mail-work_ed25519
@@ -624,10 +628,10 @@ the sender's row was forgotten.
 ## Hints
 
 ```sh
-tik notify --config ~/.config/tik/notify.edn          # the notifier
-tik notify watch --store work --where "stage=:asked"  # one JSON line per hint
-tik notify watch --store work --facts merge.queue     # ... and per change of merge.queue
-tik notify watch --store work --ttl PT10M             # ... for ten minutes at most
+tik-server notify --config ~/.config/tik/notify.edn          # the notifier
+tik-server notify watch --store work --where "stage=:asked"  # one JSON line per hint
+tik-server notify watch --store work --facts merge.queue     # ... and per change of merge.queue
+tik-server notify watch --store work --ttl PT10M             # ... for ten minutes at most
 ```
 
 A watch ends when its subscription does: at `--ttl`, or after an hour

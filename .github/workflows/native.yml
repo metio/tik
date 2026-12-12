@@ -8,13 +8,13 @@ permissions:
   contents: read
 jobs:
   build:
-    # native-image cannot cross-compile, so each arm64 binary is built on a
-    # runner of its own platform. macos-15 is Apple silicon and older than
-    # macos-latest, so the binary also runs on macOS 15. Each binary goes to
-    # the calling run as an artifact named after its release asset; the
-    # release publishes them, pull requests only build and smoke them. The
-    # linux/amd64 binary is built by the release job itself, which also
-    # packages it into the image.
+    # native-image cannot cross-compile, so each platform's arm64 binaries,
+    # tik and tik-server, are built on a runner of that platform. macos-15
+    # is Apple silicon and older than macos-latest, so the binaries also run
+    # on macOS 15. Both go to the calling run as one artifact named after
+    # the CLI's release asset; the release publishes them, pull requests
+    # only build and smoke them. The linux/amd64 binaries are built by the
+    # release job itself, which also packages them into the image.
     name: ${{ matrix.asset }}
     strategy:
       fail-fast: false
@@ -58,41 +58,47 @@ jobs:
       - name: Install the static zlib the native binary links
         if: runner.os == 'Linux'
         run: sudo apt-get install --yes zlib1g-dev
-      - name: Build the uberjar and native binary
+      - name: Build the uberjar and the native binaries
         env:
           TIK_LINK: ${{ matrix.link }}
         run: sh dev/build-native.sh
-      - name: The binary is an arm64 Mach-O with an ad-hoc code signature
+      - name: The binaries are arm64 Mach-Os with an ad-hoc code signature
         # Apple silicon runs no unsigned arm64 code; the linker signs the
         # binary ad hoc, which codesign must find intact.
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          file target/tik
-          file target/tik | grep -q 'Mach-O 64-bit executable arm64'
-          codesign -dv --verbose=2 target/tik 2>&1 | tee "${RUNNER_TEMP}/codesign.txt"
-          grep -q '^Signature=adhoc' "${RUNNER_TEMP}/codesign.txt"
-          codesign --verify --strict target/tik
-          otool -L target/tik
-          vtool -show-build target/tik
-      - name: The binary is an aarch64 ELF that links only glibc
+          for b in target/tik target/tik-server; do
+            file "${b}"
+            file "${b}" | grep -q 'Mach-O 64-bit executable arm64'
+            codesign -dv --verbose=2 "${b}" 2>&1 | tee "${RUNNER_TEMP}/codesign.txt"
+            grep -q '^Signature=adhoc' "${RUNNER_TEMP}/codesign.txt"
+            codesign --verify --strict "${b}"
+            otool -L "${b}"
+            vtool -show-build "${b}"
+          done
+      - name: The binaries are aarch64 ELFs that link only glibc
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          file target/tik
-          file target/tik | grep -q 'ELF 64-bit LSB .*ARM aarch64'
-          ldd target/tik
-          if ldd target/tik | grep -q libz; then
-            echo "::error::zlib is linked dynamically; the asset promises glibc only"
-            exit 1
-          fi
-      - name: The native binary serves the skills in skills/ byte for byte
-        run: sh dev/native-skill-smoke.sh target/tik
-      - name: The native binary runs the local service, the bridges, backend and notify
-        run: sh dev/native-smoke.sh target/tik
+          for b in target/tik target/tik-server; do
+            file "${b}"
+            file "${b}" | grep -q 'ELF 64-bit LSB .*ARM aarch64'
+            ldd "${b}"
+            if ldd "${b}" | grep -q libz; then
+              echo "::error::${b} links zlib dynamically; the asset promises glibc only"
+              exit 1
+            fi
+          done
+      - name: tik-server serves the skills in skills/ byte for byte
+        run: sh dev/native-skill-smoke.sh target/tik-server
+      - name: The native binaries run the local service, the bridges, backend and notify
+        run: sh dev/native-smoke.sh target/tik target/tik-server
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.asset }}
-          path: target/tik
+          path: |
+            target/tik
+            target/tik-server
           if-no-files-found: error
           retention-days: 7

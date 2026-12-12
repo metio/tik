@@ -16,6 +16,7 @@
             [tik.cli]
             [tik.harness :as h]
             [tik.imap :as imap]
+            [tik.authserv :as authserv]
             [tik.mail :as mail]
             [tik.mailbox :as mailbox]
             [tik.pop3 :as pop3]
@@ -144,7 +145,7 @@
 ;; ---------------------------------------------------------------- patterns
 
 (deftest a_pattern_matches_the_whole_id
-  (let [t (mail/authserv-matcher migadu-pattern)]
+  (let [t (authserv/authserv-matcher migadu-pattern)]
     (is (t "mx13.migadu.com"))
     (is (t "mx1.migadu.com"))
     (testing "a suffix or prefix attack never matches"
@@ -160,12 +161,12 @@
     (is (= :refused (verdict migadu-cfg (simple "mx1.migadu.com.attacker.test; dkim=pass header.d=example.org"))))
     (is (= :refused (verdict migadu-cfg (simple "evil.mx1.migadu.com; dkim=pass header.d=example.org")))))
   (testing "strings and patterns mix in one collection"
-    (let [t (mail/authserv-matcher ["mx.example.net" migadu-pattern])]
+    (let [t (authserv/authserv-matcher ["mx.example.net" migadu-pattern])]
       (is (t "mx.example.net"))
       (is (t "mx7.migadu.com"))
       (is (not (t "mx.example.org")))))
   (testing "a group may hold alternatives"
-    (let [t (mail/authserv-matcher {:pattern "(mx|smtp)[0-9]{1,3}\\.migadu\\.com"})]
+    (let [t (authserv/authserv-matcher {:pattern "(mx|smtp)[0-9]{1,3}\\.migadu\\.com"})]
       (is (t "smtp12.migadu.com"))
       (is (not (t "mx1234.migadu.com"))))))
 
@@ -178,18 +179,18 @@
              "mx\\.migadu\\.co(m)?" "mx\\.migadu\\.com\\." "\\Q(\\E|x\\.migadu\\.com"
              "(mx\\.migadu\\.com" "mx)\\.migadu\\.com" "*\\.migadu\\.com"
              "[z-a]\\.migadu\\.com" "mx\\\\.migadu\\.com"]]
-    (is (some? (mail/pattern-problem p)) (pr-str p))
+    (is (some? (authserv/pattern-problem p)) (pr-str p))
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"authserv-id is refused"
-                          (mail/authserv-matcher {:pattern p}))
+                          (authserv/authserv-matcher {:pattern p}))
         (pr-str p)))
-  (is (some? (mail/pattern-problem nil)))
-  (is (some? (mail/pattern-problem 42)))
+  (is (some? (authserv/pattern-problem nil)))
+  (is (some? (authserv/pattern-problem 42)))
   (testing "a pattern map carries :pattern and nothing else"
-    (is (seq (mail/authserv-id-problems {:pattern "mx\\.migadu\\.com" :flags "i"})))
-    (is (seq (mail/authserv-id-problems {:regex "mx\\.migadu\\.com"}))))
+    (is (seq (authserv/authserv-id-problems {:pattern "mx\\.migadu\\.com" :flags "i"})))
+    (is (seq (authserv/authserv-id-problems {:regex "mx\\.migadu\\.com"}))))
   (testing "an id that is neither a string nor a pattern is refused"
-    (is (seq (mail/authserv-id-problems :mx)))
-    (is (seq (mail/authserv-id-problems ["mx.example.org" 7]))))
+    (is (seq (authserv/authserv-id-problems :mx)))
+    (is (seq (authserv/authserv-id-problems ["mx.example.org" 7]))))
   (testing "the gate fails closed on a refused pattern"
     (is (= :refused (verdict {:dkim {:require true :authserv-id {:pattern ".*"}}}
                              (simple "anything; dkim=pass header.d=example.org"))))))
@@ -197,7 +198,7 @@
 (deftest sound_patterns_are_accepted
   (doseq [p ["mx[0-9]+\\.migadu\\.com" "mx\\d+\\.migadu\\.com" "mx13\\.migadu\\.com"
              "(?:mx|smtp)[0-9]*\\.mail\\.example\\.org" "mx-[a-z0-9]{2,8}\\.example\\.org"]]
-    (is (nil? (mail/pattern-problem p)) (pr-str p))))
+    (is (nil? (authserv/pattern-problem p)) (pr-str p))))
 
 (def ^:private good-mailbox
   {:dkim {:require true :authserv-id migadu-pattern}

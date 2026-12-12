@@ -5,10 +5,10 @@ tags: [mcp, agents, authorization]
 ---
 
 ```sh
-TIK_ACTOR=bot TIK_KEY=~/.config/tik/bot_ed25519 tik mcp
+TIK_ACTOR=bot TIK_KEY=~/.config/tik/bot_ed25519 tik-server mcp
 ```
 
-`tik mcp` speaks the Model Context Protocol over stdio and exposes one
+`tik-server mcp` speaks the Model Context Protocol over stdio and exposes one
 store as a tool surface. The tools an agent is offered are exactly the
 steps the frontier admits for its role at that moment, so the tool list
 *is* the authorization boundary.
@@ -17,10 +17,10 @@ steps the frontier admits for its role at that moment, so the tool list
 
 ```sh
 TIK_ACTOR=bot TIK_KEY=~/.config/tik/bot_ed25519 \
-  tik serve --host 127.0.0.1 --port 7777 --mcp-token-file ~/.local/state/tik/mcp-token
+  tik-server serve --host 127.0.0.1 --port 7777 --mcp-token-file ~/.local/state/tik/mcp-token
 ```
 
-`tik serve` also speaks MCP on `/mcp` when given a token file, so every
+`tik-server serve` also speaks MCP on `/mcp` when given a token file, so every
 client shares one long-running server instead of starting its own
 process. It answers one JSON-RPC message per POST, with JSON, or, when the
 request sent log messages and the client accepts `text/event-stream`,
@@ -51,7 +51,7 @@ offers `http`, and `mcp` too when a token file or an origin is given.
 
 ```sh
 TIK_ACTOR=bot TIK_KEY=~/.config/tik/bot_ed25519 \
-  tik serve --port 7777 --mcp-origin http://127.0.0.1:7777
+  tik-server serve --port 7777 --mcp-origin http://127.0.0.1:7777
 ```
 
 With `--mcp-origin`, `/mcp` also accepts a short-lived assertion signed
@@ -181,7 +181,7 @@ it: it runs nothing and is answered nothing. A request whose CLI run has
 begun is never interrupted, so a write either lands whole or never
 starts; once you have cancelled a write, check with `tik_explain`
 whether it landed, since no answer will say so. A script that pipes its
-requests into `tik mcp` and closes stdin reads every answer: the server
+requests into `tik-server mcp` and closes stdin reads every answer: the server
 waits for every request it accepted, each bounded by a five-minute
 deadline, before it exits.
 

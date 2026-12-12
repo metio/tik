@@ -362,50 +362,22 @@
                                 :since (since (:actions cfg))}
                                opts)))))
 
-(def ^:private deliveries
-  "X-GitHub-Event kind -> the function turning a delivery into a sync
-  thunk. A further source registers its event kind here."
-  {"workflow_run" actions-delivery})
+(def ^:private max-delivery-bytes
+  "The longest delivery file read: tik-server's own body limit."
+  (* 8 1024 1024))
 
-(defn github-webhook-handler
-  "The httpkit handler for GitHub webhook deliveries. It answers at once
-  and runs the sync in the background (GitHub gives a delivery ten
-  seconds); syncs are serialized within this process only."
-  [s get-json-for cfg ctxs opts secret]
-  (let [;; httpkit accepts a body of up to 8 MiB, and the delivery is
-        ;; authenticated before it is parsed, so the parse takes the same
-        ;; bound; a workflow_run delivery measured about 15 KB of run
-        ;; (2026-11-28)
-        parse #(json/parse-string % {:keys :keyword :max-bytes (* 8 1024 1024)})
-        lock (Object.)]
-    (fn [{:keys [request-method headers body]}]
-      (try
-        (let [bytes (if body (.readAllBytes ^java.io.InputStream body) (byte-array 0))
-              kind (get headers "x-github-event")]
-          (cond
-            (not= :post request-method) {:status 405 :body "POST only\n"}
-            (not (gh/valid-signature? secret bytes (get headers "x-hub-signature-256")))
-            {:status 401 :body "bad signature\n"}
-            (= "ping" kind) {:status 200 :body "pong\n"}
-            (not (contains? deliveries kind)) {:status 204}
-            :else
-            (if-let [job ((deliveries kind) s get-json-for cfg ctxs opts
-                                            (parse (String. ^bytes bytes "UTF-8")))]
-              (do (future
-                    (locking lock
-                      (try
-                        (doseq [r (job)] (println (outcome-line r)))
-                        (cache-flush!)
-                        (catch Exception e
-                          (binding [*out* *err*]
-                            (println (str "error in " kind " delivery: " (ex-message e))))))))
-                  {:status 202 :body "accepted\n"})
-              {:status 204})))
-        (catch Exception e
-          {:status 400 :body (str "tik: " (ex-message e) "\n")})))))
+(defn- read-delivery
+  "The workflow_run delivery in the file at `path`, parsed, within
+  max-delivery-bytes."
+  [path]
+  (let [f (io/file (str path))]
+    (when-not (.isFile f) (die (str "no delivery at " f)))
+    (when (< max-delivery-bytes (.length f))
+      (die (str "the delivery at " f " is larger than " max-delivery-bytes " bytes")))
+    (json/parse-string (slurp f) {:keys :keyword :max-bytes max-delivery-bytes})))
 
 (defn cmd-bridge-github
-  "bridge github [--config github.edn] [--webhook [--port N]]
+  "bridge github [--config github.edn] [--delivery FILE]
   Failed GitHub Actions runs become ci-failure tickets, one per failure
   streak (see tik.forge), and with a :pulls block every unsettled ticket
   whose github.com pull request changed has its own probe re-run (see
@@ -413,43 +385,41 @@
   it from a timer or `tik backend`. A poll skips a repository whose runs
   answer 304 to the ETag of its last sync (tik.bridge-actions). Pull
   requests are only polled.
-  With --webhook it serves GitHub `workflow_run` deliveries, authenticated
-  by the X-Hub-Signature-256 HMAC, and syncs the delivered workflow. Both
-  drivers are idempotent, so running them side by side, or on several
-  replicas, is safe.
+  With --delivery it syncs the one workflow a GitHub `workflow_run`
+  delivery names, as `tik-server webhook github` hands it over once it
+  has authenticated the delivery's HMAC. Both drivers are idempotent, so
+  running them side by side, or on several replicas, is safe.
 
   A {:command} secret runs through the briko.process Runner `runner`
   (the local one when nil)."
   ([opts] (cmd-bridge-github opts nil))
   ([opts runner]
+  (if (:webhook opts)
+    ;; the listener is tik-server's; the tik binary hands this form to it
+    ;; before dispatch, and a runtime that links both runs it here
+    ((requiring-resolve 'tik.webhook-github/cmd-webhook)
+     {:pos ["github"] :opts (dissoc opts :webhook) :runner runner})
   (let [cfg (github-config opts)
-        ;; a webhook server runs for weeks: it commits nothing, so it
-        ;; records nothing either
-        [s commit!] (if (:webhook opts) [(the-store) nil] (bridge-store cfg runner))
+        ;; a delivery is one of many a webhook server hands over for
+        ;; weeks: like the webhook before it, it commits nothing
+        [s commit!] (if (:delivery opts) [(the-store) nil] (bridge-store cfg runner))
         token-for (github-token cfg runner)
         rates (atom {})
         get-json-for (memoize (github-getter cfg token-for gh/json-getter rates))
         read-for (memoize (github-getter cfg token-for gh/conditional-getter rates))
         ctxs (cond-> {}
                (:actions cfg) (assoc :actions (github-ctx (:actions cfg) cfg opts)))]
-    (if (:webhook opts)
-      (let [secret (secret/resolve1 "webhook secret"
-                                    (or (get-in cfg [:webhook :secret])
-                                        {:env "GITHUB_WEBHOOK_SECRET"})
-                                    {:runner runner})
-            _ (when (str/blank? secret)
-                (die "bridge github --webhook needs a secret (:webhook {:secret …} or GITHUB_WEBHOOK_SECRET)"))
-            port (or (some-> (:port opts) str parse-long)
-                     (get-in cfg [:webhook :port])
-                     8787)
-            run-server (requiring-resolve 'org.httpkit.server/run-server)]
-        (run-server (github-webhook-handler s get-json-for cfg ctxs opts secret) {:port port})
-        (println (str "github webhook listening on :" port " (ctrl-c stops)"))
-        @(promise))
+    (if-let [path (:delivery opts)]
+      (if-let [job (actions-delivery s get-json-for cfg ctxs opts (read-delivery path))]
+        (do (doseq [r (job)] (println (outcome-line r)))
+            (cache-flush!)
+            (exit! 0))
+        (do (println "github delivery: not a completed run this config covers; nothing to sync")
+            (exit! 0)))
       (let [graphql (or (get-in cfg [:pulls :graphql]) gh/graphql-url)
             post-for (memoize (fn [owner] (gh/graphql-poster graphql (token-for owner))))]
         (finish! "github" commit! (merge-with + (github-poll! s get-json-for read-for rates cfg ctxs opts)
-                                      (pulls-poll! s post-for cfg opts runner))))))))
+                                      (pulls-poll! s post-for cfg opts runner)))))))))
 
 ;; ---------------------------------------------------------------- gitlab
 

@@ -262,15 +262,24 @@
   (with-redefs-fn {(requiring-resolve 'tik.cli-core/root) (constantly (str root))}
     f))
 
+(defn in-process-cli
+  "A tik.mcp :run that runs the CLI in this JVM through tik.cli/run-argv
+  instead of a child process, under the server's lock: a test's store is
+  pinned by with-cli-root, which a child would not see."
+  [argv cancelled?]
+  ((requiring-resolve 'tik.mcp/run-cli)
+   #((requiring-resolve 'tik.cli/run-argv) (mapv str %)) argv cancelled?))
+
 (defn mcp-handle
   "tik's MCP answer to the JSON-RPC message `line`, unwritten, or nil for
-  a notification: from a server whose manifests are unsigned and whose
-  `overrides` replace any of tik.mcp/options."
+  a notification: from a server whose manifests are unsigned, whose CLI
+  runs in process (in-process-cli) and whose `overrides` replace any of
+  tik.mcp/options."
   ([line] (mcp-handle line nil))
   ([line overrides]
    (let [options (requiring-resolve 'tik.mcp/options)
          server (requiring-resolve 'tik.mcp/server)
          handle-line (requiring-resolve 'briko.mcp/handle-line)
          unsigned ((requiring-resolve 'briko.skill-manifest/unsigned) "test")]
-     (:response (handle-line (server (merge (options nil) {:sign (constantly unsigned)} overrides))
+     (:response (handle-line (server (merge (options nil) {:sign (constantly unsigned) :run in-process-cli} overrides))
                              line {:max-message-bytes @(requiring-resolve 'tik.mcp/max-message-bytes)})))))

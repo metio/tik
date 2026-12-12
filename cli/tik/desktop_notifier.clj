@@ -33,8 +33,8 @@
             [tik.canonical :as canonical]
             [tik.cli-core :as core :refer [die]]
             [tik.desktop :as d]
-            [tik.notifier :as notifier]
-            [tik.review :as review])
+            [tik.review :as review]
+            [tik.store-watch :as watch])
   (:import (java.io File)
            (java.time Duration)))
 
@@ -121,7 +121,7 @@
   [cfg]
   (binding [core/*root* (:store cfg)]
     (canonical/sha256-hex
-     (str (pr-str (sort (notifier/fingerprints (core/the-store))))
+     (str (pr-str (sort (watch/fingerprints (core/the-store))))
           "\n" (processes-digest (:store cfg))))))
 
 (defn waiting
@@ -137,7 +137,7 @@
           tickets (review/waiting-tickets s t who given all)]
       {:definitions (review/unsigned-definitions who all)
        :tickets (filterv (fn [{:keys [id]}]
-                           (let [{:keys [ok? why]} (notifier/verify s id (:events (core/ticket-ctx s id)) [])]
+                           (let [{:keys [ok? why]} (watch/verify s id (:events (core/ticket-ctx s id)) [])]
                              (or ok? (do (log "left out" (str id) "-" why) false))))
                          tickets)})))
 

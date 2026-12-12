@@ -35,21 +35,21 @@ Claude drives a store correctly — recording evidence and letting stages derive
 /plugin install tik@tik
 ```
 
-A tik MCP server (`tik mcp`, `tik serve --mcp-token-file F`) also serves
+A tik MCP server (`tik-server mcp`, `tik-server serve --mcp-token-file F`) also serves
 the skill through the MCP Skills extension, so a client that registers
 the server gets the skill matching that server's version, with a signed
 manifest `tik skill verify` checks.
 
 ## Running it as a local service
 
-The native binary (`tik-linux-amd64-glibc`, `tik-linux-aarch64-glibc` or `tik-darwin-aarch64` on the releases page) runs the
-board, MCP, the bridges, `tik backend` and `tik notify` on its own:
+The native binaries (`tik-linux-amd64-glibc`, `tik-linux-aarch64-glibc` or `tik-darwin-aarch64` on the releases page, each with its
+`tik-server-…` twin) run the bridges in `tik` and the board, MCP, `tik-server backend` and `tik-server notify` in `tik-server`, side by side:
 
 ```sh
 export TIK_ROOT=~/work/.tik TIK_ACTOR=claude TIK_KEY=~/.config/tik/claude_ed25519
-tik serve --host 127.0.0.1 --port 7777 --mcp-token-file ~/.local/state/tik/mcp-token --surfaces http,mcp
+tik-server serve --host 127.0.0.1 --port 7777 --mcp-token-file ~/.local/state/tik/mcp-token --surfaces http,mcp
 TIK_KEY=~/.config/tik/github_ed25519 tik bridge github   # github.edn; token via :token or GITHUB_TOKEN; quiet repositories cost a free 304
-tik notify watch --where 'fact:pr.url'                   # stage hints as bridge github's :pulls source moves tickets
+tik-server notify watch --where 'fact:pr.url'            # stage hints as bridge github's :pulls source moves tickets
 ```
 
 The [Local service](docs/content/integrations/local-service.md) page has

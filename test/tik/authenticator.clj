@@ -7,7 +7,7 @@
   part of an answer can be overridden, so a test can break one rule at a
   time."
   (:require [briko.json :as json]
-            [tik.webauthn :as webauthn])
+            [tik.cose :as cose])
   (:import (java.io ByteArrayOutputStream)
            (java.security KeyPairGenerator Signature)
            (java.security.interfaces ECPublicKey)
@@ -81,7 +81,7 @@
   "Authenticator data for `rp-id` with flag bits `fs`, signature counter
   `n` and, when `cred` is given, its attested credential data."
   ^bytes [rp-id fs n & [cred]]
-  (concat-bytes (webauthn/sha256 (.getBytes ^String rp-id "UTF-8"))
+  (concat-bytes (cose/sha256 (.getBytes ^String rp-id "UTF-8"))
                 (byte-array [(unchecked-byte (reduce + (map flags fs)))])
                 (byte-array (map unchecked-byte [(bit-shift-right n 24) (bit-shift-right n 16) (bit-shift-right n 8) n]))
                 (if cred
@@ -103,9 +103,9 @@
   :extra (more clientDataJSON fields)."
   [cred challenge {:keys [rp-id origin type flags extra]
                    :or {rp-id "localhost" type "webauthn.create" flags [:up :uv :at]}}]
-  {"clientDataJSON" (webauthn/b64url (client-data type challenge origin extra))
-   "attestationObject" (webauthn/b64url (cbor {"fmt" "none" "attStmt" {}
-                                               "authData" (authenticator-data rp-id flags 0 cred)}))})
+  {"clientDataJSON" (cose/b64url (client-data type challenge origin extra))
+   "attestationObject" (cose/b64url (cbor {"fmt" "none" "attStmt" {}
+                                           "authData" (authenticator-data rp-id flags 0 cred)}))})
 
 (defn sign
   "The signature of `data` by credential `cred`."
@@ -123,7 +123,7 @@
                    :or {rp-id "localhost" type "webauthn.get" flags [:up :uv] count 1}}]
   (let [ad (authenticator-data rp-id flags count)
         cd (client-data type challenge origin extra)]
-    {"id" (webauthn/b64url (:id cred))
-     "authenticatorData" (webauthn/b64url ad)
-     "clientDataJSON" (webauthn/b64url cd)
-     "signature" (webauthn/b64url (sign cred (concat-bytes ad (webauthn/sha256 cd))))}))
+    {"id" (cose/b64url (:id cred))
+     "authenticatorData" (cose/b64url ad)
+     "clientDataJSON" (cose/b64url cd)
+     "signature" (cose/b64url (sign cred (concat-bytes ad (cose/sha256 cd))))}))

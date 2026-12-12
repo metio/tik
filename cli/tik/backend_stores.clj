@@ -240,11 +240,11 @@
           (conj (str p ": :every must be a positive duration")))))))
 
 (defn- check-exec
-  "problems with that of :exec, the command that runs this tik."
+  "problems with that of :exec, the command that runs this build's tik CLI."
   [problems exec]
   (cond-> problems
     (not (and (vector? exec) (seq exec) (every? #(and (string? %) (not (str/blank? %))) exec)))
-    (conj ":exec must be a non-empty vector of strings: the command that runs this tik")))
+    (conj ":exec must be a non-empty vector of strings: the command that runs this build's tik CLI")))
 
 (defn- unknown-report-keys
   "The lowercase placeholders the :on-failure command run names beyond

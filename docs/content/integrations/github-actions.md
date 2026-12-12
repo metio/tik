@@ -5,8 +5,8 @@ tags: [github, ci, bridge, metrics]
 ---
 
 ```sh
-tik bridge github --config github.edn             # poll once
-tik bridge github --config github.edn --webhook   # serve workflow_run deliveries
+tik bridge github --config github.edn           # poll once
+tik-server webhook github --config github.edn   # serve workflow_run deliveries
 ```
 
 `tik bridge github` turns failed GitHub Actions runs into tickets under the
@@ -75,19 +75,21 @@ history therefore write identical events, and a re-poll writes nothing.
 Time to `:recovered` runs from the first failed run's creation to the
 start of the green run.
 
-Run both from `tik backend` (`pipelines.edn`):
+Run both from `tik-server backend` (`pipelines.edn`):
 
 ```clojure
 {:pipelines
  [{:id :github-poll    :every "PT10M" :run ["bridge" "github"] :as "github"}
-  {:id :github-webhook :watch true    :run ["bridge" "github" "--webhook"] :as "github"}]}
+  {:id :github-webhook :watch true    :run ["webhook" "github"]        :as "github"}]}
 ```
 
 For the webhook, point a repository or organization webhook at the
 listener with content type `application/json`, the shared secret, and the
 *Workflow runs* event. Deliveries without a valid `X-Hub-Signature-256` are
-refused with 401. A delivery only names the workflow; the bridge then reads
-that workflow's history from the API, so a lost delivery is repaired by the
+refused with 401. tik-server hands every other delivery of a completed run
+to `tik bridge github --delivery FILE`, one at a time, with the same
+config. A delivery only names the workflow; the bridge then reads that
+workflow's history from the API, so a lost delivery is repaired by the
 next poll.
 
 ## Incremental sweeps

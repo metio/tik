@@ -14,13 +14,13 @@ changes (a push, a check finishing, entering or leaving the merge queue,
 merging, closing), the bridge re-runs the ticket's own process probe, the
 same one `tik probe <id>` runs. The probe reads GitHub and asserts what
 changed as facts signed by the bridge actor, the ticket's stages derive
-from them, and `tik notify` pushes a hint of the stage change to whoever
+from them, and `tik-server notify` pushes a hint of the stage change to whoever
 subscribed. Waiting for a pull request to pass its checks or merge then
 needs no loop against GitHub:
 
 ```sh
-tik notify watch --store metio --where 'fact:pr.url'   # one JSON hint per stage change
-tik notify watch --store metio --where 'fact:pr.url' --facts merge.queue
+tik-server notify watch --store metio --where 'fact:pr.url'   # one JSON hint per stage change
+tik-server notify watch --store metio --where 'fact:pr.url' --facts merge.queue
                                                       # ... and per change of merge.queue
 tik status <id>                                       # re-derive before acting on a hint
 ```
@@ -73,7 +73,7 @@ facts without anybody committing them by hand:
   next sweep pushes it, also when it wrote nothing. A failed commit or
   push counts as an error, so the sweep exits 1; a deferral does not.
 - `:git` applies to `bridge github`, `bridge gitlab`, `bridge redmine`
-  and `bridge odoo` polls; `--webhook` commits nothing. A SQLite store
+  and `bridge odoo` polls; a webhook delivery commits nothing. A SQLite store
   refuses the block, and a store outside git reports the failure each
   sweep.
 
@@ -130,8 +130,8 @@ read reads nothing and reports `:rested`. A sweep sends one query per
 repository and 50 pull requests, and no other request; only the probes
 of changed tickets call GitHub beyond that.
 
-Pull requests are only polled; `--webhook` serves Actions deliveries and
-nothing else. Run the sweep from a timer or a `tik backend` pipeline:
+Pull requests are only polled; `tik-server webhook github` serves Actions
+deliveries and nothing else. Run the sweep from a timer or a `tik-server backend` pipeline:
 
 ```clojure
 {:pipelines

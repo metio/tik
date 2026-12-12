@@ -32,14 +32,13 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
-            [tik.audit :as audit]
             [tik.canonical :as canonical]
             [tik.cli-core :as core :refer [die]]
             [tik.notify :as n]
             [tik.query :as query]
             [tik.reduce :as red]
             [tik.select :as select]
-            [tik.store.protocol :as store])
+            [tik.store-watch :as watch])
   (:import (clojure.lang ExceptionInfo)
            (java.io BufferedReader File InputStreamReader OutputStream Reader)
            (java.net StandardProtocolFamily UnixDomainSocketAddress)
@@ -85,66 +84,6 @@
 
 ;; ------------------------------------------------------------ observing
 
-(defn- file-digest
-  "The SHA-256 of the file `f`, or \"absent\" when it is no file."
-  [^File f]
-  (if (.isFile f)
-    (canonical/sha256-hex-bytes (Files/readAllBytes (.toPath f)))
-    "absent"))
-
-(defn- store-salt
-  "What every ticket's verification and derivation reads besides its own
-  log: the role register and the trust files. A change to one of them
-  makes every ticket worth judging again."
-  []
-  (canonical/sha256-hex
-   (str/join "\n" (map #(str % " " (file-digest (io/file (core/root) %)))
-                       ["roles.edn" "actors" "signatures.edn" "pq-signers"]))))
-
-(defn fingerprints
-  "{ticket-id fp} for the bound store: a digest of every name in a ticket's
-  event directory (events, packs and signature sidecars) plus the store
-  salt, so a new event, a new signature and a new register all count as
-  change. A store without event directories (SQLite) falls back to the
-  event ids and sidecar names, read through the store."
-  [s]
-  (let [salt (store-salt)
-        r (core/root)]
-    (into {} (for [raw (store/ticket-ids s)
-                   :let [id (str raw)
-                         d (io/file r "tickets" id "events")
-                         names (if (.isDirectory d)
-                                 (sort (map #(.getName ^File %) (.listFiles d)))
-                                 (concat (sort (map (comp str :event/id) (store/events s id)))
-                                         (sort (store/sidecar-names s id))))]]
-               [id (canonical/sha256-hex (str salt "\n" (str/join "\n" names)))]))))
-
-(defn verify
-  "{:ok? true} when ticket `id` of store `s` may yield a hint, else
-  {:ok? false :why …}. The store must have an actors registry, every event
-  the cursor had not seen (`seen`) must carry a signature, and the whole
-  verify ladder over the ticket (L0 integrity, the DAG, every signature
-  present, the signature policy) must pass. A hint therefore never rests on
-  an event nobody vouched for."
-  [s id events seen]
-  (let [seen (set seen)]
-    (cond
-      (not (.isFile (io/file (core/root) "actors")))
-      {:ok? false :why "the store has no actors registry, so nothing can be verified"}
-
-      :else
-      (let [signed (core/signed-event-ids s id)
-            unsigned (remove #(or (contains? seen (str (:event/id %)))
-                                  (contains? signed (:event/id %)))
-                             events)]
-        (if (seq unsigned)
-          {:ok? false :why (str (count unsigned) " new event(s) carry no signature")}
-          (let [out (try (with-out-str (audit/verify-ticket {} id))
-                         (catch Exception e (str "  FAIL  " (ex-message e))))]
-            (if-let [fail (first (filter #(str/includes? % "FAIL") (str/split-lines out)))]
-              {:ok? false :why (str "verify: " (str/trim fail))}
-              {:ok? true})))))))
-
 (defn fact-digests
   "{fact-name digest} for every fact path the ticket state `state` has
   seen: a digest of the fact's status and value as `tik status` reads
@@ -168,7 +107,7 @@
           row (query/selector-row t ctx)
           events (mapv (fn [e] {:id (str (:event/id e)) :actor (str (:event/actor e))})
                        (red/ordered (:events ctx)))
-          {:keys [ok? why]} (verify s id (:events ctx) seen)]
+          {:keys [ok? why]} (watch/verify s id (:events ctx) seen)]
       {:fp fp :events events :current (set (:current row)) :title (:title row)
        :facts (fact-digests (:state ctx))
        :verified? ok? :why why :row row})
@@ -266,7 +205,7 @@
   (let [s (core/the-store)
         cursor (get-in @st [:cursors store-name])
         baseline? (nil? cursor)
-        fps (fingerprints s)
+        fps (watch/fingerprints s)
         changed (n/changed-tickets cursor fps)]
     (when (or baseline? (seq changed))
       (core/with-registry-events s
@@ -815,11 +754,12 @@
   (notify-forever! (assoc (config opts) :runner runner)))
 
 (defn cmd-notify
-  "notify [run] | notify watch | notify channel | notify desktop"
+  "notify [run] | notify watch | notify channel. The desktop subscriber
+  signs reviews, so it runs in the tik CLI as `tik notify desktop`."
   [{:keys [pos opts runner]}]
   (case (first pos)
     (nil "run") (cmd-run opts runner)
     "watch" (cmd-watch opts)
     "channel" (cmd-channel opts)
-    "desktop" ((requiring-resolve 'tik.desktop-notifier/cmd-desktop) opts runner)
+    "desktop" (die "notify desktop runs in the tik CLI: tik notify desktop …")
     (die "usage: tik notify [run|watch|channel|desktop] [--config notify.edn|desktop.edn] [--socket P] [--store NAME] [--where SELECTOR] [--facts a.b,c] [--ttl PT1H] [--actor A]")))

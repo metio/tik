@@ -11,8 +11,9 @@
 #
 #   sh dev/image-smoke.sh IMAGE [--with-tik]
 #
-# --with-tik also runs `tik --help`, for an image built from a real
-# target/tik. CONTAINER names the runtime (default docker; podman works).
+# --with-tik also runs the entry point's `--help`, which must be
+# tik-server's, `tik --help` on the PATH, and checks that both name one
+# build, for an image built from a real target/tik and target/tik-server. CONTAINER names the runtime (default docker; podman works).
 set -eu
 image=${1:?usage: dev/image-smoke.sh IMAGE [--with-tik]}
 with_tik=${2:-}
@@ -102,8 +103,19 @@ no_shell() {
   done
 }
 
+server_help() {
+  run "${image}" --help | grep -q 'tik-server serve'
+}
+
 tik_help() {
-  run "${image}" --help >/dev/null
+  run --entrypoint tik "${image}" --help >/dev/null
+}
+
+one_build() {
+  run "${image}" version --edn > "${work}/server.edn" \
+    && run --entrypoint tik "${image}" version --edn > "${work}/cli.edn" \
+    && grep -q ':kernel "sha256-' "${work}/cli.edn" \
+    && cmp -s "${work}/server.edn" "${work}/cli.edn"
 }
 
 check "mkfifo on the PATH" which_mkfifo
@@ -113,7 +125,9 @@ check "mkfifo refuses a bad mode and creates nothing" refuses_bad_mode
 check "mkfifo refuses an existing path" refuses_existing_path
 check "the image has no shell" no_shell
 if [ "${with_tik}" = --with-tik ]; then
-  check "tik --help" tik_help
+  check "the entry point is tik-server" server_help
+  check "tik --help on the PATH" tik_help
+  check "tik and tik-server name one build" one_build
 fi
 
 if [ "${failures}" -gt 0 ]; then

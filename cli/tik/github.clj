@@ -2,16 +2,11 @@
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.github
   "The GitHub side of CI failure tracking (tik.forge): Actions runs in the
-  forge-neutral run shape, repository discovery, and the webhook
-  signature check. GitHub enters as an injected `get-json`, so all of it
+  forge-neutral run shape and repository discovery. GitHub enters as an injected `get-json`, so all of it
   is testable without a network."
-  (:require [briko.digest :as digest]
-            [clojure.string :as str]
+  (:require [clojure.string :as str]
             [tik.forge :as forge])
-  (:import (java.security MessageDigest)
-           (java.time Instant)
-           (javax.crypto Mac)
-           (javax.crypto.spec SecretKeySpec)))
+  (:import (java.time Instant)))
 
 (def host "github.com")
 
@@ -41,20 +36,6 @@
    :event (:event r)
    :actor (get-in r [:actor :login])
    :title (:display_title r)})
-
-;; ---------------------------------------------------------------- webhook
-
-(defn valid-signature?
-  "Does `header` (X-Hub-Signature-256: sha256=<hex>) authenticate `body`
-  under the webhook `secret`? Constant-time comparison."
-  [secret ^bytes body header]
-  (boolean
-   (when (and (seq secret) (string? header) (str/starts-with? header "sha256="))
-     (let [mac (doto (Mac/getInstance "HmacSHA256")
-                 (.init (SecretKeySpec. (.getBytes ^String secret "UTF-8") "HmacSHA256")))
-           want (.getBytes (str "sha256=" (digest/hex (.doFinal mac body)))
-                           "UTF-8")]
-       (MessageDigest/isEqual want (.getBytes ^String header "UTF-8"))))))
 
 (defn- rest-headers
   "The headers of every GitHub REST request carrying bearer `token`."

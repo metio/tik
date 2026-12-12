@@ -2,16 +2,16 @@
 # SPDX-FileCopyrightText: The tik Authors
 # SPDX-License-Identifier: 0BSD
 #
-# Check that a built binary serves the agent skills in skills/ byte for
+# Check that a built tik-server serves the agent skills in skills/ byte for
 # byte over MCP: every file the repository holds is listed with its
 # digest, and resources/read returns exactly those bytes. The native
 # image only carries what its build captured, so this runs against
-# target/tik after dev/build-native.sh.
+# target/tik-server after dev/build-native.sh.
 #
-#   sh dev/native-skill-smoke.sh [binary]
+#   sh dev/native-skill-smoke.sh [tik-server]
 set -eu
 cd "$(dirname "$0")/.."
-bin=${1:-target/tik}
+bin=${1:-target/tik-server}
 work=$(mktemp -d)
 # sha256: the SHA-256 digest of stdin, through coreutils or Perl's shasum.
 sha256() {

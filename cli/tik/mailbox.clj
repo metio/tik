@@ -22,11 +22,11 @@
   A mailbox in a `:mailboxes` list, and every mailbox a backend watches,
   must hold to the strict rules: DKIM is required against a pinned
   authserv-id (a string, a sound `{:pattern …}` or a list of them; see
-  `tik.mail/authserv-id-problems`), the password is a secret spec that is neither a literal
+  `tik.authserv/authserv-id-problems`), the password is a secret spec that is neither a literal
   nor an environment variable, and plaintext IMAP is only for a loopback
   address."
   (:require [clojure.string :as str]
-            [tik.mail :as mail]
+            [tik.authserv :as authserv]
             [tik.netmail :refer [loopback-host?]]
             [tik.reporter :as reporter]
             [briko.secret :as secret]))
@@ -106,7 +106,7 @@
 (defn- dkim-problem [p {:keys [dkim]}]
   (if-not (true? (:require dkim))
     (str p ": needs :dkim {:require true :authserv-id …}, so a forged From is never credited to anybody")
-    (when-let [ps (seq (mail/authserv-id-problems (:authserv-id dkim)))]
+    (when-let [ps (seq (authserv/authserv-id-problems (:authserv-id dkim)))]
       (str p ": " (str/join "; " ps)))))
 
 (defn- pattern-problem
@@ -115,7 +115,7 @@
   [p {:keys [dkim]}]
   (when (some? (:authserv-id dkim))
     (when-let [ps (seq (remove #(str/includes? % "needs :authserv-id")
-                               (mail/authserv-id-problems (:authserv-id dkim))))]
+                               (authserv/authserv-id-problems (:authserv-id dkim))))]
       (str p ": " (str/join "; " ps)))))
 
 (defn routing-problems

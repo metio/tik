@@ -137,7 +137,7 @@ own build if you have one.
 ## The service
 
 ```sh
-tik rederive --serve --port 7788
+tik-server rederive --port 7788
 ```
 
 The service binds 127.0.0.1 unless `--host` names another address; a

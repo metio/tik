@@ -1048,7 +1048,7 @@
               "       tik bridge imap [--config imap.edn]\n"
               "       tik bridge pop3 [--config pop3.edn]\n"
               "       tik bridge pimdir [--config pimdir.edn] [--watch]\n"
-              "       tik bridge github [--config github.edn] [--webhook [--port N]]\n"
+              "       tik bridge github [--config github.edn] [--delivery FILE]\n"
               "       tik bridge gitlab [--config gitlab.edn]\n"
               "       tik bridge redmine [--config redmine.edn]\n"
               "       tik bridge odoo [--config odoo.edn]\n"

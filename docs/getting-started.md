@@ -171,7 +171,7 @@ tik causal <id>                             # which events made each stage true
 ```
 
 **A board you can mail.** `tik board` renders the whole store into
-one dependency-free HTML file; `tik serve` serves it live; `tik
+one dependency-free HTML file; `tik-server serve` serves it live; `tik
 bundle <id>` packs one ticket into a tarball a third party can verify
 with nothing but coreutils and ssh-keygen.
 

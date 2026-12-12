@@ -19,6 +19,7 @@
             [briko.loopback :as loopback]
             [tik.board :as board]
             [tik.cli-core :as core :refer [now resolve-id-soft the-store]]
+            [tik.cose :as cose]
             [tik.inspect :as inspect]
             [tik.next :as next-lens]
             [tik.passkey :as passkey]
@@ -60,7 +61,7 @@
   [n]
   (let [bs (byte-array n)]
     (.nextBytes ^SecureRandom @rng bs)
-    (webauthn/b64url bs)))
+    (cose/b64url bs)))
 
 (defn state
   "A fresh in-memory state for one store's board: sessions, outstanding
@@ -172,7 +173,7 @@
     (let [[old _] (swap-vals! (:challenges st) dissoc c)
           issued (get old c)]
       (when (and issued (= kind (:kind issued)) (> (:expires issued) t-ms))
-        (webauthn/unb64url c)))))
+        (cose/unb64url c)))))
 
 ;; ------------------------------------------------------------ requests
 
@@ -269,7 +270,7 @@
       (json-response 400 {:error "The request body is not a JSON object of at most 16 KiB."})
       (try (f body)
            (catch clojure.lang.ExceptionInfo e
-             (if (webauthn/refusal e)
+             (if (cose/refusal e)
                (json-response 400 {:error (str "Refused: " (ex-message e) ".")})
                (throw e)))))))
 

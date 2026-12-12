@@ -16,6 +16,7 @@
             [clojure.string :as str]
             [clojure.walk :as walk]
             [tik.args :refer [read-edn-file]]
+            [tik.build-info :as build-info]
             [tik.canonical :as canonical]
             [tik.composite-key :as composite-key]
             [tik.context :as context]
@@ -812,7 +813,10 @@
   pack files count by name, size and time (`pack-token`), so a warm
   read opens no pack index. The register decides who counts in a
   :signed-by guard for every ticket at once, so a row derived under
-  another register is stale. The definition is the other input; a
+  another register is stale. The kernel digest of this build names the
+  derivation itself, so a row another build of tik derived, such as the
+  one a running server started from before an update replaced it on
+  disk, is a miss (ADR 0048). The definition is the other input; a
   pinned hash names it immutably, and compute-row refuses to cache a
   row whose pin fell back to the mutable named file. nil when the store
   is not file-backed (cache bypassed)."
@@ -822,7 +826,8 @@
     (when (and (nil? (db-path)) (.isDirectory d))
       (let [files (.listFiles d)]
         (canonical/sha256-hex
-         (str (pack-token d files) "\n"
+         (str (:kernel (build-info/build-identity)) "\n"
+              (pack-token d files) "\n"
               (if (.isFile roles)
                 (canonical/sha256-hex-bytes (java.nio.file.Files/readAllBytes (.toPath roles)))
                 "no-register")

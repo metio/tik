@@ -74,20 +74,22 @@ jobs:
             clojure -P -M:native
       - name: Install the static zlib the native binary links
         run: sudo apt-get install --yes zlib1g-dev
-      - name: Build the uberjar and native binary
+      - name: Build the uberjar and the native binaries
         # The same toolchain developers run locally — produces target/tik.jar
-        # (portable, any JDK) and target/tik (glibc-dynamic linux/amd64 native).
+        # (portable, any JDK) and the glibc-dynamic linux/amd64 binaries
+        # target/tik (the CLI) and target/tik-server (ADR 0048).
         run: sh dev/build-native.sh
-      - name: The native binary serves the skills in skills/ byte for byte
+      - name: tik-server serves the skills in skills/ byte for byte
         # native-image carries only what its build captured; a skill that
         # did not make it into the image would ship as an empty listing.
-        run: sh dev/native-skill-smoke.sh target/tik
-      - name: The native binary runs the local service, the bridges, backend and notify
+        run: sh dev/native-skill-smoke.sh target/tik-server
+      - name: The native binaries run the local service, the bridges, backend and notify
         # serve (board and MCP, both eras), one sweep of every bridge against
         # loopback fakes, TLS against an untrusted and a trusted certificate,
-        # a scheduled backend pipeline and one notify hint. A namespace,
-        # class or resource the image build missed fails here.
-        run: sh dev/native-smoke.sh target/tik
+        # a scheduled backend pipeline and one notify hint, the server
+        # verbs on target/tik-server. A namespace, class or resource the
+        # image build missed fails here.
+        run: sh dev/native-smoke.sh target/tik target/tik-server
       - name: Run the container image
         # The runner has libraries the image may lack, so the binary passing
         # here says nothing about the image. The image checks also cover the
@@ -100,7 +102,8 @@ jobs:
         # container-release builds the Containerfile with buildx, pushes
         # <image>:<version> and :latest, attaches SBOM + provenance, and signs
         # the image with cosign keyless. platforms is pinned to linux/amd64
-        # because target/tik is a single-arch native binary (no cross-compile).
+        # because target/tik and target/tik-server are single-arch native
+        # binaries (no cross-compile).
         uses: metio/ci/container-release@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
         with:
           image: ghcr.io/${{ github.repository }}
@@ -112,8 +115,9 @@ jobs:
           pattern: tik-*-aarch64*
           path: native
       - name: Assemble release artifacts
-        # The portable download for CLI users is the uberjar (any OS + JDK 21);
-        # the native binaries are offered too, each labelled with the
+        # The portable download is the uberjar (any OS + JDK 21), which runs
+        # every verb of both binaries; the native binaries are offered too,
+        # tik and tik-server for each platform, each labelled with the
         # platform it was built on: glibc linux/amd64 here, Apple silicon and
         # glibc linux/arm64 from the native job. GraalVM cannot cross-compile,
         # so Windows and Intel Mac users use the uberjar (or the container
@@ -122,9 +126,15 @@ jobs:
           mkdir -p dist
           cp target/tik.jar dist/tik.jar
           cp target/tik dist/tik-linux-amd64-glibc
-          cp native/tik-darwin-aarch64/tik dist/tik-darwin-aarch64
-          cp native/tik-linux-aarch64-glibc/tik dist/tik-linux-aarch64-glibc
-          ( cd dist && sha256sum tik.jar tik-linux-amd64-glibc tik-linux-aarch64-glibc tik-darwin-aarch64 > SHA256SUMS )
+          cp target/tik-server dist/tik-server-linux-amd64-glibc
+          for asset in tik-darwin-aarch64 tik-linux-aarch64-glibc; do
+            cp "native/${asset}/tik" "dist/${asset}"
+            cp "native/${asset}/tik-server" "dist/tik-server-${asset#tik-}"
+          done
+          ( cd dist && sha256sum tik.jar \
+              tik-linux-amd64-glibc tik-linux-aarch64-glibc tik-darwin-aarch64 \
+              tik-server-linux-amd64-glibc tik-server-linux-aarch64-glibc tik-server-darwin-aarch64 \
+              > SHA256SUMS )
       - name: Sign the checksums (cosign keyless)
         uses: metio/ci/cosign-sign-blob@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
         with:
@@ -222,6 +232,9 @@ jobs:
             dist/tik-linux-amd64-glibc \
             dist/tik-linux-aarch64-glibc \
             dist/tik-darwin-aarch64 \
+            dist/tik-server-linux-amd64-glibc \
+            dist/tik-server-linux-aarch64-glibc \
+            dist/tik-server-darwin-aarch64 \
             dist/SHA256SUMS \
             dist/SHA256SUMS.bundle \
             "dist/evidence-${VERSION}.tgz"

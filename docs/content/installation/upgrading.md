@@ -7,6 +7,42 @@ tags: [upgrade, operations]
 Releases that need nothing from you have no entry here; the release notes
 list every change.
 
+## tik and tik-server
+
+The release that ships `tik-server` splits tik into two binaries from one
+commit (ADR 0048). `tik` is the command line and listens on nothing;
+`tik-server` runs everything that listens or holds connections for others:
+
+| Before | After |
+| --- | --- |
+| `tik serve …` | `tik-server serve …` |
+| `tik mcp` | `tik-server mcp` |
+| `tik backend …` | `tik-server backend …` |
+| `tik notify …` | `tik-server notify …` |
+| `tik bridge github --webhook …` | `tik-server webhook github …` |
+| `tik rederive --serve …` | `tik-server rederive …` |
+
+`tik notify desktop` stays `tik notify desktop`. Install both binaries
+from the same release, beside each other or both on `PATH`: `tik-server`
+starts `tik` for every write and pipeline run, reads `tik version --edn`
+before it starts, and refuses a `tik` of another build. A backend whose
+configuration names an `:exec` runs that command, which must print the
+same build. The container image's entry point is `tik-server`, and `tik`
+sits beside it on `PATH`.
+
+Until the first release after 2027-03-31, `tik` still runs the old forms
+through `tik-server`: it says on stderr where the verb went, runs
+`tik-server` with its own input and output and exits with its code.
+After that `tik` no longer knows them. Change systemd units, scripts and MCP
+client configurations to the `tik-server` forms before then:
+
+```sh
+grep -rn 'tik \(serve\|mcp\|backend\|notify\)' ~/.config/systemd/user ~/.local/scripts
+```
+
+`tik-server webhook github` hands every delivery whose signature holds to
+`tik bridge github --delivery FILE`, which needs the same `github.edn`.
+
 ## 2026.11.30
 
 `tik rederive --serve` binds 127.0.0.1 unless `--host` names another

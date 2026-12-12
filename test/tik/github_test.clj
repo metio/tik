@@ -4,8 +4,8 @@
   "CI failure streaks through the GitHub adapter: streak partitioning over
   run histories, coordination-free ingest (two stores syncing the same
   history mint the same event ids), the stage path a streak walks,
-  repository discovery, webhook authentication, and the stats lens the
-  tickets feed."
+  repository discovery, which webhook deliveries it covers, and the
+  stats lens the tickets feed."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -17,9 +17,7 @@
             [tik.stage :as stage]
             [tik.stats :as stats]
             [tik.store.protocol :as store])
-  (:import (java.time Instant)
-           (javax.crypto Mac)
-           (javax.crypto.spec SecretKeySpec)))
+  (:import (java.time Instant)))
 
 (defn- run
   "A completed run fixture; `n` doubles as id and run number."
@@ -245,21 +243,6 @@
 
 ;; ---------------------------------------------------------------- webhook
 
-(defn- sign [secret ^String body]
-  (let [mac (doto (Mac/getInstance "HmacSHA256")
-              (.init (SecretKeySpec. (.getBytes ^String secret "UTF-8") "HmacSHA256")))]
-    (str "sha256=" (str/join (map #(format "%02x" (bit-and % 0xff))
-                                  (.doFinal mac (.getBytes body "UTF-8")))))))
-
-(deftest webhook_signatures_authenticate_the_body
-  (let [body "{\"action\":\"completed\"}"
-        bytes (.getBytes body "UTF-8")]
-    (is (gh/valid-signature? "s3cret" bytes (sign "s3cret" body)))
-    (is (not (gh/valid-signature? "s3cret" bytes (sign "other" body))))
-    (is (not (gh/valid-signature? "s3cret" (.getBytes "{}" "UTF-8") (sign "s3cret" body))))
-    (is (not (gh/valid-signature? "s3cret" bytes nil)))
-    (is (not (gh/valid-signature? "" bytes (sign "x" body))) "an empty secret authenticates nothing")))
-
 (deftest webhook_covers_configured_repositories_and_branches
   (let [watched? sync/watched?
         cfg {:repos ["metio/tik" {:repo "metio/jaas" :branches ["main" "next"]}]
@@ -270,19 +253,6 @@
     (is (watched? cfg "sebhoss/anything" "main" "main"))
     (is (not (watched? cfg "sebhoss/scratch" "main" "main")))
     (is (not (watched? cfg "other/repo" "main" "main")))))
-
-(deftest webhook_rejects_unsigned_deliveries_before_reading_them
-  (let [handler (sync/github-webhook-handler nil (fn [& _] (throw (ex-info "no API" {})))
-                                             {:repos ["metio/tik"]} {} {} "s3cret")
-        req (fn [sig kind body]
-              {:request-method :post
-               :headers (cond-> {"x-github-event" kind}
-                          sig (assoc "x-hub-signature-256" sig))
-               :body (java.io.ByteArrayInputStream. (.getBytes ^String body "UTF-8"))})]
-    (is (= 401 (:status (handler (req nil "workflow_run" "{}")))))
-    (is (= 401 (:status (handler (req (sign "wrong" "{}") "workflow_run" "{}")))))
-    (is (= 200 (:status (handler (req (sign "s3cret" "{}") "ping" "{}")))))
-    (is (= 204 (:status (handler (req (sign "s3cret" "{}") "push" "{}")))))))
 
 ;; ---------------------------------------------------------------- discovery
 

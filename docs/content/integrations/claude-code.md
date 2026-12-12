@@ -40,7 +40,7 @@ A tik MCP server also serves the skill, through the MCP Skills extension
 Code v2.1.331 or later lists the skill as `<server>:tik`, for example
 `tik:tik`, and loads the copy built into that server, so it matches the
 server's version without a plugin install. Claude Code lists MCP skills
-only over MCP revision 2026-07-28, which `tik mcp` and `tik serve` speak.
+only over MCP revision 2026-07-28, which `tik-server mcp` and `tik-server serve` speak.
 See [MCP server](/integrations/mcp-server/#agent-skill) for how the
 manifest is signed and checked.
 
@@ -66,12 +66,12 @@ fixing, not patience.
 
 ## Hearing about changes
 
-`tik notify` runs a local notifier that re-derives and verifies every
+`tik-server notify` runs a local notifier that re-derives and verifies every
 ticket whose log changed and pushes a hint of each stage change to the
 sessions that asked for it, over a Unix socket only your user can reach:
 
 ```sh
-tik notify --config ~/.config/tik/notify.edn
+tik-server notify --config ~/.config/tik/notify.edn
 ```
 
 ```clojure
@@ -81,11 +81,11 @@ tik notify --config ~/.config/tik/notify.edn
           :command ["notify-send" "tik" "{line}"]}]}
 ```
 
-A Claude Code session subscribes by running `tik notify watch` under the
+A Claude Code session subscribes by running `tik-server notify watch` under the
 Monitor tool, which feeds each output line back to Claude:
 
 ```sh
-tik notify watch --store metio --where "fact:request.from=infra.run"
+tik-server notify watch --store metio --where "fact:request.from=infra.run"
 ```
 
 Each line is one JSON hint naming the store, the ticket, its title, the
@@ -97,7 +97,7 @@ A wait on a fact that moves without moving a stage, such as a pull request
 leaving the merge queue, names the fact with `--facts`:
 
 ```sh
-tik notify watch --store metio --where "fact:pr.url" --facts merge.queue,merge.commit
+tik-server notify watch --store metio --where "fact:pr.url" --facts merge.queue,merge.commit
 ```
 
 The subscriber then also receives a hint when one of those facts changes
@@ -108,14 +108,14 @@ stage moved. A path covers the facts below it, so `--facts merge` wakes on
 value, and comes only from events whose signatures verify, like every other
 hint. A subscriber without `--facts` receives exactly the stage hints it
 always did. A notifier too old to route fact changes acknowledges the
-subscription without naming the facts, and `tik notify watch --facts`
+subscription without naming the facts, and `tik-server notify watch --facts`
 refuses to run against it. A configured sink takes the same list as
 `:facts ["merge.queue"]`, and `{facts}` in its command names the changed
-ones. The decision is [ADR 0049](/decisions/0049-a-bridge-commits-what-it-wrote-and-a-hint-may-name-changed-facts/). `tik notify channel` delivers the same
+ones. The decision is [ADR 0049](/decisions/0049-a-bridge-commits-what-it-wrote-and-a-hint-may-name-changed-facts/). `tik-server notify channel` delivers the same
 hints as a Claude Code channel to a session started with
 `--dangerously-load-development-channels server:<name>`. The channel
 speaks only the legacy `initialize` handshake and answers `server/discover`
-with -32601. It reads at most 1 MiB per stdin line, like `tik mcp`: a
+with -32601. It reads at most 1 MiB per stdin line, like `tik-server mcp`: a
 longer line, or one that is not valid JSON, answers a parse error (-32700)
 whose `data.rule` names the rule, and the next line is read. Hints sent while
 nobody was subscribed are not replayed, so keep a slow fallback poll. The

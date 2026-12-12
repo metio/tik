@@ -1,38 +1,28 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.main.server
-  "The AOT entry point of a server-only native image, built to measure
-  what splitting the binary would gain (ADR 0048). It runs the
-  long-running verbs only. tik.backend runs a single-store pipeline and
-  tik.mcp every tool through tik.cli/run-argv in process, so the whole
-  verb table is still reachable from here."
+  "The AOT entry point of tik-server (ADR 0048), whose verbs are
+  tik.server's. It closes the dynamic seams those verbs reach via
+  requiring-resolve, as tik.main.cli does for the CLI, because GraalVM's
+  closed world needs every namespace on the table at build time."
   (:require [briko.composite.bc]
             [briko.http]
             [briko.json]
             [cheshire.core]
             [cheshire.factory]
             [org.httpkit.server]
-            [tik.backend]
             [tik.cache-row]
-            [tik.cli :as cli]
             [tik.cli-core :refer [process-exit!]]
-            [tik.mcp]
-            [tik.notifier]
-            [tik.serve]
+            [tik.self :as self]
+            [tik.server :as server]
             [tik.store.sqlite-jdbc])
   (:gen-class))
 
-(def verbs
-  "The verbs this image runs."
-  #{"serve" "backend" "notify" "mcp"})
-
 (defn -main
-  "Run one server verb; any other verb belongs to the tik CLI."
+  "Run one server verb and exit, except serve, whose HTTP threads keep the
+  process alive."
   [& args]
-  (if-not (verbs (first args))
-    (binding [*out* *err*]
-      (println "usage: tik-server serve|backend|notify|mcp …")
-      (process-exit! 2))
-    (do (apply cli/-main args)
-        ;; httpkit's thread pool (serve) is non-daemon
-        (if (= "serve" (first args)) (flush) (process-exit! 0)))))
+  (self/verify-cli-build!)
+  (server/run (vec args))
+  ;; httpkit's thread pool (serve) is non-daemon
+  (if (= "serve" (first args)) (flush) (process-exit! 0)))
