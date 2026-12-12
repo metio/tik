@@ -340,6 +340,55 @@
         (is (= 1 (:exit res)) (str (:out res) (:err res)))
         (is (not (.exists (io/file (:root b) "remote.edn"))))))))
 
+(defn- login-page
+  "A transport that answers every request 200 with an HTML page, as a
+  reverse proxy's sign-in page or a captive portal does."
+  []
+  (fake/transport [[(constantly true)
+                    (constantly {:status 200
+                                 :headers {"content-type" "text/html; charset=utf-8"}
+                                 :body "<html>login</html>"})]]))
+
+(deftest an-answer-that-is-not-a-sync-message-is-refused-as-malformed
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        pinned (:trust (remote/read-remote (:root a)))
+        actors (slurp (io/file (:root a) "actors"))
+        ids (event-ids (:root a))]
+    (testing "remote trust --accept pins nothing"
+      (let [res (run-through a (login-page) "remote" "trust" "--accept")]
+        (is (= 1 (:exit res)) (str (:out res) (:err res)))
+        (is (str/includes? (:err res) "malformed") (:err res))
+        (is (= pinned (:trust (remote/read-remote (:root a)))))
+        (is (= actors (slurp (io/file (:root a) "actors"))))))
+    (testing "a pull names a server that does not answer the sync API"
+      (let [res (run-through a (login-page) "sync")]
+        (is (= 1 (:exit res)) (str (:out res) (:err res)))
+        (is (str/includes? (:err res) "malformed") (:err res))
+        (is (not (str/includes? (:err res) "trust inputs differ")) (:err res))
+        (is (= ids (event-ids (:root a))))))
+    (testing "a submit answered by a sign-in page leaves the outbox as it was"
+      (reset! (:up a) false)
+      (is (zero? (:exit (run a "set" (first (:tickets srv)) "note=behind-a-proxy"))))
+      (reset! (:up a) true)
+      (let [pending (replica/pending (:root a))
+            thrown (binding [core/*root* (:root a)]
+                     (try (remote/push! {:actor "alice" :key (:key a)} (login-page))
+                          (catch clojure.lang.ExceptionInfo e e)))]
+        (is (= :remote/malformed (:reason (ex-data thrown))) (pr-str thrown))
+        (is (= pending (replica/pending (:root a))))))
+    (testing "the ex-info of the call names :remote/malformed"
+      (let [c {:url url :origin url :actor "alice" :key (:key a) :transport (login-page)}]
+        (is (= :remote/malformed (:reason (ex-data (try (remote/call c :get "v1/heads")
+                                                        (catch clojure.lang.ExceptionInfo e e))))))))
+    (testing "a refusal that is not a sync message still names its status"
+      (let [c {:url url :origin url :actor "alice" :key (:key a)
+               :transport (fake/transport [[(constantly true)
+                                            (constantly {:status 502 :headers {"content-type" "text/html"}
+                                                         :body "<html>bad gateway</html>"})]])}]
+        (is (= [502 nil] (remote/call c :get "v1/heads")))))
+    (is (zero? (:exit (run a "sync"))) "the replica pulls again once the server answers")))
+
 (deftest a-server-that-takes-back-an-event-is-refused-as-a-rollback
   (let [srv (server)
         a (clone! (replica srv "alice"))
