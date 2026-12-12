@@ -382,7 +382,7 @@
   streak (see tik.forge), and with a :pulls block every unsettled ticket
   whose github.com pull request changed has its own probe re-run (see
   tik.bridge-pulls). Without --webhook it polls once and exits; schedule
-  it from a timer or `tik backend`. A poll skips a repository whose runs
+  it from a timer or `tik-server backend`. A poll skips a repository whose runs
   answer 304 to the ETag of its last sync (tik.bridge-actions). Pull
   requests are only polled.
   With --delivery it syncs the one workflow a GitHub `workflow_run`

@@ -7,6 +7,8 @@
   router in process. A replica's network can be cut, so writing while
   disconnected and converging afterwards is tested end to end."
   (:require [briko.http.fake :as fake]
+            [briko.paths :as paths]
+            [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -18,15 +20,18 @@
             [tik.dag :as dag]
             [tik.harness :as h]
             [tik.mcp-auth :as auth]
+            [tik.remote :as remote]
             [tik.replica-store :as replica]
             [tik.serve :as serve]
             [tik.sign :as sign]
+            [tik.store-registry :as registry]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire])
   (:import (java.io ByteArrayInputStream InputStream)
            (java.net URI)
-           (java.time Duration Instant)))
+           (java.time Duration Instant)
+           (java.util Base64)))
 
 (def ^:private url "http://127.0.0.1:7777/s/t")
 
@@ -199,6 +204,24 @@
               "its signature follows it"))
         (is (= (get (event-ids (:root srv)) t2) (get (event-ids (:root a)) t2)))))))
 
+(deftest a-verb-that-ends-through-exit-submits-what-it-wrote
+  ;; tik submit, import --verify and the bridges end with exit! even on
+  ;; success; the outbox must leave the replica all the same
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))
+        p (let [{:keys [exit out err]} (run a "prepare" "set" t "outcome=shipped it" "--format" "json")]
+            (is (zero? exit) err)
+            (json/parse-string out))
+        ev (get p "event-base64")
+        sig (.encodeToString (Base64/getEncoder)
+                             (sign/sign-bytes (:key a) (.decode (Base64/getDecoder) ^String ev)))
+        res (run a "submit" t ev sig "--as" "alice")]
+    (is (zero? (:exit res)) (str (:out res) (:err res)))
+    (is (empty? (replica/pending (:root a))) "the event and its signature left the outbox")
+    (is (contains? (get (event-ids (:root srv)) t) (get p "id")))
+    (is (= (sidecar-set (:root srv)) (sidecar-set (:root a))))))
+
 (deftest a-replica-works-offline-and-submits-on-sync
   (let [srv (server)
         a (clone! (replica srv "alice"))
@@ -249,6 +272,54 @@
       (spit held "{:reviewer #{\"alice\"}}")
       (is (zero? (:exit (run a "sync"))))
       (is (not (.exists held))))))
+
+(defn- misstating
+  "A transport to `srv` whose v1/trust answers name the digests of
+  `stated` (name → digest) in place of the ones of the bytes beside them,
+  as a lying server or anything on an http path would."
+  [srv stated]
+  (fake/transport [[(constantly true)
+                    (fn [hop]
+                      (let [a (hop-answer ((:router srv) (ring-request hop)))]
+                        (if (str/ends-with? (.getRawPath (URI. (:url hop))) "/v1/trust")
+                          (let [msg (wire/decode (:body a))
+                                lie (fn [in] (assoc in "digest" (get stated (get in "name") (get in "digest"))))]
+                            (assoc a :body (wire/encode (update msg "inputs" #(mapv lie %)))))
+                          a)))]]))
+
+(defn- run-through
+  "tik `argv` in the replica `r` as its actor, through `transport`."
+  [{:keys [root actor key]} transport & argv]
+  (binding [core/*root* root]
+    (cli/run-argv (into (mapv str argv) ["--actor" actor "--key" key]) {:transport transport})))
+
+(deftest a-trust-input-under-a-misstated-digest-is-refused
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        eve (get-in srv [:keys "eve"])
+        actors (io/file (:root a) "actors")
+        pinned (:trust (remote/read-remote (:root a)))
+        lying (misstating srv pinned)]
+    (spit (io/file (:root srv) "actors")
+          (str (sign/allowed-signers-line "alice" (sign/pubkey eve)) "\n") :append true)
+    (testing "a pull refuses actors served under the pinned digest of other bytes"
+      (let [held (slurp actors)
+            res (run-through a lying "sync")]
+        (is (= 1 (:exit res)) (str (:out res) (:err res)))
+        (is (str/includes? (:err res) "actors") (:err res))
+        (is (= held (slurp actors)) "the replica keeps its pinned actors")))
+    (testing "remote trust --accept pins nothing a lying server states"
+      (let [held (slurp actors)]
+        (is (= 1 (:exit (run-through a lying "remote" "trust" "--accept"))))
+        (is (= held (slurp actors)))
+        (is (= pinned (:trust (remote/read-remote (:root a)))))))
+    (testing "a clone refuses an input whose stated digest is not that of its bytes"
+      (let [b (replica srv "bob")
+            res (binding [core/*root* nil]
+                  (cli/run-argv ["clone" url (:root b) "--accept-trust" "--actor" "bob" "--key" (:key b)]
+                                {:transport lying}))]
+        (is (= 1 (:exit res)) (str (:out res) (:err res)))
+        (is (not (.exists (io/file (:root b) "remote.edn"))))))))
 
 (deftest a-server-that-takes-back-an-event-is-refused-as-a-rollback
   (let [srv (server)
@@ -348,14 +419,14 @@
 
 (deftest a-url-root-names-a-replica-directory-per-server-and-store
   (testing "a URL in TIK_ROOT"
-    (is (core/url-root? "https://tik.example.org/s/metio"))
-    (is (not (core/url-root? "/home/me/store")))
-    (is (str/ends-with? (core/url-replica-dir "https://tik.example.org/s/metio") "/tik/remotes/tik.example.org/metio"))
-    (is (str/ends-with? (core/url-replica-dir "http://127.0.0.1:7777") "/tik/remotes/127.0.0.1_7777/_"))
-    (is (str/ends-with? (core/url-replica-dir "https://h/s/a..b") "/tik/remotes/h/a..b"))
+    (is (replica/url-root? "https://tik.example.org/s/metio"))
+    (is (not (replica/url-root? "/home/me/store")))
+    (is (str/ends-with? (replica/url-replica-dir "https://tik.example.org/s/metio") "/tik/remotes/tik.example.org/metio"))
+    (is (str/ends-with? (replica/url-replica-dir "http://127.0.0.1:7777") "/tik/remotes/127.0.0.1_7777/_"))
+    (is (str/ends-with? (replica/url-replica-dir "https://h/s/a..b") "/tik/remotes/h/a..b"))
     (testing "no store name climbs out of the remotes directory"
-      (is (str/ends-with? (core/url-replica-dir "https://h/s/..") "/tik/remotes/h/_"))
-      (is (str/ends-with? (core/url-replica-dir "https://h/s/%2e%2e") "/tik/remotes/h/_")))))
+      (is (str/ends-with? (replica/url-replica-dir "https://h/s/..") "/tik/remotes/h/_"))
+      (is (str/ends-with? (replica/url-replica-dir "https://h/s/%2e%2e") "/tik/remotes/h/_")))))
 
 (defn- blob-set
   "Every blob hash the file store at `root` holds, by ticket."
@@ -417,3 +488,44 @@
         (is (= 1 (count (get (blob-set (:root a)) t))) "the blob stays in the replica")
         (let [res (run a "sync")]
           (is (zero? (:exit res)) (:err res)))))))
+
+;; ------------------------------------------------------------ a store named in the registry
+
+(deftest a-registry-entry-by-url-opens-the-store-through-its-replica
+  (let [srv (server)
+        t (first (:tickets srv))
+        cfg (h/temp-dir! "tik-registry")
+        registry-of (fn [actor]
+                      (let [f (io/file cfg (str actor ".edn"))]
+                        (spit f (pr-str {:stores {:hosted {:url url :org "o" :actor actor
+                                                           :key (get-in srv [:keys actor])}}}))
+                        (str f)))
+        up (atom true)
+        tik (fn [& argv]
+              (binding [core/*root* nil]
+                (cli/run-argv (into ["--store" "hosted"] (map str) argv) {:transport (network srv up)})))]
+    (testing "an entry whose actor the server does not grant clones nothing"
+      (with-redefs [registry/path (constantly (registry-of "eve"))
+                    paths/state-home (constantly (str (h/temp-dir! "tik-state")))]
+        (let [res (tik "ls")]
+          (is (= 1 (:exit res)) (str (:out res) (:err res)))
+          (is (not (.exists (io/file (replica/url-replica-dir url))))))))
+    (with-redefs [registry/path (constantly (registry-of "bob"))
+                  paths/state-home (constantly (str (h/temp-dir! "tik-state")))]
+      (let [dir (replica/url-replica-dir url)]
+        (testing "the entry resolves to the replica directory a URL in TIK_ROOT stands for"
+          (is (= dir (:root (registry/lookup (registry/read-registry) "hosted")))))
+        (testing "the first use clones the store into it"
+          (let [res (tik "ls")]
+            (is (zero? (:exit res)) (str (:out res) (:err res)))
+            (is (.isFile (io/file dir "remote.edn")))
+            (is (= (event-ids (:root srv)) (event-ids dir)))))
+        (testing "the entry's actor and key sign what the replica writes and submits"
+          (let [res (tik "set" t "note=from-the-registry")]
+            (is (zero? (:exit res)) (:err res)))
+          (is (empty? (replica/pending dir)))
+          (is (= (event-ids (:root srv)) (event-ids dir)))
+          (let [out (:out (binding [core/*root* (:root srv)] (cli/run-argv ["status" (str t)])))]
+            (is (re-find #"\[:note\] = :from-the-registry \(by bob\)" out) out)))
+        (testing "store which names the entry inside its replica"
+          (is (= "hosted\n" (:out (tik "store" "which")))))))))

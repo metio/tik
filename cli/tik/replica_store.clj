@@ -20,14 +20,39 @@
   replica's set for .tik-refused/, with its reason beside it.
 
   Events pulled from the server are appended to the file store directly
-  and never enter the outbox."
+  and never enter the outbox.
+
+  A store named by URL, in TIK_ROOT or in an entry of the host's store
+  registry (tik.store-registry), has its replica in a directory of its
+  own under $XDG_STATE_HOME (`url-replica-dir`)."
   (:require [briko.fs :as bfs]
+            [briko.paths :as paths]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.store.protocol :as p])
   (:import (java.io File)))
 
 (set! *warn-on-reflection* true)
+
+(defn url-root?
+  "Whether `v`, a value of TIK_ROOT, names a remote store by URL instead
+  of a directory (ADR 0050 part 1)."
+  [v]
+  (boolean (and (string? v) (re-find #"^https?://" v))))
+
+(defn url-replica-dir
+  "The replica directory the store at `url` has on this host:
+  $XDG_STATE_HOME/tik/remotes/<host>[_<port>]/<store>/, the store being
+  the name after /s/ in its path, or _ for a server serving one store.
+  Created and cloned on first use (tik.remote)."
+  [url]
+  (let [u (java.net.URI. (str url))
+        host (str (.getHost u) (when (pos? (.getPort u)) (str "_" (.getPort u))))
+        store (or (second (re-find #"/s/([^/]+)" (str (.getPath u)))) "_")
+        ;; one path segment each, never . or .., so no URL climbs out
+        safe #(let [v (str/replace % #"[^A-Za-z0-9._-]" "_")]
+                (if (re-matches #"\.*" v) "_" v))]
+    (str (io/file (paths/state-home) "tik" "remotes" (safe host) (safe store)))))
 
 (defn outbox-dir
   "The outbox of the replica at `root`."

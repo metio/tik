@@ -49,6 +49,7 @@
             [tik.render :refer [emit-data]]
             [tik.replica-store :as replica]
             [tik.store.file :as fstore]
+            [tik.store-registry :as registry]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire])
   (:import (java.io File)
@@ -155,7 +156,8 @@
   assertions name, the actor and key that sign them, and the briko.http
   transport (nil for the network)."
   [cfg opts transport]
-  (let [actor (or (:actor opts) (context/env "TIK_ACTOR"))
+  (let [actor (or (:actor opts) (context/env "TIK_ACTOR")
+                  (:actor (when-not context/*store* (registry/named-entry))))
         key (core/signing-key opts)]
     (when (str/blank? actor) (die "a replica signs every request as its actor: --actor or TIK_ACTOR"))
     (when-not key (die "a replica signs every request with its actor's key: --key or TIK_KEY"))
@@ -203,7 +205,11 @@
 
 ;; ------------------------------------------------------------ trust
 
-(defn- pins-of [inputs] (into (sorted-map) (map (juxt #(get % "name") #(get % "digest"))) inputs))
+(defn- pins-of
+  "name → digest of the trust inputs `inputs`, each digest computed from
+  the bytes rather than taken from what the server states."
+  [inputs]
+  (into (sorted-map) (map (juxt #(get % "name") #(canonical/address-of-bytes (get % "bytes")))) inputs))
 
 (defn- pins-digest [pins]
   (wire/trust-digest (map (fn [[n d]] {"name" n "digest" d}) pins)))
@@ -229,9 +235,17 @@
            {:reason :remote/trust-changed :pinned pinned :served served}))
 
 (defn- write-trust!
-  "Make the replica's trust inputs exactly the served `inputs`: write each
-  whose bytes differ and remove every one the server no longer serves."
-  [s inputs]
+  "Make the trust inputs of the store `s` exactly the served `inputs`:
+  write each whose bytes differ and remove every one the server no longer
+  serves. Every input must hash to the digest `pins` holds for its name,
+  or nothing is written: the pin, not the server, decides which bytes a
+  replica trusts."
+  [s pins inputs]
+  (doseq [{:strs [name bytes]} inputs]
+    (when-not (= (get pins name) (canonical/address-of-bytes bytes))
+      (throw (ex-info (str "the server's trust input " name " does not hash to its pin "
+                           (or (get pins name) "(none)") "; nothing was written")
+                      {:reason :remote/trust-changed :name name}))))
   (doseq [{:strs [name bytes]} inputs]
     (when-not (let [^bytes held (store/trust-input-bytes s name)]
                 (and held (java.util.Arrays/equals held ^bytes bytes)))
@@ -240,7 +254,25 @@
     (doseq [n (store/trust-input-names s) :when (not (contains? served n))]
       (store/delete-trust-input! s n))))
 
-(defn- fetch-trust [c] (get (ok! c "v1/trust" (call c :get "v1/trust")) "inputs"))
+(defn- fetch-trust
+  "The server's trust inputs, each checked to be a named byte string
+  whose stated digest is the digest of its bytes. A server that names
+  other bytes' digest is refused: a replica compares its pins with what
+  it receives, never with what it is told it receives."
+  [c]
+  (let [inputs (get (ok! c "v1/trust" (call c :get "v1/trust")) "inputs")]
+    (when-not (and (sequential? inputs)
+                   (every? #(and (map? %) (string? (get % "name")) (bytes? (get % "bytes"))) inputs)
+                   (or (empty? inputs) (apply distinct? (map #(get % "name") inputs))))
+      (throw (ex-info (str (:url c) " answered v1/trust with a malformed message")
+                      {:reason :remote/malformed})))
+    (doseq [{:strs [name bytes digest]} inputs
+            :let [real (canonical/address-of-bytes bytes)]
+            :when (not= digest real)]
+      (throw (ex-info (str (:url c) " states the digest " digest " for its trust input " name
+                           ", whose bytes hash to " real "; nothing was pulled or pinned")
+                      {:reason :remote/trust-misstated :name name :stated digest :digest real})))
+    inputs))
 
 (defn- ensure-trust!
   "Check the server's trust inputs against the pins of `cfg` when the
@@ -252,7 +284,7 @@
       (let [inputs (fetch-trust c)
             served (pins-of inputs)]
         (when (not= pins served) (throw (trust-changed pins served)))
-        (write-trust! s inputs)))))
+        (write-trust! s pins inputs)))))
 
 ;; ------------------------------------------------------------ definitions
 
@@ -531,11 +563,13 @@
 (declare clone!)
 
 (defn- ensure-url-replica!
-  "Clone the replica a URL in TIK_ROOT stands for on first use, pinning
-  the trust inputs it serves then and saying so (trust on first use)."
+  "Clone the replica a URL in TIK_ROOT, or the :url of the registry entry
+  --store or TIK_STORE names, stands for on first use, pinning the trust
+  inputs it serves then and saying so (trust on first use)."
   [opts transport]
-  (let [url (context/env "TIK_ROOT")]
-    (when (and (core/url-root? url) (not (.isFile (remote-file (core/root)))))
+  (let [r (context/env "TIK_ROOT")
+        url (if (replica/url-root? r) r (:url (registry/named-entry)))]
+    (when (and url (not (.isFile (remote-file (core/root)))))
       (warn "cloning " url " into " (core/root) " and pinning the trust inputs it serves now")
       (clone! url (core/root) (assoc opts :accept-trust true) transport))))
 
@@ -626,7 +660,7 @@
         (when-not (confirmed? opts "pin them and clone?")
           (core/delete-tree-quietly! d)
           (die "tik clone: the trust inputs were not accepted; re-run with --accept-trust once you checked them"))
-        (write-trust! (fstore/file-store (str d)) inputs)
+        (write-trust! (fstore/file-store (str d)) (pins-of inputs) inputs)
         (.mkdirs (io/file d "tickets"))
         (write-remote! (str d) (assoc cfg :trust (pins-of inputs)))
         (pull! opts transport)))))
@@ -681,7 +715,7 @@
       (do (println (ex-message (trust-changed pins served)))
           (doseq [l (describe-trust inputs)] (println l))
           (if (:accept opts)
-            (do (write-trust! (core/the-store) inputs)
+            (do (write-trust! (core/the-store) served inputs)
                 (write-remote! root (assoc cfg :trust served))
                 (println "pinned the served trust inputs"))
             (core/exit! 3))))))

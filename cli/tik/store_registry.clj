@@ -12,9 +12,17 @@
   Each entry names a store on this host's disk (`:root`, the store root
   itself: a `.tik` directory or one holding `tickets/` or `tik.db`) or a
   store a tik server serves (`:url`), the organisation it belongs to and
-  the actor this host acts as in it. `:key`, `:mcp-token-file` and
-  `:board` are read only by `tik-server backend`, which serves the stores its
-  config names from here.
+  the actor this host acts as in it. For a store on disk, `:key`,
+  `:mcp-token-file` and `:board` are read only by `tik-server backend`, which
+  serves the stores its config names from here.
+
+  A store named by `:url` is opened through its replica, the same
+  directory a URL in TIK_ROOT stands for (tik.replica-store
+  `url-replica-dir`), cloned on first use (tik.remote). Its `:actor` and
+  `:key` sign the connection assertions this host sends to the server and
+  the events it writes, unless --actor, TIK_ACTOR, --key or TIK_KEY name
+  others. `:key` is a file path or a secret spec reading a file, a
+  credential or a command (briko.secret).
 
   The CLI picks its store in this order: TIK_ROOT; then the store named by
   `tik --store <name>` or TIK_STORE, the flag first; then the upward
@@ -24,11 +32,13 @@
   name rather than resolving a name it may have misread."
   (:require [briko.net :as net]
             [briko.paths :as paths]
+            [briko.secret :as secret]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.context :as context]
-            [tik.identity :as identity])
+            [tik.identity :as identity]
+            [tik.replica-store :as replica])
   (:import (java.net URI)))
 
 (def name-pattern
@@ -61,6 +71,13 @@
       (.getRawUserInfo u) "may not carry credentials"
       (or (.getRawQuery u) (.getRawFragment u)) "may not carry a query or fragment")))
 
+(defn- key-spec?
+  "Whether x names a signing key: a path, or a secret spec reading a
+  file, a credential or a command."
+  [x]
+  (or (text? x)
+      (and (secret/spec? x) (some #{:file :credential :command} (keys x)))))
+
 (defn- unknown [allowed m]
   (seq (sort (map pr-str (remove allowed (keys m))))))
 
@@ -85,6 +102,9 @@
 
         (and (contains? e :url) (url-problem (:url e)))
         (conj (str p ": :url " (pr-str (:url e)) " " (url-problem (:url e))))
+
+        (and (contains? e :url) (contains? e :key) (not (key-spec? (:key e))))
+        (conj (str p ": :key must be a file path, {:file …}, {:credential …} or {:command …}"))
 
         (not (text? (:org e)))
         (conj (str p ": needs :org, the organisation the store belongs to"))
@@ -159,9 +179,9 @@
     (when-not (str/blank? n) n)))
 
 (defn lookup
-  "The entry named `n` in `reg`, with :name added and :root canonical.
-  Throws when the registry is absent, the name unknown, or the entry a
-  remote store, which this tik cannot open."
+  "The entry named `n` in `reg`, with :name added and :root canonical; an
+  entry naming a remote store by :url gets the directory of its replica
+  as :root. Throws when the registry is absent or the name unknown."
   [reg n]
   (let [f (path)]
     (when-not (re-matches name-pattern (str n))
@@ -178,9 +198,7 @@
                         {:reason :registry/unknown-store :name n :path f}))
 
         (:url e)
-        (throw (ex-info (str "store " n " is served at " (:url e)
-                             "; this tik has no remote mode to open it with (ADR 0050 part 10, step 4)")
-                        {:reason :registry/remote-store :name n :url (:url e)}))
+        (assoc e :name n :root (replica/url-replica-dir (:url e)))
 
         :else (assoc e :name n :root (canonical-root (:root e)))))))
 
@@ -193,11 +211,53 @@
       (lookup (read-registry) n))))
 
 (defn entry-for-root
-  "The name and entry of the registered local store whose root is `root`,
-  or nil when the registry names none (or does not exist)."
+  "The name and entry of the registered store whose root is `root`, a
+  store on disk or the replica of a store named by :url, or nil when the
+  registry names none (or does not exist)."
   [reg root]
   (when (and reg root)
-    (let [r (canonical-root root)]
+    (let [r (canonical-root root)
+          root-of #(if (:url %) (replica/url-replica-dir (:url %)) (:root %))]
       (first (for [[n e] (sort-by (comp name key) (:stores reg))
-                   :when (and (:root e) (= r (canonical-root (:root e))))]
+                   :when (and (map? e) (text? (root-of e)) (= r (canonical-root (root-of e))))]
                (assoc e :name (name n) :root r))))))
+
+(def ^:private remote-keys
+  "The key file each :key spec of a remote entry resolved to in this
+  process, so a command that signs several times runs a key command once."
+  (atom {}))
+
+(defn- private-dir
+  "A new directory only its owner can enter, removed when the process
+  exits, for a key a command printed."
+  ^java.io.File []
+  (let [d (.toFile (java.nio.file.Files/createTempDirectory
+                    "tik-key"
+                    (into-array java.nio.file.attribute.FileAttribute
+                                [(java.nio.file.attribute.PosixFilePermissions/asFileAttribute
+                                  (java.nio.file.attribute.PosixFilePermissions/fromString "rwx------"))])))]
+    (.deleteOnExit d)
+    d))
+
+(defn remote-key
+  "The key file of the remote store entry `e` (one `lookup` returned), or
+  nil when it is no :url entry or names no :key. A path or {:file …} is
+  that file, with a leading ~ expanded; {:credential …} the credential's
+  file; {:command …} a file holding what the command printed, in a
+  private directory removed when the process exits."
+  [e]
+  (when (and (:url e) (some? (:key e)))
+    (let [spec (let [k (:key e)]
+                 (cond (string? k) (paths/expand-home k)
+                       (and (map? k) (string? (:file k))) (update k :file paths/expand-home)
+                       :else k))]
+      (or (get @remote-keys spec)
+          (let [what (str "store " (:name e) " :key")
+                f (if (and (map? spec) (contains? spec :command))
+                    (let [d (private-dir)
+                          p (secret/materialize-file what spec (str d) "key")]
+                      (.deleteOnExit (java.io.File. (str p)))
+                      p)
+                    (secret/materialize-file what spec nil "key"))]
+            (swap! remote-keys assoc spec (str f))
+            (str f))))))

@@ -66,28 +66,6 @@
 
 (def ^:private discovered-root (delay (discover-root)))
 
-(defn url-root?
-  "Whether TIK_ROOT's value `v` names a remote store by URL instead of a
-  directory (ADR 0050 part 1)."
-  [v]
-  (boolean (and (string? v) (re-find #"^https?://" v))))
-
-(defn url-replica-dir
-  "The replica directory a URL in TIK_ROOT stands for:
-  $XDG_STATE_HOME/tik/remotes/<host>[_<port>]/<store>/, the store being
-  the name after /s/ in its path, or _ for a server serving one store.
-  Created and cloned on first use (tik.remote)."
-  [url]
-  (let [u (java.net.URI. (str url))
-        host (str (.getHost u) (when (pos? (.getPort u)) (str "_" (.getPort u))))
-        store (or (second (re-find #"/s/([^/]+)" (str (.getPath u)))) "_")
-        ;; one path segment each, never . or .., so no URL climbs out
-        safe #(let [v (str/replace % #"[^A-Za-z0-9._-]" "_")]
-                (if (re-matches #"\.*" v) "_" v))
-        state (or (not-empty (System/getenv "XDG_STATE_HOME"))
-                  (str (io/file (System/getProperty "user.home") ".local" "state")))]
-    (str (io/file state "tik" "remotes" (safe host) (safe store)))))
-
 (def ^:dynamic *root*
   "A store root bound for one stretch of work inside a process that serves
   several stores (the notifier); nil everywhere else."
@@ -108,7 +86,7 @@
     *root* *root*
     :else (let [r (context/env "TIK_ROOT")]
             (cond
-              (url-root? r) (url-replica-dir r)
+              (replica/url-root? r) (replica/url-replica-dir r)
               r r
               :else (or (:root (registry/named-entry)) @discovered-root ".")))))
 
@@ -435,7 +413,9 @@
         fs))))
 
 (defn signing-key
-  "The key file a write signs with: --key, else TIK_KEY. Inside a store
+  "The key file a write signs with: --key, else TIK_KEY, else the :key of
+  the remote store the registry names for this invocation (a :url entry;
+  a store on disk takes its key from --key or TIK_KEY only). Inside a store
   context of a multi-store backend it is that store's key and nothing
   else: a --key naming another file is refused, so no argument can make
   one store's event carry another store's signature."
@@ -446,7 +426,10 @@
       (die (str "store " (:name context/*store*) " signs only with its own key;"
                 " --key is refused here")))
     (let [k (if context/*store* bound (or given (context/env "TIK_KEY")))]
-      (when-not (str/blank? k) k))))
+      (cond
+        (not (str/blank? k)) k
+        context/*store* nil
+        :else (registry/remote-key (registry/named-entry))))))
 
 (defn put-signature!
   "Sign `bytes` and store the detached sidecar through the backend seam —
@@ -771,7 +754,7 @@
   "The derivation cache entries one command read together for the tickets
   it is about to show, as {:ids #{id} :entries {id entry}} with ids as
   strings; nil outside call-with-cache-rows. It is bound for the extent of
-  that one command, so a long-running process (the MCP server, tik serve)
+  that one command, so a long-running process (the MCP server, tik-server serve)
   never answers a later command from an earlier command's reading."
   nil)
 

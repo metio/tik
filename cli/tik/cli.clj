@@ -523,8 +523,17 @@
   ;; a replica of a remote store pulls before the verb and submits
   ;; what it wrote after (ADR 0050); any other store is left alone
   (remote/before-command! cmd parsed)
-  (let [result (run-command cmd parsed)]
-    (remote/after-command! cmd parsed)
+  ;; a verb may end through exit! (submit, import --verify, the bridges)
+  ;; and the binary's exit! never returns, so the submit runs inside the
+  ;; exit as well as after a return, once, whatever the exit code
+  (let [submitted? (volatile! false)
+        submit! #(when-not @submitted?
+                   (vreset! submitted? true)
+                   (remote/after-command! cmd parsed))
+        exit-fn *exit-fn*
+        result (binding [*exit-fn* (fn [code] (submit!) (exit-fn code))]
+                 (run-command cmd parsed))]
+    (submit!)
     result))
 
 (defn- run-command

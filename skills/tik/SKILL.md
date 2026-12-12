@@ -20,7 +20,9 @@ stages **derive themselves**. You never set a status.
 A directory is a store if it (or an ancestor) holds `tickets/`, a `tik.db`,
 or `.tik/`. Commands find it git-style: `TIK_ROOT` env wins, then the store
 `tik --store <name> …` (before the verb) or `TIK_STORE` names in the host's
-registry `~/.config/tik/stores.edn`, whose entry also supplies the actor,
+registry `~/.config/tik/stores.edn`, whose entry also supplies the actor
+(an entry with `:url` opens a replica of that server's store, cloned on
+first use, and its `:key` signs there),
 else the nearest ancestor with such a marker, else the current directory.
 `tik store which` names the registered store a command here acts on and
 exits 1 when there is none. Signing
@@ -570,7 +572,11 @@ which admits exactly the actions its actor may take on a ticket right now.
   to `.tik-refused/`. `tik outbox` names what is pending or refused and
   why, `tik sync` submits and pulls, and a pull that reports changed
   trust inputs needs the maintainer, never `tik remote trust --accept`
-  run on your own judgement.
+  run on your own judgement. The replica hashes every trust input it
+  receives: a server that states a digest its bytes do not have is
+  refused outright (`:remote/trust-misstated`), which `--accept` does not
+  override; report it to the maintainer as a server that cannot be
+  trusted.
 - Both servers also serve this skill over MCP (the Skills extension,
   `skill://tik/SKILL.md`), so a client that registers one lists it as
   `<server>:tik`, the copy matching that server's version. Its manifest

@@ -14,6 +14,7 @@
             [clojure.test :refer [deftest is testing]]
             [tik.backend-stores :as stores]
             [tik.harness :as h]
+            [tik.replica-store :as replica]
             [tik.store-registry :as registry]))
 
 ;; ------------------------------------------------------------ the file
@@ -47,10 +48,43 @@
       (is (str/includes? (problems {:a (dissoc ok :org)}) "needs :org"))
       (is (str/includes? (problems {:a (assoc ok :actor "a,b")}) "needs :actor"))
       (is (str/includes? (problems {:a (assoc ok :token "x")}) "unknown key(s) :token")))
+    (testing "the key of a remote store"
+      (let [u {:url "https://x.example/s/a" :org "o" :actor "a"}]
+        (is (empty? (registry/check {:stores {:a (assoc u :key "~/.ssh/k")}})))
+        (is (empty? (registry/check {:stores {:a (assoc u :key {:command ["pass" "k"]})}})))
+        (is (str/includes? (problems {:a (assoc u :key {:env "K"})}) "store a: :key must be"))
+        (is (str/includes? (problems {:a (assoc u :key "")}) "store a: :key must be"))))
     (testing "two names for one store"
       (is (str/includes? (problems {:a ok :b (assoc ok :root "/srv/a/../a")}) "stores a and b name the same root"))
       (let [u {:url "https://x.example/s/a" :org "o" :actor "a"}]
         (is (str/includes? (problems {:a u :b u}) "name the same url"))))))
+
+(deftest a-remote-entry-resolves-to-its-replica-directory
+  (let [reg {:stores {:hosted {:url "https://tik.example.org/s/metio" :org "o" :actor "seb"}}}
+        e (registry/lookup reg "hosted")]
+    (is (= (replica/url-replica-dir "https://tik.example.org/s/metio") (:root e)))
+    (is (= {:name "hosted" :url "https://tik.example.org/s/metio" :org "o" :actor "seb"}
+           (dissoc e :root)))
+    (testing "which is the root store which recognises"
+      (is (= "hosted" (:name (registry/entry-for-root reg (:root e))))))))
+
+(deftest a-remote-entry-names-its-key-file
+  (let [k (io/file (h/temp-dir! "tik-key") "id")
+        e {:name "hosted" :url "https://tik.example.org/s/metio" :org "o" :actor "seb"}]
+    (spit k "not a real key\n")
+    (is (= (str k) (registry/remote-key (assoc e :key (str k)))))
+    (is (= (str k) (registry/remote-key (assoc e :key {:file (str k)}))))
+    (testing "a command's output lands in a file only its owner reads"
+      (let [p (registry/remote-key (assoc e :key {:command ["echo" "printed key"]}))]
+        (is (= "printed key\n" (slurp p)))
+        (is (= "rwx------" (java.nio.file.attribute.PosixFilePermissions/toString
+                            (java.nio.file.Files/getPosixFilePermissions
+                             (.toPath (.getParentFile (io/file p)))
+                             (make-array java.nio.file.LinkOption 0)))))))
+    (testing "a store on disk and an entry without a key name none"
+      (is (nil? (registry/remote-key (-> e (dissoc :url) (assoc :root "/srv/a" :key (str k))))))
+      (is (nil? (registry/remote-key e)))
+      (is (nil? (registry/remote-key nil))))))
 
 ;; ------------------------------------------------------------ the CLI
 
@@ -83,6 +117,11 @@
 
 (defn- board [r] (str (:out r) (:err r)))
 
+(defn- file-seq-files
+  "The files below `dir`."
+  [dir]
+  (filter #(.isFile ^java.io.File %) (file-seq (io/file dir))))
+
 (deftest resolution-order-is-root-then-name-then-walk
   (let [alpha (store-with! "alpha ticket")
         beta (store-with! "beta ticket")
@@ -109,6 +148,13 @@
         (is (str/includes? out "beta ticket"))
         (is (not (str/includes? out "alpha ticket"))))
       (is (str/includes? (:out (tik cfg walked {"TIK_ROOT" (str beta) "TIK_STORE" "alpha"} "ls")) "beta ticket")))
+    (testing "TIK_ROOT beats the name of a remote store, which is then never cloned"
+      (let [state (h/temp-dir! "tik-state")
+            remote (registry! {:hosted {:url "https://tik.example.org/s/metio" :org "o" :actor "seb"}})
+            r (tik remote walked {"TIK_ROOT" (str beta) "XDG_STATE_HOME" (str state)} "--store" "hosted" "ls")]
+        (is (zero? (:exit r)) (board r))
+        (is (str/includes? (:out r) "beta ticket"))
+        (is (empty? (.list state)))))
     (testing "without a name the walk decides, registry or not"
       (is (str/includes? (:out (tik cfg walked {} "ls")) "walked ticket"))
       (is (str/includes? (:out (tik nil walked {} "ls")) "walked ticket")))
@@ -146,8 +192,14 @@
     (testing "an unknown name"
       (refused (tik cfg cwd {} "--store" "nope" "ls") #"no store named nope .* \(it names alpha, hosted\)")
       (refused (tik cfg cwd {"TIK_STORE" "nope"} "ls") #"no store named nope"))
-    (testing "a remote store, until the CLI has a remote mode"
-      (refused (tik cfg cwd {} "--store" "hosted" "ls") #"served at https://tik.example.org/s/metio"))
+    (testing "a remote store whose server cannot be reached leaves no replica behind"
+      (let [state (h/temp-dir! "tik-state")
+            k (io/file (h/temp-dir! "tik-key") "id")
+            _ (h/keygen! k)
+            down (registry! {:down {:url "http://127.0.0.1:1/s/metio" :org "o" :actor "seb" :key (str k)}})]
+        (refused (tik down cwd {"XDG_STATE_HOME" (str state)} "--store" "down" "ls")
+                 #"cannot reach http://127.0.0.1:1/s/metio")
+        (is (empty? (file-seq-files state)) "the clone that failed removed its directory")))
     (testing "a name that is no store name"
       (refused (tik cfg cwd {} "--store" "../x" "ls") #"is not a store name"))
     (testing "no registry at all"

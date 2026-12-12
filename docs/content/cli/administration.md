@@ -376,7 +376,7 @@ configured with that URL as its origin.
 
 `clone` shows the store's trust inputs (`actors`, `pq-signers`,
 `signatures.edn`, `definitions.edn`, `oidc.edn`, `roles.edn` and the
-issuer keys under `jwks/`) with their digests. It pins them in the
+issuer keys under `jwks/`) with the digests of their bytes. It pins them in the
 replica's `remote.edn` once you accept them, or at once with
 `--accept-trust`, and then pulls every ticket. Each pulled event must have
 canonical bytes that hash to its id, parents the replica holds and the
@@ -387,8 +387,11 @@ stops and names both digests until `tik remote trust --accept` pins the
 served ones. The replica then holds exactly the served trust inputs: the
 accept writes the changed ones and removes those the server no longer
 serves, and a pull removes any trust input the replica holds without a
-pin. A pull is refused as a rollback when the server no longer
-holds an event the replica pulled from it.
+pin. The replica hashes every served input itself and refuses one whose
+stated digest is not that of its bytes; it never writes an input whose
+bytes do not hash to the digest it is pinned under. A pull is refused as
+a rollback when the server no longer holds an event the replica pulled
+from it.
 
 In a replica, every command reads and derives from the replica's own
 events. Before a command runs, the replica pulls when its last pull is
@@ -408,7 +411,9 @@ and every event is named by its content.
 `TIK_ROOT` may name the store's URL instead of a directory. The CLI then
 keeps the replica in `$XDG_STATE_HOME/tik/remotes/<host>_<port>/<store>/`
 and clones it on first use, pinning whatever trust inputs the server
-serves at that moment. `tik remote blob <id> <hash>` fetches one blob into
+serves at that moment. An entry of the host's store registry with `:url`
+opens the same replica by name, `tik --store <name> …` or `TIK_STORE`,
+and signs as the entry's actor with its key. `tik remote blob <id> <hash>` fetches one blob into
 the replica; blobs a replica attaches are uploaded with its next
 submission.
 
