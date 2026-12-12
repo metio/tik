@@ -18,6 +18,7 @@
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.dag :as dag]
+            [tik.event :as event]
             [tik.harness :as h]
             [tik.mcp-auth :as auth]
             [tik.remote :as remote]
@@ -356,6 +357,87 @@
     (let [res (run a "sync")]
       (is (= 1 (:exit res)))
       (is (str/includes? (:err res) "no longer holds") (:err res)))))
+
+;; ------------------------------------------------------------ writes in progress
+
+(defn- pull-during-write
+  "Pull the replica `r` from its server while a write of `event` through
+  its replica store has landed in the file store and not yet returned,
+  comparing every ticket's heads with the server's. Answers the pull's
+  ex-info, or nil."
+  [{:keys [root actor key up srv]} event]
+  (let [inner (fstore/file-store root)
+        landed (promise)
+        release (promise)
+        blocking (reify store/EventStore
+                   (events [_ t] (store/events inner t))
+                   (ticket-ids [_] (store/ticket-ids inner))
+                   (has-event? [_ t id] (store/has-event? inner t id))
+                   (event-bytes [_ t id] (store/event-bytes inner t id))
+                   (put-sidecar! [_ t n b] (store/put-sidecar! inner t n b))
+                   (sidecar-names [_ t] (store/sidecar-names inner t))
+                   (read-sidecar [_ t n] (store/read-sidecar inner t n))
+                   (append! [_ e]
+                     (store/append! inner e)
+                     (deliver landed true)
+                     (deref release 10000 nil)
+                     e))
+        w (future (store/append! (replica/replica-store root blocking) event))]
+    (try
+      (is (deref landed 10000 false) "the write landed in the file store")
+      (io/delete-file (io/file root ".tik-remote-state.edn") true)
+      (io/delete-file (io/file root ".tik-remote-heads.edn") true)
+      (binding [core/*root* root]
+        (try (remote/pull! {:actor actor :key key} (network srv up))
+             nil
+             (catch clojure.lang.ExceptionInfo e e)))
+      (finally
+        (deliver release true)
+        @w))))
+
+(deftest a-pull-beside-a-write-in-progress-takes-it-for-the-replicas-own
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))
+        n (random-uuid)
+        inner (fstore/file-store (:root a))
+        e1 (event/assert-fact {:ticket t :actor "alice" :at (Instant/now)
+                               :parents (dag/heads (store/events inner t))
+                               :path [:note] :value "in progress"})
+        e2 (event/create-ticket {:ticket n :actor "alice" :at (Instant/now)
+                                 :title "in progress" :process :track})]
+    (testing "an event of a ticket the server holds"
+      (let [ex (pull-during-write a e1)]
+        (is (nil? ex) (some-> ex ex-message))
+        (is (contains? (get (replica/pending (:root a)) t) (:event/id e1)))))
+    (testing "the first event of a ticket the server does not list"
+      (let [ex (pull-during-write a e2)]
+        (is (nil? ex) (some-> ex ex-message))
+        (is (contains? (get (replica/pending (:root a)) n) (:event/id e2)))))
+    (testing "both reach the server, signed, with the next sync"
+      (let [s (replica/replica-store (:root a) inner)
+            k (:key a)]
+        (doseq [{:event/keys [ticket id]} [e1 e2]]
+          (store/put-sidecar! s ticket (str id ".sig." (sign/fingerprint (sign/pubkey k)))
+                              (sign/sign-bytes k (store/event-bytes inner ticket id)))))
+      (let [res (run a "sync")] (is (zero? (:exit res)) (str (:out res) (:err res))))
+      (is (empty? (replica/pending (:root a))))
+      (is (= (event-ids (:root a)) (event-ids (:root srv)))))))
+
+(deftest an-outbox-entry-without-its-bytes-is-dropped-once-its-write-window-passed
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))
+        absent (str "sha256-" (str/join (repeat 64 "a")))
+        entry (io/file (replica/outbox-dir (:root a)) (str t) absent)]
+    (replica/mark! (:root a) t absent)
+    (testing "a younger entry is a write in progress, and a push keeps it"
+      (is (zero? (:exit (run a "sync"))))
+      (is (= #{absent} (get (replica/pending (:root a)) t))))
+    (testing "an older one names a write that never landed, and a push drops it"
+      (.setLastModified entry (- (System/currentTimeMillis) replica/write-window-ms 1000))
+      (is (zero? (:exit (run a "sync"))))
+      (is (empty? (replica/pending (:root a)))))))
 
 ;; ------------------------------------------------------------ convergence
 

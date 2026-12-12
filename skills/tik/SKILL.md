@@ -570,7 +570,9 @@ which admits exactly the actions its actor may take on a ticket right now.
   Each command pulls before it runs and submits what you wrote after;
   the server judges each event for your actor, and one it refuses moves
   to `.tik-refused/`. `tik outbox` names what is pending or refused and
-  why, `tik sync` submits and pulls, and a pull that reports changed
+  why (a write in progress is pending before it lands, and an entry
+  whose write never landed is dropped by a push after a minute), `tik
+  sync` submits and pulls, and a pull that reports changed
   trust inputs needs the maintainer, never `tik remote trust --accept`
   run on your own judgement. The replica hashes every trust input it
   receives: a server that states a digest its bytes do not have is

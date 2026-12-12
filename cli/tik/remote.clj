@@ -527,10 +527,14 @@
             inner (fstore/file-store root)
             groups (submit-entries inner pending)
             counts (atom {:stored 0 :present 0 :refused 0 :blobs 0})]
-        ;; an entry whose bytes are gone was removed by hand; nothing is left to submit
+        ;; an entry without its bytes is a write in progress, which a later
+        ;; push submits, until its write window passed: then its writer died
+        ;; before the write landed or the bytes were removed by hand
         (doseq [{:keys [entries]} groups
-                e entries :when (vector? e)]
-          (let [[_ t n] e] (replica/unmark! root t n)))
+                e entries :when (vector? e)
+                :let [[_ t n] e]
+                :when (replica/abandoned? root t n)]
+          (replica/unmark! root t n))
         (forget-heads! root (map str (keys pending)))
         (doseq [chunk (partition-all submit-chunk (mapcat (fn [g] (remove vector? (:entries g))) groups))]
           (let [msg {"events" (filterv #(get % "id") chunk)

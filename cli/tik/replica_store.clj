@@ -19,6 +19,14 @@
   server stored or already held. An event the server refused leaves the
   replica's set for .tik-refused/, with its reason beside it.
 
+  An event or sidecar is named in the outbox before the file store holds
+  it. A pull counts every held event the outbox does not name as the
+  server's part of the ticket, so a write that landed first and was named
+  after would, in between, pass for an event the server dropped
+  (tik.remote's rollback checks). The outbox may therefore name a write
+  still in progress, or one whose writer died before it landed: an entry
+  without its bytes is a write in progress until it is `abandoned?`.
+
   Events pulled from the server are appended to the file store directly
   and never enter the outbox.
 
@@ -67,15 +75,34 @@
                (p/sidecar-target n)
                (and (str/starts-with? n "blob.") (p/address? (subs n 5))))))
 
+(def write-window-ms
+  "How long a write may take between naming its event or sidecar in the
+  outbox and holding it in the file store. An entry older than this
+  without its bytes names a write that never landed."
+  60000)
+
 (defn mark!
-  "Record `name` of ticket `ticket-id` in the outbox of `root`."
+  "Record `name` of ticket `ticket-id` in the outbox of `root`. An entry
+  already there is touched, so its age counts from the latest write
+  that named it."
   [root ticket-id name]
   (let [d (io/file (outbox-dir root) (str ticket-id))
         f (io/file d name)]
-    (when-not (.isFile f)
-      (.mkdirs d)
-      (bfs/atomic-write! (str f) (byte-array 0) {}))
+    (if (.isFile f)
+      (.setLastModified f (System/currentTimeMillis))
+      (do (.mkdirs d)
+          (bfs/atomic-write! (str f) (byte-array 0) {})))
     nil))
+
+(defn abandoned?
+  "Whether the outbox entry `name` of ticket `ticket-id` in `root`, whose
+  bytes the store does not hold, names a write that never landed rather
+  than one in progress: it is older than `write-window-ms`."
+  [root ticket-id name]
+  (let [f (io/file (outbox-dir root) (str ticket-id) name)
+        at (.lastModified f)]
+    (or (zero? at)
+        (> (- (System/currentTimeMillis) at) (long write-window-ms)))))
 
 (defn unmark!
   "Remove `name` of ticket `ticket-id` from the outbox of `root`."
@@ -115,17 +142,17 @@
     (let [t (:event/ticket event)
           id (:event/id event)
           held? (p/has-event? inner t id)]
-      (p/append! inner event)
       (when-not held? (mark! root t id))
+      (p/append! inner event)
       event))
   (events [_ ticket-id] (p/events inner ticket-id))
   (ticket-ids [_] (p/ticket-ids inner))
   (has-event? [_ ticket-id event-id] (p/has-event? inner ticket-id event-id))
   (event-bytes [_ ticket-id event-id] (p/event-bytes inner ticket-id event-id))
   (put-sidecar! [_ ticket-id name bytes]
-    (let [r (p/put-sidecar! inner ticket-id name bytes)]
-      (when (= :stored r) (mark! root ticket-id name))
-      r))
+    (when-not (p/read-sidecar inner ticket-id name)
+      (mark! root ticket-id name))
+    (p/put-sidecar! inner ticket-id name bytes))
   (sidecar-names [_ ticket-id] (p/sidecar-names inner ticket-id))
   (read-sidecar [_ ticket-id name] (p/read-sidecar inner ticket-id name))
 
