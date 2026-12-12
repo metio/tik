@@ -337,3 +337,44 @@
     (testing "no store name climbs out of the remotes directory"
       (is (str/ends-with? (core/url-replica-dir "https://h/s/..") "/tik/remotes/h/_"))
       (is (str/ends-with? (core/url-replica-dir "https://h/s/%2e%2e") "/tik/remotes/h/_")))))
+
+(defn- blob-set
+  "Every blob hash the file store at `root` holds, by ticket."
+  [root]
+  (let [s (fstore/file-store root)]
+    (into {} (for [t (store/ticket-ids s)] [t (set (store/blob-hashes s t))]))))
+
+(deftest comments-and-attachments-reach-the-server-with-their-blobs
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))
+        f (io/file (:root a) "repro.txt")]
+    (spit f "steps to reproduce")
+    (testing "online, the command submits the blob with the event that names it"
+      (is (zero? (:exit (run a "comment" t "hello"))))
+      (is (zero? (:exit (run a "attach" t (str f)))))
+      (is (empty? (replica/pending (:root a))))
+      (is (= 2 (count (get (blob-set (:root a)) t))))
+      (is (= (blob-set (:root a)) (blob-set (:root srv)))))))
+
+(deftest a-ticket-minted-and-commented-offline-reaches-the-server-with-its-blobs
+  ;; the server takes a blob only for a ticket it holds, so the events
+  ;; that create the ticket have to arrive before its blobs
+  (let [srv (server)
+        srv-key (get-in srv [:keys "srv"])]
+    (spit (io/file (:root srv) "definitions.edn") "{:pin :published-by-another}\n")
+    (is (zero? (:exit (binding [core/*root* (:root srv)]
+                        (cli/run-argv ["process" "sign" "track" "--key" srv-key "--actor" "srv"])))))
+    (let [a (clone! (replica srv "alice"))]
+      (reset! (:up a) false)
+      (let [res (run a "new" "track" "--title" "minted offline")]
+        (is (zero? (:exit res)) (:err res)))
+      (let [t (first (remove (set (:tickets srv)) (keys (event-ids (:root a)))))]
+        (is (zero? (:exit (run a "comment" t "hello")))))
+      (reset! (:up a) true)
+      (let [res (run a "sync")]
+        (is (zero? (:exit res)) (:err res)))
+      (is (empty? (replica/pending (:root a))))
+      (is (= (event-ids (:root srv)) (event-ids (:root a))))
+      (is (= 1 (count (mapcat val (blob-set (:root a))))))
+      (is (= (blob-set (:root a)) (blob-set (:root srv)))))))
