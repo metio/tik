@@ -570,7 +570,11 @@ which admits exactly the actions its actor may take on a ticket right now.
   to `.tik-refused/`. `tik outbox` names what is pending or refused and
   why, `tik sync` submits and pulls, and a pull that reports changed
   trust inputs needs the maintainer, never `tik remote trust --accept`
-  run on your own judgement.
+  run on your own judgement. The replica hashes every trust input it
+  receives: a server that states a digest its bytes do not have is
+  refused outright (`:remote/trust-misstated`), which `--accept` does not
+  override; report it to the maintainer as a server that cannot be
+  trusted.
 - Both servers also serve this skill over MCP (the Skills extension,
   `skill://tik/SKILL.md`), so a client that registers one lists it as
   `<server>:tik`, the copy matching that server's version. Its manifest
