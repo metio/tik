@@ -1,7 +1,7 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.backend-stores
-  "One `tik backend` serving several stores (ADR 0041): reading and
+  "One `tik-server backend` serving several stores (ADR 0041): reading and
   checking a `backend.edn` with `:stores`, and opening each store's
   context before anything runs.
 

@@ -14,14 +14,9 @@
   the same for every runtime that loads the same kernel. A runtime that
   loads sources (babashka, a JVM REPL) computes both on first use."
   (:require [clojure.java.io :as io]
-            [clojure.string :as str])
-  (:import (java.io File)
-           (java.security MessageDigest)))
-
-(defn- hex
-  "`bs` as lower-case hex."
-  [^bytes bs]
-  (str/join (map #(format "%02x" (bit-and (long %) 0xff)) bs)))
+            [clojure.string :as str]
+            [tik.canonical :as canonical])
+  (:import (java.io ByteArrayOutputStream File)))
 
 (defn- kernel-files
   "The kernel's source files, sorted by name, or nil when the class path
@@ -34,15 +29,16 @@
                  (filter #(str/ends-with? (.getName ^File %) ".cljc") (.listFiles dir)))))))
 
 (defn kernel-digest-of
-  "The SHA-256 over `files` (java.io.File, in order): each name, a line
-  break, its bytes and a line break."
+  "The content address (tik.canonical/address-of-bytes) of `files`
+  (java.io.File, in order): each name, a line break, its bytes and a line
+  break."
   [files]
-  (let [md (MessageDigest/getInstance "SHA-256")]
+  (let [out (ByteArrayOutputStream.)]
     (doseq [^File f files]
-      (.update md (.getBytes (str (.getName f) "\n") "UTF-8"))
-      (.update md ^bytes (java.nio.file.Files/readAllBytes (.toPath f)))
-      (.update md (.getBytes "\n" "UTF-8")))
-    (str "sha256-" (hex (.digest md)))))
+      (.writeBytes out (.getBytes (str (.getName f) "\n") "UTF-8"))
+      (.writeBytes out (java.nio.file.Files/readAllBytes (.toPath f)))
+      (.writeBytes out (.getBytes "\n" "UTF-8")))
+    (canonical/address-of-bytes (.toByteArray out))))
 
 (defn- compute
   "This build's identity, read now."

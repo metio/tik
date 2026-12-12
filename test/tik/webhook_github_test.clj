@@ -47,7 +47,7 @@
     (is (= 202 (:status (handler (req (sign "s3cret" "{\"a\":1}") "workflow_run" "{\"a\":1}")))))
     (is (= ["{\"a\":1}"] @submitted) "the positive control: the raw body is handed on")
     (testing "a body past the limit is refused before its signature is computed"
-      (let [big (apply str (repeat (inc wh/max-delivery-bytes) "x"))]
+      (let [big (str/join (repeat (inc wh/max-delivery-bytes) "x"))]
         (is (= 413 (:status (handler (req (sign "s3cret" big) "workflow_run" big)))))))))
 
 (deftest a_delivery_reaches_the_cli_as_a_file_that_is_removed_after

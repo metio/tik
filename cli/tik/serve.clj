@@ -1,14 +1,14 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.serve
-  "tik serve: the live board over HTTP, read-only. Serves the per-role
+  "tik-server serve: the live board over HTTP, read-only. Serves the per-role
   inbox and passkey sign-in (tik.board-http, ADR 0047), the full board at
   /board (query/cmd-board), /tickets.edn (query/cmd-ls), and
   /explain/<id>.edn (inspect/cmd-explain) for tools — every response is a rendering of the
   same derivation, so nothing here is authoritative. With
   --mcp-token-file or --mcp-origin it also speaks MCP on /mcp
   (tik.mcp/http-endpoint), the one writing surface, gated by the frontier
-  like `tik mcp`. httpkit and tik.mcp are resolved lazily so the
+  like `tik-server mcp`. httpkit and tik.mcp are resolved lazily so the
   namespace loads on babashka."
   (:require [briko.loopback :as loopback]
             [clojure.string]

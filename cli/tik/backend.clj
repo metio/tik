@@ -1,7 +1,7 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.backend
-  "`tik backend`: one supervised process that runs your PIPELINES as a
+  "`tik-server backend`: one supervised process that runs your PIPELINES as a
   delegate — the long-running server the CLI and web UI are clients of. It
   is porcelain, not kernel: it never changes what a fact means, it only
   decides WHEN to run a porcelain verb, and every verb produces ordinary
@@ -104,7 +104,7 @@
                                    :on-out-line #(write-line! out %)
                                    :on-err-line #(write-line! err %)}))]
         (when-not (:launched? r)
-          (write-line! err (str "cannot start " (first (first cmd)) ": " (:err r))))
+          (write-line! err (str "cannot start " (ffirst cmd) ": " (:err r))))
         (:exit r))
       (do (write-line! err (str "this tik cannot name the executable that runs " (first argv)
                                 "; put tik and tik-server side by side or on PATH"))

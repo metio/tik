@@ -27,11 +27,11 @@
 (def ^:private human-only
   "Commands that do not produce queryable data — actions, servers, visual
   renderers, or pass/fail audits — so --format does not apply."
-  #{"actor" "admit" "adopt" "anchor" "attach" "attest" "author" "backend" "board" "bridge" "bundle"
+  #{"actor" "admit" "adopt" "anchor" "attach" "attest" "author" "board" "bridge" "bundle"
     "comment" "debug" "dispute" "effects" "export" "gallery" "gc" "import" "init" "key"
-    "lint" "mcp" "mcp-auth" "new" "notify" "pack" "probe" "process" "recur" "rederive" "retract"
-    "reprocess" "rollout" "root" "serve" "set" "show" "sign" "sim" "skill" "store" "test"
-    "verify" "witness"})
+    "lint" "mcp-auth" "new" "notify" "pack" "probe" "process" "recur" "rederive" "retract"
+    "reprocess" "rollout" "root" "set" "show" "sign" "sim" "skill" "store" "test"
+    "verify" "version" "witness"})
 
 (def ^:private machine-invocations
   "Data commands and an argv that exercises each as a query — :id is filled

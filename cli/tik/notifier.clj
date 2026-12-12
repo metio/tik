@@ -1,7 +1,7 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.notifier
-  "`tik notify`: a local process that watches one or more stores, re-derives
+  "`tik-server notify`: a local process that watches one or more stores, re-derives
   every ticket whose log changed, verifies it, and pushes a HINT of each
   stage change, and of each change of a fact a subscriber named, to the
   local subscribers that asked for it (ADR 0040, ADR 0049). The
@@ -13,10 +13,10 @@
   accept, so nothing reaches a hint from another user or another host.
   There is no network listener. Two subscribers ship with tik:
 
-    tik notify watch    prints each hint as one JSON line, for Claude
-                        Code's Monitor tool or any script
-    tik notify channel  a stdio MCP server that forwards each hint as a
-                        Claude Code channel event
+    tik-server notify watch    prints each hint as one JSON line, for Claude
+                               Code's Monitor tool or any script
+    tik-server notify channel  a stdio MCP server that forwards each hint as a
+                               Claude Code channel event
 
   and configured command sinks run a program per hint without a shell
   (notify-send for a desktop notification, for example).
@@ -563,7 +563,7 @@
         (die (str "the notifier refused: " (get ack "reason" "no answer"))))
       (when (and (seq facts) (not (sequential? (get ack "facts"))))
         (die (str "the notifier on " path " does not route fact changes;"
-                  " run a tik notify that knows --facts"))))
+                  " run a tik-server notify that knows --facts"))))
     [r ch]))
 
 (defn- hint-lines
@@ -631,7 +631,7 @@
 
 (def max-channel-line-bytes
   "The longest JSON-RPC message `tik notify channel` reads from stdin, in
-  UTF-8 bytes: the 1 MiB `tik mcp` allows."
+  UTF-8 bytes: the 1 MiB `tik-server mcp` allows."
   (* 1024 1024))
 
 (defn- line-reader
@@ -762,4 +762,4 @@
     "watch" (cmd-watch opts)
     "channel" (cmd-channel opts)
     "desktop" (die "notify desktop runs in the tik CLI: tik notify desktop …")
-    (die "usage: tik notify [run|watch|channel|desktop] [--config notify.edn|desktop.edn] [--socket P] [--store NAME] [--where SELECTOR] [--facts a.b,c] [--ttl PT1H] [--actor A]")))
+    (die "usage: tik-server notify [run|watch|channel] [--config notify.edn] [--socket P] [--store NAME] [--where SELECTOR] [--facts a.b,c] [--ttl PT1H] [--actor A]")))

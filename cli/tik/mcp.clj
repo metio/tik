@@ -1,7 +1,7 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.mcp
-  "An MCP server over stdio, and over HTTP inside `tik serve`: the process
+  "An MCP server over stdio, and over HTTP inside `tik-server serve`: the process
   definition as the agent's authorization boundary, spoken in the Model
   Context Protocol.
 
@@ -42,9 +42,9 @@
   request of the connection, over /mcp a request of the legacy session
   the notification names (see `http-endpoint`).
 
-  Run: TIK_ROOT=… TIK_ACTOR=agent-x TIK_KEY=… tik mcp
+  Run: TIK_ROOT=… TIK_ACTOR=agent-x TIK_KEY=… tik-server mcp
   (or `bb mcp` from the dev shell — the same loop on either runtime), or
-  `tik serve --mcp-token-file F` for one shared server on /mcp."
+  `tik-server serve --mcp-token-file F` for one shared server on /mcp."
   (:require [briko.fs :as bfs]
             [briko.json :as json]
             [briko.loopback :as loopback]
@@ -575,7 +575,7 @@
       (.flush out))))
 
 (defn -main
-  "tik mcp: the MCP server over stdio for the store TIK_ROOT names or
+  "tik-server mcp: the MCP server over stdio for the store TIK_ROOT names or
   discovery finds, reading *in* and writing *out*, so a caller that
   binds them, such as an in-process runner capturing the output, talks
   to the same loop the binary runs."

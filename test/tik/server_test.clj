@@ -33,7 +33,7 @@
     (is (str/includes? (:err r) "--frobnicate"))))
 
 (deftest help-and-version
-  (is (= 0 (:exit (run ["help"]))))
+  (is (zero? (:exit (run ["help"]))))
   (is (str/includes? (:out (run ["help"])) "tik-server webhook github"))
   (is (= 2 (:exit (run []))) "no verb is a usage error")
   (let [r (run ["version" "--edn"])]
