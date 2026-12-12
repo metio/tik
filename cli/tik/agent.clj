@@ -45,6 +45,40 @@
                (pr-str (mapv :action admissible)))))
   (exit! 3))
 
+(defn gated-event
+  "The event the gated write `sub` (\"set\" or \"attest\") with `args`
+  would append for `who` on ticket `id` of store `s` now, with the
+  ticket's heads as parents: {:action attempted :event e}. Refused (exit
+  3) unless the frontier admits the action for `who`, so `tik agent` and
+  `tik prepare` compose byte-identical events behind one gate."
+  [s id who sub args opts]
+  (let [admissible (agent-admissible id who)
+        attempted (case sub
+                    "set" (let [kv (or (first args)
+                                       (die "usage: tik agent set <id> key=value --actor A"))
+                                _ (when-not (str/includes? kv "=")
+                                    (die "usage: tik agent set <id> key=value --actor A"))]
+                            [:set (parse-key (first (str/split kv #"=" 2)))])
+                    "attest" [:attest (canonical/parse
+                                       (or (first args)
+                                           (die "usage: tik agent attest <id> <claim-edn> --actor A")))])
+        base {:ticket id :actor who :at (now)
+              :parents (dag/heads (store/events s id))}]
+    (when-not (some #(= attempted (:action %)) admissible)
+      (agent-refuse! opts who attempted admissible))
+    {:action attempted
+     :event (case sub
+              ;; declared-type aware, exactly as `tik set` — an agent and a
+              ;; human must ground the same key=value identically
+              "set" (event/assert-fact
+                     (assoc base
+                            :path (second attempted)
+                            :value (typed-value (:process (ticket-ctx s id))
+                                                (second attempted)
+                                                (second (str/split (first args) #"=" 2)))))
+              "attest" (event/add-attestation
+                        (assoc base :claim {:claim (second attempted)})))}))
+
 (defn cmd-agent
   "The gated surface an agent works through (H7):
     agent actions <id> --actor A         the admissible action set (EDN)
@@ -61,45 +95,14 @@
         _ (when-not ticket
             (die (str "usage: tik agent " sub " <id> ... --actor A")))
         s (the-store)
-        id (resolve-id s ticket)
-        admissible (agent-admissible id who)]
-    (case sub
-      "actions" (let [data {:actor who :ticket id
-                            :admissible (mapv #(select-keys % [:action :stage])
-                                              admissible)}]
-                  (when-not (emit-data opts data)
-                    (prn data)))
-      "set" (let [kv (or (first args)
-                         (die "usage: tik agent set <id> key=value --actor A"))
-                  _ (when-not (str/includes? kv "=")
-                      (die "usage: tik agent set <id> key=value --actor A"))
-                  [k v] (str/split kv #"=" 2)
-                  path (parse-key k)
-                  attempted [:set path]]
-              (when-not (some #(= attempted (:action %)) admissible)
-                (agent-refuse! opts who attempted admissible))
-              ;; declared-type aware, exactly as `tik set` — an agent and a
-              ;; human must ground the same key=value identically
-              (append!* s (event/assert-fact
-                           {:ticket id :actor who :at (now)
-                            :parents (dag/heads (store/events s id))
-                            :path path
-                            :value (typed-value (:process (ticket-ctx s id))
-                                                path v)})
-                        opts)
-              (when-not (emit-data opts {:ok true :action attempted})
-                (println "ok" (pr-str attempted))))
-      "attest" (let [claim (canonical/parse
-                            (or (first args)
-                                (die "usage: tik agent attest <id> <claim-edn> --actor A")))
-                     attempted [:attest claim]]
-                 (when-not (some #(= attempted (:action %)) admissible)
-                   (agent-refuse! opts who attempted admissible))
-                 (append!* s (event/add-attestation
-                              {:ticket id :actor who :at (now)
-                               :parents (dag/heads (store/events s id))
-                               :claim {:claim claim}})
-                           opts)
-                 (when-not (emit-data opts {:ok true :action attempted})
-                   (println "ok" (pr-str attempted))))
-      (die "usage: tik agent actions|set|attest <id> ... --actor A"))))
+        id (resolve-id s ticket)]
+    (if (= "actions" sub)
+      (let [data {:actor who :ticket id
+                  :admissible (mapv #(select-keys % [:action :stage])
+                                    (agent-admissible id who))}]
+        (when-not (emit-data opts data)
+          (prn data)))
+      (let [{:keys [action event]} (gated-event s id who sub args opts)]
+        (append!* s event opts)
+        (when-not (emit-data opts {:ok true :action action})
+          (println "ok" (pr-str action)))))))

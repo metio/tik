@@ -6,11 +6,17 @@
   Context Protocol.
 
   Tools: tik_board, tik_explain, tik_actions, tik_next, tik_new,
-  tik_assert, tik_attest. tik_explain, tik_actions, tik_next and the
-  work-ticket prompt answer for the connection's actor and take no actor
-  argument: over /mcp with an origin configured, the actor a signed
-  connection assertion proves (tik.mcp-auth, ADR 0038), otherwise the
-  server's own (see `connection-actor`).
+  tik_assert, tik_attest, tik_prepare, tik_submit. tik_explain,
+  tik_actions, tik_next, tik_prepare, tik_submit and the work-ticket
+  prompt answer for the connection's actor and take no actor argument:
+  over /mcp with an origin configured, the actor a signed connection
+  assertion proves (tik.mcp-auth, ADR 0038), otherwise the server's own
+  (see `connection-actor`).
+  tik_prepare and tik_submit are how an agent writes without the server
+  holding its key (ADR 0038 point 3, tik.submit): prepare returns the
+  bytes of the event the frontier admits for the connection's actor, the
+  agent signs them, and submit stores them once the admission gate
+  (tik.admit) admits them for that actor.
   tik_new mints only under a definition somebody other than the agent
   published, and takes the ticket's repository as an argument: the
   server's working directory says nothing about the ticket, so it is
@@ -201,7 +207,25 @@
     :inputSchema {:type "object"
                   :properties {:ticket {:type "string"}
                                :claim {:type "string"}}
-                  :required ["ticket" "claim"]}}])
+                  :required ["ticket" "claim"]}}
+   {:name "tik_prepare"
+    :description "The event that records one action for THIS agent, for the agent to sign with its own key: give key and value to assert a fact, or claim to attest. Refused unless the frontier admits the action for the connection's actor. Returns the event's id and its exact bytes as event-base64, and writes nothing; sign the decoded bytes with ssh-keygen -Y sign -n tik-event and pass both to tik_submit (JSON)."
+    :annotations read-only
+    :inputSchema {:type "object"
+                  :properties {:ticket {:type "string"}
+                               :key {:type "string"}
+                               :value {:type "string"}
+                               :claim {:type "string"}}
+                  :required ["ticket"]}}
+   {:name "tik_submit"
+    :description "Store an event signed by THIS agent: event is the event-base64 tik_prepare returned, signature the base64 of the .sig file ssh-keygen -Y sign wrote, pq_signature the base64 of an ML-DSA-65 signature where the store requires one. Stored only when the bytes, their parents, the signature, the connection's actor and the store's write policy all admit it; answers every verdict (JSON)."
+    :annotations writes
+    :inputSchema {:type "object"
+                  :properties {:ticket {:type "string"}
+                               :event {:type "string"}
+                               :signature {:type "string"}
+                               :pq_signature {:type "string"}}
+                  :required ["ticket" "event" "signature"]}}])
 
 (def ^:private required-arguments
   "Each tool's required arguments, from its input schema."
@@ -239,7 +263,7 @@
   [tool-name who]
   (when (and (writing-tools tool-name) (not= who (actor)))
     (str tool-name ": this server signs only as " (actor) "; the connection is " who
-         ", whose events it cannot sign")))
+         ", whose events it cannot sign - record them with tik_prepare, sign, then tik_submit")))
 
 ;; every tool speaks JSON: an MCP client is a JSON transport, so the tool
 ;; payload is JSON too (--format json), not tik's native EDN.
@@ -253,7 +277,7 @@
   briko checked them against the input schema) for the agent
   `actor-name`, or {:refused message} when a required argument is blank:
   it would reach the CLI as an empty placeholder."
-  [tool-name {:strs [ticket key value claim process title repo] :as args} actor-name]
+  [tool-name {:strs [ticket key value claim process title repo event signature pq_signature] :as args} actor-name]
   (let [as-agent (fn [& flags] (concat flags [(str "--actor=" actor-name) "--format=json"]))]
     (if-let [blank (seq (filter #(str/blank? (get args %)) (required-arguments tool-name)))]
       {:refused (str "missing required argument(s): " (str/join ", " blank))}
@@ -268,7 +292,17 @@
         "tik_actions" (concat ["agent"] (as-agent) ["--" "actions" ticket])
         "tik_next" (concat ["next"] (as-agent))
         "tik_assert" (concat ["agent"] (as-agent) ["--" "set" ticket (str key "=" value)])
-        "tik_attest" (concat ["agent"] (as-agent) ["--" "attest" ticket claim])))))
+        "tik_attest" (concat ["agent"] (as-agent) ["--" "attest" ticket claim])
+        "tik_prepare" (cond
+                        (= (str/blank? claim) (str/blank? key))
+                        {:refused "tik_prepare: give key and value to assert a fact, or claim to attest, not both"}
+                        (str/blank? claim)
+                        (if (some? value)
+                          (concat ["prepare"] (as-agent) ["--" "set" ticket (str key "=" value)])
+                          {:refused "tik_prepare: a fact needs a value"})
+                        :else (concat ["prepare"] (as-agent) ["--" "attest" ticket claim]))
+        "tik_submit" (concat ["submit" (str "--as=" actor-name) "--format=json" "--" ticket event signature]
+                             (when-not (str/blank? pq_signature) [pq_signature]))))))
 
 (defn- tool-call
   "The briko.mcp :call of the tool `tool-name`: the CLI's output as
@@ -340,6 +374,7 @@
            hint (str "The runbook of stage " stage " is " hint ", which this server cannot read.\n\n")
            :else "No stage names a runbook.\n\n")
          "Check what you may record with tik_actions, record each fact with tik_assert, "
+         "or with tik_prepare, your own signature and tik_submit when this server does not sign as you, "
          "and call tik_explain again after each one: the derivation, not this text, says what is missing.")))
 
 (defn- work-ticket

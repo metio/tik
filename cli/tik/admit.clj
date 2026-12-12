@@ -313,10 +313,15 @@
     :trust         `tik.verify/trust` of that store
     :actor         the actor the connection proved, or nil when nobody
                    connected (a local import), which skips step 4
+    :require-signatures
+                   the signature algorithms every event must carry besides
+                   those signatures.edn requires, e.g. #{:ssh-ed25519}
+                   for a submit, which never stores an unsigned event;
+                   nil adds none
     :load-process  state -> the definition a ticket derives under
     :role-register thunk -> the store's role register, or nil
     :now           thunk -> the gate's Instant"
-  [{:keys [root store actor] :as ctx} {:keys [events sidecars]}]
+  [{:keys [root store actor require-signatures] :as ctx} {:keys [events sidecars]}]
   (let [sig-policy (verify/store-policy root)
         write-policy (read-write-policy root)
         ctx (assoc ctx :pq (pq-registry root))
@@ -371,14 +376,17 @@
                                                     (re-find #"\.(sig|pqsig)\." (str name)))
                                            (:algorithm (judge-sidecar ctx e ev-bytes name bytes)))))
                                  mine)
-                missing (set/difference (sigpolicy/required sig-policy (:event/at e)) algorithms)
+                missing (set/difference (into (sigpolicy/required sig-policy (:event/at e))
+                                              require-signatures)
+                                        algorithms)
                 class (actor-class write-policy (:event/actor e))]
             (cond
               (sigpolicy/malformed sig-policy)
               (refusal 3 :signature/policy-malformed (sigpolicy/malformed sig-policy))
               (seq missing)
               (refusal 3 :signature/missing
-                       (str "signatures.edn requires a " (str/join " and " (map name (sort missing)))
+                       (str (if (seq (set/difference missing require-signatures)) "signatures.edn" "a submit")
+                            " requires a " (str/join " and " (map name (sort missing)))
                             " signature by " (:event/actor e) " that verifies"))
               (and actor (not= actor (:event/actor e)))
               (refusal 4 :actor/not-authenticated

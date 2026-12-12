@@ -144,7 +144,7 @@
       (println "run `tik verify` to check signatures and re-derive"))
     (exit! 0)))
 
-(defn- admission-ctx
+(defn admission-ctx
   "What admission reads about this store, for the actor `--as` names."
   [opts]
   (let [s (the-store)]
@@ -155,7 +155,7 @@
      :role-register role-register
      :now now}))
 
-(defn- print-admission
+(defn print-admission
   "Print `result` for people: each refusal with its step and reason, then
   the counts. `verb` names what happened to admitted entries."
   [result verb]

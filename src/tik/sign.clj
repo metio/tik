@@ -49,11 +49,25 @@
   anchoring)."
   "tik-witness")
 
-(defn pubkey
-  "The OpenSSH public key line for a private key file, read by
-  `ssh-keygen -y` within briko.ssh-sign's deadline."
+(defn- public-key-line
+  "The public key line `key-file` holds when it is an OpenSSH public key
+  file (`ssh-ed25519 AAAA… comment`), else nil."
   [key-file]
-  (ssh-sign/pubkey (str key-file)))
+  (let [f (io/file (str key-file))]
+    (when (and (.isFile f) (< (.length f) 16384))
+      (let [line (str/trim (slurp f :encoding "UTF-8"))]
+        (when (and (re-matches #"(?:ssh|sk-ssh|ecdsa-sha2|sk-ecdsa-sha2)-\S+ AAAA\S+(?: [^\n]*)?" line)
+                   (sshsig/key-blob line))
+          line)))))
+
+(defn pubkey
+  "The OpenSSH public key line for a key file. A public key file, whose
+  private half `ssh-agent` or a security key holds, is read as it is,
+  and `ssh-keygen -Y sign -f` signs with it through the agent; a private
+  key file is read by `ssh-keygen -y` within briko.ssh-sign's deadline."
+  [key-file]
+  (or (public-key-line key-file)
+      (ssh-sign/pubkey (str key-file))))
 
 (defn fingerprint
   "First 16 hex chars of sha256 over the key blob of an OpenSSH public

@@ -203,7 +203,7 @@
 
 (deftest a-store-variable-in-the-environment-refuses-the-backend
   (let [fx (two-stores!)]
-    (doseq [n ["TIK_KEY" "TIK_ROOT" "TIK_ACTOR" "TIK_PQ_KEY"]]
+    (doseq [n ["TIK_KEY" "TIK_ROOT" "TIK_STORE" "TIK_ACTOR" "TIK_PQ_KEY"]]
       (is (str/includes? (problems-of (cfg-for fx) {n "x"}) (str n " is set")) n))))
 
 (deftest a-key-the-stores-own-actors-file-does-not-grant-is-refused
@@ -321,6 +321,7 @@
     (is (= "/a" (get env "TIK_ROOT")))
     (is (= "/k/a" (get env "TIK_KEY")))
     (is (= "claude" (get env "TIK_ACTOR")))
+    (is (= "a" (get env "TIK_STORE")) "the store name follows the store, so an inherited one cannot point elsewhere")
     (is (not (contains? env "TIK_PQ_KEY")))))
 
 (deftest derived-rows-stay-in-their-own-stores-cache

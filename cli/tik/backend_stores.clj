@@ -19,6 +19,11 @@
      :pipelines [{:id :github-metio :store :metio :every \"PT10M\"
                   :config \"github.edn\" :run [\"bridge\" \"github\"]}]}
 
+  `:stores` may instead be a vector of names, `[:metio :personal]`,
+  which `with-registry-stores` replaces by those entries of the host's
+  store registry (tik.store-registry), so each store is described once
+  per host.
+
   `check` is pure: it takes the parsed config and returns every problem it
   finds, so a config is judged as a whole and each refusal is tested on
   its own. `open-stores!` does the I/O: it resolves each key into a
@@ -45,10 +50,11 @@
             [tik.schedule :as schedule]
             [tik.select :as select]
             [briko.secret :as secret]
-            [tik.sign :as sign])
+            [tik.sign :as sign]
+            [tik.store-registry :as registry])
   (:import (java.io File)))
 
-(def store-name-pattern #"[a-z0-9][a-z0-9._-]{0,62}")
+(def store-name-pattern registry/name-pattern)
 
 (def ^:private top-keys #{:stores :pipelines :serve :notify :allow-shared-keys :exec :on-failure})
 (def ^:private store-keys #{:root :org :actor :key :mcp-token-file :mcp-origin :board})
@@ -125,6 +131,38 @@
     (conj "runs rollout, which needs a :period so every replica mints the same events")
 
     selector-problem (conj selector-problem))))
+
+(defn with-registry-stores
+  "cfg with a :stores vector of names replaced by the entries the host's
+  store registry `reg` gives those names, so each store is described once
+  per host. Returns {:cfg …} or {:problems […]}; a :stores map passes
+  through unchanged. Pure."
+  [cfg reg]
+  (let [names (:stores cfg)]
+    (if-not (and (map? cfg) (sequential? names))
+      {:cfg cfg}
+      (let [entries (:stores reg)
+            problems (cond-> []
+                       (empty? names)
+                       (conj ":stores names no store")
+
+                       (nil? reg)
+                       (conj (str ":stores names stores of the registry, and there is none at " (registry/path)))
+
+                       (not= (count names) (count (distinct names)))
+                       (conj ":stores names a store twice")
+
+                       reg
+                       (into (for [n names
+                                   :let [e (get entries n)]
+                                   :when (or (nil? e) (:url e))]
+                               (if (nil? e)
+                                 (str ":stores names " (pr-str n) ", which " (registry/path) " does not name")
+                                 (str "store " (name n) " is served at " (:url e)
+                                      "; a backend serves only stores on this host's disk")))))]
+        (if (seq problems)
+          {:problems problems}
+          {:cfg (assoc cfg :stores (into {} (for [n names] [n (get entries n)])))})))))
 
 (defn multi-store?
   "Does this parsed backend config name several stores?"

@@ -18,8 +18,12 @@ stages **derive themselves**. You never set a status.
 ## Is this a tik store?
 
 A directory is a store if it (or an ancestor) holds `tickets/`, a `tik.db`,
-or `.tik/`. Commands find it git-style: `TIK_ROOT` env wins, else the
-nearest ancestor with such a marker, else the current directory. Signing
+or `.tik/`. Commands find it git-style: `TIK_ROOT` env wins, then the store
+`tik --store <name> …` (before the verb) or `TIK_STORE` names in the host's
+registry `~/.config/tik/stores.edn`, whose entry also supplies the actor,
+else the nearest ancestor with such a marker, else the current directory.
+`tik store which` names the registered store a command here acts on and
+exits 1 when there is none. Signing
 needs `TIK_KEY` (a path to an ed25519 private key) and `TIK_ACTOR` (your
 actor name, registered in the store's `actors` file: letters, digits and
 `._@+-` only). Confirm with `tik ls`. Post-quantum composite keys
@@ -550,7 +554,12 @@ which admits exactly the actions its actor may take on a ticket right now.
   at most 15 minutes, which is what a `headersHelper` returns. `tik_next`
   (your inbox), `tik_explain` and `tik_actions` then answer for the actor
   the assertion proves, never for one named in an argument, and the
-  writing tools run only when that actor is the server's own. A `401`
+  writing tools run only when that actor is the server's own. Write as
+  yourself through such a server with `tik_prepare` (the event's bytes as
+  `event-base64`), `ssh-keygen -Y sign -n tik-event -f <key or key.pub>` over
+  the decoded bytes, and `tik_submit` with both in base64; the server
+  stores the event only when the signature verifies as the connection's
+  actor and the frontier still admits it. A `401`
   names why the assertion was refused (`expired`, `wrong-origin`,
   `unverified`, …); sign a fresh one.
 - Both servers also serve this skill over MCP (the Skills extension,

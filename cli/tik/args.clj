@@ -15,7 +15,8 @@
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.context :as context]
-            [tik.shape :as shape])
+            [tik.shape :as shape]
+            [tik.store-registry :as registry])
   (:import (java.io File)))
 
 (def switch-flags
@@ -60,8 +61,12 @@
           :else
           (recur (rest more) pos (assoc opts (keyword (subs a 2)) (first more))))))))
 
-(defn actor [opts]
+(defn actor
+  "Who acts: --actor, else TIK_ACTOR, else the actor the registry names
+  for the store chosen by name, else the login name."
+  [opts]
   (or (:actor opts) (context/env "TIK_ACTOR")
+      (:actor (registry/named-entry))
       (System/getProperty "user.name")))
 
 (defn parse-key [s] (mapv keyword (str/split (shape/string :key s) #"\.")))

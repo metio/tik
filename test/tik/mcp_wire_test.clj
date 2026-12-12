@@ -81,15 +81,17 @@
 (deftest ping-answers-an-empty-result-in-the-legacy-era
   (is (= {"jsonrpc" "2.0" "id" 7 "result" {}} (wire (request "ping" nil 7)))))
 
-(deftest tools-list-names-the-seven-tools-and-nothing-else
+(deftest tools-list-names-the-nine-tools-and-nothing-else
   (let [tools (get-in (wire (request "tools/list" nil)) ["result" "tools"])]
-    (is (= ["tik_board" "tik_explain" "tik_actions" "tik_next" "tik_new" "tik_assert" "tik_attest"]
+    (is (= ["tik_board" "tik_explain" "tik_actions" "tik_next" "tik_new" "tik_assert" "tik_attest"
+            "tik_prepare" "tik_submit"]
            (mapv #(get % "name") tools)))
     (is (every? #(= #{"name" "description" "inputSchema" "annotations"} (set (keys %))) tools))
     (is (every? #(false? (get-in % ["inputSchema" "additionalProperties"])) tools)
         "the listed schema states that an unknown parameter is refused")
     (is (= {"tik_board" true "tik_explain" true "tik_actions" true "tik_next" true
-            "tik_new" false "tik_assert" false "tik_attest" false}
+            "tik_new" false "tik_assert" false "tik_attest" false
+            "tik_prepare" true "tik_submit" false}
            (into {} (map (fn [t] [(get t "name") (get-in t ["annotations" "readOnlyHint"])])) tools)))))
 
 (deftest a-tool-answers-in-its-result

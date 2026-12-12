@@ -326,6 +326,19 @@ when there is one; `--edn` prints every verdict.
 `import --verify` runs the same checks on a bundle or another store's
 directory and stores only what they admit.
 
+```sh
+tik prepare set 3184 outcome=shipped --actor bot --format json
+tik submit 3184 "$EVENT_BASE64" "$(base64 < event.sig)" --as bot
+```
+
+`prepare` prints the bytes of the event `tik agent set` or
+`tik agent attest` would append for an actor, refused unless the frontier
+admits it, and writes nothing. The actor signs them with
+`ssh-keygen -Y sign -n tik-event`, and `submit` stores the event and its
+signature once the same checks admit them. A submit always needs an
+`ssh-ed25519` signature that verifies as the event's actor, whether
+`signatures.edn` requires one or not.
+
 `write-policy.edn` decides who may append at all. Without it every actor
 may append any event it signed, as on a local store:
 

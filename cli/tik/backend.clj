@@ -35,7 +35,8 @@
             [tik.cli-core :refer [die now root]]
             [tik.context :as context]
             [tik.pipeline-run :as run]
-            [tik.self :as self])
+            [tik.self :as self]
+            [tik.store-registry :as registry])
   (:import (java.io File)
            (java.time Duration Instant LocalDate ZoneOffset)
            (java.time.temporal IsoFields)))
@@ -256,7 +257,7 @@
    :on-failure (:on-failure cfg)
    :repeat-ms (or (some-> cfg :on-failure :repeat Duration/parse .toMillis) 3600000)})
 
-(defn run-stores
+(defn- run-checked-stores
   "Run a multi-store backend config (ADR 0041) until killed: check it,
   open every store or refuse them all, then serve, notify and run the
   pipelines, each inside its store's context. Returns only in tests, when
@@ -297,6 +298,16 @@
           (and *backend-ticks* (empty? scheduled)) nil
           :else @(promise)))
       (when stop (stop)))))
+
+(defn run-stores
+  "run-checked-stores, once a :stores vector of names is replaced by the
+  entries the host's store registry gives them (tik.store-registry)."
+  [cfg cfg-file]
+  (let [reg (when (sequential? (:stores cfg)) (registry/read-registry))
+        {:keys [problems] expanded :cfg} (stores/with-registry-stores cfg reg)]
+    (when (seq problems)
+      (die (str "refusing to start " cfg-file ":\n  " (str/join "\n  " problems))))
+    (run-checked-stores expanded cfg-file)))
 
 (defn cmd-backend
   "backend [--config pipelines.edn|backend.edn]

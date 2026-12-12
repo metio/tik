@@ -31,6 +31,7 @@
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
             [tik.store.sqlite :as sqlite]
+            [tik.store-registry :as registry]
             [tik.text :refer [safe-name]])
   (:import (java.io File)
            (java.nio.file CopyOption Files StandardCopyOption)
@@ -1066,7 +1067,40 @@
     :sqlite ["tik.db" "tik.db-journal" "tik.db-wal" "tik.db-shm" "blobs"]
     :file ["tickets"]))
 
-(defn cmd-store
+(defn- public-entry
+  "What `tik store` shows of a registry entry: never its key settings."
+  [e]
+  (select-keys e [:name :root :url :org :actor]))
+
+(defn- store-which
+  "store which [--edn]: the registered store this invocation acts on, or
+  exit 1 when the registry does not name it. A wrapper that must sign only
+  in a registered store asks this first."
+  [opts]
+  (let [r (root)
+        e (when (cli-core/store-established?)
+            (registry/entry-for-root (registry/read-registry) r))]
+    (cond
+      (nil? e) (die (str "the store at " (registry/canonical-root r) " is not named in " (registry/path)))
+      (:edn opts) (prn (public-entry e))
+      :else (println (:name e)))))
+
+(defn- store-ls
+  "store ls [--edn]: every store the host's registry names; `*` marks the
+  one this invocation acts on."
+  [opts]
+  (let [reg (registry/read-registry)
+        here (when (cli-core/store-established?) (:name (registry/entry-for-root reg (root))))
+        rows (for [[n e] (sort-by (comp name key) (:stores reg))]
+               (assoc (public-entry e) :name (name n)))]
+    (cond
+      (:edn opts) (prn (vec rows))
+      (nil? reg) (println (str "no store registry at " (registry/path)))
+      :else (doseq [{sname :name :keys [root url org actor]} rows]
+              (println (str (if (= sname here) "* " "  ") sname "  " (or root url)
+                            "  org " org "  as " actor))))))
+
+(defn- store-migrate
   "store migrate --to sqlite|file: convert THIS store's event backend in
   place (ADR 0020). Reads every event AND every detached sidecar
   (signatures/witnesses) from the current backend, writes them to the
@@ -1083,9 +1117,7 @@
   as the store's only backend, so the store keeps working and the same
   command can run again; both backends side by side would make every
   command refuse the store as ambiguous."
-  [{:keys [pos opts]}]
-  (when-not (= "migrate" (first pos))
-    (die "usage: tik store migrate --to sqlite|file"))
+  [opts]
   (let [to (some-> (:to opts) str keyword)
         _ (when-not (#{:sqlite :file} to)
             (die "usage: tik store migrate --to sqlite|file"))
@@ -1160,3 +1192,14 @@
                     " event(s), " (count sidecars) " sidecar(s) to the "
                     (name to) " backend"))
       (println "run `tik verify` to confirm the derivation is unchanged"))))
+
+(defn cmd-store
+  "store migrate|ls|which: convert this store's backend, list the stores
+  the host's registry names, or name the registered store this invocation
+  acts on."
+  [{:keys [pos opts]}]
+  (case (first pos)
+    "which" (store-which opts)
+    "ls" (store-ls opts)
+    "migrate" (store-migrate opts)
+    (die "usage: tik store migrate --to sqlite|file | tik store ls [--edn] | tik store which [--edn]")))

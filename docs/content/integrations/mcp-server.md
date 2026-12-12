@@ -110,6 +110,42 @@ refused for every other. A request holding the bearer token is answered
 for `TIK_ACTOR`, as is every request over stdio. Both credentials may be
 offered at once.
 
+## Writes signed by the agent
+
+An agent whose key the server does not hold writes in three steps, and
+the server never signs for it:
+
+1. `tik_prepare` takes a ticket and one intent, `key` and `value` to
+   assert a fact or `claim` to attest. It is refused unless the frontier
+   admits the action for the connection's actor, and returns the event
+   `tik agent set` or `tik agent attest` would append for that actor,
+   with the ticket's current heads as parents: its `id` and its exact
+   bytes as `event-base64`. Nothing is written.
+2. The agent signs the decoded bytes with its own key:
+
+   ```sh
+   printf %s "$EVENT_BASE64" | base64 -d > event
+   ssh-keygen -Y sign -n tik-event -f ~/.ssh/id_ed25519.pub event
+   base64 < event.sig
+   ```
+
+   A public key file signs through the `ssh-agent` that holds its
+   private half; a private key file works as well.
+3. `tik_submit` takes the ticket, the `event-base64` and the signature
+   in base64. The server recomputes the id from the bytes and stores the
+   event and its signature only when the bytes are canonical, every
+   parent is present, the signature verifies as the event's actor, that
+   actor is the one the connection proved, and `write-policy.edn`
+   admits it, which for a gated actor means the frontier at the moment
+   of the submit. It answers every verdict; a retry of a stored event
+   answers `present`.
+
+Two agents that prepare against the same heads both submit and leave two
+heads, which union like any concurrent writes; contention between their
+facts derives as `:conflicted`. The same verbs run on the command line,
+`tik prepare set <id> k=v --actor A` and `tik submit <id> <event-base64>
+<signature-base64> --as A`.
+
 ## Prompt
 
 The prompt `work-ticket` takes a `ticket` (an id, or a prefix naming one

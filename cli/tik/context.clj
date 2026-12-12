@@ -4,16 +4,16 @@
   "The store a stretch of work acts on, when one process serves several.
 
   A single-store invocation reads its store, key and actor from the
-  environment: TIK_ROOT, TIK_KEY, TIK_PQ_KEY and TIK_ACTOR. A multi-store
+  environment: TIK_ROOT or TIK_STORE, TIK_KEY, TIK_PQ_KEY and TIK_ACTOR. A multi-store
   backend (ADR 0041) instead binds `*store*` around everything it runs for
-  one store, and every reader of those four names asks `env`, which then
+  one store, and every reader of those names asks `env`, which then
   answers from the bound store and never from the environment. A store
   context therefore cannot pick up another store's key from a variable
   the process happened to inherit, and the binding is thread-local, so
   two requests for two stores running at once each see their own.
 
   `strict!` closes the remaining gap: once a multi-store backend has
-  started, reading one of the four names outside any store context
+  started, reading one of those names outside any store context
   throws instead of falling back to the environment or to the working
   directory, so a code path that forgot to bind a store fails loudly
   rather than writing into whatever store the cwd discovers.")
@@ -24,7 +24,7 @@
   nil)
 
 (def ^:private names->keys
-  {"TIK_ROOT" :root "TIK_KEY" :key "TIK_PQ_KEY" :pq-key "TIK_ACTOR" :actor})
+  {"TIK_ROOT" :root "TIK_STORE" :name "TIK_KEY" :key "TIK_PQ_KEY" :pq-key "TIK_ACTOR" :actor})
 
 (def store-variables
   "The environment variables a store context replaces."
@@ -41,8 +41,8 @@
 (defn strict? [] @strict)
 
 (defn env
-  "The value of the store variable `n` (TIK_ROOT, TIK_KEY, TIK_PQ_KEY or
-  TIK_ACTOR) for this thread: the bound store's when there is one, else
+  "The value of the store variable `n` (TIK_ROOT, TIK_STORE, TIK_KEY,
+  TIK_PQ_KEY or TIK_ACTOR) for this thread: the bound store's when there is one, else
   the environment's. Throws in a strict process outside a store context."
   [n]
   (let [k (or (names->keys n)

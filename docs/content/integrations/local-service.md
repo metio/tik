@@ -254,6 +254,12 @@ answer below `/s/<store>/` with that store's own token:
 tik-server backend --config ~/.config/tik/backend.edn
 ```
 
+`:stores` may instead be a vector of names, `:stores [:work :home]`: the
+backend then serves those entries of the host's store registry,
+`~/.config/tik/stores.edn`, which hold the same keys, so each store is
+described once per host. Only the named entries are served, and a name
+the registry does not hold, or an entry with `:url`, refuses the backend.
+
 - `:key` is a path, `{:file …}`, `{:credential …}` or `{:command …}`.
   A command's whole output is written to an owner-only file below
   `XDG_RUNTIME_DIR` for as long as the backend runs. `{:env …}` is
@@ -272,8 +278,8 @@ tik-server backend --config ~/.config/tik/backend.edn
   store itself.
 - `:notify` takes the settings of a `notify.edn` and watches every store
   of the backend.
-- `TIK_ROOT`, `TIK_KEY`, `TIK_PQ_KEY` and `TIK_ACTOR` must not be set in
-  the backend's environment, and neither may `GITHUB_TOKEN`,
+- `TIK_ROOT`, `TIK_STORE`, `TIK_KEY`, `TIK_PQ_KEY` and `TIK_ACTOR` must
+  not be set in the backend's environment, and neither may `GITHUB_TOKEN`,
   `GITHUB_WEBHOOK_SECRET`, `GITLAB_TOKEN`, `REDMINE_API_KEY` or
   `ODOO_PASSWORD`: every pipeline inherits the environment, so a token
   meant for one store's bridge would reach all of them. Name the secret
