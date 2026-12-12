@@ -127,5 +127,18 @@ entry, and exits 1 when the registry does not name it. A wrapper that
 must sign only in a registered store runs it first.
 
 An entry may name a store on a tik server with `:url` (https, or http to
-a loopback address) instead of `:root`. This release has no remote mode
-to open it with, so a command given such a name is refused.
+a loopback address) instead of `:root`:
+
+```clojure
+{:stores {:hosted {:url "https://tik.example.org/s/work" :org "work" :actor "alice"
+                   :key "~/.ssh/tik_ed25519"}}}
+```
+
+`tik --store hosted ls` then works from the replica the URL stands for,
+the same directory a URL in `TIK_ROOT` names, and clones it on first use,
+pinning the trust inputs the server serves at that moment. The entry's
+`:actor` and `:key` sign the requests to the server and the events the
+replica writes, unless `--actor`, `TIK_ACTOR`, `--key` or `TIK_KEY` name
+others. `:key` is a file path, `{:file …}`, `{:credential …}` or
+`{:command [...]}`, whose output is kept in a directory only you can
+enter until the command ends.

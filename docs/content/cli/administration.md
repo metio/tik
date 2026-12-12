@@ -411,7 +411,9 @@ and every event is named by its content.
 `TIK_ROOT` may name the store's URL instead of a directory. The CLI then
 keeps the replica in `$XDG_STATE_HOME/tik/remotes/<host>_<port>/<store>/`
 and clones it on first use, pinning whatever trust inputs the server
-serves at that moment. `tik remote blob <id> <hash>` fetches one blob into
+serves at that moment. An entry of the host's store registry with `:url`
+opens the same replica by name, `tik --store <name> …` or `TIK_STORE`,
+and signs as the entry's actor with its key. `tik remote blob <id> <hash>` fetches one blob into
 the replica; blobs a replica attaches are uploaded with its next
 submission.
 

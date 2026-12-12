@@ -20,7 +20,9 @@ stages **derive themselves**. You never set a status.
 A directory is a store if it (or an ancestor) holds `tickets/`, a `tik.db`,
 or `.tik/`. Commands find it git-style: `TIK_ROOT` env wins, then the store
 `tik --store <name> …` (before the verb) or `TIK_STORE` names in the host's
-registry `~/.config/tik/stores.edn`, whose entry also supplies the actor,
+registry `~/.config/tik/stores.edn`, whose entry also supplies the actor
+(an entry with `:url` opens a replica of that server's store, cloned on
+first use, and its `:key` signs there),
 else the nearest ancestor with such a marker, else the current directory.
 `tik store which` names the registered store a command here acts on and
 exits 1 when there is none. Signing

@@ -50,6 +50,7 @@
             [tik.render :refer [emit-data]]
             [tik.replica-store :as replica]
             [tik.store.file :as fstore]
+            [tik.store-registry :as registry]
             [tik.store.protocol :as store]
             [tik.sync-server :as server]
             [tik.sync-wire :as wire])
@@ -157,7 +158,8 @@
   assertions name, the actor and key that sign them, and the briko.http
   transport (nil for the network)."
   [cfg opts transport]
-  (let [actor (or (:actor opts) (context/env "TIK_ACTOR"))
+  (let [actor (or (:actor opts) (context/env "TIK_ACTOR")
+                  (:actor (when-not context/*store* (registry/named-entry))))
         key (core/signing-key opts)]
     (when (str/blank? actor) (die "a replica signs every request as its actor: --actor or TIK_ACTOR"))
     (when-not key (die "a replica signs every request with its actor's key: --key or TIK_KEY"))
@@ -563,11 +565,13 @@
 (declare clone!)
 
 (defn- ensure-url-replica!
-  "Clone the replica a URL in TIK_ROOT stands for on first use, pinning
-  the trust inputs it serves then and saying so (trust on first use)."
+  "Clone the replica a URL in TIK_ROOT, or the :url of the registry entry
+  --store or TIK_STORE names, stands for on first use, pinning the trust
+  inputs it serves then and saying so (trust on first use)."
   [opts transport]
-  (let [url (context/env "TIK_ROOT")]
-    (when (and (core/url-root? url) (not (.isFile (remote-file (core/root)))))
+  (let [r (context/env "TIK_ROOT")
+        url (if (replica/url-root? r) r (:url (registry/named-entry)))]
+    (when (and url (not (.isFile (remote-file (core/root)))))
       (warn "cloning " url " into " (core/root) " and pinning the trust inputs it serves now")
       (clone! url (core/root) (assoc opts :accept-trust true) transport))))
 
