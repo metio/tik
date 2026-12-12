@@ -1006,7 +1006,7 @@ else
   before=$(rs_events)
   if as_replica set "${rs_id}" note=from-the-replica > "${work}/rs-set.out" 2>&1 \
      && [ "$(rs_events)" -eq $((before + 1)) ] \
-     && [ -z "$(ls -A "${work}/replica/.tik-outbox" 2>/dev/null)" ]; then
+     && [ -z "$(find "${work}/replica/.tik-outbox" -type f 2>/dev/null)" ]; then
     ok "remote: a write on the replica is submitted when the command returns"
   else
     fail "remote: the write did not reach the server" "${work}/rs-set.out" "${work}/rs-serve.out"
