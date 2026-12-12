@@ -1,0 +1,339 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+(ns tik.remote-sync-test
+  "The sync API and the CLI's remote mode (ADR 0050 step 4) with real
+  keys, a real store behind the multi-store router, and replicas that
+  reach it through a briko.http transport which hands each request to the
+  router in process. A replica's network can be cut, so writing while
+  disconnected and converging afterwards is tested end to end."
+  (:require [briko.http.fake :as fake]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [clojure.test.check :as tc]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
+            [tik.cli :as cli]
+            [tik.cli-core :as core]
+            [tik.dag :as dag]
+            [tik.harness :as h]
+            [tik.mcp-auth :as auth]
+            [tik.replica-store :as replica]
+            [tik.serve :as serve]
+            [tik.sign :as sign]
+            [tik.store.file :as fstore]
+            [tik.store.protocol :as store]
+            [tik.sync-wire :as wire])
+  (:import (java.io ByteArrayInputStream InputStream)
+           (java.net URI)
+           (java.time Duration Instant)))
+
+(def ^:private url "http://127.0.0.1:7777/s/t")
+
+;; ------------------------------------------------------------ the server
+
+(defn- server
+  "A file store served as store t of a multi-store router: its actors
+  grant alice's, bob's and srv's keys, eve's key is granted to nobody,
+  and it holds two :track tickets."
+  []
+  (let [{:keys [root store]} (h/temp-store!)
+        keyf (fn [n] (let [f (io/file root (str n "_ed25519"))] (h/keygen! f) (str f)))
+        ks (into {} (for [n ["alice" "bob" "srv" "eve"]] [n (keyf n)]))
+        tickets (vec (repeatedly 2 random-uuid))]
+    (spit (io/file root "actors")
+          (str/join (for [n ["alice" "bob" "srv"]]
+                      (str (sign/allowed-signers-line n (sign/pubkey (ks n))) "\n"))))
+    (h/signs-no-definitions! root)
+    (doseq [[i t] (map-indexed vector tickets)]
+      (h/seed-ticket! store {:ticket t :at (Instant/parse (str "2026-12-0" (inc i) "T00:00:00Z"))
+                             :title (str "ticket " i)}))
+    {:root (str root) :store store :keys ks :tickets tickets
+     :router (serve/store-router {:host "127.0.0.1" :port 7777
+                                  :stores {"t" {:ctx {:name "t" :root (str root) :actor "srv"}
+                                                :origin url :board? false}}})}))
+
+(defn- ring-request
+  "The ring request the router sees for the hop of briko.http."
+  [{:keys [method url headers body]}]
+  (let [u (URI. url)]
+    {:request-method method
+     :uri (.getRawPath u)
+     :query-string (.getRawQuery u)
+     :headers (assoc (into {} (for [[k v] headers] [(str/lower-case k) v]))
+                     "host" (str (.getHost u) ":" (.getPort u)))
+     :body (when body (ByteArrayInputStream. ^bytes body))}))
+
+(defn- hop-answer
+  "The ring response `r` as the fake transport hands it back."
+  [r]
+  {:status (:status r)
+   :headers (into {} (for [[k v] (:headers r)] [(str/lower-case k) (str v)]))
+   :body (let [b (:body r)]
+           (cond (instance? InputStream b) (.readAllBytes ^InputStream b)
+                 (string? b) b
+                 (nil? b) ""
+                 :else (str b)))})
+
+(defn- network
+  "A transport to `srv`'s router that answers only while `up` holds true,
+  and refuses the connection otherwise."
+  [srv up]
+  (fake/transport [[(constantly true)
+                    (fn [hop]
+                      (if @up
+                        (hop-answer ((:router srv) (ring-request hop)))
+                        (fake/connect-failed)))]]))
+
+;; ------------------------------------------------------------ replicas
+
+(defn- replica
+  "A replica directory for `actor` reaching `srv` over its own network."
+  [srv actor]
+  {:root (str (h/temp-dir! (str "tik-replica-" actor)))
+   :actor actor :key (get-in srv [:keys actor])
+   :up (atom true) :srv srv})
+
+(defn- run
+  "tik `argv` in the replica `r` as its actor, through its network."
+  [{:keys [root actor key up srv]} & argv]
+  (binding [core/*root* root]
+    (cli/run-argv (into (mapv str argv) ["--actor" actor "--key" key])
+                  {:transport (network srv up)})))
+
+(defn- clone!
+  [{:keys [root up srv] :as r}]
+  (let [res (binding [core/*root* nil]
+              (cli/run-argv ["clone" url root "--accept-trust" "--actor" (:actor r) "--key" (:key r)]
+                            {:transport (network srv up)}))]
+    (is (zero? (:exit res)) (str (:out res) (:err res)))
+    r))
+
+(defn- event-ids
+  "Every event id the file store at `root` holds, by ticket."
+  [root]
+  (let [s (fstore/file-store root)]
+    (into {} (for [t (store/ticket-ids s)]
+               [t (set (map :event/id (store/events s t)))]))))
+
+(defn- sidecar-set [root]
+  (let [s (fstore/file-store root)]
+    (into {} (for [t (store/ticket-ids s)] [t (set (store/sidecar-names s t))]))))
+
+;; ------------------------------------------------------------ the wire
+
+(deftest the-envelope-carries-exact-bytes-and-reads-nothing-else
+  (let [bs (byte-array (range -128 128))
+        msg {"a" [1 -2 true nil "x\"y\n\u0001"] "b" bs "c" {"d" []}}
+        back (wire/decode (wire/encode msg))]
+    (is (= (dissoc msg "b") (dissoc back "b")))
+    (is (java.util.Arrays/equals bs ^bytes (get back "b")))
+    (is (= (seq (wire/encode msg)) (seq (wire/encode back))) "one message, one encoding"))
+  (doseq [bad ["" "{:a 1}" "#foo 1" "{\"a\" 1} 2" "(1 2)" "#b64 \"!!\"" "1.5"
+               (str (str/join (repeat 40 "[")) (str/join (repeat 40 "]")))]]
+    (is (= :sync/malformed (:reason (ex-data (try (wire/decode (.getBytes ^String bad "UTF-8"))
+                                                  (catch clojure.lang.ExceptionInfo e e)))))
+        bad)))
+
+;; ------------------------------------------------------------ the API
+
+(deftest every-request-needs-an-assertion-for-the-store
+  (let [srv (server)
+        ask (fn [headers] ((:router srv) {:request-method :get :uri "/s/t/v1/heads"
+                                          :headers (merge {"host" "127.0.0.1:7777"} headers)}))
+        assertion (fn [actor key origin]
+                    (auth/mint {:key key :actor actor :origin origin :now (Instant/now)
+                                :ttl (Duration/ofMinutes 5)}))]
+    (is (= 401 (:status (ask {}))))
+    (is (= 401 (:status (ask {"authorization" (assertion "eve" (get-in srv [:keys "eve"]) url)})))
+        "a key the store does not grant")
+    (is (= 401 (:status (ask {"authorization" (assertion "alice" (get-in srv [:keys "alice"])
+                                                         "http://127.0.0.1:7777/s/other")})))
+        "an assertion for another store")
+    (let [r (ask {"authorization" (assertion "alice" (get-in srv [:keys "alice"]) url)})
+          msg (wire/decode (.readAllBytes ^InputStream (:body r)))]
+      (is (= 200 (:status r)))
+      (is (= (set (map str (:tickets srv))) (set (map #(get % "ticket") (get msg "tickets"))))))))
+
+(deftest a-clone-pins-trust-and-holds-what-the-server-holds
+  (let [srv (server)
+        a (clone! (replica srv "alice"))]
+    (is (= (event-ids (:root srv)) (event-ids (:root a))))
+    (is (= (slurp (io/file (:root srv) "actors")) (slurp (io/file (:root a) "actors"))))
+    (is (= #{"actors" "definitions.edn"} (set (keys (:trust (read-string (slurp (io/file (:root a) "remote.edn"))))))))
+    (testing "the replica derives on its own"
+      (is (str/includes? (:out (run a "status" (first (:tickets srv)))) "ticket 0")))))
+
+(deftest a-clone-without-accepted-trust-leaves-nothing
+  (let [srv (server)
+        r (replica srv "alice")
+        dir (io/file (:root r) "sub")
+        res (cli/run-argv ["clone" url (str dir) "--actor" "alice" "--key" (:key r)]
+                          {:transport (network srv (:up r))})]
+    (is (= 1 (:exit res)))
+    (is (str/includes? (:err res) "--accept-trust"))
+    (is (not (.exists dir)))))
+
+(deftest a-write-is-submitted-and-a-refused-one-leaves-the-replica
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        [t1 t2] (:tickets srv)]
+    (testing "a write reaches the server once the command returns"
+      (let [res (run a "set" t1 "note=hello")]
+        (is (zero? (:exit res)) (:err res))
+        (is (empty? (replica/pending (:root a))))
+        (is (= (event-ids (:root srv)) (event-ids (:root a))))))
+    (testing "the server's write policy refuses alice; the event moves to .tik-refused/"
+      (spit (io/file (:root srv) "write-policy.edn") "{:default :gated :actors {\"bob\" :open}}")
+      (let [before (get (event-ids (:root a)) t2)
+            res (run a "set" t2 "note=nope")]
+        (is (str/includes? (:err res) "refused"))
+        (is (= before (get (event-ids (:root a)) t2)) "the refused event left the replica's set")
+        (is (empty? (replica/pending (:root a))))
+        (let [out (:out (run a "outbox" "--edn"))
+              o (read-string out)]
+          (is (= [["5" ":policy/not-admitted"]]
+                 (for [r (:refused o) :when (store/address? (:name r))] [(:step r) (:reason r)]))
+              out)
+          (is (= 1 (count (filter #(store/sidecar-target (:name %)) (:refused o))))
+              "its signature follows it"))
+        (is (= (get (event-ids (:root srv)) t2) (get (event-ids (:root a)) t2)))))))
+
+(deftest a-replica-works-offline-and-submits-on-sync
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))]
+    (reset! (:up a) false)
+    (let [res (run a "set" t "note=offline")]
+      (is (zero? (:exit res)) (:err res))
+      (is (str/includes? (:err res) "outbox")))
+    (is (= 2 (count (get (replica/pending (:root a)) t))) "the event and its signature")
+    (testing "a stage verb refuses to run without a pull"
+      (is (= 1 (:exit (run a "verify" t)))))
+    (reset! (:up a) true)
+    (let [res (run a "sync")]
+      (is (zero? (:exit res)) (:err res)))
+    (is (empty? (replica/pending (:root a))))
+    (is (= (event-ids (:root srv)) (event-ids (:root a))))))
+
+(deftest a-changed-trust-input-stops-the-pull-until-accepted
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        eve (get-in srv [:keys "eve"])]
+    (spit (io/file (:root srv) "actors")
+          (str (sign/allowed-signers-line "alice" (sign/pubkey eve)) "\n") :append true)
+    (let [res (run a "sync")]
+      (is (= 1 (:exit res)))
+      (is (str/includes? (:err res) "tik remote trust --accept") (:err res)))
+    (is (not (str/includes? (slurp (io/file (:root a) "actors")) (str/trim (sign/pubkey eve))))
+        "the replica keeps its pinned actors")
+    (is (= 3 (:exit (run a "remote" "trust"))))
+    (is (zero? (:exit (run a "remote" "trust" "--accept"))))
+    (is (zero? (:exit (run a "sync"))))))
+
+(deftest a-server-that-takes-back-an-event-is-refused-as-a-rollback
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))]
+    (is (zero? (:exit (run a "set" t "note=seen"))))
+    ;; the server loses the event the replica has seen
+    (let [s (fstore/file-store (:root srv))
+          gone (first (remove (set (map :event/id (filter #(= :ticket/create (:event/type %)) (store/events s t))))
+                              (map :event/id (store/events s t))))]
+      (doseq [^java.io.File f (.listFiles (io/file (:root srv) "tickets" (str t) "events"))
+              :when (str/starts-with? (.getName f) gone)]
+        (.delete f)))
+    (io/delete-file (io/file (:root a) ".tik-remote-state.edn"))
+    (let [res (run a "sync")]
+      (is (= 1 (:exit res)))
+      (is (str/includes? (:err res) "no longer holds") (:err res)))))
+
+;; ------------------------------------------------------------ convergence
+
+(def ^:private op
+  (gen/one-of
+   [(gen/tuple (gen/return :write) (gen/elements [:a :b]) (gen/elements [0 1])
+               (gen/elements ["note" "owner" "sev"]) (gen/elements ["x" "y" "z"]))
+    (gen/tuple (gen/return :net) (gen/elements [:a :b]) gen/boolean)
+    (gen/tuple (gen/return :new) (gen/elements [:a :b]))
+    (gen/tuple (gen/return :sync) (gen/elements [:a :b]))]))
+
+(defn- converges?
+  "Run `ops` against a fresh server and two replicas, then sync both
+  online; true when the replicas and the server hold one event set and
+  one sidecar set, and nothing is pending or refused. Every write and
+  every creation must succeed, online or not, or the run fails."
+  [ops]
+  (let [srv (server)
+        rs {:a (clone! (replica srv "alice")) :b (clone! (replica srv "bob"))}
+        wrote (atom true)
+        ok! (fn [res] (when-not (zero? (:exit res)) (reset! wrote false)) res)]
+    (doseq [[kind who x y z] ops
+            :let [r (rs who)]]
+      (case kind
+        :write (ok! (run r "set" (nth (:tickets srv) x) (str y "=" z)))
+        :new (ok! (run r "new" "track" "--title" (str "made by " (:actor r))))
+        :net (reset! (:up r) x)
+        :sync (run r "sync")))
+    (doseq [r (vals rs)] (reset! (:up r) true))
+    (doseq [who [:a :b :a]] (run (rs who) "sync"))
+    (let [roots (map :root (cons srv (vals rs)))]
+      (and @wrote
+           (apply = (map event-ids roots))
+           (apply = (map sidecar-set roots))
+           (every? #(empty? (replica/pending (:root %))) (vals rs))
+           (every? #(not (.exists (replica/refused-dir (:root %)))) (vals rs))))))
+
+(deftest replicas-that-write-while-disconnected-converge
+  ;; the coordination-free law over the network (ADR 0021): two replicas
+  ;; that write while apart, each against the heads it holds, reach one
+  ;; event set once both have synced; no lock, no leader, no order
+  (let [r (tc/quick-check 8 (prop/for-all [ops (gen/vector op 1 12)] (converges? ops)) :seed 50)]
+    (is (:pass? r) (pr-str (select-keys r [:shrunk :seed])))))
+
+(deftest concurrent-writes-leave-two-heads-and-converge
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        b (clone! (replica srv "bob"))
+        t (first (:tickets srv))]
+    (reset! (:up a) false)
+    (reset! (:up b) false)
+    (run a "set" t "note=from-a")
+    (run b "set" t "note=from-b")
+    (reset! (:up a) true)
+    (reset! (:up b) true)
+    (doseq [r [a b a]] (is (zero? (:exit (run r "sync")))))
+    (is (= (event-ids (:root srv)) (event-ids (:root a)) (event-ids (:root b))))
+    (is (= 2 (count (dag/heads (store/events (fstore/file-store (:root a)) t))))
+        "both writes stand, as two heads; derivation decides what they mean")))
+
+(deftest a-replica-mints-under-a-definition-the-server-published
+  ;; a store that pins only what somebody else published (ADR 0054), as
+  ;; metio's does: the definition, its publishing signature and the pin
+  ;; policy all reach the replica, which then mints offline
+  (let [srv (server)
+        srv-key (get-in srv [:keys "srv"])]
+    (spit (io/file (:root srv) "definitions.edn") "{:pin :published-by-another}\n")
+    (let [res (binding [core/*root* (:root srv)]
+                (cli/run-argv ["process" "sign" "track" "--key" srv-key "--actor" "srv"]))]
+      (is (zero? (:exit res)) (:err res)))
+    (let [a (clone! (replica srv "alice"))]
+      (is (.isFile (io/file (:root a) "processes" "track.edn")))
+      (reset! (:up a) false)
+      (let [res (run a "new" "track" "--title" "minted offline")]
+        (is (zero? (:exit res)) (:err res)))
+      (reset! (:up a) true)
+      (is (zero? (:exit (run a "sync"))))
+      (is (= (event-ids (:root srv)) (event-ids (:root a))))
+      (is (= 3 (count (event-ids (:root srv))))))))
+
+(deftest a-url-root-names-a-replica-directory-per-server-and-store
+  (testing "a URL in TIK_ROOT"
+    (is (core/url-root? "https://tik.example.org/s/metio"))
+    (is (not (core/url-root? "/home/me/store")))
+    (is (str/ends-with? (core/url-replica-dir "https://tik.example.org/s/metio") "/tik/remotes/tik.example.org/metio"))
+    (is (str/ends-with? (core/url-replica-dir "http://127.0.0.1:7777") "/tik/remotes/127.0.0.1_7777/_"))
+    (is (str/ends-with? (core/url-replica-dir "https://h/s/a..b") "/tik/remotes/h/a..b"))
+    (testing "no store name climbs out of the remotes directory"
+      (is (str/ends-with? (core/url-replica-dir "https://h/s/..") "/tik/remotes/h/_"))
+      (is (str/ends-with? (core/url-replica-dir "https://h/s/%2e%2e") "/tik/remotes/h/_")))))

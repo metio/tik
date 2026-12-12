@@ -27,6 +27,7 @@
             [tik.passkey :as passkey]
             [tik.query :as query]
             [tik.rederive :as rederive]
+            [tik.remote :as remote]
             [tik.reporter-cmd :as reporter-cmd]
             [tik.review :as review]
             [tik.store-registry :as registry]
@@ -349,6 +350,18 @@
   tik submit <id> <event-b64> <sig-b64>         store a client-signed event once the
           [<pq-sig-b64>] [--as A]               admission gate admits it for actor A;
                                                 exits 3 when it refuses anything
+  tik clone <url> [dir] [--accept-trust]        a replica of a remote store (ADR 0050):
+                                                pins the trust inputs it serves once
+                                                accepted, then pulls and verifies every
+                                                ticket. In a replica every command pulls
+                                                first and submits what it wrote after;
+                                                TIK_ROOT may name the URL instead
+  tik sync                                      submit the outbox, pull every change
+  tik outbox                                    what this replica has not submitted yet,
+                                                and what the server refused and why
+  tik remote trust [--accept]                   compare the served trust inputs with the
+                                                pins; --accept pins the served ones
+  tik remote blob <id> <hash>                   fetch one blob into the replica
   tik witness <id> [--key K]                    countersign the head(s): one signature
                                                 timestamps the entire ancestry
   tik anchor                                    countersign every ticket's heads with the
@@ -471,7 +484,7 @@
   `tik probe --help` therefore read as \"probe every ticket\" and wrote
   signed facts nobody asked for. A verb that can write to every ticket
   in the store has earned the stricter reading of its arguments."
-  #{"actor" "all" "anchor" "apply" "assets" "at" "audience" "batch" "body" "by" "changed"
+  #{"accept" "accept-trust" "actor" "all" "anchor" "apply" "assets" "at" "audience" "batch" "body" "by" "changed"
     "as" "client-id" "command" "config" "credential" "derived-from" "dry-run" "edn"
     "expect-bindings" "expect-definition" "expect-stage" "facts" "force"
     "format" "from" "github" "help" "hidden" "host" "intro" "issuer" "jwks" "jwks-url"
@@ -508,6 +521,8 @@
                     " — nothing ran")))
     (exit! 1)))
 
+(declare run-command)
+
 (defn- dispatch
   "Run the command `cmd` with the `parsed` arguments: --help prints the usage, unknown flags are refused, and an unknown verb says so."
   [cmd parsed]
@@ -517,7 +532,21 @@
     (println usage)
     (exit! 0))
   (check-flags! cmd parsed)
+  ;; a replica of a remote store pulls before the verb and submits
+  ;; what it wrote after (ADR 0050); any other store is left alone
+  (remote/before-command! cmd parsed)
+  (let [result (run-command cmd parsed)]
+    (remote/after-command! cmd parsed)
+    result))
+
+(defn- run-command
+  "Run the verb `cmd` with the `parsed` arguments."
+  [cmd parsed]
   (case cmd
+      "clone"   (remote/cmd-clone parsed)
+      "sync"    (remote/cmd-sync parsed)
+      "outbox"  (remote/cmd-outbox parsed)
+      "remote"  (remote/cmd-remote parsed)
       "init"    (storeops/cmd-init parsed)
       "store"   (storeops/cmd-store parsed)
       "rollout" (storeops/cmd-rollout parsed)

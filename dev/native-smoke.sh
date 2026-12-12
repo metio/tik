@@ -920,6 +920,90 @@ else
 fi
 kill "${bp_pid}" 2>/dev/null || true
 
+# ------------------------------------------------------------- remote store
+
+# A replica cloned from `serve`'s sync API (ADR 0050): it writes and the
+# write reaches the server, a gated actor's write is refused and leaves the
+# replica, and a write made offline is submitted by `tik sync`.
+rs="${work}/remote-store"
+mkdir -p "${rs}"
+(cd "${rs}" && env -u TIK_ROOT "${bin}" init) > "${work}/rs-init.out" 2>&1
+ssh-keygen -q -t ed25519 -N "" -C agent -f "${work}/agent_key"
+{
+  echo "smoke namespaces=\"tik-*\" $(cat "${work}/smoke_key.pub")"
+  echo "agent namespaces=\"tik-*\" $(cat "${work}/agent_key.pub")"
+} > "${rs}/actors"
+echo '{:pin :any}' > "${rs}/definitions.edn"
+echo '{:default :gated :actors {"smoke" :open}}' > "${rs}/write-policy.edn"
+rs_id=$(TIK_ROOT="${rs}" as_smoke new track --title "remote" --no-repo --edn 2>"${work}/rs-new.err" \
+  | sed -n 's/.*:id "\{0,1\}\([0-9a-f-]\{36\}\).*/\1/p' | head -n 1)
+rs_port=$(free_port)
+rs_url="http://127.0.0.1:${rs_port}"
+TIK_ROOT="${rs}" "${bin}" serve --host 127.0.0.1 --port "${rs_port}" --mcp-origin "${rs_url}" \
+  --surfaces sync > "${work}/rs-serve.out" 2>&1 &
+rs_pid=$!
+pids="${pids} ${rs_pid}"
+rs_events() { find "${rs}/tickets/${rs_id}/events" -name 'sha256-*.edn' | wc -l | tr -d ' '; }
+as_replica() { TIK_ROOT="${work}/replica" TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" "${bin}" "$@"; }
+if [ -z "${rs_id}" ]; then
+  fail "remote: no ticket was minted in the served store" "${work}/rs-new.err"
+elif ! wait_on "${rs_pid}" 30 sh -c "curl -s -o /dev/null -w '%{http_code}' '${rs_url}/v1/heads' | grep -q 401"; then
+  fail "remote: the sync API did not answer 401 without an assertion" "${work}/rs-serve.out"
+else
+  ok "remote: the sync API refuses a request without an assertion"
+  if (cd "${work}" && env -u TIK_ROOT TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" \
+        "${bin}" clone "${rs_url}" replica --accept-trust) > "${work}/rs-clone.out" 2>&1 \
+     && [ -f "${work}/replica/tickets/${rs_id}/events/$(ls "${rs}/tickets/${rs_id}/events" | head -n 1)" ] \
+     && grep -q '"actors"' "${work}/replica/remote.edn"; then
+    ok "remote: clone pins the trust inputs and pulls the store"
+  else
+    fail "remote: clone" "${work}/rs-clone.out" "${work}/rs-serve.out"
+  fi
+  before=$(rs_events)
+  if as_replica set "${rs_id}" note=from-the-replica > "${work}/rs-set.out" 2>&1 \
+     && [ "$(rs_events)" -eq $((before + 1)) ] \
+     && [ -z "$(ls -A "${work}/replica/.tik-outbox" 2>/dev/null)" ]; then
+    ok "remote: a write on the replica is submitted when the command returns"
+  else
+    fail "remote: the write did not reach the server" "${work}/rs-set.out" "${work}/rs-serve.out"
+  fi
+  (cd "${work}" && env -u TIK_ROOT TIK_ACTOR=agent TIK_KEY="${work}/agent_key" \
+     "${bin}" clone "${rs_url}" agent-replica --accept-trust) > "${work}/rs-clone2.out" 2>&1 || true
+  before=$(rs_events)
+  TIK_ROOT="${work}/agent-replica" TIK_ACTOR=agent TIK_KEY="${work}/agent_key" \
+    "${bin}" set "${rs_id}" note=from-the-agent > "${work}/rs-refused.out" 2>&1 || true
+  if [ "$(rs_events)" -eq "${before}" ] \
+     && grep -q 'refused' "${work}/rs-refused.out" \
+     && TIK_ROOT="${work}/agent-replica" TIK_ACTOR=agent TIK_KEY="${work}/agent_key" \
+          "${bin}" outbox > "${work}/rs-outbox.out" 2>&1 \
+     && grep -q 'REFUSED .*policy/not-admitted' "${work}/rs-outbox.out"; then
+    ok "remote: the server refuses a gated actor's write, which leaves the replica with its reason"
+  else
+    fail "remote: the refusal" "${work}/rs-refused.out" "${work}/rs-outbox.out" "${work}/rs-serve.out"
+  fi
+  before=$(rs_events)
+  if TIK_OFFLINE=1 as_replica set "${rs_id}" note=offline > "${work}/rs-offline.out" 2>&1 \
+     && [ "$(rs_events)" -eq "${before}" ] \
+     && as_replica outbox > "${work}/rs-pending.out" 2>&1 \
+     && grep -q '^2 pending' "${work}/rs-pending.out" \
+     && as_replica sync > "${work}/rs-sync.out" 2>&1 \
+     && [ "$(rs_events)" -eq $((before + 1)) ] \
+     && grep -q ': 2 stored' "${work}/rs-sync.out"; then
+    ok "remote: a write made offline waits in the outbox until tik sync submits it"
+  else
+    fail "remote: offline write and sync" "${work}/rs-offline.out" "${work}/rs-pending.out" "${work}/rs-sync.out"
+  fi
+  if TIK_ROOT="${rs_url}" TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" \
+       "${bin}" ls --all > "${work}/rs-url.out" 2>&1 \
+     && grep -q 'remote' "${work}/rs-url.out" \
+     && [ -f "${XDG_STATE_HOME}/tik/remotes/127.0.0.1_${rs_port}/_/remote.edn" ]; then
+    ok "remote: a URL in TIK_ROOT clones a replica on first use"
+  else
+    fail "remote: TIK_ROOT as a URL" "${work}/rs-url.out"
+  fi
+fi
+kill "${rs_pid}" 2>/dev/null || true
+
 if [ "${failures}" -gt 0 ]; then
   echo "${failures} check(s) failed"
   exit 1
