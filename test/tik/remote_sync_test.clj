@@ -17,6 +17,7 @@
             [clojure.test.check.properties :as prop]
             [tik.cli :as cli]
             [tik.cli-core :as core]
+            [tik.context :as context]
             [tik.dag :as dag]
             [tik.harness :as h]
             [tik.mcp-auth :as auth]
@@ -421,12 +422,25 @@
   (testing "a URL in TIK_ROOT"
     (is (replica/url-root? "https://tik.example.org/s/metio"))
     (is (not (replica/url-root? "/home/me/store")))
-    (is (str/ends-with? (replica/url-replica-dir "https://tik.example.org/s/metio") "/tik/remotes/tik.example.org/metio"))
-    (is (str/ends-with? (replica/url-replica-dir "http://127.0.0.1:7777") "/tik/remotes/127.0.0.1_7777/_"))
-    (is (str/ends-with? (replica/url-replica-dir "https://h/s/a..b") "/tik/remotes/h/a..b"))
+    (is (re-find #"/tik/remotes/tik\.example\.org/metio-[0-9a-f]{16}$" (replica/url-replica-dir "https://tik.example.org/s/metio")))
+    (is (re-find #"/tik/remotes/127\.0\.0\.1_7777/_-[0-9a-f]{16}$" (replica/url-replica-dir "http://127.0.0.1:7777")))
+    (is (re-find #"/tik/remotes/h/a\.\.b-[0-9a-f]{16}$" (replica/url-replica-dir "https://h/s/a..b")))
     (testing "no store name climbs out of the remotes directory"
-      (is (str/ends-with? (replica/url-replica-dir "https://h/s/..") "/tik/remotes/h/_"))
-      (is (str/ends-with? (replica/url-replica-dir "https://h/s/%2e%2e") "/tik/remotes/h/_")))))
+      (is (re-find #"/tik/remotes/h/_-[0-9a-f]{16}$" (replica/url-replica-dir "https://h/s/..")))
+      (is (re-find #"/tik/remotes/h/_-[0-9a-f]{16}$" (replica/url-replica-dir "https://h/s/%2e%2e")))))
+  (testing "every part of the URL that names another store names another directory"
+    (doseq [[a b] [["http://h/s/a" "https://h/s/a"]
+                   ["https://h/team-a/s/x" "https://h/team-b/s/x"]
+                   ["https://h/s/x" "https://h/prefix/s/x"]
+                   ["https://h/s/x" "https://h:8443/s/x"]
+                   ["https://h/s/a_b" "https://h/s/a%20b"]]]
+      (is (not= (replica/url-replica-dir a) (replica/url-replica-dir b)) (str a " and " b))))
+  (testing "spellings of one URL share a directory"
+    (doseq [[a b] [["https://h/s/x" "https://h/s/x/"]
+                   ["https://h/s/x" "HTTPS://H/s/x"]
+                   ["https://h/s/x" "https://h:443/s/x"]
+                   ["http://h/s/x" "http://h:80/s/x"]]]
+      (is (= (replica/url-replica-dir a) (replica/url-replica-dir b)) (str a " and " b)))))
 
 (defn- blob-set
   "Every blob hash the file store at `root` holds, by ticket."
@@ -529,3 +543,29 @@
             (is (re-find #"\[:note\] = :from-the-registry \(by bob\)" out) out)))
         (testing "store which names the entry inside its replica"
           (is (= "hosted\n" (:out (tik "store" "which")))))))))
+
+(deftest a-replica-refuses-a-url-other-than-the-one-it-cloned
+  (let [srv (server)
+        other "http://127.0.0.1:7777/team-b/s/t"
+        cfg (h/temp-dir! "tik-registry")
+        reg (io/file cfg "bob.edn")
+        _ (spit reg (pr-str {:stores {:hosted {:url url :org "o" :actor "bob"
+                                               :key (get-in srv [:keys "bob"])}}}))
+        tik (fn [env & argv]
+              (with-redefs [context/env (fn [n] (get env n))]
+                (binding [core/*root* nil]
+                  (cli/run-argv (into [] (map str) argv) {:transport (network srv (atom true))}))))]
+    (with-redefs [registry/path (constantly (str reg))
+                  paths/state-home (constantly (str (h/temp-dir! "tik-state")))]
+      (let [dir (replica/url-replica-dir url)
+            planted (pr-str {:url other :freshness "PT2S"})]
+        (io/make-parents (io/file dir "remote.edn"))
+        (spit (io/file dir "remote.edn") planted)
+        (doseq [[how env] [["a URL in TIK_ROOT" {"TIK_ROOT" url}]
+                           ["a registry entry by URL" {"TIK_STORE" "hosted"}]]]
+          (testing how
+            (let [res (tik env "ls")]
+              (is (= 1 (:exit res)) (str (:out res) (:err res)))
+              (is (str/includes? (:err res) other) (:err res))
+              (is (= planted (slurp (io/file dir "remote.edn"))) "the replica keeps its URL")
+              (is (not (.exists (io/file dir "tickets"))) "nothing was pulled into it"))))))))
