@@ -22,6 +22,7 @@
             [tik.harness :as h]
             [tik.imap]
             [tik.pop3]
+            [tik.replica-store :as replica]
             [tik.mail :as mail]
             [tik.store.protocol :as store]))
 
@@ -401,3 +402,19 @@
     (is (= :ticket (:outcome r)))
     (is (not= legacy (:id r)))
     (is (= 8 (.version ^java.util.UUID (:id r))) "a well-formed UUIDv8")))
+
+(deftest a_replica_outbox_names_the_blob_of_each_message
+  ;; a replica submits only what its outbox names, so a message's blob
+  ;; has to be written through the store that marks it
+  (let [{:keys [root store]} (h/temp-store!)
+        rs (replica/replica-store root store)
+        r (ingest root rs cfg
+                  (email {:from "alice@customer.example" :subject "help"
+                          :msgid "<blob-1@customer.example>" :body "first"}))
+        id (:id r)
+        hashes (set (store/blob-hashes store id))]
+    (is (= :ticket (:outcome r)))
+    (is (= 1 (count hashes)))
+    (is (= (into #{} (map #(str "blob." %)) hashes)
+           (into #{} (filter #(str/starts-with? % "blob."))
+                 (get (replica/pending root) id))))))
