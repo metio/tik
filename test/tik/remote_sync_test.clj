@@ -138,6 +138,25 @@
                                                   (catch clojure.lang.ExceptionInfo e e)))))
         bad)))
 
+(deftest the-envelope-refuses-deep-nesting-a-comment-or-character-hides
+  ;; A `;` comment or a `\"` character literal holds a quote that opens no
+  ;; string, so nesting after it must still be counted before the
+  ;; recursive reader sees it.
+  (let [deep (str/join (repeat 200000 "["))]
+    (doseq [[what bad] [["after a comment" (str ";\"\n" deep)]
+                        ["after a character literal" (str "\\\" " deep)]
+                        ["in trailing data" (str "{} \\\" " deep)]]]
+      (let [thrown (try (wire/decode (.getBytes ^String bad "UTF-8"))
+                        nil
+                        (catch Throwable t t))]
+        (is (instance? clojure.lang.ExceptionInfo thrown) what)
+        (is (= :sync/malformed (:reason (ex-data thrown))) what))))
+  (testing "the deepest message encode writes still decodes"
+    (let [deepest (reduce (fn [x _] [x]) (byte-array [1 2 3]) (range 16))]
+      (is (= [1 2 3] (seq (get-in (wire/decode (wire/encode deepest)) (repeat 16 0)))))))
+  (testing "a comment holds no nesting"
+    (is (= {} (wire/decode (.getBytes (str "{} ;" (str/join (repeat 200000 "["))) "UTF-8"))))))
+
 ;; ------------------------------------------------------------ the API
 
 (deftest every-request-needs-an-assertion-for-the-store

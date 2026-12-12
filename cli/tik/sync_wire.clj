@@ -20,10 +20,9 @@
   `decode` reads only this shape and fails well: any other value,
   another tag, a map with a key that is not a string, or nesting deeper
   than `max-depth` is an ex-info with :reason :sync/malformed."
-  (:require [clojure.edn :as edn]
+  (:require [briko.edn :as bedn]
             [clojure.string :as str])
-  (:import (java.io PushbackReader StringReader)
-           (java.util Base64)))
+  (:import (java.util Base64)))
 
 (set! *warn-on-reflection* true)
 
@@ -99,40 +98,28 @@
     (vector? x) (do (doseq [v x] (check v (inc (long depth)))) x)
     :else (throw (malformed (str "holds a " (.getName (class x)))))))
 
-(defn- nesting-depth
-  "The deepest bracket nesting of `text` outside strings, counted
-  before reading, since the reader recurses once per level."
-  [^String text]
-  (loop [i 0 depth 0 deepest 0 in-string? false]
-    (if (>= i (.length text))
-      deepest
-      (let [c (.charAt text i)]
-        (cond
-          in-string? (case c
-                       \\ (recur (+ i 2) depth deepest true)
-                       \" (recur (inc i) depth deepest false)
-                       (recur (inc i) depth deepest true))
-          (= c \") (recur (inc i) depth deepest true)
-          (#{\{ \[ \(} c) (recur (inc i) (inc depth) (max deepest (inc depth)) false)
-          (#{\} \] \)} c) (recur (inc i) (dec depth) deepest false)
-          :else (recur (inc i) depth deepest false))))))
-
 (defn decode
-  "The message the bytes `bs` encode, or an ex-info with :sync/malformed."
+  "The message the bytes `bs` encode, or an ex-info with :sync/malformed.
+  briko.edn reads the text: its linear scan refuses nesting deeper than
+  the reader can recurse before the reader runs, and it knows comments
+  and character literals, so neither can hide a bracket from it. A
+  collection and the #b64 tag each count one level, so the deepest
+  message `check` admits nests `max-depth` + 1 levels."
   [^bytes bs]
   (when-not (bytes? bs) (throw (malformed "no bytes")))
   (let [text (String. bs "UTF-8")]
     (when (str/blank? text) (throw (malformed "empty")))
-    (when (> (long (nesting-depth text)) (inc (long max-depth))) (throw (malformed "nests too deep")))
-    (let [r (PushbackReader. (StringReader. text))
-          x (try (edn/read {:readers {'b64 b64}
-                            :default (fn [tag _] (throw (malformed (str "unknown tag #" tag))))
-                            :eof ::eof}
-                           r)
+    (let [x (try (bedn/read-string text {;; callers bound the body they read
+                                         :max-bytes (dec Integer/MAX_VALUE)
+                                         :max-depth (inc (long max-depth))
+                                         :readers {'b64 b64}})
                  (catch clojure.lang.ExceptionInfo e
-                   (if (= :sync/malformed (:reason (ex-data e))) (throw e) (throw (malformed (ex-message e)))))
-                 (catch Exception e (throw (malformed (or (ex-message e) "unreadable")))))]
-      (when (= ::eof x) (throw (malformed "empty")))
-      (when-not (= ::eof (try (edn/read {:eof ::eof} r) (catch Exception _ nil)))
-        (throw (malformed "trailing data")))
+                   (let [cause (some #(when (= :sync/malformed (:reason (ex-data %))) %)
+                                     (take-while some? (iterate ex-cause e)))]
+                     (cond
+                       cause (throw cause)
+                       (= ::bedn/no-form (:type (ex-data e))) (throw (malformed "empty"))
+                       (= ::bedn/trailing-form (:type (ex-data e))) (throw (malformed "trailing data"))
+                       (= ::bedn/too-deep (:type (ex-data e))) (throw (malformed "nests too deep"))
+                       :else (throw (malformed (or (ex-message e) "unreadable")))))))]
       (check x 0))))
