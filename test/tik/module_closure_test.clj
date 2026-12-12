@@ -77,7 +77,7 @@
      briko.mcp.http briko.mcp.stdio briko.mcp.session briko.mcp.inflight
      tik.serve tik.board-http tik.webauthn tik.mcp tik.backend tik.backend-stores
      tik.pipeline-run tik.schedule tik.notifier tik.webhook-github tik.rederive-service
-     tik.server tik.main.server})
+     tik.sync-server tik.server tik.main.server})
 
 (def cli-only-namespaces
   "What tik-server must not link: the CLI's verb table and what only its

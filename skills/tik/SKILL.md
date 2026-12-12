@@ -562,6 +562,15 @@ which admits exactly the actions its actor may take on a ticket right now.
   actor and the frontier still admits it. A `401`
   names why the assertion was refused (`expired`, `wrong-origin`,
   `unverified`, …); sign a fresh one.
+- A store served over HTTP is worked through a replica: `tik clone <url>
+  [dir] --accept-trust` (once you checked the trust inputs it lists), then
+  every verb as usual inside it, or `TIK_ROOT=<url>` without a clone step.
+  Each command pulls before it runs and submits what you wrote after;
+  the server judges each event for your actor, and one it refuses moves
+  to `.tik-refused/`. `tik outbox` names what is pending or refused and
+  why, `tik sync` submits and pulls, and a pull that reports changed
+  trust inputs needs the maintainer, never `tik remote trust --accept`
+  run on your own judgement.
 - Both servers also serve this skill over MCP (the Skills extension,
   `skill://tik/SKILL.md`), so a client that registers one lists it as
   `<server>:tik`, the copy matching that server's version. Its manifest

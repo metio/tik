@@ -14,7 +14,7 @@
             [tik.admit :as admit]
             [tik.bundle :as bundle]
             [tik.canonical :as canonical]
-            [tik.cli-core :refer [blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket
+            [tik.cli-core :refer [admission-ctx blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket
                                   cache-flush! now pq-signing-key put-signature! registry-events
                                   registry-tickets resolve-id
                                   role-register root root-dir-roots
@@ -143,17 +143,6 @@
     (when (seq new-events)
       (println "run `tik verify` to check signatures and re-derive"))
     (exit! 0)))
-
-(defn admission-ctx
-  "What admission reads about this store, for the actor `--as` names."
-  [opts]
-  (let [s (the-store)]
-    {:root (root) :store s
-     :trust (verify/trust (root) s (registry-events s))
-     :actor (:as opts)
-     :load-process load-pinned-process
-     :role-register role-register
-     :now now}))
 
 (defn print-admission
   "Print `result` for people: each refusal with its step and reason, then

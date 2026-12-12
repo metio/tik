@@ -63,6 +63,19 @@
     (let [p (str prefix)]
       (filterv #(str/starts-with? (str %) p) (ticket-ids store)))))
 
+(defprotocol Backing
+  (backing-store [store]
+    "The store whose files this one reads: itself, unless it is a
+    wrapper (a replica's store over its file store) that delegates its
+    reads to another. A reader that takes a shortcut through one
+    backend's files asks for the store underneath."))
+
+(extend-protocol Backing
+  nil
+  (backing-store [_] nil)
+  #?(:clj Object :cljs default)
+  (backing-store [store] store))
+
 (defprotocol DefinitionStore
   (put-definition! [store hash bytes]
     "Archive the canonical bytes of the process definition whose content
@@ -157,7 +170,7 @@
 
 (def trust-input-files
   "The trust inputs that live as single files at the store root."
-  #{"actors" "pq-signers" "signatures.edn" "oidc.edn" "roles.edn"})
+  #{"actors" "pq-signers" "signatures.edn" "oidc.edn" "roles.edn" "definitions.edn"})
 
 (defn trust-input-name?
   "Whether `name` names a trust input: one of `trust-input-files`, or an

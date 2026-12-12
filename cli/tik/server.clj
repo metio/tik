@@ -25,7 +25,8 @@
   tik-server serve [--port N] [--host H]         the live board over HTTP (read-only;
                    [--mcp-token-file F]          /tickets.edn, /board.edn, /explain/<id>.edn),
                    [--mcp-origin URL]            and MCP on /mcp behind a bearer token or a
-                   [--surfaces http,mcp]         signed connection assertion for --mcp-origin
+                   [--surfaces http,mcp,sync]    signed connection assertion for --mcp-origin,
+                                                 and the sync API of ADR 0050 below /v1/
   tik-server mcp                                 MCP over stdio: the frontier as an agent's
                                                  gated tool surface (TIK_ACTOR/TIK_KEY)
   tik-server backend [--config pipelines.edn]    the supervised server: run your pipelines as

@@ -15,7 +15,8 @@
             [tik.cli-core :refer [process-exit!]]
             [tik.self :as self]
             [tik.server :as server]
-            [tik.store.sqlite-jdbc])
+            [tik.store.sqlite-jdbc]
+            [tik.sync-server])
   (:gen-class))
 
 (defn -main

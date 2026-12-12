@@ -1,0 +1,426 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+(ns tik.sync-server
+  "The sync API of ADR 0050 part 2, below /s/<store>/v1/ (or /v1/ of a
+  single-store `tik-server serve`): the object exchange through which a replica
+  pulls a store and submits what its actor signed.
+
+    GET  v1/heads                 per ticket, its sorted head ids and the
+                                  number of its sidecars, and a cursor
+    GET  v1/changes?since=<c>     the tickets whose heads or sidecars
+                                  changed after cursor c; 410 when the
+                                  cursor is unknown
+    POST v1/want                  per ticket and the heads a client holds,
+                                  the events that are not among their
+                                  ancestors, their sidecars, any sidecar
+                                  asked for by name, and the definitions
+                                  the events pin
+    POST v1/submit                events and sidecars, judged by the
+                                  admission gate (tik.admit) for the
+                                  actor the connection proved; per entry
+                                  stored, present or refused with a reason
+    GET  v1/trust                 the trust inputs, each with its digest
+    GET  v1/definitions           the named process definitions, the
+                                  archived ones and the signatures that
+                                  publish them (ADR 0054)
+    GET  v1/blob/<ticket>/<hash>  one blob
+    PUT  v1/blob/<ticket>/<hash>  one blob, checked against its hash
+
+  Every request carries the signed connection assertion of ADR 0038
+  (tik.mcp-auth) for the server's origin, verified against the actors of
+  the store the path names; a request without one is answered 401. The
+  wire carries exact bytes and never derived state, in the envelope of
+  tik.sync-wire.
+
+  The cursor is an index of this process: a random epoch and a sequence
+  number that grows each time it sees a ticket's event and sidecar
+  listing change. It is disposable (ADR 0013): a restarted server has a
+  new epoch, answers an old cursor 410, and the client compares heads
+  instead. Nothing here takes part in deciding what a store holds."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [tik.admit :as admit]
+            [tik.canonical :as canonical]
+            [tik.cli-core :as core :refer [cache-flush! root the-store]]
+            [tik.dag :as dag]
+            [tik.derivation-cache :as dc]
+            [tik.identity-trust :as identity-trust]
+            [tik.mcp-auth :as auth]
+            [tik.store.protocol :as store]
+            [tik.sync-wire :as wire]
+            [tik.verify :as verify])
+  (:import (java.io ByteArrayInputStream InputStream)
+           (java.time Instant)
+           (java.util UUID)
+           (tik.store.file FileStore)))
+
+(set! *warn-on-reflection* true)
+
+(def max-request-bytes
+  "The largest request body read: a submit of a few hundred events with
+  hybrid signatures, or one blob."
+  (* 64 1024 1024))
+
+(def max-tickets-per-want
+  "The most tickets one want may name."
+  1000)
+
+(def max-entries-per-submit
+  "The most events, and the most sidecars, one submit may carry."
+  2000)
+
+;; ------------------------------------------------------------ responses
+
+(defn- answer [status x]
+  {:status status
+   :headers {"Content-Type" wire/content-type "Cache-Control" "no-store"}
+   :body (ByteArrayInputStream. (wire/encode x))})
+
+(defn- refusal [status reason & [detail]]
+  (answer status (cond-> {"error" (str reason)} detail (assoc "detail" (str detail)))))
+
+(defn- read-body
+  "The bytes of `request`'s body, or nil when it exceeds max-request-bytes."
+  ^bytes [request]
+  (let [b (:body request)]
+    (cond
+      (nil? b) (byte-array 0)
+      (bytes? b) (when (<= (alength ^bytes b) max-request-bytes) b)
+      (string? b) (let [bs (.getBytes ^String b "UTF-8")] (when (<= (alength bs) max-request-bytes) bs))
+      (instance? InputStream b) (let [bs (.readNBytes ^InputStream b (inc (long max-request-bytes)))]
+                                  (when (<= (alength bs) max-request-bytes) bs))
+      :else nil)))
+
+;; ------------------------------------------------------------ the index
+
+(def ^:private indexes
+  "The cursor index of each store this process serves, by root."
+  (atom {}))
+
+(def ^:private refresh-lock
+  "Held while an index is refreshed."
+  (Object.))
+
+(defn- new-index []
+  {:epoch (subs (str (UUID/randomUUID)) 0 8) :seq 0 :tickets {}})
+
+(defn- tickets-dir
+  "The directory of the store's ticket trees when it is a file store,
+  whose listings identify an event set without reading it."
+  [s]
+  (when (instance? FileStore s) (io/file (str (root)) "tickets")))
+
+(defn- ticket-entry
+  "What the index keeps about ticket `t`: its listing token, its sorted
+  heads and the number of its sidecars."
+  [s fp t]
+  {:fp fp
+   :heads (vec (sort (dag/heads (store/events s t))))
+   :sidecars (count (store/sidecar-names s t))})
+
+(defn refresh!
+  "The store's index after one look at every ticket's listing: a ticket
+  whose listing changed is re-read and stamped with the next sequence
+  number. One refresh at a time, so no stamp is ever lost to a
+  concurrent one; the lock guards this process's indexes only."
+  [s]
+  (let [r (str (root))]
+    (locking refresh-lock
+      (let [tdir (tickets-dir s)
+            idx (reduce (fn [idx t]
+                          (let [fp (dc/event-token s tdir t)
+                                old (get-in idx [:tickets t])]
+                            (if (= fp (:fp old))
+                              idx
+                              (let [n (inc (long (:seq idx)))]
+                                (-> idx
+                                    (assoc :seq n)
+                                    (assoc-in [:tickets t] (assoc (ticket-entry s fp t) :seq n)))))))
+                        (get @indexes r (new-index))
+                        (store/ticket-ids s))]
+        (swap! indexes assoc r idx)
+        idx))))
+
+(defn- cursor-of [{:keys [epoch seq]}] (str epoch "." seq))
+
+(defn- parse-cursor
+  "[epoch seq] of the cursor text `c`, or nil."
+  [c]
+  (when-let [[_ e n] (and (string? c) (re-matches #"([0-9a-f]{8})\.([0-9]{1,18})" c))]
+    [e (parse-long n)]))
+
+(defn trust-inputs
+  "The store's trust inputs: [{name bytes digest}], sorted by name."
+  [s]
+  (vec (for [n (sort (store/trust-input-names s))
+             :let [b (store/trust-input-bytes s n)]
+             :when b]
+         {"name" n "bytes" b "digest" (canonical/address-of-bytes b)})))
+
+;; ------------------------------------------------------------ definitions
+
+(defn- files-in [^java.io.File dir re]
+  (vec (for [^java.io.File f (sort (or (.listFiles dir) []))
+             :when (and (.isFile f) (re-matches re (.getName f)))]
+         f)))
+
+(defn definition-files
+  "The definitions a replica needs to mint and derive as the server does:
+  {\"named\" [{name bytes}] \"archived\" [{name bytes}]}, the named
+  definitions processes/<name>.edn and every archived definition
+  processes/by-hash/<hash>.edn with the signatures beside it that publish
+  it. Read from the files below the root, where every backend keeps them."
+  []
+  (let [dir (io/file (str (root)) "processes")
+        entry (fn [^java.io.File f] {"name" (.getName f)
+                                     "bytes" (java.nio.file.Files/readAllBytes (.toPath f))})]
+    {"named" (mapv entry (files-in dir wire/named-definition-re))
+     "archived" (mapv entry (concat (files-in (io/file dir "by-hash") #"sha256-[0-9a-f]{64}\.edn")
+                                     (files-in (io/file dir "by-hash") wire/archived-sidecar-re)))}))
+
+(defn definitions-digest
+  "One digest over every file `definition-files` would serve."
+  [defs]
+  (canonical/address-of-bytes
+   (.getBytes (str/join "\n" (for [k ["named" "archived"] {:strs [name bytes]} (get defs k)]
+                                (str k "/" name " " (canonical/address-of-bytes bytes))))
+              "UTF-8")))
+
+(defn- row [t {:keys [heads sidecars]}]
+  {"ticket" (str t) "heads" heads "sidecars" sidecars})
+
+;; ------------------------------------------------------------ endpoints
+
+(defn- heads [s]
+  (let [idx (refresh! s)]
+    (answer 200 {"cursor" (cursor-of idx)
+                 "trust" (wire/trust-digest (trust-inputs s))
+                 "definitions" (definitions-digest (definition-files))
+                 "tickets" (mapv (fn [[t e]] (row t e)) (sort-by (comp str key) (:tickets idx)))})))
+
+(defn- changes [s request]
+  (let [since (some->> (:query-string request) (re-find #"(?:^|&)since=([^&]*)") second)
+        [epoch n] (parse-cursor since)
+        idx (refresh! s)]
+    (if (and epoch (= epoch (:epoch idx)) (<= (long n) (long (:seq idx))))
+      (answer 200 {"cursor" (cursor-of idx)
+                   "trust" (wire/trust-digest (trust-inputs s))
+                   "definitions" (definitions-digest (definition-files))
+                   "tickets" (vec (for [[t e] (sort-by (comp str key) (:tickets idx))
+                                        :when (> (long (:seq e)) (long n))]
+                                    (row t e)))})
+      (refusal 410 "sync/cursor-unknown" "compare heads instead"))))
+
+(defn- ancestors-of
+  "Every id reachable from `ids` through the parents in `by-id`,
+  `ids` included."
+  [by-id ids]
+  (loop [todo (vec ids) seen #{}]
+    (if-let [id (peek todo)]
+      (if (seen id)
+        (recur (pop todo) seen)
+        (recur (into (pop todo) (:event/parents (by-id id))) (conj seen id)))
+      seen)))
+
+(defn- pinned-hash
+  "The definition hash event `e` pins, or nil."
+  [e]
+  (case (:event/type e)
+    :ticket/create (get-in e [:event/body :ticket/process-hash])
+    :process/migrate (get-in e [:event/body :process/hash])
+    nil))
+
+(defn- strings? [x] (and (vector? x) (every? string? x)))
+
+(defn- want-ticket
+  "The answer of `want` for one ticket entry of the request."
+  [s {:strs [ticket have sidecars]}]
+  (let [t (parse-uuid (str ticket))
+        evs (when t (store/events s t))]
+    (if (empty? evs)
+      {"ticket" (str ticket) "missing" true}
+      (let [by-id (into {} (map (juxt :event/id identity)) evs)
+            have (filter string? have)
+            known (filter by-id have)
+            reach (ancestors-of by-id known)
+            send (remove #(reach (:event/id %)) evs)
+            send-ids (set (map :event/id send))
+            asked (set (filter string? sidecars))
+            names (vec (sort (store/sidecar-names s t)))]
+        {"ticket" (str t)
+         "heads" (vec (sort (dag/heads evs)))
+         "unknown" (vec (sort (remove by-id have)))
+         "events" (vec (for [e (sort-by :event/id send)]
+                         {"id" (:event/id e) "bytes" (store/event-bytes s t (:event/id e))}))
+         "sidecars" (vec (for [n names
+                               :when (or (send-ids (store/sidecar-target n)) (asked n))
+                               :let [b (store/read-sidecar s t n)]
+                               :when b]
+                           {"name" n "bytes" b}))
+         "sidecar-names" names
+         ::pins (keep pinned-hash send)}))))
+
+(defn- want [s msg]
+  (let [entries (get msg "tickets")]
+    (cond
+      (not (and (vector? entries) (every? map? entries)
+                (every? #(and (string? (get % "ticket"))
+                              (strings? (get % "have" []))
+                              (strings? (get % "sidecars" [])))
+                        entries)))
+      (refusal 400 "sync/malformed" "want takes {\"tickets\" [{\"ticket\" id \"have\" [ids] \"sidecars\" [names]}]}")
+
+      (> (count entries) max-tickets-per-want)
+      (refusal 413 "sync/too-many-tickets" (str "at most " max-tickets-per-want " tickets per want"))
+
+      :else
+      (let [rows (mapv #(want-ticket s %) entries)
+            pins (into (sorted-set) (comp (mapcat ::pins) (filter store/address?)) rows)]
+        (answer 200 {"tickets" (mapv #(dissoc % ::pins) rows)
+                     "definitions" (vec (for [h pins
+                                              :let [b (store/definition-bytes s h)]
+                                              :when b]
+                                          {"hash" h "bytes" b}))})))))
+
+(def ^:private verdict-names {:admitted "stored" :present "present" :refused "refused"})
+
+(defn- verdict-row [v]
+  (cond-> {"verdict" (verdict-names (:verdict v))}
+    (:id v) (assoc "id" (:id v))
+    (:name v) (assoc "name" (:name v))
+    (:ticket v) (assoc "ticket" (str (:ticket v)))
+    (:step v) (assoc "step" (str (:step v)))
+    (:reason v) (assoc "reason" (str (:reason v)))
+    (:detail v) (assoc "detail" (str (:detail v)))))
+
+(defn- batch-of
+  "The admission batch of the submit message `msg`, or nil when it is
+  not one."
+  [msg]
+  (let [evs (get msg "events" [])
+        scs (get msg "sidecars" [])
+        entry? (fn [k m] (and (map? m) (string? (get m "ticket")) (parse-uuid (get m "ticket"))
+                              (string? (get m k)) (bytes? (get m "bytes"))))]
+    (when (and (vector? evs) (vector? scs)
+               (every? #(entry? "id" %) evs)
+               (every? #(entry? "name" %) scs))
+      {:events (mapv (fn [m] {:ticket (parse-uuid (get m "ticket")) :id (get m "id") :bytes (get m "bytes")}) evs)
+       :sidecars (mapv (fn [m] {:ticket (parse-uuid (get m "ticket")) :name (get m "name") :bytes (get m "bytes")}) scs)})))
+
+(defn- submit [s actor msg]
+  (let [b (batch-of msg)]
+    (cond
+      (nil? b)
+      (refusal 400 "sync/malformed" "submit takes {\"events\" [{\"ticket\" \"id\" \"bytes\"}] \"sidecars\" [{\"ticket\" \"name\" \"bytes\"}]}")
+
+      (or (> (count (:events b)) max-entries-per-submit) (> (count (:sidecars b)) max-entries-per-submit))
+      (refusal 413 "sync/too-many-entries" (str "at most " max-entries-per-submit " events and sidecars per submit"))
+
+      :else
+      (let [result (admit/admit (assoc (core/admission-ctx {:as actor}) :require-signatures #{:ssh-ed25519}) b)]
+        (doseq [e (admit/admitted-events b result)]
+          (store/append! s e))
+        (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars b result)]
+          (store/put-sidecar! s ticket name bytes))
+        (cache-flush!)
+        (answer 200 {"events" (mapv verdict-row (:events result))
+                     "sidecars" (mapv verdict-row (:sidecars result))})))))
+
+(defn- trust [s]
+  (let [inputs (trust-inputs s)]
+    (answer 200 {"digest" (wire/trust-digest inputs) "inputs" inputs})))
+
+(defn- blob [s method t h request]
+  (let [tid (parse-uuid t)]
+    (cond
+      (not (and tid (store/address? h))) (refusal 400 "sync/malformed" "blob/<ticket uuid>/<sha256-hex>")
+      (empty? (store/events s tid)) (refusal 404 "sync/no-ticket")
+      (= method :get) (if-let [b (store/blob-bytes s tid h)]
+                        {:status 200 :headers {"Content-Type" "application/octet-stream"}
+                         :body (ByteArrayInputStream. b)}
+                        (refusal 404 "sync/no-blob"))
+      :else (if-let [b (read-body request)]
+              (try (answer 200 {"verdict" (name (store/put-blob! s tid h b))})
+                   (catch clojure.lang.ExceptionInfo e
+                     (refusal 400 (:reason (ex-data e)) (ex-message e))))
+              (refusal 413 "sync/too-large")))))
+
+(defn- route [s actor {:keys [request-method uri] :as request}]
+  (let [path (subs uri (count "/v1/"))]
+    (cond
+      (and (= :get request-method) (= path "heads")) (heads s)
+      (and (= :get request-method) (= path "changes")) (changes s request)
+      (and (= :get request-method) (= path "trust")) (trust s)
+      (and (= :get request-method) (= path "definitions"))
+      (let [defs (definition-files)]
+        (answer 200 (assoc defs "digest" (definitions-digest defs))))
+      (and (#{:get :put} request-method) (re-matches #"blob/[^/]+/[^/]+" path))
+      (let [[_ t h] (re-matches #"blob/([^/]+)/([^/]+)" path)]
+        (blob s request-method t h request))
+
+      (and (= :post request-method) (#{"want" "submit"} path))
+      (let [bs (read-body request)
+            msg (when bs (try (wire/decode bs) (catch clojure.lang.ExceptionInfo _ ::malformed)))]
+        (cond
+          (nil? bs) (refusal 413 "sync/too-large")
+          (or (= ::malformed msg) (not (map? msg))) (refusal 400 "sync/malformed")
+          (= path "want") (want s msg)
+          :else (submit s actor msg)))
+
+      :else (refusal 404 "sync/not-found"))))
+
+;; ------------------------------------------------------------ authentication
+
+(def ^:private plain-tickets
+  "Per store root, the tickets known not to be identity registries."
+  (atom {}))
+
+(defn- registry-events
+  "Every event of every identity-registry ticket of `s`, as
+  tik.verify/registry-events reads them, reading only the tickets not yet
+  known to be plain. A ticket is plain once a :ticket/create event that
+  pins another process was read from it, since the event that names a
+  ticket's process cannot change; a ticket without a create event yet is
+  read again next time. Every request is authenticated against the
+  registry, so this spares reading the whole store per request."
+  [s]
+  (let [r (str (root))
+        plain (get @plain-tickets r #{})
+        scan (reduce (fn [acc id]
+                       (if (contains? plain id)
+                         (update acc :plain conj id)
+                         (let [evs (try (store/events s id) (catch Exception _ nil))]
+                           (condp some evs
+                             verify/identity-registry-create? (update acc :registries conj [id evs])
+                             #(= :ticket/create (:event/type %)) (update acc :plain conj id)
+                             acc))))
+                     {:registries [] :plain #{}}
+                     (store/ticket-ids s))]
+    (swap! plain-tickets assoc r (:plain scan))
+    (into [] (mapcat second) (:registries scan))))
+
+(defn- authenticate
+  "tik.mcp-auth/check of `request`'s assertion against the actors and
+  the identity registry of the store `s`."
+  [s request origin]
+  (auth/check (get-in request [:headers "authorization"])
+              {:origin origin :now (Instant/now)
+               :signers-at (or (identity-trust/signer-view (root) (registry-events s))
+                               (constantly nil))}))
+
+(defn sync-uri?
+  "Whether `uri` is one the sync API answers."
+  [uri]
+  (str/starts-with? (str uri) "/v1/"))
+
+(defn handler
+  "The ring handler of the sync API of the store the current context
+  names, for a server reached at `origin`, the origin its clients name in
+  their connection assertions."
+  [origin]
+  (fn [request]
+    (let [s (the-store)
+          verdict (authenticate s request origin)]
+      (if-let [reason (:refused verdict)]
+        (assoc-in (refusal 401 reason) [:headers "WWW-Authenticate"] auth/scheme)
+        (route s (:actor verdict) request)))))

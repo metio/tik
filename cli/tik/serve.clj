@@ -117,14 +117,15 @@
     (constantly nil)))
 
 (defn request-handler
-  "The ring handler `tik serve` runs. A request must never reach a
+  "The ring handler `tik-server serve` runs. A request must never reach a
   die/System-exit path: one hostile or unlucky GET would take the board
   down for every client. So each request runs with *exit-fn* bound to a
   throw, ids resolve softly (404, not exit), and anything that raises
   answers 500 with words, request-scoped. `mcp`, when given, is the
-  ring handler of /mcp (tik.mcp/http-endpoint). The board's own routes
+  ring handler of /mcp (tik.mcp/http-endpoint), and `sync-api` the one of the
+  sync API below /v1/ (tik.sync-server/handler). The board's own routes
   (tik.board-http) keep their sessions in memory, one set per handler."
-  [{:keys [host port board? mcp]}]
+  [{:keys [host port board? mcp sync-api]}]
   (let [refusal (loopback-guard host port)
         board (board-http/handler {:host host :port port} (board-http/state))
         bodies (atom {})]
@@ -141,6 +142,9 @@
 
               (and mcp (= uri "/mcp"))
               (mcp request)
+
+              (and sync-api (clojure.string/starts-with? (str uri) "/v1/"))
+              (sync-api request)
 
               (not board?)
               {:status 404 :body "tik: not found\n"}
@@ -196,16 +200,20 @@
   write signs only with that store's key as that store's actor. Each
   store's MCP checks its own bearer token, so a token opens exactly one
   store whichever path it is sent to, and its own connection assertions
-  against its own actors and origin. `stores` maps a name to
-  {:ctx :token :origin :board?}."
+  against its own actors and origin; a store with an origin also
+  answers the sync API below /s/<name>/v1/ (tik.sync-server), whose
+  assertions verify against that store's actors alone. `stores` maps a
+  name to {:ctx :token :origin :board?}."
   [{:keys [host port stores]}]
   (let [endpoint (when (some #(or (:token %) (:origin %)) (vals stores)) (requiring-resolve 'tik.mcp/http-endpoint))
+        sync-handler (when (some :origin (vals stores)) (requiring-resolve 'tik.sync-server/handler))
         handlers (into {}
                        (for [[n {:keys [ctx token origin board?]}] stores]
                          [n {:ctx ctx
                              :handler (request-handler {:host host :port port :board? board?
                                                         :mcp (when (or token origin)
-                                                               (endpoint {:token token :origin origin :port port :ctx ctx}))})}]))
+                                                               (endpoint {:token token :origin origin :port port :ctx ctx}))
+                                                        :sync-api (when origin (sync-handler origin))})}]))
         guard (loopback-guard host port)]
     (fn [{:keys [uri] :as request}]
       (if-let [refusal (guard request)]
@@ -235,10 +243,12 @@
 
 (defn cmd-serve
   "serve [--port N] [--host H] [--mcp-token-file F] [--mcp-origin URL]
-  [--surfaces http,mcp]: the live board over HTTP, and MCP on /mcp.
-  --surfaces names what to serve: http (the board and its EDN) unless
-  given, plus mcp when a token file or an origin is; a surface left out
-  answers 404. --host is the address it listens on: 127.0.0.1 unless
+  [--surfaces http,mcp,sync]: the live board over HTTP, MCP on /mcp and
+  the sync API of ADR 0050 below /v1/. --surfaces names what to serve:
+  http (the board and its EDN) unless given, plus mcp when a token file
+  or an origin is and sync when an origin is; a surface left out answers
+  404. The sync API authenticates every request by a connection
+  assertion for --mcp-origin, so it needs one. --host is the address it listens on: 127.0.0.1 unless
   given when MCP is served, since /mcp writes over plain HTTP, else
   0.0.0.0. GET / is the per-role inbox and
   GET /board the same HTML as `tik board`, both from records the warm derivation cache re-derives whenever
@@ -261,17 +271,22 @@
         origin (:mcp-origin opts)
         surfaces (if-let [given (:surfaces opts)]
                    (set (clojure.string/split (str given) #","))
-                   (cond-> #{"http"} (or token-file origin) (conj "mcp")))
-        _ (when-let [unknown (seq (remove #{"http" "mcp"} surfaces))]
-            (die (str "serve --surfaces knows http and mcp, not "
+                   (cond-> #{"http"}
+                     (or token-file origin) (conj "mcp")
+                     origin (conj "sync")))
+        _ (when-let [unknown (seq (remove #{"http" "mcp" "sync"} surfaces))]
+            (die (str "serve --surfaces knows http, mcp and sync, not "
                       (clojure.string/join "," unknown))))
         _ (when (and (surfaces "mcp") (not (or token-file origin)))
             (die "serve --surfaces mcp needs --mcp-token-file or --mcp-origin"))
+        _ (when (and (surfaces "sync") (not origin))
+            (die "serve --surfaces sync needs --mcp-origin, the origin its clients' assertions name"))
         board? (contains? surfaces "http")
-        ;; /mcp writes as TIK_ACTOR over plain HTTP, so without an explicit
-        ;; --host it stays on this machine; the read-only board alone keeps
+        ;; /mcp writes as TIK_ACTOR and the sync API stores what clients
+        ;; submit, both over plain HTTP, so without an explicit --host they
+        ;; stay on this machine; the read-only board alone keeps
         ;; listening everywhere, as it always did.
-        host (or (:host opts) (if (surfaces "mcp") "127.0.0.1" "0.0.0.0"))
+        host (or (:host opts) (if (or (surfaces "mcp") (surfaces "sync")) "127.0.0.1" "0.0.0.0"))
         token (when (and (surfaces "mcp") token-file)
                 (try (loopback/read-token-file token-file)
                      (catch clojure.lang.ExceptionInfo e
@@ -280,14 +295,18 @@
               (try ((requiring-resolve 'tik.mcp/http-endpoint) {:token token :origin origin :port port})
                    (catch clojure.lang.ExceptionInfo e
                      (die (str "serve --mcp-origin: " (ex-message e))))))
-        handler (request-handler {:host host :port port :board? board? :mcp mcp})]
+        _ (when (and (surfaces "sync") (not ((requiring-resolve 'tik.mcp-auth/origin?) origin)))
+            (die "serve --mcp-origin is an origin, http[s]://host[:port]"))
+        sync-api (when (surfaces "sync") ((requiring-resolve 'tik.sync-server/handler) origin))
+        handler (request-handler {:host host :port port :board? board? :mcp mcp :sync-api sync-api})]
     ;; resolved once every option is checked, so a refused option is
     ;; reported even where httpkit is not on the classpath (the JVM suite)
     ((requiring-resolve 'org.httpkit.server/run-server) handler {:port port :ip host})
     (when board? (dc/warm-in-background!))
-    (println (str "tik serves on http://" host ":" port ":"
-                  (when board? " the board (read-only)")
-                  (when (and board? mcp) " and")
-                  (when mcp " MCP on /mcp")
+    (println (str "tik serves on http://" host ":" port ": "
+                  (clojure.string/join ", " (cond-> []
+                                    board? (conj "the board (read-only)")
+                                    mcp (conj "MCP on /mcp")
+                                    sync-api (conj "the sync API on /v1/")))
                   "; ctrl-c stops"))
     @(promise)))

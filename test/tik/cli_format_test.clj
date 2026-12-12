@@ -28,10 +28,10 @@
   "Commands that do not produce queryable data — actions, servers, visual
   renderers, or pass/fail audits — so --format does not apply."
   #{"actor" "admit" "adopt" "anchor" "attach" "attest" "author" "board" "bridge" "bundle"
-    "comment" "debug" "dispute" "effects" "export" "gallery" "gc" "import" "init" "key"
-    "lint" "mcp-auth" "new" "notify" "pack" "prepare" "probe" "process" "recur" "rederive" "retract"
-    "reprocess" "rollout" "root" "set" "show" "sign" "sim" "skill" "store" "submit" "test"
-    "verify" "version" "witness"})
+    "clone" "comment" "debug" "dispute" "effects" "export" "gallery" "gc" "import" "init" "key"
+    "lint" "mcp-auth" "new" "notify" "outbox" "pack" "prepare" "probe" "process" "recur" "rederive" "retract"
+    "remote" "reprocess" "rollout" "root" "set" "show" "sign" "sim" "skill" "store" "submit"
+    "sync" "test" "verify" "version" "witness"})
 
 (def ^:private machine-invocations
   "Data commands and an argv that exercises each as a query — :id is filled

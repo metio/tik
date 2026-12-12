@@ -28,6 +28,7 @@
             [tik.serve]
             [tik.skill-verify]
             [tik.store.sqlite-jdbc]
+            [tik.sync-server]
             [tik.webhook-github])
   (:gen-class))
 
