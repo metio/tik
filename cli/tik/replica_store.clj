@@ -27,6 +27,16 @@
   still in progress, or one whose writer died before it landed: an entry
   without its bytes is a write in progress until it is `abandoned?`.
 
+  A write names the signatures it is about to make before its event
+  (`expect!`), and a push keeps an event back while the outbox names a
+  signature of it the file store does not hold yet: the server refuses
+  an event submitted without its signature, and that would cost the
+  replica a write in the middle of being signed.
+
+  A ticket's outbox directory stays once its last entry is cleared: a
+  push that removed it could do so between a concurrent write's creating
+  it and writing its entry there.
+
   Events pulled from the server are appended to the file store directly
   and never enter the outbox.
 
@@ -127,13 +137,12 @@
         (> (- (System/currentTimeMillis) at) (long write-window-ms)))))
 
 (defn unmark!
-  "Remove `name` of ticket `ticket-id` from the outbox of `root`."
+  "Remove `name` of ticket `ticket-id` from the outbox of `root`. The
+  ticket's directory stays, so a concurrent `mark!` that created it
+  always finds it to write into; `pending` skips an empty one."
   [root ticket-id name]
-  (let [d (io/file (outbox-dir root) (str ticket-id))]
-    (io/delete-file (io/file d name) true)
-    (when (and (.isDirectory d) (empty? (.list d)))
-      (io/delete-file d true))
-    nil))
+  (io/delete-file (io/file (outbox-dir root) (str ticket-id) name) true)
+  nil)
 
 (defn pending
   "What the outbox of `root` names: {ticket-uuid #{name …}}, without
@@ -152,6 +161,19 @@
                 :when (seq names)]
             [id names]))))
 
+(defn sidecars-of
+  "The sidecar names the outbox of `root` names for event `event-id` of
+  ticket `ticket-id`, read from the directory as it is now."
+  [root ticket-id event-id]
+  (into #{} (filter #(= event-id (p/sidecar-target %)))
+        (or (.list (io/file (outbox-dir root) (str ticket-id))) [])))
+
+(defprotocol Outbox
+  (expect! [s ticket-id name]
+    "Name the sidecar `name` of ticket `ticket-id` in the outbox before
+    the event it endorses is stored, so no push submits that event while
+    its signature is still being made."))
+
 (defn pending-ids
   "The event ids the outbox of `root` names for ticket `ticket-id`."
   [root ticket-id]
@@ -159,6 +181,9 @@
     (into #{} (filter p/address?) (or (.list d) []))))
 
 (defrecord ReplicaStore [root inner]
+  Outbox
+  (expect! [_ ticket-id name] (mark! root ticket-id name))
+
   p/EventStore
   (append! [_ event]
     (let [t (:event/ticket event)
@@ -208,3 +233,10 @@
   "The store of the replica at `root` over its file store `inner`."
   [root inner]
   (->ReplicaStore (str root) inner))
+
+(defn expect-sidecar!
+  "`expect!` when `s` keeps an outbox; any other store stores the sidecar
+  when it comes and has nothing to name ahead of it."
+  [s ticket-id name]
+  (when (satisfies? Outbox s) (expect! s ticket-id name))
+  nil)

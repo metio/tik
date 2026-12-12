@@ -550,15 +550,23 @@
         out))))
 
 (defn- submit-units
-  "The outbox `pending` as submit units: an event with the sidecars the
-  outbox names for it, or the sidecars of an event the server already
-  holds. Each ticket's events come parents first, so a cut between two
-  units never puts an event in an earlier submit than a parent it names,
-  and never parts an event from its signature, which the server requires
-  in the same submit. An entry whose bytes are missing is a write in
-  progress and appears as [::gone t name]; the descendants and sidecars
-  of such an event wait for a later push."
-  [inner pending]
+  "The outbox `pending` of the replica at `root` as submit units: an
+  event with the sidecars the outbox names for it, or the sidecars of an
+  event the server already holds. Each ticket's events come parents
+  first, so a cut between two units never puts an event in an earlier
+  submit than a parent it names, and never parts an event from its
+  signature, which the server requires in the same submit. An entry
+  whose bytes are missing is a write in progress and appears as
+  [::gone t name]; the descendants and sidecars of such an event wait
+  for a later push.
+
+  An event also waits while the outbox names a sidecar of it this push
+  does not carry: a write in progress named its signature before storing
+  the event (tik.replica-store), and the server refuses an event that
+  arrives without one. The outbox is listed after the event's bytes were
+  read, so it holds every sidecar name that write made first. The
+  event's descendants wait with it."
+  [root inner pending]
   (for [[t names] pending
         :let [ids (into #{} (filter store/address?) names)
               scs (group-by store/sidecar-target (filter store/sidecar-target names))
@@ -567,17 +575,21 @@
                                 [::gone t n]))
               ordered (parents-first inner t ids)
               gone (remove (set (map :event/id ordered)) (sort ids))
-              held (reduce (fn [held e]
-                             (cond-> held
-                               (some held (:event/parents e)) (conj (:event/id e))))
-                           (set gone) ordered)]
+              events (:units
+                      (reduce (fn [{:keys [held] :as acc} e]
+                                (let [id (:event/id e)
+                                      b (when-not (some held (:event/parents e))
+                                          (store/event-bytes inner t id))
+                                      side (mapv sidecar (get scs id))
+                                      carried (into #{} (keep #(get % "name")) side)]
+                                  (if (and b (every? carried (replica/sidecars-of root t id)))
+                                    (update acc :units conj
+                                            (into [{"ticket" (str t) "id" id "bytes" b}] side))
+                                    (update acc :held conj id))))
+                              {:held (set gone) :units []} ordered))]
         unit (concat
               (for [id gone] [[::gone t id]])
-              (for [e ordered
-                    :let [id (:event/id e)
-                          b (when-not (held id) (store/event-bytes inner t id))]
-                    :when b]
-                (into [{"ticket" (str t) "id" id "bytes" b}] (map sidecar) (get scs id)))
+              events
               (for [[target ns] scs :when (not (contains? ids target))]
                 (mapv sidecar ns)))]
     unit))
@@ -603,7 +615,7 @@
       {:stored 0 :present 0 :refused 0 :blobs 0}
       (let [c (client (read-remote root) opts transport)
             inner (fstore/file-store root)
-            units (vec (submit-units inner pending))
+            units (vec (submit-units root inner pending))
             counts (atom {:stored 0 :present 0 :refused 0 :blobs 0})]
         ;; an entry without its bytes is a write in progress, which a later
         ;; push submits, until its write window passed: then its writer died
