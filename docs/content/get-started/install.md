@@ -4,8 +4,9 @@ description: Run the native binary or the uberjar, run from source with babashka
 tags: [install, binary, babashka, breto]
 ---
 
-Each release publishes four downloads, a `SHA256SUMS` file covering all
-of them, and a cosign keyless signature over those checksums.
+Each release publishes two native binaries per platform, `tik` and
+`tik-server`, an uberjar, a `SHA256SUMS` file covering all of them, and a
+cosign keyless signature over those checksums.
 
 ## Download a release
 
@@ -18,9 +19,15 @@ From the [releases page](https://github.com/metio/tik/releases):
 - **`tik-darwin-aarch64`** — the native binary for macOS on Apple silicon,
   no runtime needed. It carries an ad-hoc code signature and is not
   notarised.
-- **`tik.jar`** — the uberjar, for Windows and Intel Macs. Runs
-  on any JDK 21: `java -jar tik.jar --help`. The container image is the
-  universal deployment path.
+- **`tik-server-linux-amd64-glibc`**, **`tik-server-linux-aarch64-glibc`**
+  and **`tik-server-darwin-aarch64`** — `tik-server` for the same
+  platforms: the board, MCP, the backend, the notifier and the webhook.
+  Only a host that serves needs it. Install it beside the `tik` of the
+  same release, as `tik-server`, since it starts that `tik` for every
+  write and refuses one of another build.
+- **`tik.jar`** — the uberjar, for Windows and Intel Macs. Runs every
+  verb of both binaries on any JDK 21: `java -jar tik.jar --help`. The
+  container image is the universal deployment path.
 
 ```sh
 chmod +x tik-linux-amd64-glibc
