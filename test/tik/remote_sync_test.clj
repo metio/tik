@@ -7,6 +7,7 @@
   router in process. A replica's network can be cut, so writing while
   disconnected and converging afterwards is tested end to end."
   (:require [briko.http.fake :as fake]
+            [briko.paths :as paths]
             [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -22,6 +23,7 @@
             [tik.replica-store :as replica]
             [tik.serve :as serve]
             [tik.sign :as sign]
+            [tik.store-registry :as registry]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire])
@@ -368,14 +370,14 @@
 
 (deftest a-url-root-names-a-replica-directory-per-server-and-store
   (testing "a URL in TIK_ROOT"
-    (is (core/url-root? "https://tik.example.org/s/metio"))
-    (is (not (core/url-root? "/home/me/store")))
-    (is (str/ends-with? (core/url-replica-dir "https://tik.example.org/s/metio") "/tik/remotes/tik.example.org/metio"))
-    (is (str/ends-with? (core/url-replica-dir "http://127.0.0.1:7777") "/tik/remotes/127.0.0.1_7777/_"))
-    (is (str/ends-with? (core/url-replica-dir "https://h/s/a..b") "/tik/remotes/h/a..b"))
+    (is (replica/url-root? "https://tik.example.org/s/metio"))
+    (is (not (replica/url-root? "/home/me/store")))
+    (is (str/ends-with? (replica/url-replica-dir "https://tik.example.org/s/metio") "/tik/remotes/tik.example.org/metio"))
+    (is (str/ends-with? (replica/url-replica-dir "http://127.0.0.1:7777") "/tik/remotes/127.0.0.1_7777/_"))
+    (is (str/ends-with? (replica/url-replica-dir "https://h/s/a..b") "/tik/remotes/h/a..b"))
     (testing "no store name climbs out of the remotes directory"
-      (is (str/ends-with? (core/url-replica-dir "https://h/s/..") "/tik/remotes/h/_"))
-      (is (str/ends-with? (core/url-replica-dir "https://h/s/%2e%2e") "/tik/remotes/h/_")))))
+      (is (str/ends-with? (replica/url-replica-dir "https://h/s/..") "/tik/remotes/h/_"))
+      (is (str/ends-with? (replica/url-replica-dir "https://h/s/%2e%2e") "/tik/remotes/h/_")))))
 
 (defn- blob-set
   "Every blob hash the file store at `root` holds, by ticket."
@@ -437,3 +439,44 @@
         (is (= 1 (count (get (blob-set (:root a)) t))) "the blob stays in the replica")
         (let [res (run a "sync")]
           (is (zero? (:exit res)) (:err res)))))))
+
+;; ------------------------------------------------------------ a store named in the registry
+
+(deftest a-registry-entry-by-url-opens-the-store-through-its-replica
+  (let [srv (server)
+        t (first (:tickets srv))
+        cfg (h/temp-dir! "tik-registry")
+        registry-of (fn [actor]
+                      (let [f (io/file cfg (str actor ".edn"))]
+                        (spit f (pr-str {:stores {:hosted {:url url :org "o" :actor actor
+                                                           :key (get-in srv [:keys actor])}}}))
+                        (str f)))
+        up (atom true)
+        tik (fn [& argv]
+              (binding [core/*root* nil]
+                (cli/run-argv (into ["--store" "hosted"] (map str) argv) {:transport (network srv up)})))]
+    (testing "an entry whose actor the server does not grant clones nothing"
+      (with-redefs [registry/path (constantly (registry-of "eve"))
+                    paths/state-home (constantly (str (h/temp-dir! "tik-state")))]
+        (let [res (tik "ls")]
+          (is (= 1 (:exit res)) (str (:out res) (:err res)))
+          (is (not (.exists (io/file (replica/url-replica-dir url))))))))
+    (with-redefs [registry/path (constantly (registry-of "bob"))
+                  paths/state-home (constantly (str (h/temp-dir! "tik-state")))]
+      (let [dir (replica/url-replica-dir url)]
+        (testing "the entry resolves to the replica directory a URL in TIK_ROOT stands for"
+          (is (= dir (:root (registry/lookup (registry/read-registry) "hosted")))))
+        (testing "the first use clones the store into it"
+          (let [res (tik "ls")]
+            (is (zero? (:exit res)) (str (:out res) (:err res)))
+            (is (.isFile (io/file dir "remote.edn")))
+            (is (= (event-ids (:root srv)) (event-ids dir)))))
+        (testing "the entry's actor and key sign what the replica writes and submits"
+          (let [res (tik "set" t "note=from-the-registry")]
+            (is (zero? (:exit res)) (:err res)))
+          (is (empty? (replica/pending dir)))
+          (is (= (event-ids (:root srv)) (event-ids dir)))
+          (let [out (:out (binding [core/*root* (:root srv)] (cli/run-argv ["status" (str t)])))]
+            (is (re-find #"\[:note\] = :from-the-registry \(by bob\)" out) out)))
+        (testing "store which names the entry inside its replica"
+          (is (= "hosted\n" (:out (tik "store" "which")))))))))
