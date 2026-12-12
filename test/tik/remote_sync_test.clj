@@ -378,3 +378,23 @@
       (is (= (event-ids (:root srv)) (event-ids (:root a))))
       (is (= 1 (count (mapcat val (blob-set (:root a))))))
       (is (= (blob-set (:root a)) (blob-set (:root srv)))))))
+
+(deftest a-blob-of-a-ticket-the-server-refused-leaves-the-outbox
+  (let [srv (server)
+        srv-key (get-in srv [:keys "srv"])]
+    (spit (io/file (:root srv) "definitions.edn") "{:pin :published-by-another}\n")
+    (is (zero? (:exit (binding [core/*root* (:root srv)]
+                        (cli/run-argv ["process" "sign" "track" "--key" srv-key "--actor" "srv"])))))
+    (let [a (clone! (replica srv "alice"))]
+      (spit (io/file (:root srv) "write-policy.edn") "{:default :gated :actors {\"bob\" :open}}")
+      (reset! (:up a) false)
+      (is (zero? (:exit (run a "new" "track" "--title" "refused later"))))
+      (let [t (first (remove (set (:tickets srv)) (keys (event-ids (:root a)))))]
+        (is (zero? (:exit (run a "comment" t "hello"))))
+        (reset! (:up a) true)
+        (run a "sync")
+        (is (empty? (replica/pending (:root a))) "nothing is left that the server would take")
+        (is (not (contains? (event-ids (:root srv)) t)))
+        (is (= 1 (count (get (blob-set (:root a)) t))) "the blob stays in the replica")
+        (let [res (run a "sync")]
+          (is (zero? (:exit res)) (:err res)))))))

@@ -10,7 +10,7 @@
             [clojure.string :as str]
             [tik.args :refer [actor parse-key typed-value]]
             [tik.canonical :as canonical]
-            [tik.cli-core :refer [append!* archive-process! blob-dir cache-flush! context-facts
+            [tik.cli-core :refer [append!* archive-process! cache-flush! context-facts
                                   die load-process load-ticket now
                                   open-ticket-rows repo-dir resolve-id stage-delta store-holder
                                   the-store ticket-ctx]]
@@ -191,12 +191,11 @@
         src (io/file path)
         _ (when-not (.exists src) (die "no such file:" path))
         bytes (java.nio.file.Files/readAllBytes (.toPath src))
-        hash (canonical/address-of-bytes bytes)
-        ;; blobs stored BY HASH: nothing in the store is addressed by
-        ;; anything except what it is
-        dest (io/file (blob-dir id) hash)]
-    (.mkdirs (.getParentFile dest))
-    (io/copy src dest)
+        hash (canonical/address-of-bytes bytes)]
+    ;; blobs stored BY HASH, through the store: nothing in it is addressed
+    ;; by anything except what it is, and a replica's outbox learns of
+    ;; the blob only from its own put-blob!
+    (store/put-blob! s id hash bytes)
     (append!* s (event/attach-artifact
                  (cond-> {:ticket id :actor (actor opts) :at (now)
                           :parents (dag/heads (store/events s id))
@@ -227,10 +226,8 @@
         _ (when (str/blank? text)
             (die (str "a comment needs text: tik comment " ticket " <words…>")))
         bytes (.getBytes ^String text "UTF-8")
-        hash (canonical/address-of-bytes bytes)
-        dest (io/file (blob-dir id) hash)]
-    (.mkdirs (.getParentFile dest))
-    (spit dest text)
+        hash (canonical/address-of-bytes bytes)]
+    (store/put-blob! s id hash bytes)
     (append!* s (event/attach-artifact
                  {:ticket id :actor (actor opts) :at at
                   :parents (dag/heads (store/events s id))
