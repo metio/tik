@@ -177,7 +177,9 @@
   [src ^File root-dir opts]
   (let [s (the-store)
         batch (admit/read-batch root-dir)]
-    (when (empty? (:events batch))
+    ;; a batch of sidecars alone, such as a witness countersignature over
+    ;; an event this store holds, is judged like any other
+    (when (and (empty? (:events batch)) (empty? (:sidecars batch)))
       (die (str "no events found under " src)))
     ;; the gate derives the frontier of gated actors, which needs the
     ;; definitions the tickets pin

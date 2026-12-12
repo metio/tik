@@ -35,6 +35,7 @@
             [tik.cli-core :refer [die now root]]
             [tik.context :as context]
             [tik.pipeline-run :as run]
+            [tik.store-export :as export]
             [tik.store-registry :as registry])
   (:import (java.io File)
            (java.time Duration Instant LocalDate ZoneOffset)
@@ -217,11 +218,18 @@
   (let [{:keys [problems] opened :stores pipelines :pipelines} (stores/open-stores! cfg (into {} (System/getenv)))]
     (when (seq problems)
       (die (str "refusing to start " cfg-file "; no store was started:\n  " (str/join "\n  " problems))))
-    (when (and (seq pipelines) (nil? (self-of cfg)))
+    (when (and (or (seq pipelines) (:export cfg)) (nil? (self-of cfg)))
       (die (str "refusing to start " cfg-file ": this tik cannot name its own executable to run"
-                " pipelines with; set :exec [\"/path/to/tik\"]")))
+                " pipelines and imports with; set :exec [\"/path/to/tik\"]")))
     (context/strict!)
-    (let [remaining (atom *backend-ticks*)
+    (let [{export-problems :problems exports :jobs}
+          (if (:export cfg)
+            (stores/open-exports cfg opened (stores/private-runtime-dir!))
+            {:jobs []})
+          _ (when (seq export-problems)
+              (die (str "refusing to start " cfg-file "; no store was started:\n  "
+                        (str/join "\n  " export-problems))))
+          remaining (atom *backend-ticks*)
           more? #(or (nil? @remaining) (pos? (long @remaining)))
           on-fire #(when @remaining (swap! remaining dec))
           {watchers true scheduled false} (group-by (comp boolean :watch) pipelines)
@@ -235,9 +243,13 @@
       (doseq [[n {:keys [ctx token origin]}] (sort opened)]
         (println (str "  " n ": " (:root ctx) " as " (:actor ctx) " (" (:org ctx) ")"
                       (when stop (str ", board /s/" n "/")) (when (or token origin) (str ", MCP /s/" n "/mcp")))))
+      (doseq [{:keys [ctx settings]} exports]
+        (println (str "  " (:name ctx) ": git export to " (:remote settings) "/" (:branch settings)
+                      " every " (:every settings) (when-not (:push settings) " (commits only)"))))
       (flush)
       (when (:notify cfg) (start-notifier! (:notify cfg) opened))
       (let [env (run-env cfg)]
+        (doseq [job exports] (export/start-job! job env))
         (doseq [p watchers] (run/start-watcher! p env))
         (cond
           (seq scheduled) (run/run-scheduled! scheduled (assoc env :more? more? :on-fire on-fire))

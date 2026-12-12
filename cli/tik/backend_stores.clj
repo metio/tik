@@ -15,6 +15,8 @@
       :personal {:root \"~/git/.tik\" :org \"default\" :actor \"claude\"
                  :key {:credential \"tik-default-key\"}}}
      :serve {:host \"127.0.0.1\" :port 7777}
+     :export {:metio {:every \"PT1M\" :remote \"origin\" :branch \"main\"
+                      :key {:file \"~/.config/tik/deploy-key-metio\"}}}
      :notify {:poll \"PT2S\"}
      :pipelines [{:id :github-metio :store :metio :every \"PT10M\"
                   :config \"github.edn\" :run [\"bridge\" \"github\"]}]}
@@ -35,6 +37,7 @@
   problem refuses the whole backend (fail closed); see the ADR for why a
   half-up backend is not offered."
   (:require [briko.fs :as bfs]
+            [briko.git :as bgit]
             [briko.loopback :as loopback]
             [briko.paths :as paths]
             [briko.template :as template]
@@ -42,6 +45,7 @@
             [clojure.string :as str]
             [tik.args :as args]
             [tik.context :as context]
+            [tik.export-plan :as export-plan]
             [tik.identity :as identity]
             [tik.mailbox :as mailbox]
             [tik.mcp-auth :refer [origin?]]
@@ -56,7 +60,7 @@
 
 (def store-name-pattern registry/name-pattern)
 
-(def ^:private top-keys #{:stores :pipelines :serve :notify :allow-shared-keys :exec :on-failure})
+(def ^:private top-keys #{:stores :pipelines :serve :notify :export :allow-shared-keys :exec :on-failure})
 (def ^:private store-keys #{:root :org :actor :key :mcp-token-file :mcp-origin :board})
 (def ^:private serve-keys #{:host :port})
 (def ^:private notify-keys #{:socket :state-dir :poll :window :rate :sinks})
@@ -317,6 +321,18 @@
     (and (map? of) (contains? of :repeat) (nil? (duration-ms (:repeat of))))
     (conj ":on-failure :repeat must be an ISO-8601 duration (PT0S reports every failure)")))
 
+(defn- check-export
+  "problems with those of :export, which maps names of `stores` to the
+  settings of their git export (tik.export-plan)."
+  [problems stores export]
+  (if-not (and (map? export) (seq export))
+    (conj problems ":export must map store names to their git export, such as {:metio {:every \"PT1M\"}}")
+    (reduce-kv (fn [ps sname x]
+                 (cond-> (into ps (export-plan/problems sname x key-spec?))
+                   (not (contains? stores sname))
+                   (conj (str "export " (pr-str sname) ": names no store of :stores"))))
+               problems export)))
+
 (defn- check-shared-keys
   "problems with that of :allow-shared-keys, pairs of the names in stores."
   [problems stores allowed]
@@ -390,11 +406,12 @@
         (if (contains? cfg :allow-shared-keys)
           (check-shared-keys problems stores-map (:allow-shared-keys cfg))
           problems)
+        (if (contains? cfg :export) (check-export problems stores-map (:export cfg)) problems)
         (if (contains? cfg :exec) (check-exec problems (:exec cfg)) problems)
         (if (contains? cfg :on-failure) (check-on-failure problems (:on-failure cfg)) problems)
         (cond-> problems
-          (and (empty? pipelines) (nil? serve) (nil? notify))
-          (conj "nothing to run: no :pipelines, no :serve and no :notify"))))))
+          (and (empty? pipelines) (nil? serve) (nil? notify) (nil? (:export cfg)))
+          (conj "nothing to run: no :pipelines, no :serve, no :notify and no :export"))))))
 
 ;; ------------------------------------------------------------ opening stores
 
@@ -661,3 +678,46 @@
               {:problems (vec problems)}
               {:stores (into {} (for [[n o] opened] [(name n) (select-keys o [:ctx :token :origin :board?])]))
                :pipelines (mapv :pipeline pls)})))))))
+
+;; ------------------------------------------------------------ git export
+
+(defn- checkout-top
+  "The top directory of the git checkout holding `root`, or nil."
+  [root]
+  (try
+    (let [r (bgit/git ["-C" (str root) "rev-parse" "--show-toplevel"] {:timeout-ms 30000})]
+      (when (zero? (long (:exit r)))
+        (.getCanonicalFile (io/file (str/trim (:out r))))))
+    (catch Exception _ nil)))
+
+(defn open-exports
+  "The git export jobs of a checked config whose stores `opened` opened:
+  {:jobs [{:ctx :settings :ssh-key}]} or {:problems [...]}. A store
+  exported to git must be the top of its own checkout, since an export
+  commits the paths of the store's own files, and a deploy :key must be
+  an OpenSSH private key; it is resolved into the private runtime
+  directory `dir`."
+  [cfg opened dir]
+  (let [rows (for [[sname x] (sort-by key (:export cfg))
+                   :let [{:keys [ctx]} (get opened (name sname))
+                         p (str "export " (name sname))
+                         top (checkout-top (:root ctx))
+                         key-path (when (contains? x :key)
+                                    (try (secret/materialize-file (str p " :key") (:key x) dir
+                                                                  (str "export-" (name sname) ".key"))
+                                         (catch clojure.lang.ExceptionInfo e {:problem (ex-message e)})))
+                         problems (cond-> []
+                                    (nil? top)
+                                    (conj (str p ": " (:root ctx) " is not in a git checkout"))
+                                    (and top (not= top (.getCanonicalFile (io/file (:root ctx)))))
+                                    (conj (str p ": " (:root ctx) " is not the top of its git checkout (" top ")"))
+                                    (map? key-path) (conj (:problem key-path))
+                                    (and (string? key-path) (nil? (fingerprint-of key-path)))
+                                    (conj (str p ": its :key is not an OpenSSH private key")))]]
+               (if (seq problems)
+                 {:problems problems}
+                 {:job (cond-> {:ctx ctx :settings (export-plan/settings x (:actor ctx))}
+                         key-path (assoc :ssh-key (str key-path)))}))]
+    (if-let [ps (seq (mapcat :problems rows))]
+      {:problems (vec ps)}
+      {:jobs (mapv :job rows)})))
