@@ -996,7 +996,7 @@ else
   if TIK_ROOT="${rs_url}" TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" \
        "${bin}" ls --all > "${work}/rs-url.out" 2>&1 \
      && grep -q 'remote' "${work}/rs-url.out" \
-     && [ -f "${XDG_STATE_HOME}/tik/remotes/127.0.0.1_${rs_port}/_/remote.edn" ]; then
+     && [ -n "$(find "${XDG_STATE_HOME}/tik/remotes/127.0.0.1_${rs_port}" -path "*/_-*/remote.edn" -type f 2>/dev/null)" ]; then
     ok "remote: a URL in TIK_ROOT clones a replica on first use"
   else
     fail "remote: TIK_ROOT as a URL" "${work}/rs-url.out"
