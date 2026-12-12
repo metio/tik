@@ -470,12 +470,25 @@
 
 (defn- events-dir ^File [root t] (io/file (str root) "tickets" (str t) "events"))
 
-(defn- drop-empty-ticket! [root t]
+(defn- delete-if-empty! [^File d]
+  (when (and (.isDirectory d) (empty? (.list d)))
+    (io/delete-file d true)))
+
+(defn- drop-empty-ticket!
+  "Remove ticket `t` from the replica once a refusal left it without
+  events. The file store lists every ticket directory as a ticket, so the
+  blobs of its comments and attachments follow the events into `dest`
+  rather than keep a ticket with no events in the replica's set."
+  [root t ^File dest]
   (let [ev (events-dir root t)
-        td (.getParentFile ev)]
+        td (.getParentFile ev)
+        bd (fstore/ticket-blob-dir root t)]
     (when (and (.isDirectory ev) (empty? (.list ev)))
       (io/delete-file ev true)
-      (when (empty? (.list td)) (io/delete-file td true)))))
+      (doseq [^File f (or (.listFiles bd) [])]
+        (move! f (io/file dest "blobs" (.getName f))))
+      (delete-if-empty! bd)
+      (delete-if-empty! td))))
 
 (defn- refuse-entry!
   "Move the refused event or sidecar `name` of ticket `t` out of the
@@ -489,13 +502,14 @@
           (pr-str (into {:at (str (Instant/now))}
                         (for [k ["step" "reason" "detail"] :when (get v k)] [(keyword k) (get v k)]))))
     (replica/unmark! root t name)
-    (drop-empty-ticket! root t)))
+    (drop-empty-ticket! root t dest)))
 
 (defn- upload-blobs!
   "PUT every blob the outbox names; answers how many were uploaded.
   The server takes a blob only for a ticket it holds, so this runs after
   the events are submitted. A ticket it still does not hold then had
-  every event refused, and its blob stays in the replica alone."
+  every event refused, and its blob left with them for .tik-refused/ or
+  stays in the replica alone."
   [c root inner pending]
   (reduce + 0
           (for [[t names] pending
