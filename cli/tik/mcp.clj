@@ -297,7 +297,7 @@
 
 (def ^:private write-tools
   "The tools whose run may store events, after which the store's git
-  export, when the backend runs one, is asked to run soon."
+  export, which only a multi-store backend runs, is asked to run soon."
   #{"tik_new" "tik_assert" "tik_attest" "tik_submit"})
 
 (defn- tool-call
@@ -325,8 +325,8 @@
               text (if failed? (str out err) out)]
           ;; a write may have stored events even when it exits non-zero (a
           ;; submit that admits part of its batch), so any run of one nudges
-          (when (write-tools tool-name)
-            (export/nudge! (in-store ctx core/root)))
+          (when (and ctx (write-tools tool-name))
+            (export/nudge! (:root ctx)))
           (cond
             failed? (logging/log! request "warning" {:tool tool-name :refused text} {:logger "tik"})
             (not (str/blank? err)) (logging/log! request "notice" {:tool tool-name :stderr err} {:logger "tik"}))
