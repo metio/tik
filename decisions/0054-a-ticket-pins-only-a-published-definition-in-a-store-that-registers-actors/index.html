@@ -1,0 +1,94 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta content="metio.wtf" name=author><meta content="tik" name=subject><meta content="a process system, not a ticket system: stage is derived, never stored" name=description><meta name=viewport content="width=device-width,initial-scale=1"><meta property="og:site_name" content="tik"><meta property="og:title" content="every write that pins a process definition refuses one the store has not published, by default whenever the store registers actors, and definitions.edn states the rule explicitly · tik"><meta property="og:description" content="a process system, not a ticket system: stage is derived, never stored"><meta property="og:type" content="article"><meta property="og:url" content="https://tik.projects.metio.wtf/decisions/0054-a-ticket-pins-only-a-published-definition-in-a-store-that-registers-actors/"><meta property="og:locale" content="en"><meta property="og:image" content="https://tik.projects.metio.wtf/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="every write that pins a process definition refuses one the store has not published, by default whenever the store registers actors, and definitions.edn states the rule explicitly · tik"><meta name=twitter:description content="a process system, not a ticket system: stage is derived, never stored"><meta name=twitter:image content="https://tik.projects.metio.wtf/og-image.png"><meta name=fediverse:creator content="@sebhoss@mastodon.online"><script type=application/ld+json>{"@context":"https://schema.org","@type":"TechArticle","author":{"@type":"Organization","name":"metio.wtf"},"dateModified":"2026-12-04T10:57:50+01:00","datePublished":"2026-12-04T00:00:00Z","headline":"every write that pins a process definition refuses one the store has not published, by default whenever the store registers actors, and definitions.edn states the rule explicitly","isPartOf":{"@type":"WebSite","name":"tik","url":"https://tik.projects.metio.wtf/"},"mainEntityOfPage":"https://tik.projects.metio.wtf/decisions/0054-a-ticket-pins-only-a-published-definition-in-a-store-that-registers-actors/","url":"https://tik.projects.metio.wtf/decisions/0054-a-ticket-pins-only-a-published-definition-in-a-store-that-registers-actors/"}</script><script type=application/ld+json>{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://tik.projects.metio.wtf/","name":"Home","position":1},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/","name":"Decisions","position":2},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/0054-a-ticket-pins-only-a-published-definition-in-a-store-that-registers-actors/","name":"every write that pins a process definition refuses one the store has not published, by default whenever the store registers actors, and definitions.edn states the rule explicitly","position":3}]}</script><link href=https://tik.projects.metio.wtf/decisions/0054-a-ticket-pins-only-a-published-definition-in-a-store-that-registers-actors/ rel=canonical><link href=https://tik.projects.metio.wtf/atom.xml rel=alternate title="tik Atom" type=application/atom+xml><link href=https://tik.projects.metio.wtf/index.xml rel=alternate title="tik RSS" type=application/rss+xml><link href=https://tik.projects.metio.wtf/sitemap.xml rel=sitemap title="tik Sitemap" type=application/xml><link rel=author href=https://tik.projects.metio.wtf/humans.txt><link rel=alternate type=application/rdf+xml title=FOAF href=https://tik.projects.metio.wtf/foaf.rdf><link rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><link rel=icon href=https://tik.projects.metio.wtf/favicon.svg type=image/svg+xml><link rel=icon href=https://tik.projects.metio.wtf/favicon.ico sizes="48x48 32x32 16x16"><link rel=apple-touch-icon href=https://tik.projects.metio.wtf/apple-touch-icon.png><link href=https://tik.projects.metio.wtf/css/mobile.min.3e90c3f57209c53d17ddb88c757fb53a631191dbb9604fc0c1df0e92830dd82f7b53d24c250e74277ac903bff84f10ebe3340ea268a742d22916b54bbaeee5c4.css integrity="sha512-PpDD9XIJxT0X3biMdX+1OmMRkdu5YE/Awd8OkoMN2C97U9JMJQ50J3rJA7/4TxDr4zQOominQtIpFrVLuu7lxA==" media="screen and (max-width: 800px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/tablet.min.c9f3bed58b081cc4a4235c7fd12d5984ece257a9d4984e90926e4fbdd5039e31ba30113f8f63ab11d824e9ed7b11a2da6c3d79c4d88d9f26aec63fb53a36d7ab.css integrity="sha512-yfO+1YsIHMSkI1x/0S1ZhOziV6nUmE6Qkm5PvdUDnjG6MBE/j2OrEdgk6e17EaLabD15xNiNnyauxj+1OjbXqw==" media="screen and (min-width: 801px) and (max-width: 1199px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/desktop.min.9ddce84fa850d6b633e1d96f2cc406b2d606b20676ac02aa8e3d2cf920c0f705591f860b1e2d012784611d71687cb406a6ef6d11ae134e65f0cf8111418e2457.css integrity="sha512-ndzoT6hQ1rYz4dlvLMQGstYGsgZ2rAKqjj0s+SDA9wVZH4YLHi0BJ4RhHXFofLQGpu9tEa4TTmXwz4ERQY4kVw==" media="screen and (min-width: 1200px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/darkmode.min.c280ed569698d79b60e8054c444654532d79b5d4805c6744203be028828d1d90dfc58bcc909f6e503630f25c8fa642174433f2357ef2930c896f4911570143eb.css integrity="sha512-woDtVpaY15tg6AVMREZUUy15tdSAXGdEIDvgKIKNHZDfxYvMkJ9uUDYw8lyPpkIXRDPyNX7ykwyJb0kRVwFD6w==" media="screen and (prefers-color-scheme: dark)" rel=stylesheet><title>tik &ndash; every write that pins a process definition refuses one the store has not published, by default whenever the store registers actors, and definitions.edn states the rule explicitly</title></head><body id=site><header id=header><a id=logolink href=https://tik.projects.metio.wtf/ title=tik><img id=logo src=https://tik.projects.metio.wtf/images/logo.svg alt="tik logo" width=40 height=40></a><h1 id=projectname><a id=rootlink href=https://tik.projects.metio.wtf/>tik</a>
+<a href=https://tik.projects.metio.wtf/sitemap/ title="show me all pages" id=sitemaplink><img class=svgimg src=https://tik.projects.metio.wtf/images/sitemap.svg alt=sitemap width=30 height=30></a></h1><span id=actions><a href=https://github.com/metio/tik id=github title="want some code?"><img class=svgimg src=https://tik.projects.metio.wtf/images/github.svg alt=github width=32 height=32>
+</a><a href=https://tik.projects.metio.wtf/atom.xml id=newsfeed title="get notified about updates"><img class=svgimg src=https://tik.projects.metio.wtf/images/rss.svg alt=newsfeed width=32 height=32></a></span></header><nav id=navigation><ul><h3 class="mobileonly menutitle">Links</h3><li class=mobileonly><a href=https://tik.projects.metio.wtf/>Home</a></li><li class=mobileonly><a href=https://github.com/metio/tik>See some code at GitHub</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/atom.xml>Subscribe to the Atom feed</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/sitemap/>See all pages at the sitemap</a></li><hr class="mobileonly menudivider"><h3 class="mobile-and-tablet menutitle">Navigation</h3><li><a href=/get-started/>Get started</a><ul><li><a href=/get-started/install/>Install</a></li><li><a href=/get-started/guide/>Five-minute guide</a></li></ul></li><li><a href=/concepts/>Concepts</a><ul><li><a href=/concepts/derived-beats-declared/>Derived beats declared</a></li><li><a href=/concepts/events-and-facts/>Events and facts</a></li><li><a href=/concepts/stages/>Stages</a></li><li><a href=/concepts/guards/>Guards</a></li><li><a href=/concepts/explain/>Explain</a></li><li><a href=/concepts/replication/>Replication</a></li><li><a href=/concepts/event-log/>The event log</a></li><li><a href=/concepts/witness/>Witnessing</a></li></ul></li><li><a href=/cli/>CLI</a><ul><li><a href=/cli/recording-work/>Recording work</a></li><li><a href=/cli/reading-a-store/>Reading a store</a></li><li><a href=/cli/administration/>Store administration</a></li></ul></li><li><a href=/authoring/>Authoring processes</a><ul><li><a href=/authoring/writing-a-definition/>Writing a definition</a></li><li><a href=/authoring/lint-simulate-test/>Lint, simulate, test</a></li><li><a href=/authoring/roles-and-authority/>Roles and authority</a></li></ul></li><li><a href=/processes/>Processes</a></li><li><a href=/evidence/>Evidence</a><ul><li><a href=/evidence/bundle-format/>Bundle format</a></li><li><a href=/evidence/re-deriving/>Re-deriving a bundle</a></li><li><a href=/evidence/slsa/>SLSA, said honestly</a></li></ul></li><li><a href=/integrations/>Integrations</a><ul><li><a href=/integrations/claude-code/>Claude Code skill</a></li><li><a href=/integrations/mcp-server/>MCP server</a></li></ul></li><li><a href=/runbooks/>Runbooks</a></li><li><a href=/decisions/>Decisions</a></li><li><a href=/contributing/>Contributing</a></li></ul></nav><main id=content><div id=post-content><h1 id=adr-0054-a-ticket-pins-only-a-published-definition-in-a-store-that-registers-actors>ADR 0054: a ticket pins only a published definition in a store that registers actors</h1><h2 id=decision>Decision</h2><p>Proposed on 2026-12-04 under ticket c405da89 of the metio store. Each
+choice names the alternatives and why it was taken, ranked by security
+first, then extensibility and re-use, then simplicity.</p><p><strong>A write that pins a process definition (a <code>:ticket/create</code> or a
+<code>:process/migrate</code> event) is refused, before anything is stored, unless
+the definition is published as the store requires. A store whose
+<code>actors</code> file registers an actor requires a tik-process signature by a
+registered actor (<code>tik process sign</code>) by default; <code>definitions.edn</code> in the store root
+states the requirement explicitly as <code>{:pin :any}</code>, <code>{:pin :published}</code>
+or <code>{:pin :published-by-another}</code>.</strong></p><ol><li><p><strong>The check sits in the write path, beside the signature policy.</strong>
+<code>append!*</code> refuses an event pinning a definition the store does not
+admit, as it already refuses one <code>signatures.edn</code> would reject. Every
+minting verb reaches the store through it: <code>tik new</code>, <code>tik_new</code> over
+MCP, <code>recur</code>, <code>rollout</code> (its parent under <code>track</code> and each child),
+<code>reprocess --apply</code>, and the mail, GitHub, GitLab, Redmine and Odoo
+bridges that open tickets. A check per verb was declined: the
+maintainer&rsquo;s rule is about what a store contains, and a verb added
+later would have to remember it. <code>rollout</code> also checks its child
+definition before it mints the parent, so a refusal leaves no
+childless parent; a re-run that mints no child checks nothing.
+Importing a bundle and <code>store migrate</code> copy existing history
+rather than mint, write below <code>append!*</code> and are unaffected.</p></li><li><p><strong>Without <code>definitions.edn</code>, the default follows the <code>actors</code> file.</strong>
+A store whose <code>actors</code> file registers an actor (a line that is
+neither blank nor a comment) requires <code>:published</code>; any other store
+requires nothing. Publication is defined as a signature by an actor
+the <code>actors</code> file registers (<code>definition-publishers</code>), so in a store
+without one no definition can be published and a required
+publication could never be met. Requiring it everywhere would force
+every such store - each fresh <code>tik init</code> and every unsigned personal
+store - to write the opt-out, and an opt-out everybody writes
+protects nobody. The
+alternative of keying the default on whether any definition is
+already signed was declined: one signature, or one deleted sidecar,
+would silently switch the rule, whereas registering an actor is the
+deliberate act by which a store starts to rely on signatures.
+<code>tik actor add</code> prints a note when it registers the first actor of
+a store without <code>definitions.edn</code>.</p></li><li><p><strong><code>definitions.edn</code> is the explicit, documented setting.</strong> <code>:any</code>
+is the opt-out for a store that registers actors and does not sign
+definitions; <code>:published</code> restates the default; and
+<code>:published-by-another</code> requires a publisher other than the actor
+writing the event, the rule <code>tik_new</code> applies over MCP. The value is one keyword under one key so that a later
+requirement, such as a publisher in a named role, can be added as
+another value or a map without changing what existing files mean.
+A file that does not read as exactly this shape refuses every pin
+instead of falling back to the default: a store whose author asked
+for more must not quietly get less, as with <code>signatures.edn</code>
+(ADR 0036).</p></li><li><p><strong>A caller may raise the requirement for one write, never lower
+it.</strong> <code>tik new --published-only</code> and every <code>tik_new</code> call over MCP
+raise it to <code>:published-by-another</code>, whatever <code>definitions.edn</code>
+says, so an agent working through the gated surface cannot mint
+under rules only it has signed, even in a store that opted out. No
+flag lowers the requirement; lowering it is a change to a file in
+the store, reviewed like any other.</p></li><li><p><strong>The rule judges the moment of pinning, never derivation.</strong> <code>tik verify</code>, <code>rederive</code> and the evidence bundle do not read
+<code>definitions.edn</code>. Tickets that already pin an unpublished
+definition keep deriving as before, and signing that definition
+later publishes it for them too. Failing verification for such
+tickets was declined: the log never deletes, so a store holding one
+would fail its own audit for ever, and the three tickets that pinned
+an unsigned definition in the metio store are resolved by signing
+it or moving them with <code>reprocess</code>. A derived-cache key needs no
+change, since nothing derived reads the file.</p></li></ol><h2 id=context>Context</h2><p>The metio store forbids tickets pinning unsigned definitions: a
+definition stays unsigned until the maintainer has reviewed and signed
+it. On 2026-12-04 three tickets were minted against <code>change</code> v7 before
+the maintainer signed it, because <code>tik new</code> checked nothing unless
+called with <code>--published-only</code>, and agents mint through the
+<code>tik-claude</code> wrapper, which runs <code>tik new</code> without it. The maintainer
+decided that <code>tik new</code> must refuse such a mint.</p><h2 id=consequences>Consequences</h2><ul><li>In a store whose <code>actors</code> file registers an actor, a definition must
+be signed before the first ticket pins it, and again after every
+edit, since signing covers one content hash. That includes the built-in <code>track</code>, which
+<code>rollout</code> uses for its parent.</li><li>A store that registers actors and does not sign definitions writes
+<code>{:pin :any}</code> to <code>definitions.edn</code> once.</li><li>Test fixtures that register actors and are about something other
+than publication declare <code>{:pin :any}</code> through
+<code>tik.harness/signs-no-definitions!</code>.</li><li>Bridges that open tickets stop with the refusal when their configured
+process is unpublished, as they stop when a write breaks the signature
+policy.</li><li>A refusal names the definition and its hash, and points at
+<code>tik process sign</code>; it does not mention the opt-out, so an agent that
+meets one is sent to the maintainer instead of to the policy file.</li></ul><h2 id=alternatives-considered>Alternatives considered</h2><ul><li><strong>Refuse in every store, with <code>tik init</code> writing <code>{:pin :any}</code>.</strong> A
+store created before this change would have no file and refuse, which
+is the intent, but every store without actors could never satisfy the
+rule, and writing the opt-out on <code>init</code> makes the permissive setting
+the default for new stores anyway (decision 2).</li><li><strong>Make <code>--published-only</code> the default.</strong> It requires a publisher
+other than the minter, so a maintainer minting under a definition only
+they signed would be refused in their own store. It remains available
+per call and as <code>{:pin :published-by-another}</code>.</li><li><strong>Check in each minting verb.</strong> Declined for decision 1&rsquo;s reason.</li></ul><p class=subtitle><a href=https://github.com/metio/tik/commits/main/kb/decisions/0054-a-ticket-pins-only-a-published-definition-in-a-store-that-registers-actors.md>see history</a>
+&#183;
+<a href=https://github.com/metio/tik/edit/main/kb/decisions/0054-a-ticket-pins-only-a-published-definition-in-a-store-that-registers-actors.md>edit this page</a></p></div></main><footer id=footer><p xmlns:dct=http://purl.org/dc/terms/ xmlns:vcard=http://www.w3.org/2001/vcard-rdf/3.0#><a rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><img src=https://tik.projects.metio.wtf/images/cc0.png style=border-style:none alt=CC0-1.0 width=88px height=31px></a><br>To the extent possible under law,
+<a rel=dct:publisher href=https://tik.projects.metio.wtf/><span property="dct:title">metio.wtf</span>
+</a>has waived all copyright and related or neighboring rights to
+<span property="dct:title">tik.projects.metio.wtf</span>.
+This work is published from:
+<span property="vcard:Country" datatype="dct:ISO3166" content="EN" about="https://tik.projects.metio.wtf/">Germany</span></p><p id=footer-llms>For LLMs:
+<a href=https://tik.projects.metio.wtf/llms.txt>llms.txt</a> &#183;
+<a href=https://tik.projects.metio.wtf/llms-full.txt>llms-full.txt</a></p></footer></body></html>

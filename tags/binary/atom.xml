@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en"><generator uri="https://gohugo.io/" version="0.169.0">Hugo</generator><title type="html">Binary on tik</title><link href="https://tik.projects.metio.wtf/tags/binary/" rel="alternate" type="text/html" title="html"/><link href="https://tik.projects.metio.wtf/tags/binary/index.xml" rel="alternate" type="application/rss+xml" title="rss"/><link href="https://tik.projects.metio.wtf/tags/binary/atom.xml" rel="self" type="application/atom+xml" title="atom"/><updated>2026-12-12T10:56:15+00:00</updated><author><name>metio.wtf</name></author><id>https://tik.projects.metio.wtf/tags/binary/</id><entry><title type="html">Install</title><link href="https://tik.projects.metio.wtf/get-started/install/?utm_source=atom_feed" rel="alternate" type="text/html"/><link href="https://tik.projects.metio.wtf/integrations/local-service/?utm_source=atom_feed" rel="related" type="text/html" title="Local service"/><id>https://tik.projects.metio.wtf/get-started/install/</id><published>0001-01-01T00:00:00+00:00</published><updated>2026-12-12T02:16:16+01:00</updated><content type="html"><![CDATA[<blockquote>Run the native binary or the uberjar, run from source with babashka, or work inside the breto environment.</blockquote><p>Each release publishes two native binaries per platform, <code>tik</code> and
+<code>tik-server</code>, an uberjar, a <code>SHA256SUMS</code> file covering all of them, and a
+cosign keyless signature over those checksums.</p>
+<h2 id="download-a-release">Download a release</h2>
+<p>From the <a href="https://github.com/metio/tik/releases">releases page</a>
+:</p>
+<ul>
+<li><strong><code>tik-linux-amd64-glibc</code></strong> — the native binary for linux/amd64 against
+glibc, no runtime needed.</li>
+<li><strong><code>tik-linux-aarch64-glibc</code></strong> — the native binary for linux/arm64 against
+glibc, no runtime needed.</li>
+<li><strong><code>tik-darwin-aarch64</code></strong> — the native binary for macOS on Apple silicon,
+no runtime needed. It carries an ad-hoc code signature and is not
+notarised.</li>
+<li><strong><code>tik-server-linux-amd64-glibc</code></strong>, <strong><code>tik-server-linux-aarch64-glibc</code></strong>
+and <strong><code>tik-server-darwin-aarch64</code></strong> — <code>tik-server</code> for the same
+platforms: the board, MCP, the backend, the notifier and the webhook.
+Only a host that serves needs it. Install it beside the <code>tik</code> of the
+same release, as <code>tik-server</code>, since it starts that <code>tik</code> for every
+write and refuses one of another build.</li>
+<li><strong><code>tik.jar</code></strong> — the uberjar, for Windows and Intel Macs. Runs every
+verb of both binaries on any JDK 21: <code>java -jar tik.jar --help</code>. The
+container image is the universal deployment path.</li>
+</ul>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">chmod +x tik-linux-amd64-glibc
+</span></span><span class="line"><span class="cl">./tik-linux-amd64-glibc --help
+</span></span></code></pre></div><p>A browser marks what it downloads on macOS as quarantined, and Gatekeeper
+refuses to start a quarantined binary that is not notarised. Remove the
+mark after checking the download; <code>curl</code> and breto set none:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">xattr -d com.apple.quarantine tik-darwin-aarch64
+</span></span><span class="line"><span class="cl">chmod +x tik-darwin-aarch64
+</span></span><span class="line"><span class="cl">./tik-darwin-aarch64 --help
+</span></span></code></pre></div><p>Verify before trusting. The checksums cover the downloads, and the cosign
+bundle covers the checksums:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">sha256sum --check --ignore-missing SHA256SUMS
+</span></span><span class="line"><span class="cl">grep <span class="s2">&#34; tik-darwin-aarch64</span>$<span class="s2">&#34;</span> SHA256SUMS <span class="p">|</span> shasum -a <span class="m">256</span> --check   <span class="c1"># macOS</span>
+</span></span><span class="line"><span class="cl">cosign verify-blob SHA256SUMS <span class="se">\
+</span></span></span><span class="line"><span class="cl">  --bundle SHA256SUMS.bundle <span class="se">\
+</span></span></span><span class="line"><span class="cl">  --certificate-identity-regexp <span class="s1">&#39;^https://github.com/metio/tik/&#39;</span> <span class="se">\
+</span></span></span><span class="line"><span class="cl">  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+</span></span></code></pre></div><h2 id="from-source-with-babashka">From source with babashka</h2>
+<p>The CLI runs on <a href="https://babashka.org/">babashka</a>
+, so a checkout is enough:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">git clone https://github.com/metio/tik.git
+</span></span><span class="line"><span class="cl"><span class="nb">cd</span> tik
+</span></span><span class="line"><span class="cl">bb tik --help
+</span></span></code></pre></div><p>Every command in this documentation is written as <code>tik</code>; substitute
+<code>bb tik</code> when running this way.</p>
+<h2 id="the-breto-environment">The breto environment</h2>
+<p>Contributors get the whole toolchain — GraalVM, Clojure, babashka,
+clj-kondo, TLC — from <a href="https://github.com/metio/breto">breto</a>
+, which installs
+what <code>.breto.edn</code> names:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">breto run bb <span class="nb">test</span>
+</span></span></code></pre></div><p><a href="/contributing/">Contributing</a>
+ describes the gate a change is expected to
+pass.</p>
+<h2 id="signing-your-writes">Signing your writes</h2>
+<p>A store works unsigned, and signing turns authorship into evidence anyone
+can check offline. Register yourself as an actor and point <code>TIK_KEY</code> at an
+ed25519 private key:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">ssh-keygen -t ed25519 -f ~/.config/tik/id_ed25519
+</span></span><span class="line"><span class="cl">tik actor add alice ~/.config/tik/id_ed25519.pub
+</span></span><span class="line"><span class="cl"><span class="nb">export</span> <span class="nv">TIK_KEY</span><span class="o">=</span>~/.config/tik/id_ed25519
+</span></span><span class="line"><span class="cl"><span class="nb">export</span> <span class="nv">TIK_ACTOR</span><span class="o">=</span>alice
+</span></span></code></pre></div><p>Signatures are detached sidecars produced by <code>ssh-keygen -Y</code>, so <code>tik verify</code> checks them with stock OpenSSH and nothing else. The public
+registry (<code>actors</code>) belongs in version control; the private key stays
+outside the store.</p>
+<h2 id="where-a-store-lives">Where a store lives</h2>
+<p>Commands find a store the way git does: <code>TIK_ROOT</code> wins, then the store
+<code>tik --store &lt;name&gt;</code> or <code>TIK_STORE</code> names in the host&rsquo;s store registry,
+otherwise the nearest ancestor directory holding <code>tickets/</code>, <code>tik.db</code>, or
+<code>.tik/</code>, otherwise the current directory. <code>tik init</code> marks one explicitly —
+<code>--sqlite</code> for the single-file backend, <code>--hidden</code> to keep everything
+inside <code>.tik/</code> when the store sits above several repositories.</p>
+<h3 id="naming-stores-on-one-host">Naming stores on one host</h3>
+<p><code>~/.config/tik/stores.edn</code> (below <code>$XDG_CONFIG_HOME</code> when it is set) names
+every store of the host, with its root, the organisation it belongs to
+and the actor you act as in it:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:stores</span> <span class="p">{</span><span class="ss">:work</span> <span class="p">{</span><span class="ss">:root</span> <span class="s">&#34;~/work/.tik&#34;</span> <span class="ss">:org</span> <span class="s">&#34;work&#34;</span> <span class="ss">:actor</span> <span class="s">&#34;alice&#34;</span><span class="p">}</span>
+</span></span><span class="line"><span class="cl">          <span class="ss">:home</span> <span class="p">{</span><span class="ss">:root</span> <span class="s">&#34;~/home/.tik&#34;</span> <span class="ss">:org</span> <span class="s">&#34;home&#34;</span> <span class="ss">:actor</span> <span class="s">&#34;alice&#34;</span><span class="p">}}}</span>
+</span></span></code></pre></div><p><code>tik --store work ls</code> and <code>TIK_STORE=work tik ls</code> then work from any
+directory, and sign as the entry&rsquo;s actor unless <code>--actor</code> or <code>TIK_ACTOR</code>
+names another. The flag goes before the command and beats <code>TIK_STORE</code>;
+<code>TIK_ROOT</code> beats both. <code>:root</code> names the store root itself, the <code>.tik</code>
+directory of a hidden store. A name the registry does not hold, or a
+malformed registry, is refused rather than falling back to the directory
+walk.</p>
+<p><code>tik store ls</code> lists the registry and marks the store a command here acts
+on, and <code>tik store which</code> prints that store&rsquo;s name, or <code>--edn</code> its
+entry, and exits 1 when the registry does not name it. A wrapper that
+must sign only in a registered store runs it first.</p>
+<p>An entry may name a store on a tik server with <code>:url</code> (https, or http to
+a loopback address) instead of <code>:root</code>:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:stores</span> <span class="p">{</span><span class="ss">:hosted</span> <span class="p">{</span><span class="ss">:url</span> <span class="s">&#34;https://tik.example.org/s/work&#34;</span> <span class="ss">:org</span> <span class="s">&#34;work&#34;</span> <span class="ss">:actor</span> <span class="s">&#34;alice&#34;</span>
+</span></span><span class="line"><span class="cl">                   <span class="ss">:key</span> <span class="s">&#34;~/.ssh/tik_ed25519&#34;</span><span class="p">}}}</span>
+</span></span></code></pre></div><p><code>tik --store hosted ls</code> then works from the replica the URL stands for,
+the same directory a URL in <code>TIK_ROOT</code> names, and clones it on first use,
+pinning the trust inputs the server serves at that moment. The entry&rsquo;s
+<code>:actor</code> and <code>:key</code> sign the requests to the server and the events the
+replica writes, unless <code>--actor</code>, <code>TIK_ACTOR</code>, <code>--key</code> or <code>TIK_KEY</code> name
+others. <code>:key</code> is a file path, <code>{:file …}</code>, <code>{:credential …}</code> or
+<code>{:command [...]}</code>, whose output is kept in a directory only you can
+enter until the command ends.</p>
+]]></content><category scheme="https://tik.projects.metio.wtf/tags/install" term="install" label="install"/><category scheme="https://tik.projects.metio.wtf/tags/binary" term="binary" label="binary"/><category scheme="https://tik.projects.metio.wtf/tags/babashka" term="babashka" label="babashka"/><category scheme="https://tik.projects.metio.wtf/tags/breto" term="breto" label="breto"/></entry></feed>

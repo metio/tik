@@ -1,0 +1,108 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta content="metio.wtf" name=author><meta content="tik" name=subject><meta content="a process system, not a ticket system: stage is derived, never stored" name=description><meta name=viewport content="width=device-width,initial-scale=1"><meta property="og:site_name" content="tik"><meta property="og:title" content="bridge github watches the pull requests of open tickets and re-runs each ticket's own probe when its pull request changes · tik"><meta property="og:description" content="a process system, not a ticket system: stage is derived, never stored"><meta property="og:type" content="article"><meta property="og:url" content="https://tik.projects.metio.wtf/decisions/0045-bridge-github-reruns-a-tickets-probe-when-its-pull-request-changes/"><meta property="og:locale" content="en"><meta property="og:image" content="https://tik.projects.metio.wtf/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="bridge github watches the pull requests of open tickets and re-runs each ticket's own probe when its pull request changes · tik"><meta name=twitter:description content="a process system, not a ticket system: stage is derived, never stored"><meta name=twitter:image content="https://tik.projects.metio.wtf/og-image.png"><meta name=fediverse:creator content="@sebhoss@mastodon.online"><script type=application/ld+json>{"@context":"https://schema.org","@type":"TechArticle","author":{"@type":"Organization","name":"metio.wtf"},"dateModified":"2026-12-01T20:04:51+01:00","datePublished":"2026-12-01T00:00:00Z","headline":"bridge github watches the pull requests of open tickets and re-runs each ticket's own probe when its pull request changes","isPartOf":{"@type":"WebSite","name":"tik","url":"https://tik.projects.metio.wtf/"},"mainEntityOfPage":"https://tik.projects.metio.wtf/decisions/0045-bridge-github-reruns-a-tickets-probe-when-its-pull-request-changes/","url":"https://tik.projects.metio.wtf/decisions/0045-bridge-github-reruns-a-tickets-probe-when-its-pull-request-changes/"}</script><script type=application/ld+json>{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://tik.projects.metio.wtf/","name":"Home","position":1},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/","name":"Decisions","position":2},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/0045-bridge-github-reruns-a-tickets-probe-when-its-pull-request-changes/","name":"bridge github watches the pull requests of open tickets and re-runs each ticket's own probe when its pull request changes","position":3}]}</script><link href=https://tik.projects.metio.wtf/decisions/0045-bridge-github-reruns-a-tickets-probe-when-its-pull-request-changes/ rel=canonical><link href=https://tik.projects.metio.wtf/atom.xml rel=alternate title="tik Atom" type=application/atom+xml><link href=https://tik.projects.metio.wtf/index.xml rel=alternate title="tik RSS" type=application/rss+xml><link href=https://tik.projects.metio.wtf/sitemap.xml rel=sitemap title="tik Sitemap" type=application/xml><link rel=author href=https://tik.projects.metio.wtf/humans.txt><link rel=alternate type=application/rdf+xml title=FOAF href=https://tik.projects.metio.wtf/foaf.rdf><link rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><link rel=icon href=https://tik.projects.metio.wtf/favicon.svg type=image/svg+xml><link rel=icon href=https://tik.projects.metio.wtf/favicon.ico sizes="48x48 32x32 16x16"><link rel=apple-touch-icon href=https://tik.projects.metio.wtf/apple-touch-icon.png><link href=https://tik.projects.metio.wtf/css/mobile.min.3e90c3f57209c53d17ddb88c757fb53a631191dbb9604fc0c1df0e92830dd82f7b53d24c250e74277ac903bff84f10ebe3340ea268a742d22916b54bbaeee5c4.css integrity="sha512-PpDD9XIJxT0X3biMdX+1OmMRkdu5YE/Awd8OkoMN2C97U9JMJQ50J3rJA7/4TxDr4zQOominQtIpFrVLuu7lxA==" media="screen and (max-width: 800px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/tablet.min.c9f3bed58b081cc4a4235c7fd12d5984ece257a9d4984e90926e4fbdd5039e31ba30113f8f63ab11d824e9ed7b11a2da6c3d79c4d88d9f26aec63fb53a36d7ab.css integrity="sha512-yfO+1YsIHMSkI1x/0S1ZhOziV6nUmE6Qkm5PvdUDnjG6MBE/j2OrEdgk6e17EaLabD15xNiNnyauxj+1OjbXqw==" media="screen and (min-width: 801px) and (max-width: 1199px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/desktop.min.9ddce84fa850d6b633e1d96f2cc406b2d606b20676ac02aa8e3d2cf920c0f705591f860b1e2d012784611d71687cb406a6ef6d11ae134e65f0cf8111418e2457.css integrity="sha512-ndzoT6hQ1rYz4dlvLMQGstYGsgZ2rAKqjj0s+SDA9wVZH4YLHi0BJ4RhHXFofLQGpu9tEa4TTmXwz4ERQY4kVw==" media="screen and (min-width: 1200px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/darkmode.min.c280ed569698d79b60e8054c444654532d79b5d4805c6744203be028828d1d90dfc58bcc909f6e503630f25c8fa642174433f2357ef2930c896f4911570143eb.css integrity="sha512-woDtVpaY15tg6AVMREZUUy15tdSAXGdEIDvgKIKNHZDfxYvMkJ9uUDYw8lyPpkIXRDPyNX7ykwyJb0kRVwFD6w==" media="screen and (prefers-color-scheme: dark)" rel=stylesheet><title>tik &ndash; bridge github watches the pull requests of open tickets and re-runs each ticket's own probe when its pull request changes</title></head><body id=site><header id=header><a id=logolink href=https://tik.projects.metio.wtf/ title=tik><img id=logo src=https://tik.projects.metio.wtf/images/logo.svg alt="tik logo" width=40 height=40></a><h1 id=projectname><a id=rootlink href=https://tik.projects.metio.wtf/>tik</a>
+<a href=https://tik.projects.metio.wtf/sitemap/ title="show me all pages" id=sitemaplink><img class=svgimg src=https://tik.projects.metio.wtf/images/sitemap.svg alt=sitemap width=30 height=30></a></h1><span id=actions><a href=https://github.com/metio/tik id=github title="want some code?"><img class=svgimg src=https://tik.projects.metio.wtf/images/github.svg alt=github width=32 height=32>
+</a><a href=https://tik.projects.metio.wtf/atom.xml id=newsfeed title="get notified about updates"><img class=svgimg src=https://tik.projects.metio.wtf/images/rss.svg alt=newsfeed width=32 height=32></a></span></header><nav id=navigation><ul><h3 class="mobileonly menutitle">Links</h3><li class=mobileonly><a href=https://tik.projects.metio.wtf/>Home</a></li><li class=mobileonly><a href=https://github.com/metio/tik>See some code at GitHub</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/atom.xml>Subscribe to the Atom feed</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/sitemap/>See all pages at the sitemap</a></li><hr class="mobileonly menudivider"><h3 class="mobile-and-tablet menutitle">Navigation</h3><li><a href=/get-started/>Get started</a><ul><li><a href=/get-started/install/>Install</a></li><li><a href=/get-started/guide/>Five-minute guide</a></li></ul></li><li><a href=/concepts/>Concepts</a><ul><li><a href=/concepts/derived-beats-declared/>Derived beats declared</a></li><li><a href=/concepts/events-and-facts/>Events and facts</a></li><li><a href=/concepts/stages/>Stages</a></li><li><a href=/concepts/guards/>Guards</a></li><li><a href=/concepts/explain/>Explain</a></li><li><a href=/concepts/replication/>Replication</a></li><li><a href=/concepts/event-log/>The event log</a></li><li><a href=/concepts/witness/>Witnessing</a></li></ul></li><li><a href=/cli/>CLI</a><ul><li><a href=/cli/recording-work/>Recording work</a></li><li><a href=/cli/reading-a-store/>Reading a store</a></li><li><a href=/cli/administration/>Store administration</a></li></ul></li><li><a href=/authoring/>Authoring processes</a><ul><li><a href=/authoring/writing-a-definition/>Writing a definition</a></li><li><a href=/authoring/lint-simulate-test/>Lint, simulate, test</a></li><li><a href=/authoring/roles-and-authority/>Roles and authority</a></li></ul></li><li><a href=/processes/>Processes</a></li><li><a href=/evidence/>Evidence</a><ul><li><a href=/evidence/bundle-format/>Bundle format</a></li><li><a href=/evidence/re-deriving/>Re-deriving a bundle</a></li><li><a href=/evidence/slsa/>SLSA, said honestly</a></li></ul></li><li><a href=/integrations/>Integrations</a><ul><li><a href=/integrations/claude-code/>Claude Code skill</a></li><li><a href=/integrations/mcp-server/>MCP server</a></li></ul></li><li><a href=/runbooks/>Runbooks</a></li><li><a href=/decisions/>Decisions</a></li><li><a href=/contributing/>Contributing</a></li></ul></nav><main id=content><div id=post-content><h1 id=adr-0045-bridge-github-re-runs-a-tickets-probe-when-its-pull-request-changes>ADR 0045: bridge github re-runs a ticket&rsquo;s probe when its pull request changes</h1><h2 id=decision>Decision</h2><p>Proposed on 2026-12-01. Not accepted. It is implemented as the <code>:pulls</code>
+source of <code>tik bridge github</code> (<code>tik.github-pulls</code>, <code>tik.bridge-pulls</code>),
+under ticket 816531be of the metio store. Each choice names the
+alternatives and why it was taken, ranked by security first, then
+extensibility and re-use, then performance.</p><p><strong>For every unsettled ticket with a github.com <code>[:pr :url]</code>, the bridge
+reads the pull request in one GraphQL query per repository, compares a
+fingerprint of the answer with a cursor kept outside the store, and runs
+the ticket&rsquo;s own process probe when it moved.</strong> The probe asserts what it
+reads as facts signed by the bridge actor; stages derive from them, and
+<code>tik notify</code> pushes the stage change to whoever waits. Agents and
+<code>tik-merge</code> can wait on a stage instead of polling GitHub.</p><ol><li><p><strong>Evidence enters through the ticket&rsquo;s own probe.</strong> The bridge calls
+<code>tik.storeops/probe-ticket!</code>, the function <code>tik probe</code> runs, so the
+probe stays the one definition of what a pull request means for a
+stage, and the change-family process definitions stay as they are.
+The alternative, bridge-signed attestations of head, checks and merge
+(a <code>[:signed-by :bridge …]</code> guard reading <code>[:forge :pr …]</code> facts), was
+declined. It would put a second reading of GitHub beside the probe&rsquo;s.
+The two would disagree on a re-run check or a stacked pull request,
+where the probe applies rules GitHub&rsquo;s rollup does not. Every process
+definition would also change and need the maintainer&rsquo;s signature
+again. The attestation route would bind the facts to the bridge role,
+which the probe route does not: a probe fact counts whoever signs it,
+as it does when an agent runs <code>tik probe</code>. That is the trust the
+processes already grant, so the bridge widens nothing.</p></li><li><p><strong>The bridge signs as its own actor.</strong> Probe facts carry the bridge&rsquo;s
+actor (<code>github</code> by default) and <code>TIK_KEY</code>, or the pipeline delegate&rsquo;s
+key under <code>tik backend</code>, so the log tells a sweep&rsquo;s facts from an
+agent&rsquo;s. Signing as <code>claude</code> was declined: the bridge is not an agent
+and must not hold an agent&rsquo;s key.</p></li><li><p><strong>Change detection polls GraphQL, batched per repository.</strong> The host
+has no public endpoint, so no webhook can reach it.</p><ul><li><em>Conditional REST requests</em> (<code>If-None-Match</code>, where a 304 does not
+count against the rate limit) were declined. The pull request
+resource does not change when its checks finish: on 2026-12-01,
+metio/pasejo#531 kept <code>updated_at</code> 18:22:51Z while its last check
+run completed at 18:42:30Z. Seeing checks would take a second
+conditional request per pull request against the head&rsquo;s check
+suites, so 2N requests a sweep where GraphQL needs one per
+repository.</li><li><em>GraphQL</em> reads head, state, merge commit, merge-queue entry, the
+rollup state and the number of check runs per state
+(<code>checkRunCountsByState</code>). Counts keep the answer small whatever the
+matrix: 316 check runs answered about 930 bytes, and a query of 50
+pull requests answered 44.7 KB and cost 1 point of the 5000-point
+hourly budget (both measured on metio/pasejo on 2026-12-01). A list of check
+contexts was declined because <code>contexts(first: 100)</code> cut pasejo&rsquo;s
+316 runs and answered about 20 KB per pull request.</li><li><em>GitHub event subscriptions</em> (<code>gh event listen</code>, gh 2.106.0) push
+pull request state, head and check-suite events over an outbound
+stream. They were declined for now: the feature is a preview,
+subscriptions expire after 24 hours and are limited per account,
+and events missed while disconnected are not replayed, so a poll
+would still be needed to stay correct. A future <code>--watch</code> driver
+could use them to trigger a sweep sooner; the poll stays the
+reconciliation.</li></ul></li><li><p><strong>Cadence and request budget.</strong> GitHub is shared, and the estate&rsquo;s
+polling already strains it, so the source reads it at most once per
+<code>:min-interval</code>, which defaults to and may not go below one minute.
+The last read&rsquo;s start is kept in the cursor, so a sweep that comes
+sooner, from any timer or pipeline, reads nothing. The bridge&rsquo;s own
+cadence decides the rest: <code>tik-bridge@github-metio.timer</code> runs every
+10 minutes, and a <code>tik backend</code> pipeline would use the same
+<code>:every "PT10M"</code>. One sweep sends, per repository with watched pull
+requests, ceil(n / 50) GraphQL queries of 1 point each, and no REST
+request. The 29 unsettled tickets with a <code>pr.url</code> in the metio store
+on 2026-12-01 fit in one query per repository, so a sweep costs one
+point per such repository, and six sweeps an hour cost six points per
+repository out of 5000. The probes are the larger load: the change
+probes make three or four GitHub calls each (pull request, default
+branch, files) plus a <code>git fetch</code>, and run only for a ticket whose
+pull request changed, at most <code>:max-probes</code> (20) per sweep.
+Conditional REST requests would add requests rather than save them,
+since the pull request resource does not record its checks (above).</p></li><li><p><strong>The fingerprint decides when, never what.</strong> It is a hash of the
+snapshot, kept in a cursor file under
+<code>$XDG_STATE_HOME/tik/bridge-github/</code>, one per store. Comparing the
+snapshot with the ticket&rsquo;s facts instead, with no cursor, was
+declined: it would repeat the probe&rsquo;s mapping from GitHub to facts in
+tik, and every process with a different probe would need its own
+mapping. Keeping the cursor in the store was declined because it is
+not evidence (ADR 0013): losing it costs one probe per ticket, and a
+stale one at worst a change noticed one sweep late.</p></li><li><p><strong>Discovery is a selection over the store, bounded.</strong> A ticket is
+watched when it is not settled, its <code>[:pr :url]</code> matches
+<code>https://github.com/&lt;owner>/&lt;repo>/pull/&lt;n></code>, its owner is one of
+<code>:owners</code> (default: the config&rsquo;s <code>:orgs</code> and the owners of its
+<code>:repos</code>), and its process declares a probe. Other hosts and other
+accounts are skipped and named, so the bridge&rsquo;s token never reads an
+account it was not set up for. A settled ticket drops out of the
+watch and its cursor entry is removed. Bounds: <code>:max-tickets</code> 200,
+<code>:batch</code> 50 pull requests a query, answers over 1 MiB refused,
+<code>:max-probes</code> 20 per sweep, and a <code>:budget</code> of five minutes after which
+no probe starts; a probe itself keeps <code>tik probe</code>&rsquo;s ten-minute limit.</p></li><li><p><strong>Failures are retried by the next sweep.</strong> A failed query (a 403, a
+5xx past the retries, a body that is not JSON or is too large, an
+answer without the repository) and a failed probe are errors: the
+sweep exits 1, and the tickets&rsquo; cursor entries stay, so they are due
+again. A 304 is also an error, since a POST carries no validator. A
+pull request GitHub cannot resolve counts as <code>unresolved</code> without
+failing the sweep, because one ticket&rsquo;s wrong URL must not mask every
+other failure; its own probe fails on the same URL.</p></li></ol><h2 id=consequences>Consequences</h2><ul><li>The probe runs with the bridge&rsquo;s environment. The metio probes read
+their GitHub token from pasejo, so the bridge&rsquo;s service needs that
+token reachable, or the probes would have to take one from the
+environment.</li><li><code>--webhook</code> still serves only Actions deliveries.</li><li>A change that the probe reads but the snapshot does not (the files of
+a pull request, for <code>pr.skill</code>) is noticed only together with a head
+change, which is when it changes.</li></ul><p class=subtitle><a href=https://github.com/metio/tik/commits/main/kb/decisions/0045-bridge-github-reruns-a-tickets-probe-when-its-pull-request-changes.md>see history</a>
+&#183;
+<a href=https://github.com/metio/tik/edit/main/kb/decisions/0045-bridge-github-reruns-a-tickets-probe-when-its-pull-request-changes.md>edit this page</a></p></div></main><footer id=footer><p xmlns:dct=http://purl.org/dc/terms/ xmlns:vcard=http://www.w3.org/2001/vcard-rdf/3.0#><a rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><img src=https://tik.projects.metio.wtf/images/cc0.png style=border-style:none alt=CC0-1.0 width=88px height=31px></a><br>To the extent possible under law,
+<a rel=dct:publisher href=https://tik.projects.metio.wtf/><span property="dct:title">metio.wtf</span>
+</a>has waived all copyright and related or neighboring rights to
+<span property="dct:title">tik.projects.metio.wtf</span>.
+This work is published from:
+<span property="vcard:Country" datatype="dct:ISO3166" content="EN" about="https://tik.projects.metio.wtf/">Germany</span></p><p id=footer-llms>For LLMs:
+<a href=https://tik.projects.metio.wtf/llms.txt>llms.txt</a> &#183;
+<a href=https://tik.projects.metio.wtf/llms-full.txt>llms-full.txt</a></p></footer></body></html>

@@ -1,0 +1,370 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta content="metio.wtf" name=author><meta content="tik" name=subject><meta content="a process system, not a ticket system: stage is derived, never stored" name=description><meta name=viewport content="width=device-width,initial-scale=1"><meta property="og:site_name" content="tik"><meta property="og:title" content="One tik CLI speaks a local store or a remote one through a verified local replica, and the server verifies, gates and stores what clients sign, behind the EventStore seam · tik"><meta property="og:description" content="a process system, not a ticket system: stage is derived, never stored"><meta property="og:type" content="article"><meta property="og:url" content="https://tik.projects.metio.wtf/decisions/0050-one-cli-speaks-a-local-or-a-remote-store/"><meta property="og:locale" content="en"><meta property="og:image" content="https://tik.projects.metio.wtf/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="One tik CLI speaks a local store or a remote one through a verified local replica, and the server verifies, gates and stores what clients sign, behind the EventStore seam · tik"><meta name=twitter:description content="a process system, not a ticket system: stage is derived, never stored"><meta name=twitter:image content="https://tik.projects.metio.wtf/og-image.png"><meta name=fediverse:creator content="@sebhoss@mastodon.online"><script type=application/ld+json>{"@context":"https://schema.org","@type":"TechArticle","author":{"@type":"Organization","name":"metio.wtf"},"dateModified":"2026-12-12T06:56:24+01:00","datePublished":"2026-12-03T00:00:00Z","headline":"One tik CLI speaks a local store or a remote one through a verified local replica, and the server verifies, gates and stores what clients sign, behind the EventStore seam","isPartOf":{"@type":"WebSite","name":"tik","url":"https://tik.projects.metio.wtf/"},"mainEntityOfPage":"https://tik.projects.metio.wtf/decisions/0050-one-cli-speaks-a-local-or-a-remote-store/","url":"https://tik.projects.metio.wtf/decisions/0050-one-cli-speaks-a-local-or-a-remote-store/"}</script><script type=application/ld+json>{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://tik.projects.metio.wtf/","name":"Home","position":1},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/","name":"Decisions","position":2},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/0050-one-cli-speaks-a-local-or-a-remote-store/","name":"One tik CLI speaks a local store or a remote one through a verified local replica, and the server verifies, gates and stores what clients sign, behind the EventStore seam","position":3}]}</script><link href=https://tik.projects.metio.wtf/decisions/0050-one-cli-speaks-a-local-or-a-remote-store/ rel=canonical><link href=https://tik.projects.metio.wtf/atom.xml rel=alternate title="tik Atom" type=application/atom+xml><link href=https://tik.projects.metio.wtf/index.xml rel=alternate title="tik RSS" type=application/rss+xml><link href=https://tik.projects.metio.wtf/sitemap.xml rel=sitemap title="tik Sitemap" type=application/xml><link rel=author href=https://tik.projects.metio.wtf/humans.txt><link rel=alternate type=application/rdf+xml title=FOAF href=https://tik.projects.metio.wtf/foaf.rdf><link rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><link rel=icon href=https://tik.projects.metio.wtf/favicon.svg type=image/svg+xml><link rel=icon href=https://tik.projects.metio.wtf/favicon.ico sizes="48x48 32x32 16x16"><link rel=apple-touch-icon href=https://tik.projects.metio.wtf/apple-touch-icon.png><link href=https://tik.projects.metio.wtf/css/mobile.min.3e90c3f57209c53d17ddb88c757fb53a631191dbb9604fc0c1df0e92830dd82f7b53d24c250e74277ac903bff84f10ebe3340ea268a742d22916b54bbaeee5c4.css integrity="sha512-PpDD9XIJxT0X3biMdX+1OmMRkdu5YE/Awd8OkoMN2C97U9JMJQ50J3rJA7/4TxDr4zQOominQtIpFrVLuu7lxA==" media="screen and (max-width: 800px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/tablet.min.c9f3bed58b081cc4a4235c7fd12d5984ece257a9d4984e90926e4fbdd5039e31ba30113f8f63ab11d824e9ed7b11a2da6c3d79c4d88d9f26aec63fb53a36d7ab.css integrity="sha512-yfO+1YsIHMSkI1x/0S1ZhOziV6nUmE6Qkm5PvdUDnjG6MBE/j2OrEdgk6e17EaLabD15xNiNnyauxj+1OjbXqw==" media="screen and (min-width: 801px) and (max-width: 1199px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/desktop.min.9ddce84fa850d6b633e1d96f2cc406b2d606b20676ac02aa8e3d2cf920c0f705591f860b1e2d012784611d71687cb406a6ef6d11ae134e65f0cf8111418e2457.css integrity="sha512-ndzoT6hQ1rYz4dlvLMQGstYGsgZ2rAKqjj0s+SDA9wVZH4YLHi0BJ4RhHXFofLQGpu9tEa4TTmXwz4ERQY4kVw==" media="screen and (min-width: 1200px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/darkmode.min.c280ed569698d79b60e8054c444654532d79b5d4805c6744203be028828d1d90dfc58bcc909f6e503630f25c8fa642174433f2357ef2930c896f4911570143eb.css integrity="sha512-woDtVpaY15tg6AVMREZUUy15tdSAXGdEIDvgKIKNHZDfxYvMkJ9uUDYw8lyPpkIXRDPyNX7ykwyJb0kRVwFD6w==" media="screen and (prefers-color-scheme: dark)" rel=stylesheet><title>tik &ndash; One tik CLI speaks a local store or a remote one through a verified local replica, and the server verifies, gates and stores what clients sign, behind the EventStore seam</title></head><body id=site><header id=header><a id=logolink href=https://tik.projects.metio.wtf/ title=tik><img id=logo src=https://tik.projects.metio.wtf/images/logo.svg alt="tik logo" width=40 height=40></a><h1 id=projectname><a id=rootlink href=https://tik.projects.metio.wtf/>tik</a>
+<a href=https://tik.projects.metio.wtf/sitemap/ title="show me all pages" id=sitemaplink><img class=svgimg src=https://tik.projects.metio.wtf/images/sitemap.svg alt=sitemap width=30 height=30></a></h1><span id=actions><a href=https://github.com/metio/tik id=github title="want some code?"><img class=svgimg src=https://tik.projects.metio.wtf/images/github.svg alt=github width=32 height=32>
+</a><a href=https://tik.projects.metio.wtf/atom.xml id=newsfeed title="get notified about updates"><img class=svgimg src=https://tik.projects.metio.wtf/images/rss.svg alt=newsfeed width=32 height=32></a></span></header><nav id=navigation><ul><h3 class="mobileonly menutitle">Links</h3><li class=mobileonly><a href=https://tik.projects.metio.wtf/>Home</a></li><li class=mobileonly><a href=https://github.com/metio/tik>See some code at GitHub</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/atom.xml>Subscribe to the Atom feed</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/sitemap/>See all pages at the sitemap</a></li><hr class="mobileonly menudivider"><h3 class="mobile-and-tablet menutitle">Navigation</h3><li><a href=/get-started/>Get started</a><ul><li><a href=/get-started/install/>Install</a></li><li><a href=/get-started/guide/>Five-minute guide</a></li></ul></li><li><a href=/concepts/>Concepts</a><ul><li><a href=/concepts/derived-beats-declared/>Derived beats declared</a></li><li><a href=/concepts/events-and-facts/>Events and facts</a></li><li><a href=/concepts/stages/>Stages</a></li><li><a href=/concepts/guards/>Guards</a></li><li><a href=/concepts/explain/>Explain</a></li><li><a href=/concepts/replication/>Replication</a></li><li><a href=/concepts/event-log/>The event log</a></li><li><a href=/concepts/witness/>Witnessing</a></li></ul></li><li><a href=/cli/>CLI</a><ul><li><a href=/cli/recording-work/>Recording work</a></li><li><a href=/cli/reading-a-store/>Reading a store</a></li><li><a href=/cli/administration/>Store administration</a></li></ul></li><li><a href=/authoring/>Authoring processes</a><ul><li><a href=/authoring/writing-a-definition/>Writing a definition</a></li><li><a href=/authoring/lint-simulate-test/>Lint, simulate, test</a></li><li><a href=/authoring/roles-and-authority/>Roles and authority</a></li></ul></li><li><a href=/processes/>Processes</a></li><li><a href=/evidence/>Evidence</a><ul><li><a href=/evidence/bundle-format/>Bundle format</a></li><li><a href=/evidence/re-deriving/>Re-deriving a bundle</a></li><li><a href=/evidence/slsa/>SLSA, said honestly</a></li></ul></li><li><a href=/integrations/>Integrations</a><ul><li><a href=/integrations/claude-code/>Claude Code skill</a></li><li><a href=/integrations/mcp-server/>MCP server</a></li></ul></li><li><a href=/runbooks/>Runbooks</a></li><li><a href=/decisions/>Decisions</a></li><li><a href=/contributing/>Contributing</a></li></ul></nav><main id=content><div id=post-content><h1 id=adr-0050-one-cli-speaks-a-local-or-a-remote-store>ADR 0050: One CLI speaks a local or a remote store</h1><h2 id=decision>Decision</h2><p>Proposed on 2026-12-03 under ticket 227ad759 of the metio store and
+accepted by the maintainer on 2026-12-03, together with the
+recommendation of every choice under &ldquo;Resolved choices&rdquo;. Nothing is
+implemented yet; the order in which it lands is part 10. It was written
+against tik origin/main cd406e4b. Each choice names the alternatives,
+ranked by security first, then extensibility and re-use, then
+performance, and what this record could not check is listed under
+&ldquo;Unverified&rdquo;.</p><p><strong>The tik server becomes a product that serves stores over HTTPS, and the
+<code>tik</code> CLI speaks a local store as today or a remote store through a local
+replica it keeps in sync. The same verbs work in both modes, because in
+remote mode every verb still reads and derives from a local EventStore:
+the replica. Writes are signed on the client, appended to a local outbox
+and submitted; the server verifies each event&rsquo;s bytes, parents and
+signatures, checks that its actor is the authenticated one, applies the
+store&rsquo;s write policy, which includes the derived frontier for gated
+actors, and only then stores it. It never signs for a caller. The
+storage behind the server is an EventStore backend (file, SQLite,
+PostgreSQL or an object store), and git becomes an export and backup of
+a store instead of the way agents share it.</strong></p><h3 id=1-naming-a-remote-store>1. Naming a remote store</h3><p><strong>A remote store is a local directory holding a <code>remote.edn</code>, created by
+<code>tik clone &lt;url> [dir]</code>. <code>TIK_ROOT</code> and the upward discovery stay as they
+are and find that directory; a store root holding <code>remote.edn</code> is a
+replica of the store the file names.</strong></p><div class=highlight><pre tabindex=0 class=chroma><code class=language-clojure data-lang=clojure><span class=line><span class=cl><span class=p>{</span><span class=ss>:url</span> <span class=s>&#34;https://tik.example.org/s/metio&#34;</span>
+</span></span><span class=line><span class=cl> <span class=ss>:trust</span> <span class=p>{</span><span class=ss>:actors</span> <span class=s>&#34;sha256-…&#34;</span> <span class=ss>:register</span> <span class=s>&#34;&lt;register ticket id&gt;&#34;</span><span class=p>}</span>
+</span></span><span class=line><span class=cl> <span class=ss>:freshness</span> <span class=s>&#34;PT2S&#34;</span><span class=p>}</span>
+</span></span></code></pre></div><ul><li><code>:url</code> names the server and the store path (<code>/s/&lt;store></code>, the routing
+of ADR 0041). Only <code>https</code> is accepted, except <code>http</code> to a loopback
+address, where <code>tik serve</code> runs today.</li><li><code>:trust</code> pins the store&rsquo;s trust base on the client (part 4).</li><li><code>:freshness</code> bounds how old a pull may be before a read pulls again.</li></ul><p><code>TIK_ROOT</code> may also name a URL directly. The CLI then uses a replica
+directory below <code>$XDG_STATE_HOME/tik/remotes/&lt;host>/&lt;store>-&lt;digest>/</code>,
+the digest taken over the whole normalised URL, created on first use, so a script can address a store without a clone step. The
+replica directory is the store root in both forms, and every verb
+resolves the store the way <code>tik.cli-core/root</code> does now
+(<code>cli/tik/cli_core.clj:68</code>).</p><p>Ranked alternatives:</p><ol><li><strong>Chosen: a replica directory with <code>remote.edn</code>, a URL in <code>TIK_ROOT</code>
+as shorthand.</strong> The trust pins live in a file the user controls and
+can review, offline work has a place to live, and store discovery,
+<code>.tik-facts.edn</code> markers and the per-root caches keep working. The
+45 call sites that open files under <code>(root)</code> directly (counted with
+<code>grep -n "io/file (root)\|(root) \"" cli/tik/*.clj</code>) keep a real
+directory to open.</li><li><strong>A new <code>TIK_REMOTE</code> variable beside <code>TIK_ROOT</code>.</strong> Two variables
+that can disagree, and a precedence rule every script must know.
+Declined.</li><li><strong>A pure URL with no local state.</strong> Every read becomes a network
+round trip, nothing works offline, and the pins have nowhere to live
+except a flag. Declined as the default; it survives as the
+trusted-server fast path of part 4.</li></ol><h3 id=2-what-the-wire-carries>2. What the wire carries</h3><p><strong>The client keeps its replica in an existing EventStore (file or
+SQLite) and wraps it in a <code>RemoteStore</code> that implements the same
+protocol (<code>src/tik/store/protocol.cljc</code>): reads come from the replica,
+and <code>append!</code> and <code>put-sidecar!</code> go to the outbox and are submitted. The
+wire protocol is a small, versioned object-sync API over content
+addresses; it carries exact bytes and never derived state.</strong></p><p>The objects the wire carries are the ones a store already holds as
+content-addressed or detached files:</p><ul><li>events, as their canonical stored bytes (ADR 0007), named by id;</li><li>sidecars (<code>.sig.</code>, <code>.pqsig.</code>, <code>.witness.</code>, <code>.pqwitness.</code>), as bytes,
+named as the file store names them;</li><li>pinned definitions, <code>processes/by-hash/sha256-&lt;hex>.edn</code>, as bytes;</li><li>blobs, by hash, fetched lazily and never required for derivation
+(ADR 0014, ADR 0017);</li><li>the trust inputs that live as files beside the events today:
+<code>actors</code>, <code>pq-signers</code>, <code>signatures.edn</code>, <code>jwks/</code>, the binding policy
+and, until ADR 0039 replaces it with a register ticket, <code>roles.edn</code>.
+Each is served with its digest so the client can compare it to its
+pin.</li></ul><p>The endpoints, all below <code>/s/&lt;store>/v1/</code>:</p><table><thead><tr><th>Endpoint</th><th>Does</th></tr></thead><tbody><tr><td><code>GET heads</code></td><td>per ticket, the sorted head ids, and a cursor</td></tr><tr><td><code>POST want</code></td><td>takes ticket ids with the heads the client holds; returns the missing events, their sidecars and the definitions they pin</td></tr><tr><td><code>GET changes?since=&lt;cursor></code></td><td>tickets whose heads changed after the cursor</td></tr><tr><td><code>POST submit</code></td><td>takes events and sidecars; answers per event <code>stored</code>, <code>present</code> or <code>refused</code> with a reason</td></tr><tr><td><code>GET blob/&lt;hash></code>, <code>PUT blob/&lt;hash></code></td><td>one blob, checked against its hash on both sides</td></tr><tr><td><code>GET trust</code></td><td>the trust inputs and their digests</td></tr></tbody></table><p>Reconciliation is the have/want of ADR 0020 and ADR 0021, made cheap by
+mandatory parents (ADR 0004): a client sends the heads it holds per
+ticket and receives every event not among their ancestors. The cursor of
+<code>changes</code> is a server-side append sequence, which is a disposable index
+(ADR 0013): a server that lost it answers &ldquo;cursor unknown&rdquo;, and the
+client falls back to comparing all heads.</p><p>Append is idempotent by id (ADR 0020). <code>submit</code> accepts a batch in any
+order, appends events whose parents are present in the store or earlier
+in the batch, and answers <code>present</code> for an id it already holds, so a
+retry after a lost answer is harmless. Each event is judged on its own;
+a refused event refuses its descendants in the batch, because their
+parents are missing.</p><p>Ranked alternatives:</p><ol><li><strong>Chosen: the replica behind <code>RemoteStore</code>, synced by object
+exchange.</strong> The client derives from bytes it verified itself, so a
+hosted server cannot misstate a stage (part 4). Every verb keeps its
+code path, because the kernel never learns which backend is
+underneath (ADR 0020). Offline work falls out of it (part 6).</li><li><strong><code>RemoteStore</code> as the EventStore protocol over HTTP, one call per
+method.</strong> <code>tik ls</code> on the metio store would make one <code>events</code> request
+per ticket, 1,366 on the store copy ADR 0048 measured, and the trust
+files, definitions, blobs and caches that verbs open under <code>(root)</code>
+have no protocol method at all. Declined.</li><li><strong>A higher-level API only (<code>prepare</code>/<code>submit</code> and server-rendered
+lenses).</strong> It is what ADR 0038 gives agents without a replica, and it
+stays for MCP and browsers. As the only mode it makes every reader
+trust the server&rsquo;s derivation. Declined as the CLI&rsquo;s default.</li></ol><p>The envelope that frames the objects is an open choice (choice 3).</p><h3 id=3-signing-and-the-servers-authority>3. Signing and the server&rsquo;s authority</h3><p><strong>Signing stays on the client (ADR 0038). For every event it stores, the
+server checks, in this order, and refuses on the first failure:</strong></p><ol><li>the bytes parse, re-emit canonically to the same bytes, carry a
+format version the server implements (<code>tik.canonical/hash-spec</code>),
+and hash to the id the client named;</li><li>every parent is present (ADR 0004), and a non-root event has
+parents;</li><li>every signature the store&rsquo;s policy requires verifies against
+<code>actors</code>, <code>pq-signers</code> or a binding that holds (ADR 0023, ADR 0026,
+ADR 0036), as the event&rsquo;s actor;</li><li>that actor is the actor the connection&rsquo;s assertion proved (part 5);</li><li>the store&rsquo;s write policy admits the event for that actor.</li></ol><p>A sidecar is stored only when it verifies against the stored bytes of
+its event for a key granted to the event&rsquo;s actor, and its name carries
+that key&rsquo;s fingerprint. An existing sidecar is never replaced: the same
+bytes answer <code>present</code>, other bytes are refused. The file store
+(<code>write-atomically!</code> in <code>put-sidecar!</code>, <code>src/tik/store/file.clj</code>) and the
+SQLite store (<code>INSERT OR REPLACE</code>, <code>src/tik/store/sqlite.clj</code>) overwrite a
+sidecar today, which is harmless while only the store&rsquo;s owner writes and
+lets one tenant&rsquo;s actor replace another actor&rsquo;s signature on a shared
+server.</p><p>The write policy is store and transport policy, which ADR 0011 places
+outside derivation: it decides who may append at all and never which
+appended events count. It has three classes of actor:</p><ul><li><strong>gated</strong> actors may append an event only when the frontier, derived
+by the server from its own copy at the moment of the request, admits
+it for that actor: <code>agent-admissible</code> (<code>cli/tik/agent.clj:19</code>) and the
+same <code>next-lens/admissible?</code> the inbox uses;</li><li><strong>pipeline</strong> actors (bridges, and the probe runner) may append the
+facts their pipeline declares, because a probe&rsquo;s output comes from a
+command the server cannot rerun and the probe path does not consult
+the frontier today (<code>probe-ticket!</code>, <code>cli/tik/storeops.clj:689</code>, writes
+through <code>append!*</code>, <code>cli/tik/cli_core.clj:479</code>);</li><li><strong>open</strong> actors (people) may append any well-formed event they
+signed, as <code>tik set</code> does locally today.</li></ul><p>The frontier the gate reads is derived, so it is a snapshot. A gated
+event the server admitted can still derive as not counting, for example
+when a concurrent event makes its fact <code>:conflicted</code>; a gated event the
+server refused may have been admissible against heads the client had
+not yet pulled, and the client retries after a pull. In every case the
+stage comes from derivation over the stored set, and the gate only keeps
+an agent from appending what its inbox would not offer. A server-side
+gate is stronger than today&rsquo;s local one: locally the <code>claude</code> key can
+sign <code>tik set</code> as well as <code>tik agent set</code>, and only the agent&rsquo;s
+instructions keep it on the gated surface.</p><p>Ranked alternatives:</p><ol><li><strong>Chosen: verify everything, gate the gated actors, never sign.</strong></li><li><strong>Gate every write by the frontier.</strong> Probes, bridges, <code>tik new</code>,
+definition publication and the maintainer&rsquo;s own <code>tik set</code> do not go
+through the frontier today, so every one of them would be refused.
+Declined.</li><li><strong>Verify signatures only, no gate.</strong> Any registered agent key could
+append any fact; the record would show it, and ADR 0011 would derive
+it as failing its guard, but an agent could flood tickets with facts
+its role does not hold (PLAN §18, fact spam). Declined.</li><li><strong>Append everything well-formed and leave signatures to a later
+<code>tik verify</code>, as <code>tik import</code> does (<code>cmd-import</code>,
+<code>cli/tik/audit.clj:135</code>).</strong> On a shared server that lets anyone with
+a connection append unsigned events. Declined.</li></ol><h3 id=4-reads-and-the-trusted-server-fast-path>4. Reads and the trusted-server fast path</h3><p><strong>By default the CLI derives from its replica after pulling, so a hosted
+server cannot misstate a stage. It verifies what it pulls (part 3, steps
+1 to 3) against trust inputs it pinned, and refuses a pull whose trust
+inputs differ from the pin until the user accepts the change.</strong></p><ul><li><strong>Trust pins.</strong> <code>tik clone</code> shows the store&rsquo;s actors, register
+authorities and signature policy, and writes their digests to
+<code>remote.edn</code> once the user confirms. A later change of <code>actors</code> or
+<code>pq-signers</code> stops the pull with both digests until
+<code>tik remote trust --accept</code> records the new ones. Once ADR 0039&rsquo;s
+register exists, the pin names the register&rsquo;s root keys, and a
+register edit signed by them moves the trust base without asking.
+Without pins, a server that serves its own <code>actors</code> file could add a
+key for any actor and forge events that verify; the pin is what makes
+client-side derivation worth more than the server&rsquo;s word. The
+client computes every digest over the bytes it receives; a digest
+the server states is checked against them, never believed.</li><li><strong>Rollback.</strong> The replica only grows. A pull whose heads for a ticket
+are not a superset of the heads the replica holds is refused as a
+rollback, so a server cannot take back an event a client has seen.</li><li><strong>Withholding remains possible.</strong> A server can hide an event that a
+client has never seen, such as a dispute or a retraction, and the
+client derives from the subset. Two clients that compare heads, or a
+witness countersignature over a head (<code>tik witness</code>), expose it after
+the fact; nothing in this design prevents it. Whether the server
+should sign the heads it serves is open choice 4.</li></ul><p><strong>The fast path is an explicit opt-in:</strong> <code>:trust-server-derivation true</code>
+in <code>remote.edn</code>, or <code>--trust-server</code> on one call. The CLI then asks the
+server for derived rows (<code>/tickets.edn</code>, <code>/explain/&lt;id>.edn</code>, the warm
+derivation cache of ADR 0048 and metio/tik#208) instead of deriving
+itself. It weakens exactly one thing: the stage it shows is whatever the
+server says. Every command that acts on a stage refuses the fast path,
+by name: <code>tik agent set</code>, <code>tik probe</code>, <code>tik review</code>, <code>tik sign</code>,
+<code>tik verify</code> and the scripts that gate merges and applies on a stage
+(<code>tik-merge</code>, <code>tik-infra</code>, <code>tik-review</code>) derive locally whatever the
+setting says. The fast path is for boards, dashboards and thin clients.</p><h3 id=5-authentication-tls-and-limits>5. Authentication, TLS and limits</h3><p><strong>Every request carries the short-lived signed assertion of ADR 0038
+point 4, verified against the actors of the store the path names.</strong> An
+actor named <code>claude</code> in two stores is two actors with two keys, so an
+assertion verifies only in the store whose <code>actors</code> grants its key.</p><ul><li>The assertion keeps ADR 0038&rsquo;s namespace <code>tik-mcp-auth</code>, origin
+binding, 15-minute validity and 60-second skew for the sync API as
+well as <code>/mcp</code>; one helper (<code>headersHelper</code> for Claude Code, the CLI&rsquo;s
+own signer otherwise) serves both. Open choice 8 asks whether the sync
+API gets a namespace of its own.</li><li><strong>Browsers</strong> sign in with a passkey (ADR 0047). The session selects an
+actor for reads. A browser write is signed in the browser with a key
+bound to the actor, as ADR 0047 proposes for its write path, and goes
+through <code>submit</code> like any other.</li><li><strong>Static tokens</strong> (the per-store token files of ADR 0041) stay for
+loopback servers and are refused by a server that listens on any
+other address.</li><li><strong>TLS</strong> is required off loopback, at TLS 1.2 or later. A hosted
+deployment terminates TLS at a reverse proxy or ingress in front of
+<code>tik-server</code>; whether http-kit should terminate TLS itself is
+unverified.</li><li><strong>Limits</strong> apply before the expensive work. Per source address: a
+request rate before authentication. Per actor: requests, events per
+<code>submit</code> and bytes per minute. Per event: 1 MiB, the bound <code>tik.api</code>
+and the MCP server already read within (<code>max-message-bytes</code>,
+<code>cli/tik/mcp.clj</code>). Per store: a blob quota. Signature checks run
+in process through the reader <code>tik.api</code> uses (ADR 0044), so a
+submit costs no <code>ssh-keygen</code> process per event.</li><li><strong>Reads</strong> of a hosted store require an assertion or a session, so a
+tenant&rsquo;s board is private to the actors its store registers. A
+loopback server answers reads as today.</li></ul><h3 id=6-offline-work-and-a-local-replica>6. Offline work and a local replica</h3><p><strong>A client works offline against its replica. Writes are signed and
+kept in an outbox beside the replica; <code>tik sync</code> (and every write when
+online) submits them. Two writers can never conflict in storage,
+because the store is a grow-only set and every event is named by its
+content (ADR 0020, ADR 0021): whatever arrives, the union holds both.</strong></p><ul><li>An event made offline names as parents the heads the replica held,
+which ADR 0004 calls the honest record of what its author knew.</li><li>Contention between facts resolves in derivation (<code>:conflicted</code>), the
+same way it does for two agents writing a git-backed store today.</li><li>Until the server stores it, an outbox event derives locally as
+pending: lenses show its effect marked provisional, and commands that
+gate on a stage (part 4) do not count it.</li><li><strong>What can go stale.</strong> A gated write the local frontier admitted
+offline may be refused on submit, because the frontier moved while the
+client was away, the actor&rsquo;s role changed, or its key was revoked. A
+refused event moves to <code>refused/</code> in the replica with the server&rsquo;s
+reason and never enters the replica&rsquo;s set; its descendants follow it,
+since their parents are absent. The client is told on the next sync
+and may make a new event against the current heads.</li><li>Claimed time stays claimed. An event signed offline carries the
+<code>:event/at</code> its author claimed, and a process that needs witnessed
+time requires a witness, as it does now.</li></ul><h3 id=7-storage-behind-the-server>7. Storage behind the server</h3><p><strong>The server stores through the EventStore protocol, and every backend
+passes the same contract tests: exact bytes round-trip (ADR 0007,
+ADR 0020), append and sidecar writes idempotent by name, nothing ever
+deleted except blobs (ADR 0017), events returned unordered.</strong> The
+protocol needs three changes first, which this record proposes as the
+first step of the rollout:</p><ul><li><code>has-event?</code> takes the ticket id as well as the event id. It takes
+only the event id today, and the file store answers it by walking
+every ticket directory (<code>has-event?</code> in <code>src/tik/store/file.clj</code>); an
+object store would need a global index for the same question. Every
+caller in a sync knows the ticket.</li><li><code>put-sidecar!</code> becomes add-only, as part 3 requires.</li><li>Definitions, trust inputs and blobs get seams of their own beside
+EventStore. They live as files under the store root on every backend
+today (&ldquo;Blobs and the actors registry stay filesystem-side&rdquo;,
+<code>the-store</code>, <code>cli/tik/cli_core.clj</code>), which a server without a local
+filesystem per store cannot offer.</li></ul><p>The backends:</p><table><thead><tr><th>Backend</th><th>Shape</th><th>Fits</th></tr></thead><tbody><tr><td>file</td><td>today&rsquo;s tree, <code>sha256sum(file) = filename</code></td><td>a local server; a store an auditor reads with coreutils</td></tr><tr><td>SQLite</td><td>today&rsquo;s <code>events(id, ticket, bytes)</code> and <code>sidecars</code> tables</td><td>a single-node server, a replica</td></tr><tr><td>PostgreSQL</td><td>the SQLite schema with <code>bytea</code>, an index on <code>ticket</code>, one database or schema per tenant</td><td>a hosted server with several stateless replicas sharing one database (ADR 0021 needs no coordination, since appends are idempotent inserts)</td></tr><tr><td>object store (S3 API)</td><td>one object per event at <code>&lt;ticket>/&lt;id></code>, written with a conditional put that refuses to overwrite, sidecars beside it, settled tickets packed with <code>tik pack</code>&rsquo;s format</td><td>hosted storage without a database; per-ticket reads list one prefix</td></tr></tbody></table><p>A backend must not keep parsed columns that it re-serialises on read
+(ADR 0020); every one stores the bytes it was given.</p><p><strong>Git becomes an export and backup.</strong> A server writes a file-store
+export of each store and commits and pushes it to a git remote with the
+commit code of ADR 0049 (<code>tik.commit-plan</code>, <code>tik.bridge-commit</code>), on a
+schedule. Git as the live backend of a server is declined for anything
+but the local phase of part 9: every write would wait on one flock and a
+push, which serialises writers behind a lock, and a hosted server would
+carry a git client and credentials in the listening process.</p><h3 id=8-tenancy-for-a-hosted-offering-and-the-cloud-portal>8. Tenancy for a hosted offering and the cloud-portal</h3><p><strong>Each tenant is one store with its own actors, keys, register,
+definitions and storage namespace, served at <code>/s/&lt;store>/</code> (ADR 0041).
+The server holds no tenant&rsquo;s signing key, and a tenant leaves with a
+verifiable copy of everything.</strong></p><ul><li><strong>Isolation.</strong> Storage is separated per tenant: one SQLite file, one
+PostgreSQL database or schema, or one object-store prefix with
+credentials that reach only it. The derivation cache is keyed per store
+root (ADR 0041 point 8). No endpoint answers across stores.</li><li><strong>Keys and actors.</strong> The tenant registers its own actors. The hosted
+service has no actor in a tenant&rsquo;s store unless the tenant registers
+one.</li><li><strong>Pipelines.</strong> Bridges sign as actors of the tenant (ADR 0042). A
+hosted bridge needs a key in the service, which is custody. Open
+choice 5 decides whether hosted bridges exist at all.</li><li><strong>Export.</strong> <code>tik clone</code> gives a tenant a complete replica at any time,
+and <code>tik export</code> turns any replica into a file store whose events,
+sidecars, definitions and trust files verify with coreutils and
+<code>tik verify</code>. The git export of part 7 can push to a remote the tenant
+owns. A tenant who leaves takes the store and loses nothing the
+service held.</li><li><strong>The cloud-portal</strong> provisions a tenant by creating a store, its
+first <code>actors</code> lines and, once ADR 0039 lands, its register genesis,
+signed by the tenant&rsquo;s own keys. The portal&rsquo;s own requests can then
+be tickets in a portal store, each request a process and the portal UI
+a lens over explain (kajero a7704797). Billing and quotas belong to
+the portal and the hosting layer; the server enforces the limits of
+part 5.</li></ul><h3 id=9-migration-for-metio>9. Migration for metio</h3><p><strong>metio moves in three phases. Each phase ends on a check, and the
+git-pushed store remains the backup until the last one ends.</strong></p><ol><li><p><strong>A local server on the metio host.</strong> <code>tik-server</code> serves the metio
+store from today&rsquo;s checkout (<code>~/git/github.com/metio/.tik</code>) on
+loopback, with the file store as its backend. Agents use replicas
+cloned from <code>http://127.0.0.1:7777/s/metio</code> and stop writing the
+checkout. The server&rsquo;s export job commits and pushes the checkout to
+<code>metio/tik-store</code>, which replaces the per-agent <code>flock</code>, <code>git add tickets/&lt;id>*</code>, rebase and push. The scripts change:</p><ul><li><code>tik-claude</code> signs the connection assertion and runs <code>tik</code> against
+the replica; its key handling stays as ADR 0038 describes;</li><li><code>tik-merge</code>, <code>tik-infra</code> and <code>tik-pr</code> read stages by local
+derivation after a pull, which they do by running <code>tik</code>, so their
+logic stays;</li><li><code>tik-review</code> signs with the maintainer&rsquo;s key on the maintainer&rsquo;s
+machine and submits;</li><li>the bridges run as pipelines of the server, writing to the store
+directly as they do today, since they share the host.</li></ul><p>Exit: for seven days no event reaches the checkout except through
+<code>submit</code> or the server&rsquo;s own pipelines (checked from the export
+commits&rsquo; authors), <code>tik verify</code> on the export is clean, and every
+refusal in the server&rsquo;s log names a reason an agent acted on.</p></li><li><p><strong>Trust and identity.</strong> ADR 0039&rsquo;s register is implemented and the
+metio store has a register; replicas pin its root keys. ADR 0038&rsquo;s
+worker identities and roles are in use. Exit: a register edit signed
+by the maintainer reaches every replica without a manual
+<code>--accept</code>, and a forged <code>actors</code> line on the server is refused by a
+replica in a test.</p></li><li><p><strong>Hosted.</strong> The store moves to a hosted server on SQLite or
+PostgreSQL, <code>remote.edn</code> changes its <code>:url</code>, and the git export keeps
+pushing to <code>metio/tik-store</code>. Exit: the hosted store and the export
+hold the same event set (<code>tik export</code> from a replica, compared by
+file names and <code>sha256sum</code>), and a replica clones, works offline and
+syncs back in the smoke test.</p></li></ol><h3 id=10-placement-in-the-module-split-and-rollout>10. Placement in the module split and rollout</h3><p><strong>The pieces sit in ADR 0048&rsquo;s modules as follows:</strong></p><ul><li><strong>core</strong>: the admission check of part 3 (bytes, parents, signatures,
+actor, write policy), because the CLI runs it on its outbox before
+submitting and the server runs it before storing; the extended
+EventStore protocol and the new seams; <code>RemoteStore</code>&rsquo;s replica
+logic, which is a store.</li><li><strong>cli</strong>: <code>tik clone</code>, <code>tik sync</code>, <code>tik remote trust</code>, the HTTP client
+and the outbox. The client is outbound, like the bridges.</li><li><strong>server</strong>: the <code>/s/&lt;store>/v1/</code> endpoints, the limits, TLS
+configuration and the export job&rsquo;s schedule. ADR 0048 has the server
+start <code>tik</code> for every write; <code>submit</code> therefore runs a CLI verb,
+<code>tik admit &lt;batch></code>, as a child, so the gate is decided in one place.
+One child per batch keeps the cost at one process start per <code>submit</code>.</li></ul><p>No server listens on a non-loopback address before ADR 0048&rsquo;s split
+release, so the listening process no longer carries the bridges, mail
+parsers and bundle importer.</p><p>The order, each step with its exit criterion:</p><ol><li><strong>Store seam.</strong> <code>has-event?</code> with a ticket id, add-only verified
+sidecars, the definition, trust-input and blob seams, contract tests
+run against the file and SQLite stores. Exit: both pass, and a test
+shows a second sidecar under an existing name refused.</li><li><strong>Admission.</strong> <code>tik admit</code> with every refusal of part 3 and a
+negative test for each; <code>tik import</code> gains a <code>--verify</code> mode built on
+it. Exit: the tests, and the metio store&rsquo;s full history admitted
+without a refusal.</li><li><strong>ADR 0038&rsquo;s steps 2 and 3</strong>: the assertion on every request,
+<code>prepare</code> and <code>submit</code>.</li><li><strong>The sync API and the CLI&rsquo;s remote mode</strong>: <code>heads</code>, <code>want</code>,
+<code>changes</code>, <code>trust</code>, blobs, <code>tik clone</code>, <code>tik sync</code>, the outbox and
+the pins. Exit: two replicas that write while disconnected converge
+to the same event set after syncing (a property test in the style of
+<code>recur_mints_byte_identical_events_on_independent_stores</code>), a
+native smoke clones, writes, is refused and syncs, and <code>tik ls</code> on a
+replica of the metio store answers within the time it takes on the
+checkout.</li><li><strong>metio phase 1</strong> (part 9).</li><li><strong>ADR 0039 and trust pins by register</strong>, then metio phase 2.</li><li><strong>PostgreSQL and object-store backends</strong>, each passing step 1&rsquo;s
+contract tests.</li><li><strong>Hosted</strong>: TLS, limits, tenant provisioning, export to a tenant&rsquo;s
+git remote, then metio phase 3 and the cloud-portal.</li></ol><h2 id=context>Context</h2><h3 id=how-the-store-is-shared-today>How the store is shared today</h3><p>The metio store is a file store in a git repository. Each agent writes
+event files into the checkout and commits only its own ticket&rsquo;s files
+under <code>flock --timeout 120</code> on a lock in <code>.git</code>, then fetches, rebases
+and pushes to the private <code>metio/tik-store</code>. Scripts take the same lock
+(<code>tik-review</code> wraps its pull, commit and push in <code>flock</code>). A polling
+bridge commits exactly the files it wrote under that lock and pushes
+(ADR 0049). The union merge is conflict-free by construction, because
+two writers only ever add differently named files (<code>tik.store.file</code>&rsquo;s
+docstring). The cost is a lock and a push per write, and a store whose
+access control is whoever can push to the repository.</p><p>The server today is <code>tik serve</code> (<code>cli/tik/serve.clj</code>) and the
+multi-store <code>tik backend</code> (ADR 0041), on loopback. It answers the board,
+<code>/tickets.edn</code>, <code>/explain/&lt;id>.edn</code> and the passkey ceremony
+(<code>cli/tik/board_http.clj</code>), and with a token file MCP on <code>/mcp</code>, whose
+writing tools run the CLI in process under one lock and sign with the
+key the process holds (<code>cli/tik/mcp.clj</code>). ADR 0038 (accepted) removes
+that key from the server and adds <code>prepare</code> and <code>submit</code>; ADR 0048
+(accepted) splits the server into its own binary.</p><h3 id=what-a-remote-store-must-preserve>What a remote store must preserve</h3><ul><li>Derivation reads events, never derived state (ADR 0013), so a client
+that holds the events and the trust inputs needs nothing else from a
+server to know a stage.</li><li>Every operation stays correct on replicas that share nothing and only
+union their event sets (ADR 0021). A remote store adds a
+well-connected replica, which ADR 0020 already calls a server.</li><li>Authorship is the signature and authority is derived (ADR 0010). A
+server that signs would make a signature prove only that the server
+agreed, which ADR 0038 rules out.</li><li>The log holds every well-formed claim, and who may append at all is
+store policy (ADR 0011). The write policy of part 3 is that policy.</li></ul><h3 id=related-notes-in-the-notebook>Related notes in the notebook</h3><p>kajero entries this record builds on: the replica exchange idea
+7d632834 (one shared backend or replica gossip), the multi-store gateway
+idea cf765422, the cloud-portal idea a7704797, ADR 0038&rsquo;s idea
+28cbbb03, ADR 0041&rsquo;s record e6ca4057, ADR 0042&rsquo;s record f02b0c0f,
+ADR 0047&rsquo;s record bdb33042, ADR 0040&rsquo;s record 844df082 and the
+horizontal scaling idea 94153ff5.</p><h2 id=resolved-choices>Resolved choices</h2><p>The maintainer took the recommendation of each choice on 2026-12-03;
+the alternatives stay recorded as rejected.</p><ol><li><strong>How a remote store is named.</strong> Decided: a replica directory
+with <code>remote.edn</code>, plus a URL in <code>TIK_ROOT</code> as shorthand (part 1).
+The alternative is the directory form only, which keeps one way to
+do it at the cost of a clone step in every script.</li><li><strong>Who is gated.</strong> Decided: the class of each actor comes from the
+role register once ADR 0039 lands: actors it declares human are open,
+pipeline actors name the fact paths they write, every other actor is
+gated. Until then, a <code>write-policy.edn</code> in the store, edited by the
+maintainer. The alternative, gating every actor not in a fixed list,
+breaks probes and bridges (part 3).</li><li><strong>The envelope on the wire.</strong> Decided: CBOR (RFC 8949), whose
+byte strings carry exact bytes without base64; ADR 0048 plans to move
+tik&rsquo;s CBOR parser into core. Alternatives: the evidence bundle&rsquo;s tar
+format (ADR 0025), already parsed defensively by <code>tik.bundle</code>, which
+suits a clone better than an incremental pull; or JSON with base64,
+a third larger.</li><li><strong>Signed heads.</strong> Decided: no server key; withholding is exposed
+by witnesses and by clients comparing heads (part 4). The
+alternative, a server key that signs the heads it serves in the
+manner of a transparency log, would make withholding provable from
+one response, at the price of the first key a server holds since
+ADR 0038.</li><li><strong>Hosted bridges.</strong> Decided: none in the first hosted release;
+tenants run bridges on their own machines as clients. Later, if
+wanted, a per-tenant pipeline actor whose key the service holds,
+limited by the write policy to its declared facts and named as
+custody in the tenant&rsquo;s terms.</li><li><strong>Freshness.</strong> Decided: pull when the last pull is older than two
+seconds, and always before a command that acts on a stage. The
+alternative, a pull before every read, costs a round trip per
+command.</li><li><strong>Reads of a hosted store.</strong> Decided: authenticated, as part 5
+says. A loopback board answers every request that passes its
+loopback guard (<code>loopback-guard</code>, <code>cli/tik/serve.clj</code>); a hosted
+tenant expects privacy.</li><li><strong>The assertion&rsquo;s namespace.</strong> Decided: keep <code>tik-mcp-auth</code> for
+the sync API, since it authenticates a connection to the same server.
+The alternative is a namespace per API, which only matters if an
+assertion for one API should not open the other.</li><li><strong>Git for a hosted store.</strong> Decided: export and backup only
+(part 7). The alternative keeps git as the live backend, which ties
+every write to a lock and a push.</li></ol><h2 id=unverified>Unverified</h2><ul><li>Whether http-kit can terminate TLS itself; part 5 assumes a proxy.</li><li>Whether every S3-compatible store a tenant might use supports a
+conditional put that refuses to overwrite. AWS S3 offers one
+(<code>If-None-Match: *</code>), from memory and not re-checked for this record;
+other implementations were not checked.</li><li>Whether core&rsquo;s CBOR code (in <code>tik.webauthn</code> on cd406e4b) can encode as
+well as decode.</li><li>Whether SSHSIG Ed25519 signatures are byte-identical across repeated
+signing of the same bytes, which decides whether a retried sidecar
+arrives as <code>present</code> or as a refused different sidecar under the same
+name. ML-DSA-65 in hedged mode is randomised, so a retried <code>.pqsig.</code>
+sidecar may differ either way; part 3 keeps the first.</li><li>Whether the facts <code>bridge github</code> and the probe runner write would
+pass the frontier gate; they do not consult it today, which is why
+part 3 gives them a class of their own.</li><li>How long a first clone and a quiet sync of the metio store take; no
+measurement was made for this record.</li></ul><h2 id=consequences>Consequences</h2><ul><li>The CLI keeps one code path for every verb; a remote store is a
+replica plus a sync step.</li><li>The server gains verification and a write policy on every append,
+which a local store has never had, and agents can no longer step off
+the gated surface by calling <code>tik set</code>.</li><li>The EventStore protocol changes in two methods and gains seams for
+definitions, trust inputs and blobs; every backend runs one contract
+suite.</li><li>Store commits by agents end with metio phase 1, and the
+<code>metio/tik-store</code> repository becomes an export the server writes.</li><li>Withholding by a hosted server remains detectable only after the
+fact, unless open choice 4 is taken the other way.</li></ul><p class=subtitle><a href=https://github.com/metio/tik/commits/main/kb/decisions/0050-one-cli-speaks-a-local-or-a-remote-store.md>see history</a>
+&#183;
+<a href=https://github.com/metio/tik/edit/main/kb/decisions/0050-one-cli-speaks-a-local-or-a-remote-store.md>edit this page</a></p></div></main><footer id=footer><p xmlns:dct=http://purl.org/dc/terms/ xmlns:vcard=http://www.w3.org/2001/vcard-rdf/3.0#><a rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><img src=https://tik.projects.metio.wtf/images/cc0.png style=border-style:none alt=CC0-1.0 width=88px height=31px></a><br>To the extent possible under law,
+<a rel=dct:publisher href=https://tik.projects.metio.wtf/><span property="dct:title">metio.wtf</span>
+</a>has waived all copyright and related or neighboring rights to
+<span property="dct:title">tik.projects.metio.wtf</span>.
+This work is published from:
+<span property="vcard:Country" datatype="dct:ISO3166" content="EN" about="https://tik.projects.metio.wtf/">Germany</span></p><p id=footer-llms>For LLMs:
+<a href=https://tik.projects.metio.wtf/llms.txt>llms.txt</a> &#183;
+<a href=https://tik.projects.metio.wtf/llms-full.txt>llms-full.txt</a></p></footer></body></html>

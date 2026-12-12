@@ -1,0 +1,239 @@
+<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en"><generator uri="https://gohugo.io/" version="0.169.0">Hugo</generator><title type="html">Github on tik</title><link href="https://tik.projects.metio.wtf/tags/github/" rel="alternate" type="text/html" title="html"/><link href="https://tik.projects.metio.wtf/tags/github/index.xml" rel="alternate" type="application/rss+xml" title="rss"/><link href="https://tik.projects.metio.wtf/tags/github/atom.xml" rel="self" type="application/atom+xml" title="atom"/><updated>2026-12-12T10:56:15+00:00</updated><author><name>metio.wtf</name></author><id>https://tik.projects.metio.wtf/tags/github/</id><entry><title type="html">GitHub Actions</title><link href="https://tik.projects.metio.wtf/integrations/github-actions/?utm_source=atom_feed" rel="alternate" type="text/html"/><link href="https://tik.projects.metio.wtf/integrations/gitlab-pipelines/?utm_source=atom_feed" rel="related" type="text/html" title="GitLab pipelines"/><link href="https://tik.projects.metio.wtf/integrations/github-pull-requests/?utm_source=atom_feed" rel="related" type="text/html" title="GitHub pull requests"/><link href="https://tik.projects.metio.wtf/integrations/local-service/?utm_source=atom_feed" rel="related" type="text/html" title="Local service"/><link href="https://tik.projects.metio.wtf/integrations/odoo/?utm_source=atom_feed" rel="related" type="text/html" title="Odoo"/><link href="https://tik.projects.metio.wtf/integrations/redmine/?utm_source=atom_feed" rel="related" type="text/html" title="Redmine"/><id>https://tik.projects.metio.wtf/integrations/github-actions/</id><published>0001-01-01T00:00:00+00:00</published><updated>2026-12-12T01:16:53+01:00</updated><content type="html"><![CDATA[<blockquote>Failed workflow runs as ci-failure tickets, one per failure streak.</blockquote><div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik bridge github --config github.edn           <span class="c1"># poll once</span>
+</span></span><span class="line"><span class="cl">tik-server webhook github --config github.edn   <span class="c1"># serve workflow_run deliveries</span>
+</span></span></code></pre></div><p><code>tik bridge github</code> turns failed GitHub Actions runs into tickets under the
+<code>ci-failure</code> process. One ticket covers one failure streak: the consecutive
+failed runs of one workflow on one branch, from the first failure after a
+green run up to the next green run. Further failures attach to the open
+ticket as <code>ci/run/&lt;id&gt;/&lt;attempt&gt;</code> artifacts, the next green run is
+recorded as <code>forge.green-run</code>, and a failure after that opens a new ticket.
+Cancelled, skipped and neutral runs neither extend nor end a streak.
+<a href="/integrations/gitlab-pipelines/">GitLab pipelines</a>
+ feed the same process
+with the same facts, so the metrics below cover both forges.</p>
+<h2 id="configuration">Configuration</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:repos</span>   <span class="p">[</span><span class="s">&#34;metio/tik&#34;</span> <span class="p">{</span><span class="ss">:repo</span> <span class="s">&#34;metio/jaas&#34;</span> <span class="ss">:branches</span> <span class="p">[</span><span class="s">&#34;main&#34;</span> <span class="s">&#34;next&#34;</span><span class="p">]}]</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:orgs</span>    <span class="p">[</span><span class="s">&#34;metio&#34;</span> <span class="s">&#34;sebhoss&#34;</span><span class="p">]</span>       <span class="c1">; every non-archived repository, default branch</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:exclude</span> <span class="p">[</span><span class="s">&#34;metio/scratch&#34;</span><span class="p">]</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:token</span>   <span class="p">{</span><span class="ss">:env</span> <span class="s">&#34;GITHUB_TOKEN&#34;</span><span class="p">}</span>     <span class="c1">; or {:command …} / {:file …} / {:credential …}</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:tokens</span>  <span class="p">{</span><span class="s">&#34;sebhoss&#34;</span> <span class="p">{</span><span class="ss">:command</span> <span class="p">[</span><span class="s">&#34;pass&#34;</span> <span class="s">&#34;show&#34;</span> <span class="s">&#34;github/sebhoss&#34;</span><span class="p">]}}</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:api</span>     <span class="s">&#34;https://api.github.com&#34;</span>  <span class="c1">; a GitHub Enterprise Server URL also works</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:actor</span>   <span class="s">&#34;github&#34;</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:actions</span> <span class="p">{</span><span class="ss">:process</span>   <span class="ss">:ci-failure</span>
+</span></span><span class="line"><span class="cl">           <span class="ss">:lookback</span>  <span class="s">&#34;P14D&#34;</span>        <span class="c1">; streaks with no run newer than this are left alone</span>
+</span></span><span class="line"><span class="cl">           <span class="ss">:max-pages</span> <span class="mi">5</span>             <span class="c1">; history pages fetched to find a streak&#39;s first run</span>
+</span></span><span class="line"><span class="cl">           <span class="ss">:failing</span>   <span class="o">#</span><span class="p">{</span><span class="s">&#34;failure&#34;</span> <span class="s">&#34;timed_out&#34;</span> <span class="s">&#34;startup_failure&#34;</span><span class="p">}</span>
+</span></span><span class="line"><span class="cl">           <span class="ss">:green</span>     <span class="o">#</span><span class="p">{</span><span class="s">&#34;success&#34;</span><span class="p">}</span>
+</span></span><span class="line"><span class="cl">           <span class="ss">:max-age</span>      <span class="s">&#34;P1D&#34;</span>      <span class="c1">; read every repository in full at least this often</span>
+</span></span><span class="line"><span class="cl">           <span class="ss">:reserve</span>      <span class="mi">1000</span>       <span class="c1">; stop an owner&#39;s sweep below this many requests left</span>
+</span></span><span class="line"><span class="cl">           <span class="ss">:min-interval</span> <span class="s">&#34;PT1M&#34;</span><span class="p">}</span>    <span class="c1">; read GitHub at most this often (PT1M at least)</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:webhook</span> <span class="p">{</span><span class="ss">:secret</span> <span class="p">{</span><span class="ss">:env</span> <span class="s">&#34;GITHUB_WEBHOOK_SECRET&#34;</span><span class="p">}</span> <span class="ss">:port</span> <span class="mi">8787</span><span class="p">}}</span>
+</span></span></code></pre></div><p>Each source is enabled by its block: <code>:actions</code> here, and <code>:pulls</code>, which
+re-runs the probe of every open ticket whose pull request changed (see
+<a href="/integrations/github-pull-requests/">GitHub pull requests</a>
+).
+A token needs read access to Actions and metadata on the repositories it
+covers. <code>:tokens</code> maps a repository owner to its own token, because a
+fine-grained GitHub token is scoped to one resource owner; owners without
+an entry use <code>:token</code>, then <code>$GITHUB_TOKEN</code>. An <code>:orgs</code> entry may also name
+a user account: its public repositories are listed, plus its private ones
+when that owner&rsquo;s token belongs to the user. A failure listing one owner is
+reported and skips that owner only.</p>
+<p>The bridge actor (<code>github</code> by default) must be registered in <code>actors</code> with
+the key in <code>TIK_KEY</code>. The <code>ci-failure</code> process&rsquo;s <code>:bridge</code> role holds only
+the forge bridges (<code>github</code>, <code>gitlab</code>), so nobody else can open or recover
+a streak.</p>
+<p>Each ticket records <code>forge.host</code>, <code>forge.repo</code>, <code>forge.owner</code>,
+<code>forge.workflow</code>, <code>forge.branch</code>, <code>forge.first-run</code> and <code>forge.head-sha</code>,
+plus <code>repo</code>, the repository&rsquo;s name as a keyword (<code>:tik</code>): the value <code>tik new</code> records for a ticket made inside the checkout. A store above many
+checkouts therefore shows a repository&rsquo;s CI failures next to its other
+tickets (<code>tik ls --all --where 'fact:repo=:tik'</code>).</p>
+<h2 id="polling-and-webhooks">Polling and webhooks</h2>
+<p>Both drivers run the same sync and are idempotent, so they can run side by
+side and on several replicas. A ticket id hashes the repository id,
+workflow, branch and first failed run. A ticket is dated by the creation
+time of its first failed run, and each later event by the start time of
+the run attempt it records. GitHub never changes either timestamp, whereas
+it does rewrite <code>updated_at</code> on old runs. Two replicas syncing the same
+history therefore write identical events, and a re-poll writes nothing.
+Time to <code>:recovered</code> runs from the first failed run&rsquo;s creation to the
+start of the green run.</p>
+<p>Run both from <code>tik-server backend</code> (<code>pipelines.edn</code>):</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:pipelines</span>
+</span></span><span class="line"><span class="cl"> <span class="p">[{</span><span class="ss">:id</span> <span class="ss">:github-poll</span>    <span class="ss">:every</span> <span class="s">&#34;PT10M&#34;</span> <span class="ss">:run</span> <span class="p">[</span><span class="s">&#34;bridge&#34;</span> <span class="s">&#34;github&#34;</span><span class="p">]</span> <span class="ss">:as</span> <span class="s">&#34;github&#34;</span><span class="p">}</span>
+</span></span><span class="line"><span class="cl">  <span class="p">{</span><span class="ss">:id</span> <span class="ss">:github-webhook</span> <span class="ss">:watch</span> <span class="nv">true</span>    <span class="ss">:run</span> <span class="p">[</span><span class="s">&#34;webhook&#34;</span> <span class="s">&#34;github&#34;</span><span class="p">]</span>        <span class="ss">:as</span> <span class="s">&#34;github&#34;</span><span class="p">}]}</span>
+</span></span></code></pre></div><p>For the webhook, point a repository or organization webhook at the
+listener with content type <code>application/json</code>, the shared secret, and the
+<em>Workflow runs</em> event. Deliveries without a valid <code>X-Hub-Signature-256</code> are
+refused with 401. tik-server hands every other delivery of a completed run
+to <code>tik bridge github --delivery FILE</code>, one at a time, with the same
+config. A delivery only names the workflow; the bridge then reads that
+workflow&rsquo;s history from the API, so a lost delivery is repaired by the
+next poll.</p>
+<h2 id="incremental-sweeps">Incremental sweeps</h2>
+<p>A poll reads each repository&rsquo;s newest page of completed runs with the
+ETag of the last sweep that synced it. GitHub answers 304 when no run on
+that page changed, and a 304 does not count against the token&rsquo;s rate
+limit, so a repository where nothing ran costs nothing and is skipped.
+Any other answer syncs every active workflow in full. A re-run that
+changes a run&rsquo;s conclusion moves the ETag too. Each repository is still
+read in full once per <code>:max-age</code>, which bounds what an ETag cannot show,
+such as a re-run of a run older than the newest 100.</p>
+<p>The cursor lives outside the store, at
+<code>$XDG_STATE_HOME/tik/bridge-github/actions-&lt;hash&gt;.edn</code> (or below
+<code>:state-dir</code>), one per store. It never decides what is written: a lost,
+corrupt or out-of-date cursor, or one written under other <code>:actions</code>
+settings, makes the next sweep read every repository in full over the
+whole <code>:lookback</code>, as the first sweep did. A repository whose sync
+failed, or met a streak beyond <code>:max-pages</code>, is read in full again next
+time. A poll that starts within <code>:min-interval</code> of the last one that read
+GitHub reads nothing.</p>
+<p>The bridge keeps the <code>X-RateLimit-Remaining</code> every answer reports, per
+owner. Once it falls below <code>:reserve</code>, or GitHub refuses a request for its
+rate limit, the owner&rsquo;s remaining repositories are deferred: each is
+printed as <code>defer &lt;repo&gt;@&lt;branch&gt;</code>, the sweep exits 1, and the next sweep
+reads the least recently checked repositories first. A deferred
+repository is never dropped.</p>
+<p>A streak whose first run lies beyond <code>:max-pages</code> of history is skipped
+with a message instead of being opened on a guessed start, because a
+guessed start would give replicas different ticket ids.</p>
+<h2 id="triage">Triage</h2>
+<p>The cause is the one fact the forge cannot supply:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik <span class="nb">set</span> &lt;id&gt; <span class="nv">cause</span><span class="o">=</span>dependency   <span class="c1"># flaky | code | dependency | config | infra | upstream</span>
+</span></span></code></pre></div><p>A ticket reaches <code>:resolved</code> once it has both a cause and a bridge-signed
+green run.</p>
+<h2 id="metrics">Metrics</h2>
+<p><code>tik stats</code> groups any tickets by a fact and derives the counts and the time
+from creation to a stage:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik stats --by forge.repo --split cause --until :resolved --where <span class="s1">&#39;fact:forge.workflow&#39;</span>
+</span></span><span class="line"><span class="cl">tik stats --by forge.host --until :recovered
+</span></span><span class="line"><span class="cl">tik stats --by forge.repo --format json
+</span></span></code></pre></div><p>The columns are the ticket count, how many have not reached the stage, and
+the median, 90th-percentile and mean time to reach it. The
+<code>fact:forge.workflow</code> term restricts the count to CI-failure tickets. Every number is recomputed
+from the ticket logs on each run.</p>
+]]></content><category scheme="https://tik.projects.metio.wtf/tags/github" term="github" label="github"/><category scheme="https://tik.projects.metio.wtf/tags/ci" term="ci" label="ci"/><category scheme="https://tik.projects.metio.wtf/tags/bridge" term="bridge" label="bridge"/><category scheme="https://tik.projects.metio.wtf/tags/metrics" term="metrics" label="metrics"/></entry><entry><title type="html">GitHub pull requests</title><link href="https://tik.projects.metio.wtf/integrations/github-pull-requests/?utm_source=atom_feed" rel="alternate" type="text/html"/><link href="https://tik.projects.metio.wtf/integrations/github-actions/?utm_source=atom_feed" rel="related" type="text/html" title="GitHub Actions"/><link href="https://tik.projects.metio.wtf/integrations/local-service/?utm_source=atom_feed" rel="related" type="text/html" title="Local service"/><link href="https://tik.projects.metio.wtf/integrations/gitlab-pipelines/?utm_source=atom_feed" rel="related" type="text/html" title="GitLab pipelines"/><link href="https://tik.projects.metio.wtf/integrations/odoo/?utm_source=atom_feed" rel="related" type="text/html" title="Odoo"/><link href="https://tik.projects.metio.wtf/integrations/redmine/?utm_source=atom_feed" rel="related" type="text/html" title="Redmine"/><id>https://tik.projects.metio.wtf/integrations/github-pull-requests/</id><published>0001-01-01T00:00:00+00:00</published><updated>2026-12-12T01:16:53+01:00</updated><content type="html"><![CDATA[<blockquote>Open tickets follow their pull requests: a changed pull request re-runs the ticket&rsquo;s own probe.</blockquote><div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik bridge github --config github.edn   <span class="c1"># one sweep: Actions and pull requests</span>
+</span></span></code></pre></div><p>With a <code>:pulls</code> block, <code>tik bridge github</code> watches the pull request of
+every unsettled ticket that records one as <code>pr.url</code>. When the pull request
+changes (a push, a check finishing, entering or leaving the merge queue,
+merging, closing), the bridge re-runs the ticket&rsquo;s own process probe, the
+same one <code>tik probe &lt;id&gt;</code> runs. The probe reads GitHub and asserts what
+changed as facts signed by the bridge actor, the ticket&rsquo;s stages derive
+from them, and <code>tik-server notify</code> pushes a hint of the stage change to whoever
+subscribed. Waiting for a pull request to pass its checks or merge then
+needs no loop against GitHub:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik-server notify watch --store metio --where <span class="s1">&#39;fact:pr.url&#39;</span>   <span class="c1"># one JSON hint per stage change</span>
+</span></span><span class="line"><span class="cl">tik-server notify watch --store metio --where <span class="s1">&#39;fact:pr.url&#39;</span> --facts merge.queue
+</span></span><span class="line"><span class="cl">                                                      <span class="c1"># ... and per change of merge.queue</span>
+</span></span><span class="line"><span class="cl">tik status &lt;id&gt;                                       <span class="c1"># re-derive before acting on a hint</span>
+</span></span></code></pre></div><p>A fact the probe records without moving a stage, such as the pull request
+entering or leaving the merge queue, reaches a subscriber that names it
+with <code>--facts</code> (see <a href="/integrations/claude-code/">Claude Code</a>
+).</p>
+<h2 id="committing-what-the-bridge-wrote">Committing what the bridge wrote</h2>
+<p>The probes&rsquo; facts are events in the store. In a store that lives in git,
+a <code>:git</code> block makes the bridge commit the files it wrote at the end of
+each sweep, and push them with <code>:push true</code>, so other clones see the
+facts without anybody committing them by hand:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:orgs</span>  <span class="p">[</span><span class="s">&#34;metio&#34;</span><span class="p">]</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:pulls</span> <span class="p">{}</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:git</span>   <span class="p">{</span><span class="ss">:push</span>         <span class="nv">true</span>                  <span class="c1">; default false: commit only</span>
+</span></span><span class="line"><span class="cl">         <span class="ss">:remote</span>       <span class="s">&#34;origin&#34;</span>              <span class="c1">; the default</span>
+</span></span><span class="line"><span class="cl">         <span class="ss">:branch</span>       <span class="s">&#34;main&#34;</span>                <span class="c1">; the default; another checked-out branch defers</span>
+</span></span><span class="line"><span class="cl">         <span class="ss">:lock</span>         <span class="s">&#34;claude-loops.lock&#34;</span>   <span class="c1">; in the git directory; default tik-bridge.lock</span>
+</span></span><span class="line"><span class="cl">         <span class="ss">:lock-timeout</span> <span class="mi">120</span>                   <span class="c1">; seconds to wait for the lock</span>
+</span></span><span class="line"><span class="cl">         <span class="ss">:max-paths</span>    <span class="mi">2000</span><span class="p">}}</span>                <span class="c1">; files per commit; the rest wait for the next sweep</span>
+</span></span></code></pre></div><ul>
+<li>The commit names only the files the sweep wrote: each event, its
+signature sidecars and the archived definition a new ticket pins. Files
+others left in the working tree are not staged, and a change somebody
+else staged stays staged and out of the commit. The message names the
+tickets; git adds the sign-off and signs the commit as its own config
+says.</li>
+<li>Everything runs under an exclusive lock on <code>:lock</code>, so the bridge
+never commits, fetches or rebases in the middle of somebody else&rsquo;s
+commit. Where the <code>flock</code> program is on the PATH, the lock is an
+flock(2) held by it, the same lock a shell script takes with
+<code>flock .git/&lt;name&gt;</code>. Where it is not, as on macOS, the bridge holds a
+file lock itself; macOS makes flock(2) and that lock exclude each
+other, so a script holding <code>.git/&lt;name&gt;</code> through flock(2) is still
+waited for. Either lock ends with the process that holds it, so a lock
+file left behind by a process that died blocks nobody.</li>
+<li>With <code>:push true</code> the bridge fetches, rebases onto the remote branch
+and pushes whenever the branch holds commits the remote lacks. A
+working tree with tracked changes that are not the bridge&rsquo;s defers the
+push rather than stashing them.</li>
+<li>Nothing is lost on a failure. A lock that is not free in time, or
+another branch checked out, defers the commit: the paths are kept in
+<code>$XDG_STATE_HOME/tik/bridge-github/commit-*.edn</code> and the next sweep
+commits them. A failed push leaves the commit on the branch, and the
+next sweep pushes it, also when it wrote nothing. A failed commit or
+push counts as an error, so the sweep exits 1; a deferral does not.</li>
+<li><code>:git</code> applies to <code>bridge github</code>, <code>bridge gitlab</code>, <code>bridge redmine</code>
+and <code>bridge odoo</code> polls; a webhook delivery commits nothing. A SQLite store
+refuses the block, and a store outside git reports the failure each
+sweep.</li>
+</ul>
+<p>The commit and push run as the user the bridge runs as: a systemd unit
+needs the SSH agent (or whatever signs commits and reaches the remote) in
+its environment, and a git configuration that signs commits with a key it
+cannot reach makes every commit fail.</p>
+<h2 id="configuration">Configuration</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:orgs</span>   <span class="p">[</span><span class="s">&#34;metio&#34;</span><span class="p">]</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:actor</span>  <span class="s">&#34;github&#34;</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:pulls</span>  <span class="p">{</span><span class="ss">:owners</span>      <span class="p">[</span><span class="s">&#34;metio&#34;</span><span class="p">]</span>        <span class="c1">; default: the :orgs and the owners of :repos</span>
+</span></span><span class="line"><span class="cl">          <span class="ss">:max-tickets</span> <span class="mi">200</span>              <span class="c1">; tickets watched per sweep</span>
+</span></span><span class="line"><span class="cl">          <span class="ss">:max-probes</span>  <span class="mi">20</span>               <span class="c1">; probes started per sweep</span>
+</span></span><span class="line"><span class="cl">          <span class="ss">:batch</span>       <span class="mi">50</span>               <span class="c1">; pull requests per GraphQL query</span>
+</span></span><span class="line"><span class="cl">          <span class="ss">:budget</span>      <span class="s">&#34;PT5M&#34;</span>           <span class="c1">; no probe starts after this much of a sweep</span>
+</span></span><span class="line"><span class="cl">          <span class="ss">:min-interval</span> <span class="s">&#34;PT1M&#34;</span>          <span class="c1">; GitHub is read at most this often (PT1M at least)</span>
+</span></span><span class="line"><span class="cl">          <span class="ss">:state-dir</span>   <span class="s">&#34;~/.local/state/tik/bridge-github&#34;</span><span class="p">}}</span>
+</span></span></code></pre></div><p><code>:pulls {}</code> alone enables the source with these defaults, and <code>:actions</code>
+may sit beside it. The token is the one <code>:tokens</code>, <code>:token</code> or
+<code>$GITHUB_TOKEN</code> gives the pull request&rsquo;s owner, and needs read access to
+pull requests and commit statuses.</p>
+<p>A ticket is watched when it is not settled, records a <code>pr.url</code> of the form
+<code>https://github.com/&lt;owner&gt;/&lt;repo&gt;/pull/&lt;n&gt;</code>, its owner is one of
+<code>:owners</code>, and its process declares a <code>:probe</code>. Each skipped ticket is
+named with the reason on every sweep: another host, an owner outside
+<code>:owners</code> (the bridge reads no account it was not set up for), or a
+process without a probe. A ticket leaves the watch when it settles, for
+example on reaching a sticky <code>merged</code> stage with nothing after it.</p>
+<h2 id="how-a-change-is-noticed">How a change is noticed</h2>
+<p>One GraphQL query per repository reads up to <code>:batch</code> pull requests:
+head commit, state, merge commit, merge-queue entry, check rollup and the
+number of check runs in each state. A pull request with 316 check runs
+answers about 930 bytes, and a query costs one point of the 5000-point
+hourly GraphQL budget. Answers over 1 MiB are refused.</p>
+<p>The bridge keeps a fingerprint of each ticket&rsquo;s last read in a cursor
+outside the store, one file per store under
+<code>$XDG_STATE_HOME/tik/bridge-github/</code> (or <code>:state-dir</code>). A ticket whose
+fingerprint differs, or that the cursor does not know, has its probe run.
+Deleting the cursor costs one probe per watched ticket. The cursor never
+decides a stage: the probe&rsquo;s facts do.</p>
+<p>GitHub is read at most once per <code>:min-interval</code>, one minute at least,
+however often the bridge runs: a sweep that starts sooner after the last
+read reads nothing and reports <code>:rested</code>. A sweep sends one query per
+repository and 50 pull requests, and no other request; only the probes
+of changed tickets call GitHub beyond that.</p>
+<p>Pull requests are only polled; <code>tik-server webhook github</code> serves Actions
+deliveries and nothing else. Run the sweep from a timer or a <code>tik-server backend</code> pipeline:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:pipelines</span>
+</span></span><span class="line"><span class="cl"> <span class="p">[{</span><span class="ss">:id</span> <span class="ss">:github-poll</span> <span class="ss">:every</span> <span class="s">&#34;PT10M&#34;</span> <span class="ss">:run</span> <span class="p">[</span><span class="s">&#34;bridge&#34;</span> <span class="s">&#34;github&#34;</span><span class="p">]</span> <span class="ss">:as</span> <span class="s">&#34;github&#34;</span><span class="p">}]}</span>
+</span></span></code></pre></div><h2 id="failures">Failures</h2>
+<ul>
+<li>A repository whose query fails (a 403, a 5xx past the retries, a body
+that is not JSON or exceeds 1 MiB, an answer without the repository)
+is reported, its tickets are not probed, and the sweep exits 1. A 304
+is a failure too: the query is a POST and carries no validator.</li>
+<li>A failing probe is reported and the sweep exits 1. Its cursor entry is
+left as it was, so the next sweep runs it again.</li>
+<li>A pull request GitHub cannot resolve (a wrong number, or one the token
+cannot see) is reported as <code>unresolved</code> without failing the sweep.</li>
+<li>Past <code>:max-probes</code> or the <code>:budget</code>, the remaining tickets are deferred
+to the next sweep.</li>
+</ul>
+<p>The probe runs with the bridge&rsquo;s <code>TIK_KEY</code> and actor, in the ticket&rsquo;s
+repository below the store holder, with the environment <code>tik probe</code> gives
+it. A probe that reads its own GitHub token, as the metio change probes
+do, needs that token reachable from the bridge&rsquo;s environment.</p>
+]]></content><category scheme="https://tik.projects.metio.wtf/tags/github" term="github" label="github"/><category scheme="https://tik.projects.metio.wtf/tags/bridge" term="bridge" label="bridge"/><category scheme="https://tik.projects.metio.wtf/tags/probe" term="probe" label="probe"/><category scheme="https://tik.projects.metio.wtf/tags/notify" term="notify" label="notify"/></entry></feed>

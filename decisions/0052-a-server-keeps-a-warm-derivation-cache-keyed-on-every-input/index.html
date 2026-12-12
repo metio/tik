@@ -1,0 +1,144 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta content="metio.wtf" name=author><meta content="tik" name=subject><meta content="a process system, not a ticket system: stage is derived, never stored" name=description><meta name=viewport content="width=device-width,initial-scale=1"><meta property="og:site_name" content="tik"><meta property="og:title" content="a long-running server keeps each ticket's derived record in memory, keyed on every input of the derivation and valid until the next instant a time guard can change · tik"><meta property="og:description" content="a process system, not a ticket system: stage is derived, never stored"><meta property="og:type" content="article"><meta property="og:url" content="https://tik.projects.metio.wtf/decisions/0052-a-server-keeps-a-warm-derivation-cache-keyed-on-every-input/"><meta property="og:locale" content="en"><meta property="og:image" content="https://tik.projects.metio.wtf/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="a long-running server keeps each ticket's derived record in memory, keyed on every input of the derivation and valid until the next instant a time guard can change · tik"><meta name=twitter:description content="a process system, not a ticket system: stage is derived, never stored"><meta name=twitter:image content="https://tik.projects.metio.wtf/og-image.png"><meta name=fediverse:creator content="@sebhoss@mastodon.online"><script type=application/ld+json>{"@context":"https://schema.org","@type":"TechArticle","author":{"@type":"Organization","name":"metio.wtf"},"dateModified":"2026-12-05T00:13:13+01:00","datePublished":"2026-12-02T00:00:00Z","headline":"a long-running server keeps each ticket's derived record in memory, keyed on every input of the derivation and valid until the next instant a time guard can change","isPartOf":{"@type":"WebSite","name":"tik","url":"https://tik.projects.metio.wtf/"},"mainEntityOfPage":"https://tik.projects.metio.wtf/decisions/0052-a-server-keeps-a-warm-derivation-cache-keyed-on-every-input/","url":"https://tik.projects.metio.wtf/decisions/0052-a-server-keeps-a-warm-derivation-cache-keyed-on-every-input/"}</script><script type=application/ld+json>{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://tik.projects.metio.wtf/","name":"Home","position":1},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/","name":"Decisions","position":2},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/0052-a-server-keeps-a-warm-derivation-cache-keyed-on-every-input/","name":"a long-running server keeps each ticket's derived record in memory, keyed on every input of the derivation and valid until the next instant a time guard can change","position":3}]}</script><link href=https://tik.projects.metio.wtf/decisions/0052-a-server-keeps-a-warm-derivation-cache-keyed-on-every-input/ rel=canonical><link href=https://tik.projects.metio.wtf/atom.xml rel=alternate title="tik Atom" type=application/atom+xml><link href=https://tik.projects.metio.wtf/index.xml rel=alternate title="tik RSS" type=application/rss+xml><link href=https://tik.projects.metio.wtf/sitemap.xml rel=sitemap title="tik Sitemap" type=application/xml><link rel=author href=https://tik.projects.metio.wtf/humans.txt><link rel=alternate type=application/rdf+xml title=FOAF href=https://tik.projects.metio.wtf/foaf.rdf><link rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><link rel=icon href=https://tik.projects.metio.wtf/favicon.svg type=image/svg+xml><link rel=icon href=https://tik.projects.metio.wtf/favicon.ico sizes="48x48 32x32 16x16"><link rel=apple-touch-icon href=https://tik.projects.metio.wtf/apple-touch-icon.png><link href=https://tik.projects.metio.wtf/css/mobile.min.3e90c3f57209c53d17ddb88c757fb53a631191dbb9604fc0c1df0e92830dd82f7b53d24c250e74277ac903bff84f10ebe3340ea268a742d22916b54bbaeee5c4.css integrity="sha512-PpDD9XIJxT0X3biMdX+1OmMRkdu5YE/Awd8OkoMN2C97U9JMJQ50J3rJA7/4TxDr4zQOominQtIpFrVLuu7lxA==" media="screen and (max-width: 800px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/tablet.min.c9f3bed58b081cc4a4235c7fd12d5984ece257a9d4984e90926e4fbdd5039e31ba30113f8f63ab11d824e9ed7b11a2da6c3d79c4d88d9f26aec63fb53a36d7ab.css integrity="sha512-yfO+1YsIHMSkI1x/0S1ZhOziV6nUmE6Qkm5PvdUDnjG6MBE/j2OrEdgk6e17EaLabD15xNiNnyauxj+1OjbXqw==" media="screen and (min-width: 801px) and (max-width: 1199px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/desktop.min.9ddce84fa850d6b633e1d96f2cc406b2d606b20676ac02aa8e3d2cf920c0f705591f860b1e2d012784611d71687cb406a6ef6d11ae134e65f0cf8111418e2457.css integrity="sha512-ndzoT6hQ1rYz4dlvLMQGstYGsgZ2rAKqjj0s+SDA9wVZH4YLHi0BJ4RhHXFofLQGpu9tEa4TTmXwz4ERQY4kVw==" media="screen and (min-width: 1200px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/darkmode.min.c280ed569698d79b60e8054c444654532d79b5d4805c6744203be028828d1d90dfc58bcc909f6e503630f25c8fa642174433f2357ef2930c896f4911570143eb.css integrity="sha512-woDtVpaY15tg6AVMREZUUy15tdSAXGdEIDvgKIKNHZDfxYvMkJ9uUDYw8lyPpkIXRDPyNX7ykwyJb0kRVwFD6w==" media="screen and (prefers-color-scheme: dark)" rel=stylesheet><title>tik &ndash; a long-running server keeps each ticket's derived record in memory, keyed on every input of the derivation and valid until the next instant a time guard can change</title></head><body id=site><header id=header><a id=logolink href=https://tik.projects.metio.wtf/ title=tik><img id=logo src=https://tik.projects.metio.wtf/images/logo.svg alt="tik logo" width=40 height=40></a><h1 id=projectname><a id=rootlink href=https://tik.projects.metio.wtf/>tik</a>
+<a href=https://tik.projects.metio.wtf/sitemap/ title="show me all pages" id=sitemaplink><img class=svgimg src=https://tik.projects.metio.wtf/images/sitemap.svg alt=sitemap width=30 height=30></a></h1><span id=actions><a href=https://github.com/metio/tik id=github title="want some code?"><img class=svgimg src=https://tik.projects.metio.wtf/images/github.svg alt=github width=32 height=32>
+</a><a href=https://tik.projects.metio.wtf/atom.xml id=newsfeed title="get notified about updates"><img class=svgimg src=https://tik.projects.metio.wtf/images/rss.svg alt=newsfeed width=32 height=32></a></span></header><nav id=navigation><ul><h3 class="mobileonly menutitle">Links</h3><li class=mobileonly><a href=https://tik.projects.metio.wtf/>Home</a></li><li class=mobileonly><a href=https://github.com/metio/tik>See some code at GitHub</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/atom.xml>Subscribe to the Atom feed</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/sitemap/>See all pages at the sitemap</a></li><hr class="mobileonly menudivider"><h3 class="mobile-and-tablet menutitle">Navigation</h3><li><a href=/get-started/>Get started</a><ul><li><a href=/get-started/install/>Install</a></li><li><a href=/get-started/guide/>Five-minute guide</a></li></ul></li><li><a href=/concepts/>Concepts</a><ul><li><a href=/concepts/derived-beats-declared/>Derived beats declared</a></li><li><a href=/concepts/events-and-facts/>Events and facts</a></li><li><a href=/concepts/stages/>Stages</a></li><li><a href=/concepts/guards/>Guards</a></li><li><a href=/concepts/explain/>Explain</a></li><li><a href=/concepts/replication/>Replication</a></li><li><a href=/concepts/event-log/>The event log</a></li><li><a href=/concepts/witness/>Witnessing</a></li></ul></li><li><a href=/cli/>CLI</a><ul><li><a href=/cli/recording-work/>Recording work</a></li><li><a href=/cli/reading-a-store/>Reading a store</a></li><li><a href=/cli/administration/>Store administration</a></li></ul></li><li><a href=/authoring/>Authoring processes</a><ul><li><a href=/authoring/writing-a-definition/>Writing a definition</a></li><li><a href=/authoring/lint-simulate-test/>Lint, simulate, test</a></li><li><a href=/authoring/roles-and-authority/>Roles and authority</a></li></ul></li><li><a href=/processes/>Processes</a></li><li><a href=/evidence/>Evidence</a><ul><li><a href=/evidence/bundle-format/>Bundle format</a></li><li><a href=/evidence/re-deriving/>Re-deriving a bundle</a></li><li><a href=/evidence/slsa/>SLSA, said honestly</a></li></ul></li><li><a href=/integrations/>Integrations</a><ul><li><a href=/integrations/claude-code/>Claude Code skill</a></li><li><a href=/integrations/mcp-server/>MCP server</a></li></ul></li><li><a href=/runbooks/>Runbooks</a></li><li><a href=/decisions/>Decisions</a></li><li><a href=/contributing/>Contributing</a></li></ul></nav><main id=content><div id=post-content><h1 id=adr-0052-a-server-keeps-a-warm-derivation-cache-keyed-on-every-input>ADR 0052: a server keeps a warm derivation cache keyed on every input</h1><h2 id=decision>Decision</h2><p>Proposed on 2026-12-02. Not accepted. It is implemented as
+<code>tik.derivation-cache</code> and used by <code>tik serve</code> and the multi-store
+backend&rsquo;s store router, under ticket 029b706a of the metio store. Each
+choice names the alternatives and why it was taken, ranked by security
+first, then extensibility and re-use, then performance.</p><p><strong>A long-running server keeps one derived record per ticket in memory
+and answers the board, <code>/tickets.edn</code> and <code>/board.edn</code> from it. A record
+is served only while every input of its derivation is unchanged and the
+instant asked about lies inside the window in which no time guard can
+change its verdict; otherwise the ticket is derived again.</strong> One-shot
+commands keep the <code>.derived-cache.json</code> path they had.</p><ol><li><p><strong>The key names every input of the derivation.</strong> Derivation is a pure
+function of the ticket&rsquo;s events, its pinned definition, the store&rsquo;s
+role register and now. Verification additionally reads the actors
+file and the trust files. The key holds:</p><ul><li>the <em>event token</em>: a digest of every file name in the ticket&rsquo;s
+<code>events/</code> directory. Event files are content-addressed, so a new
+event, a new signature sidecar, a migration to another definition
+or a pack is a new name. Pack files (<code>events.*</code>) may keep their
+name across a repack, so their size and modification time are
+digested too. The names are listed again only when the directory
+may have changed: a directory whose modification time equals the
+one read just before its last listing, which was then already
+older than two seconds, and which holds no pack, keeps its token
+without a listing. Adding, removing or renaming a name sets the
+directory&rsquo;s time to the moment of the change, so only a change in
+the same timestamp tick as the recorded time could hide, and that
+tick lies at least two seconds before the listing (git&rsquo;s
+racy-clean rule). A pack is rewritten under its own name, which
+leaves the directory&rsquo;s time alone, so a directory holding one is
+always listed;</li><li>the <em>definition stamp</em>: the size and modification time of the
+archived definition the ticket pins. The archive is
+content-addressed, but a file edited in place keeps its name, and
+the stamp notices it. A ticket whose pin is not archived derives
+under the mutable named file and is never cached;</li><li>the <em>store salt</em>: the digests of <code>roles.edn</code>, <code>actors</code>,
+<code>signatures.edn</code> and <code>pq-signers</code>. Any change to who counts makes
+every record of the store stale;</li><li>the <em>validity window</em> (decision 2).</li></ul><p>Keying on the ticket&rsquo;s DAG heads alone was declined: the heads do not
+change when a signature sidecar is added or a definition is
+re-archived, and reading them needs the events parsed, which is the
+cost the cache saves. The directory listing is the cheapest input that
+changes whenever the event set does.</p></li><li><p><strong>Time guards bound the window explicitly.</strong> Time enters a derivation
+in three places: the fold clamps an event claimed after now to now,
+<code>:elapsed-since</code> compares now with creation plus a duration, and
+<code>:attested-within</code> compares now with an attestation&rsquo;s instant plus a
+duration. Every verdict is constant between the instants <code>at</code> and
+<code>at + d</code>, for each event&rsquo;s <code>at</code> and each duration <code>d</code> that a time
+guard of the definition names. A record derived at <code>t</code> is therefore
+valid on <code>[t, h)</code>, where <code>h</code> is the first such instant at or after
+<code>t</code>. The set is taken over every event, not only those a guard reads,
+so <code>h</code> can only come early. A record is never answered for an instant
+before the one it was derived at. A duration that does not parse, or
+an event instant that is not an <code>Instant</code>, makes the record valid for
+no later instant.</p><ul><li><em>Never caching a ticket whose definition uses <code>:attested-within</code></em>,
+what <code>.derived-cache.json</code> does, was declined: its verdict changes
+only at instants known from the log, so the window handles it as
+exactly as <code>:elapsed-since</code>. No definition in the metio store used
+either guard on 2026-12-02, so there every record is valid until
+one of its inputs changes.</li><li><em>A fixed time-to-live</em> was declined: it either serves a verdict past
+the instant it changed or re-derives far more often than needed.</li></ul></li><li><p><strong>The cache holds nothing verification would refuse.</strong> Derivation
+reads no signature verdicts, so a cached record is exactly what a
+fresh derivation over the same inputs would produce. Every file that
+verification reads beside the log is in the salt, so a change of
+trust re-derives. A ticket that fails to derive is shown as an error
+record and never cached, so a transient failure does not outlive the
+request.</p></li><li><p><strong>It is porcelain and lives in memory only (ADR 0013).</strong> Nothing is
+written to disk; <code>clear!</code> throws the cache away at the cost of one
+cold board. <code>verify</code> never reads it. State is keyed by the canonical
+store root, so one store of a multi-store backend never answers from
+another&rsquo;s records. Persisting the records beside the store, as
+<code>.derived-cache.json</code> does, was declined for the server: a cold start
+is a few seconds once, and a file is one more place where an edited
+copy could be read as the truth.</p></li><li><p><strong>One derivation pass per request.</strong> Each request binds a scope;
+every lens of the response reads the same records, derived at one
+instant, and the role register is read once per pass and only when a
+record has to be derived. Definitions are parsed once per archived
+file and stamp, and each definition&rsquo;s stamp is read once per pass.
+Tickets derive independently, so a pass first probes every ticket&rsquo;s
+entry in chunks of 64 (a stat and a comparison each), then derives
+only the misses in parallel (<code>pmap</code>, whose threads carry the bound
+store context); on a copy of the metio store parallel derivation
+halved a cold pass, from about 6.5 s to about 3.2 s in process, and
+probing in chunks instead of one task per ticket keeps a warm pass
+over 1546 tickets at about 20 ms.
+Every view of a request reads only these records. Whether a
+<code>[:link :depends-on]</code> upstream is settled is read from the
+upstream&rsquo;s record in the same pass, never from its log, so a warm
+inbox reads no ticket&rsquo;s events, and how long a ticket has been quiet
+is measured from its record&rsquo;s last event at the request&rsquo;s instant.
+A server starts one pass per store in the background as soon as it
+listens, so the first request usually finds the records warm; a
+request that arrives earlier derives what it needs itself.</p><ul><li><em>Seeding the records from <code>.derived-cache.json</code></em> was declined: its
+rows are keyed on neither the actors nor the trust files, and carry
+no explanation of what blocks each stage.</li><li><em>Digesting each event token</em> was declined: comparing the sorted
+names costs less, and only the entity tag digests them, once per
+derivation.</li></ul></li><li><p><strong>HTTP: a weak ETag and gzip.</strong> <code>/tickets.edn</code> and <code>/board.edn</code> carry
+a weak entity tag, a digest of the salt and of each ticket&rsquo;s token,
+stamp and window, and answer 304 to an <code>If-None-Match</code> that names it.
+A record that is not cached digests the instant it was derived at, so
+its tag never repeats; a restarted server derives at new instants, so
+tags do not survive a restart or a code change. The tag is weak
+because gzip may encode the same answer as other bytes. A body of at
+least 8192 characters is gzipped for a client that accepts it. Since
+an unchanged tag means the same bytes, the server keeps the last
+body of each tagged endpoint and its gzip encoding, and renders and
+compresses again only for a new tag. The
+HTML board <code>/</code> carries no tag: its rendering is the board&rsquo;s concern.</p><ul><li><em>A strong tag per encoding</em> was declined as needless: no client
+here ranges over these bodies.</li><li><em>Brotli</em> was declined: the JDK has no encoder, and gzip already
+shrinks the repetitive EDN and HTML to a small fraction.</li></ul></li><li><p><strong><code>/board.edn</code> is the board&rsquo;s data API.</strong> It answers every ticket&rsquo;s
+record (id, title, process, current and reached stages, settled and
+parked, facts, what blocks each next stage, links and heads), so a
+board that renders in the browser, or any tool, reads the derived
+state without parsing HTML.</p></li><li><p><strong>The cache sits in the core module of ADR 0048.</strong> <code>tik.derivation-cache</code>
+reads only the store&rsquo;s own inputs and requires nothing a server owns,
+so the CLI&rsquo;s one-shot lenses can derive through it as well. Its
+lifecycle, the warming pass (<code>warm-in-background!</code>) and the
+per-request binding of <code>*warm*</code> (<code>request-scope</code>), is called only from
+<code>tik.serve</code> and the backend&rsquo;s store router, which ADR 0048 places in
+the server module.</p></li></ol><h2 id=context>Context</h2><p>On 2026-12-01 the live backend took 4.1 s to answer <code>/s/metio/</code> and
+7.6 s the second time, for 1233 tickets: the board derived every ticket
+on every request (<code>all-ticket-ctx</code>), and <code>.derived-cache.json</code> was not
+used by the board at all. The measurements before and after this change
+are in the kajero notebook under <code>tik:029b706a-664a-4091-a422-68c480581296</code>.</p><p>kajero&rsquo;s performance work took the same shape: an in-memory index as a
+decorator over the signed files, values computed once per request
+rather than per entry, and signature verdicts never persisted. This
+decision follows it.</p><h2 id=consequences>Consequences</h2><ul><li>A warm request costs one stat of each ticket&rsquo;s <code>events/</code> directory
+(a listing for one changed within two seconds of its last listing, or
+holding a pack), a listing of <code>tickets/</code>, four small file digests and
+the rendering; the tagged data endpoints skip the rendering while
+their tag holds. On a copy of the metio store (1546 tickets) a warm
+<code>/</code> took about 60 ms and <code>/board.edn</code> about 20 ms in process on the
+JVM, against about 1 s and 0.2 s before (kajero, under the ticket
+67e1d224 of the metio store).</li><li>Memory grows with the number of tickets: one record each, without the
+events.</li><li>The SQLite backend has no event directories; its token digests the
+event ids read through the store, which saves the fold but not the
+read.</li><li><code>.derived-cache.json</code> does not key on the actors or trust files. That
+is unchanged here, since one-shot listings derive no verdicts either.</li></ul><p class=subtitle><a href=https://github.com/metio/tik/commits/main/kb/decisions/0052-a-server-keeps-a-warm-derivation-cache-keyed-on-every-input.md>see history</a>
+&#183;
+<a href=https://github.com/metio/tik/edit/main/kb/decisions/0052-a-server-keeps-a-warm-derivation-cache-keyed-on-every-input.md>edit this page</a></p></div></main><footer id=footer><p xmlns:dct=http://purl.org/dc/terms/ xmlns:vcard=http://www.w3.org/2001/vcard-rdf/3.0#><a rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><img src=https://tik.projects.metio.wtf/images/cc0.png style=border-style:none alt=CC0-1.0 width=88px height=31px></a><br>To the extent possible under law,
+<a rel=dct:publisher href=https://tik.projects.metio.wtf/><span property="dct:title">metio.wtf</span>
+</a>has waived all copyright and related or neighboring rights to
+<span property="dct:title">tik.projects.metio.wtf</span>.
+This work is published from:
+<span property="vcard:Country" datatype="dct:ISO3166" content="EN" about="https://tik.projects.metio.wtf/">Germany</span></p><p id=footer-llms>For LLMs:
+<a href=https://tik.projects.metio.wtf/llms.txt>llms.txt</a> &#183;
+<a href=https://tik.projects.metio.wtf/llms-full.txt>llms-full.txt</a></p></footer></body></html>
