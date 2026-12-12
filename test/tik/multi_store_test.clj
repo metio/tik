@@ -19,6 +19,7 @@
             [tik.harness :as h]
             [tik.mcp-auth :as mcp-auth]
             [tik.notifier :as notifier]
+            [tik.self :as self]
             [tik.serve :as serve]
             [tik.sign :as sign]
             [tik.store.file :as fstore]
@@ -497,6 +498,8 @@
       (is (str/includes? (:out r) "2 store(s) (alpha, beta)") (:err r))
       (is (str/includes? (:out r) "[alpha/weekly-a] recur track") (:err r))
       (is (str/includes? (:out r) "[beta/weekly-b] recur track")))
+    (is (= (self/command! :cli) (self/cli-command!))
+        "a returned backend hands back the CLI it found, so a later MCP call in this process runs tik, not its :exec")
     (doseq [s [a b]]
       (let [sigs (filter #(= "claude" (:actor %)) (every-signature (:root s)))]
         (is (= 1 (count (creates-by sigs "claude"))) (str (:name s) " got exactly its own recur ticket"))

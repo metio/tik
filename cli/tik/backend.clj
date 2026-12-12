@@ -257,25 +257,14 @@
    :on-failure (:on-failure cfg)
    :repeat-ms (or (some-> cfg :on-failure :repeat Duration/parse .toMillis) 3600000)})
 
-(defn- run-checked-stores
-  "Run a multi-store backend config (ADR 0041) until killed: check it,
-  open every store or refuse them all, then serve, notify and run the
-  pipelines, each inside its store's context. Returns only in tests, when
-  *backend-ticks* caps the scheduler and nothing else blocks."
-  [cfg cfg-file]
-  (when-let [problems (seq (stores/check cfg))]
-    (die (str "refusing to start " cfg-file ":\n  " (str/join "\n  " problems))))
-  (let [{:keys [problems] opened :stores pipelines :pipelines} (stores/open-stores! cfg (into {} (System/getenv)))]
-    (when (seq problems)
-      (die (str "refusing to start " cfg-file "; no store was started:\n  " (str/join "\n  " problems))))
-    (when (and (seq pipelines) (nil? (self-of cfg)))
-      (die (str "refusing to start " cfg-file ": this tik server cannot name the tik executable to run"
-                " pipelines with; put tik beside tik-server or on PATH, or set :exec [\"/path/to/tik\"]")))
-    (self/use-exec! (:exec cfg))
-    (when-let [problem (self/cli-build-problem)]
-      (die (str "refusing to start " cfg-file ": " problem)))
-    (context/strict!)
-    (let [remaining (atom *backend-ticks*)
+(defn- run-opened!
+  "The opened stores of `cfg` served, notified and their `pipelines`
+  run, once this build's CLI is known to be the one configured."
+  [cfg cfg-file opened pipelines]
+  (when-let [problem (self/cli-build-problem)]
+    (die (str "refusing to start " cfg-file ": " problem)))
+  (context/strict!)
+  (let [remaining (atom *backend-ticks*)
           more? #(or (nil? @remaining) (pos? (long @remaining)))
           on-fire #(when @remaining (swap! remaining dec))
           {watchers true scheduled false} (group-by (comp boolean :watch) pipelines)
@@ -297,7 +286,30 @@
           (seq scheduled) (run/run-scheduled! scheduled (assoc env :more? more? :on-fire on-fire))
           (and *backend-ticks* (empty? scheduled)) nil
           :else @(promise)))
-      (when stop (stop)))))
+      (when stop (stop))))
+
+(defn- run-checked-stores
+  "Run a multi-store backend config (ADR 0041) until killed: check it,
+  open every store or refuse them all, then serve, notify and run the
+  pipelines, each inside its store's context. Returns only in tests, when
+  *backend-ticks* caps the scheduler and nothing else blocks."
+  [cfg cfg-file]
+  (when-let [problems (seq (stores/check cfg))]
+    (die (str "refusing to start " cfg-file ":\n  " (str/join "\n  " problems))))
+  (let [{:keys [problems] opened :stores pipelines :pipelines} (stores/open-stores! cfg (into {} (System/getenv)))]
+    (when (seq problems)
+      (die (str "refusing to start " cfg-file "; no store was started:\n  " (str/join "\n  " problems))))
+    (when (and (seq pipelines) (nil? (self-of cfg)))
+      (die (str "refusing to start " cfg-file ": this tik server cannot name the tik executable to run"
+                " pipelines with; put tik beside tik-server or on PATH, or set :exec [\"/path/to/tik\"]")))
+    ;; The configured CLI outlives this call only while the call runs: a
+    ;; backend that returns (under *backend-ticks*) hands back the command
+    ;; it found, so later children in the same process run the CLI again.
+    (let [prev-exec (self/use-exec! (:exec cfg))]
+      (try
+        (run-opened! cfg cfg-file opened pipelines)
+        (finally (self/use-exec! prev-exec))))))
+
 
 (defn run-stores
   "run-checked-stores, once a :stores vector of names is replaced by the

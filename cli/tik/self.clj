@@ -138,9 +138,10 @@
 
 (defn use-exec!
   "Make `exec`, a vector naming the tik CLI, the command every later
-  `cli-command!` returns; nil goes back to finding it."
+  `cli-command!` returns; nil goes back to finding it. Returns the
+  previous value, for a caller that hands it back when it is done."
   [exec]
-  (reset! configured-exec (when (seq exec) (vec exec))))
+  (first (reset-vals! configured-exec (when (seq exec) (vec exec)))))
 
 (defn cli-command!
   "The command that runs this build's tik CLI in this process: the
