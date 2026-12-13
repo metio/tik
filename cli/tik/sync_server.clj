@@ -29,8 +29,12 @@
   Every request carries the signed connection assertion of ADR 0038
   (tik.mcp-auth) for the server's origin, verified against the actors of
   the store the path names; a request without one is answered 401. The
-  wire carries exact bytes and never derived state, in the envelope of
-  tik.sync-wire.
+  limits of ADR 0050 part 5 (tik.limits) apply before the work they
+  protect: the actor's request rate right after authentication, its byte
+  rate before a body is decoded, events per submit before admission
+  verifies a signature, and the store's blob quota before a blob is
+  stored. The wire carries exact bytes and never derived state, in the
+  envelope of tik.sync-wire.
 
   The cursor is an index of this process: a random epoch and a sequence
   number that grows each time it sees a ticket's event and sidecar
@@ -45,6 +49,7 @@
             [tik.dag :as dag]
             [tik.derivation-cache :as dc]
             [tik.identity-trust :as identity-trust]
+            [tik.limits :as limits]
             [tik.mcp-auth :as auth]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire]
@@ -64,10 +69,6 @@
 (def max-tickets-per-want
   "The most tickets one want may name."
   1000)
-
-(def max-entries-per-submit
-  "The most events, and the most sidecars, one submit may carry."
-  2000)
 
 ;; ------------------------------------------------------------ responses
 
@@ -307,14 +308,15 @@
       {:events (mapv (fn [m] {:ticket (parse-uuid (get m "ticket")) :id (get m "id") :bytes (get m "bytes")}) evs)
        :sidecars (mapv (fn [m] {:ticket (parse-uuid (get m "ticket")) :name (get m "name") :bytes (get m "bytes")}) scs)})))
 
-(defn- submit [s actor msg]
-  (let [b (batch-of msg)]
+(defn- submit [s actor msg l]
+  (let [b (batch-of msg)
+        most (long (:submit/events (limits/limits l)))]
     (cond
       (nil? b)
       (refusal 400 "sync/malformed" "submit takes {\"events\" [{\"ticket\" \"id\" \"bytes\"}] \"sidecars\" [{\"ticket\" \"name\" \"bytes\"}]}")
 
-      (or (> (count (:events b)) max-entries-per-submit) (> (count (:sidecars b)) max-entries-per-submit))
-      (refusal 413 "sync/too-many-entries" (str "at most " max-entries-per-submit " events and sidecars per submit"))
+      (or (> (count (:events b)) most) (> (count (:sidecars b)) most))
+      (limits/refusal :submit/events (limits/who l actor) (str "at most " most " events and " most " sidecars per submit"))
 
       :else
       (let [result (admit/admit (assoc (core/admission-ctx {:as actor}) :require-signatures #{:ssh-ed25519}) b)]
@@ -330,7 +332,21 @@
   (let [inputs (trust-inputs s)]
     (answer 200 {"digest" (wire/trust-digest inputs) "inputs" inputs})))
 
-(defn- blob [s method t h request]
+(defn- put-blob!
+  "Store blob `h` of ticket `tid` within the store's blob quota: a blob
+  the ticket already lists costs nothing, any other is reserved first and
+  given back when the store did not store it."
+  [s l tid h ^bytes b]
+  (let [n (if (some #{h} (store/blob-hashes s tid)) 0 (alength b))]
+    (or (when (pos? n) (limits/reserve-blob! l n))
+        (let [verdict (try (store/put-blob! s tid h b)
+                           (catch clojure.lang.ExceptionInfo e
+                             (limits/release-blob! l n)
+                             (throw e)))]
+          (when-not (= :stored verdict) (limits/release-blob! l n))
+          (answer 200 {"verdict" (name verdict)})))))
+
+(defn- blob [s method t h request actor l]
   (let [tid (parse-uuid t)]
     (cond
       (not (and tid (store/address? h))) (refusal 400 "sync/malformed" "blob/<ticket uuid>/<sha256-hex>")
@@ -340,12 +356,13 @@
                          :body (ByteArrayInputStream. b)}
                         (refusal 404 "sync/no-blob"))
       :else (if-let [b (read-body request)]
-              (try (answer 200 {"verdict" (name (store/put-blob! s tid h b))})
-                   (catch clojure.lang.ExceptionInfo e
-                     (refusal 400 (:reason (ex-data e)) (ex-message e))))
+              (or (limits/actor-bytes-refusal l actor (alength b))
+                  (try (put-blob! s l tid h b)
+                       (catch clojure.lang.ExceptionInfo e
+                         (refusal 400 (:reason (ex-data e)) (ex-message e)))))
               (refusal 413 "sync/too-large")))))
 
-(defn- route [s actor {:keys [request-method uri] :as request}]
+(defn- route [s actor l {:keys [request-method uri] :as request}]
   (let [path (subs uri (count "/v1/"))]
     (cond
       (and (= :get request-method) (= path "heads")) (heads s)
@@ -356,16 +373,18 @@
         (answer 200 (assoc defs "digest" (definitions-digest defs))))
       (and (#{:get :put} request-method) (re-matches #"blob/[^/]+/[^/]+" path))
       (let [[_ t h] (re-matches #"blob/([^/]+)/([^/]+)" path)]
-        (blob s request-method t h request))
+        (blob s request-method t h request actor l))
 
       (and (= :post request-method) (#{"want" "submit"} path))
-      (let [bs (read-body request)
-            msg (when bs (try (wire/decode bs) (catch clojure.lang.ExceptionInfo _ ::malformed)))]
-        (cond
-          (nil? bs) (refusal 413 "sync/too-large")
-          (or (= ::malformed msg) (not (map? msg))) (refusal 400 "sync/malformed")
-          (= path "want") (want s msg)
-          :else (submit s actor msg)))
+      (let [bs (read-body request)]
+        (if (nil? bs)
+          (refusal 413 "sync/too-large")
+          (or (limits/actor-bytes-refusal l actor (alength bs))
+              (let [msg (try (wire/decode bs) (catch clojure.lang.ExceptionInfo _ ::malformed))]
+                (cond
+                  (or (= ::malformed msg) (not (map? msg))) (refusal 400 "sync/malformed")
+                  (= path "want") (want s msg)
+                  :else (submit s actor msg l))))))
 
       :else (refusal 404 "sync/not-found"))))
 
@@ -413,14 +432,29 @@
   [uri]
   (str/starts-with? (str uri) "/v1/"))
 
+(defn blob-usage
+  "The bytes of every blob the store `s` holds."
+  [s]
+  (reduce + 0 (for [t (store/ticket-ids s)
+                    h (store/blob-hashes s t)
+                    :let [b (store/blob-bytes s t h)]
+                    :when b]
+                (alength ^bytes b))))
+
 (defn handler
   "The ring handler of the sync API of the store the current context
   names, for a server reached at `origin`, the origin its clients name in
-  their connection assertions."
-  [origin]
-  (fn [request]
-    (let [s (the-store)
-          verdict (authenticate s request origin)]
-      (if-let [reason (:refused verdict)]
-        (assoc-in (refusal 401 reason) [:headers "WWW-Authenticate"] auth/scheme)
-        (route s (:actor verdict) request)))))
+  their connection assertions. `policy` (tik.limits/Policy, a map of
+  limits in a config) states the store's limits, `store-name` names it
+  to the policy and in the log. The store's blob usage is counted from
+  the store on the first upload."
+  ([origin] (handler origin {}))
+  ([origin {:keys [policy store-name]}]
+   (let [l (limits/store-limiter policy store-name #(blob-usage (the-store)))]
+     (fn [request]
+       (let [s (the-store)
+             verdict (authenticate s request origin)]
+         (if-let [reason (:refused verdict)]
+           (assoc-in (refusal 401 reason) [:headers "WWW-Authenticate"] auth/scheme)
+           (or (limits/actor-request-refusal l (:actor verdict))
+               (route s (:actor verdict) l request))))))))

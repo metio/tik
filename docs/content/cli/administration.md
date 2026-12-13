@@ -420,6 +420,39 @@ and signs as the entry's actor with its key. `tik remote blob <id> <hash>` fetch
 the replica; blobs a replica attaches are uploaded with its next
 submission.
 
+The server limits what each client may ask of it, before the work a
+request would cost. Each source address pays one token per request,
+before the request is routed or its assertion verified. Each actor of a
+store pays one token per request once its assertion verified, and one
+per byte of every request body before the body is read as a message. A
+submit carries at most `:submit/events` events and as many sidecars, and
+the store's blobs together at most `:store/blob-bytes`. A request the
+bucket cannot pay for now is answered 429 with `Retry-After` in seconds;
+a body larger than the actor's whole byte burst, a submit with too many
+entries and a blob over the quota are answered 413. The message names
+the limit (`limit/address-requests`, `limit/actor-requests`,
+`limit/actor-bytes`, `limit/submit-events`, `limit/blob-quota`), and the
+server logs every refusal with the limit, the address, actor or store, and
+how often that limit refused so far.
+
+| Limit | Default |
+| --- | --- |
+| `:address/requests` | 600 a minute, 120 at once |
+| `:actor/requests` | 600 a minute, 120 at once |
+| `:actor/bytes` | 64 MiB a minute, 128 MiB at once |
+| `:submit/events` | 2000 |
+| `:store/blob-bytes` | 1 GiB |
+
+The CLI submits at most 1500 events and sidecars at once, so a store
+whose `:submit/events` is lower refuses a large push from a replica.
+An IPv6 source is counted by its /64. Behind a reverse proxy every
+request comes from the proxy, so a multi-store backend names the proxy
+in `:serve :trusted-proxies`, and the rightmost address of
+`X-Forwarded-For` that is not a trusted proxy is the source; from any
+other peer the header is ignored. The buckets live in the server's
+memory, at most 65536 per table with the least recently used dropped
+first, and a restart refills them.
+
 ## Alerts out, mail in
 
 ```sh

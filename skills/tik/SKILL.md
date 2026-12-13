@@ -579,6 +579,15 @@ which admits exactly the actions its actor may take on a ticket right now.
   refused outright (`:remote/trust-misstated`), which `--accept` does not
   override; report it to the maintainer as a server that cannot be
   trusted.
+- A server limits each source address, each actor and each store. A
+  `429` names `limit/address-requests`, `limit/actor-requests` or
+  `limit/actor-bytes` and carries `Retry-After` in seconds: nothing ran,
+  your writes stay in the outbox, and `tik sync` after that wait submits
+  them; never retry in a loop. A `413` names `limit/submit-events`
+  (submit fewer events at once), `limit/actor-bytes` (one request larger
+  than your whole byte budget) or `limit/blob-quota` (the store holds as
+  many blob bytes as it may): waiting does not help, so tell the
+  maintainer.
 - Both servers also serve this skill over MCP (the Skills extension,
   `skill://tik/SKILL.md`), so a client that registers one lists it as
   `<server>:tik`, the copy matching that server's version. Its manifest

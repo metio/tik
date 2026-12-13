@@ -35,7 +35,15 @@
   (ADR 0038, tik.mcp-auth), judged against that store's actors; no two
   stores share one, so an assertion opens exactly one store. Any
   problem refuses the whole backend (fail closed); see the ADR for why a
-  half-up backend is not offered."
+  half-up backend is not offered.
+
+  The limits of ADR 0050 part 5 (tik.limits) are set in two places.
+  `:serve {:limits {:address/requests {:per-minute n :burst m}}
+  :trusted-proxies [\"127.0.0.1\"]}` bounds each source address of the
+  listener, whichever store it asks, and names the reverse proxies whose
+  X-Forwarded-For header names the source. A store's `:limits` bound its
+  actors and blobs: `:actor/requests`, `:actor/bytes`, `:submit/events`
+  and `:store/blob-bytes`. A limit left out keeps tik.limits/defaults."
   (:require [briko.fs :as bfs]
             [briko.git :as bgit]
             [briko.loopback :as loopback]
@@ -47,6 +55,7 @@
             [tik.context :as context]
             [tik.export-plan :as export-plan]
             [tik.identity :as identity]
+            [tik.limits :as limits]
             [tik.mailbox :as mailbox]
             [tik.mcp-auth :refer [origin?]]
             [tik.pimdir :as pimdir]
@@ -61,8 +70,8 @@
 (def store-name-pattern registry/name-pattern)
 
 (def ^:private top-keys #{:stores :pipelines :serve :notify :export :allow-shared-keys :exec :on-failure})
-(def ^:private store-keys #{:root :org :actor :key :mcp-token-file :mcp-origin :board})
-(def ^:private serve-keys #{:host :port})
+(def ^:private store-keys #{:root :org :actor :key :mcp-token-file :mcp-origin :board :limits})
+(def ^:private serve-keys #{:host :port :limits :trusted-proxies})
 (def ^:private notify-keys #{:socket :state-dir :poll :window :rate :sinks})
 (def ^:private pipeline-keys #{:id :store :run :every :watch :period :as :key :config :jitter :timeout})
 (def ^:private on-failure-keys #{:run :repeat})
@@ -220,7 +229,14 @@
       (conj (str p ": :mcp-origin must be an http(s) URL with a host and no query or fragment"))
 
       (and (map? s) (contains? s :board) (not (boolean? (:board s))))
-      (conj (str p ": :board must be true or false")))))
+      (conj (str p ": :board must be true or false"))
+
+      (and (map? s) (contains? s :limits))
+      (into (map #(str p " :limits: " %) (limits/problems (:limits s))))
+
+      (and (map? s) (map? (:limits s)) (contains? (:limits s) :address/requests))
+      (conj (str p " :limits: :address/requests is the listener's, set in :serve :limits,"
+                 " so a source cannot multiply its rate by the number of stores")))))
 
 (defn- check-pipeline
   "problems with those of the i-th pipeline pl, whose :store must be one of stores."
@@ -394,6 +410,17 @@
           (and (map? serve) (contains? serve :host) (not (string? (:host serve))))
           (conj ":serve :host must be a string")
 
+          (and (map? serve) (contains? serve :limits))
+          (into (map #(str ":serve :limits: " %) (limits/problems (:limits serve))))
+
+          (and (map? serve) (map? (:limits serve)) (seq (disj (set (keys (:limits serve))) :address/requests)))
+          (conj ":serve :limits holds only :address/requests; a store's own :limits hold the others")
+
+          (and (map? serve) (contains? serve :trusted-proxies)
+               (not (and (sequential? (:trusted-proxies serve))
+                         (every? limits/address-literal? (:trusted-proxies serve)))))
+          (conj ":serve :trusted-proxies must be a vector of IP address literals")
+
           (and (nil? serve) (some #(or (:mcp-token-file %) (:mcp-origin %)) (vals stores-map)))
           (conj "a store has :mcp-token-file or :mcp-origin but the backend has no :serve to answer MCP on")
 
@@ -476,7 +503,7 @@
   "Open one store: its root, its resolved key and what it is checked
   against. Returns {:ctx … :fingerprint … :token … :origin …} or
   {:problems […]}."
-  [dir sname {:keys [root org actor key mcp-token-file mcp-origin board]}]
+  [dir sname {:keys [root org actor key mcp-token-file mcp-origin board limits]}]
   (let [p (str "store " (name sname))
         r (.getCanonicalFile (io/file (expand-home root)))
         key-path (try (secret/materialize-file (str p " :key") key dir (str (name sname) ".key"))
@@ -500,7 +527,8 @@
        :fingerprint fpr
        :token (:token tok)
        :origin mcp-origin
-       :board? (if (some? board) board true)})))
+       :board? (if (some? board) board true)
+       :limits limits})))
 
 (defn- shared-key-problems
   "Stores that resolve to one key but declare different organisations:
@@ -676,7 +704,7 @@
                 problems (concat (mapcat :problems pls) key-problems)]
             (if (seq problems)
               {:problems (vec problems)}
-              {:stores (into {} (for [[n o] opened] [(name n) (select-keys o [:ctx :token :origin :board?])]))
+              {:stores (into {} (for [[n o] opened] [(name n) (select-keys o [:ctx :token :origin :board? :limits])]))
                :pipelines (mapv :pipeline pls)})))))))
 
 ;; ------------------------------------------------------------ git export

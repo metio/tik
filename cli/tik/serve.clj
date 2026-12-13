@@ -17,6 +17,7 @@
             [tik.context :as context]
             [tik.derivation-cache :as dc]
             [tik.inspect :as inspect]
+            [tik.limits :as limits]
             [tik.query :as query])
   (:import (java.io ByteArrayInputStream ByteArrayOutputStream)
            (java.util.zip GZIPOutputStream)))
@@ -123,13 +124,17 @@
   throw, ids resolve softly (404, not exit), and anything that raises
   answers 500 with words, request-scoped. `mcp`, when given, is the
   ring handler of /mcp (tik.mcp/http-endpoint), and `sync-api` the one of the
-  sync API below /v1/ (tik.sync-server/handler). The board's own routes
-  (tik.board-http) keep their sessions in memory, one set per handler."
-  [{:keys [host port board? mcp sync-api]}]
+  sync API below /v1/ (tik.sync-server/handler). `address-guard`, when
+  given, is the per-source-address limit (tik.limits/address-guard),
+  checked before anything else. The board's own routes (tik.board-http)
+  keep their sessions in memory, one set per handler."
+  [{:keys [host port board? mcp sync-api address-guard]}]
   (let [refusal (loopback-guard host port)
         board (board-http/handler {:host host :port port} (board-http/state))
         bodies (atom {})]
   (fn [{:keys [uri] :as request}]
+    (if-let [limited (when address-guard (address-guard request))]
+      limited
     (binding [*exit-fn* (fn [code]
                           (throw (ex-info (str "tik exit " code) {:reason :tik/exit :code code})))
               dc/*warm* (dc/request-scope)]
@@ -190,7 +195,7 @@
               {:status 500
                :headers {"Content-Type" "text/plain; charset=utf-8"}
                :body (str "tik: " (or (ex-message e)
-                                      (.getName (class e))) "\n")}))))))
+                                      (.getName (class e))) "\n")})))))))
 
 (defn store-router
   "The ring handler a multi-store backend serves (ADR 0041). Each store
@@ -203,20 +208,26 @@
   against its own actors and origin; a store with an origin also
   answers the sync API below /s/<name>/v1/ (tik.sync-server), whose
   assertions verify against that store's actors alone. `stores` maps a
-  name to {:ctx :token :origin :board?}."
-  [{:keys [host port stores]}]
+  name to {:ctx :token :origin :board? :limits}. Before anything else,
+  each request pays the bucket of its source address (tik.limits), at
+  the listener's `limits` and with X-Forwarded-For read only from the
+  `trusted-proxies`; one bucket for every store, so a source cannot
+  multiply its rate by the number of stores. A store's own `limits`
+  bound its actors and its blobs in the sync API."
+  [{:keys [host port stores limits trusted-proxies]}]
   (let [endpoint (when (some #(or (:token %) (:origin %)) (vals stores)) (requiring-resolve 'tik.mcp/http-endpoint))
         sync-handler (when (some :origin (vals stores)) (requiring-resolve 'tik.sync-server/handler))
         handlers (into {}
-                       (for [[n {:keys [ctx token origin board?]}] stores]
+                       (for [[n {:keys [ctx token origin board?] store-limits :limits}] stores]
                          [n {:ctx ctx
                              :handler (request-handler {:host host :port port :board? board?
                                                         :mcp (when (or token origin)
                                                                (endpoint {:token token :origin origin :port port :ctx ctx}))
-                                                        :sync-api (when origin (sync-handler origin))})}]))
-        guard (loopback-guard host port)]
+                                                        :sync-api (when origin (sync-handler origin {:policy store-limits :store-name n}))})}]))
+        guard (loopback-guard host port)
+        address-guard (limits/address-guard {:policy limits :trusted-proxies trusted-proxies})]
     (fn [{:keys [uri] :as request}]
-      (if-let [refusal (guard request)]
+      (if-let [refusal (or (address-guard request) (guard request))]
         refusal
         (let [[_ n rest] (re-matches #"/s/([^/]+)(/.*)?" (str uri))]
           (if-let [{:keys [ctx handler]} (get handlers n)]
@@ -298,7 +309,8 @@
         _ (when (and (surfaces "sync") (not ((requiring-resolve 'tik.mcp-auth/origin?) origin)))
             (die "serve --mcp-origin is an origin, http[s]://host[:port]"))
         sync-api (when (surfaces "sync") ((requiring-resolve 'tik.sync-server/handler) origin))
-        handler (request-handler {:host host :port port :board? board? :mcp mcp :sync-api sync-api})]
+        handler (request-handler {:host host :port port :board? board? :mcp mcp :sync-api sync-api
+                                  :address-guard (limits/address-guard {})})]
     ;; resolved once every option is checked, so a refused option is
     ;; reported even where httpkit is not on the classpath (the JVM suite)
     ((requiring-resolve 'org.httpkit.server/run-server) handler {:port port :ip host})
