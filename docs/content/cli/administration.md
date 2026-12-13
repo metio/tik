@@ -324,7 +324,10 @@ Every refusal is printed with its step and reason, and the command exits 3
 when there is one; `--edn` prints every verdict.
 
 `import --verify` runs the same checks on a bundle or another store's
-directory and stores only what they admit.
+directory and stores only what they admit. Archived definitions under
+`processes/by-hash/` come along, also in a batch that holds nothing else:
+each must hash to its name, and each publication signature must sign a
+definition the batch or the store holds, or nothing is imported.
 
 ```sh
 tik prepare set 3184 outcome=shipped --actor bot --format json

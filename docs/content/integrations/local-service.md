@@ -329,7 +329,8 @@ the remote's new commits hold:
 - They must descend from what the backend pushed last. A rewritten remote
   is refused, and stays refused until a person decides which history is the
   store's.
-- They may only add ticket files. A remote that changes `actors`, a
+- They may only add ticket files and archived definitions with their
+  publication signatures. A remote that changes `actors`, a named
   definition or a runbook is refused.
 - The files the store lacks are imported through the admission gate
   (`tik import --verify`). Unless every one is admitted, nothing is merged

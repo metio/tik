@@ -10,6 +10,7 @@
             [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [tik.canonical :as canonical]
             [tik.harness :as h]))
 
 (def ^:private repo (System/getProperty "user.dir"))
@@ -116,3 +117,33 @@
     (is (= 1 (:exit r)))
     (is (re-find #"does not hash to its name" (str (:err r) (:out r))))
     (is (empty? (.listFiles (io/file dest "tickets"))) "nothing was imported")))
+
+(deftest a-verified-import-of-definitions-alone-archives-them
+  (let [dest (bare-store! "tik-import-defs-only")
+        batch (h/temp-dir! "tik-import-defs-batch")
+        bs (.getBytes "{:process/name :alone}\n" "UTF-8")
+        hash (canonical/address-of-bytes bs)
+        dir (doto (io/file batch "processes" "by-hash") (.mkdirs))
+        env {:root (str dest) :actor "seb"}]
+    (io/copy bs (io/file dir (str hash ".edn")))
+    (spit (io/file dir (str hash ".sig.seb")) "a signature\n")
+    (let [r (h/run-tik! env "import" "--verify" (str batch))]
+      (is (zero? (:exit r)) (str (:err r) (:out r)))
+      (is (.isFile (io/file dest "processes" "by-hash" (str hash ".edn"))))
+      (is (.isFile (io/file dest "processes" "by-hash" (str hash ".sig.seb")))))
+    (testing "a signature alone over a definition the store holds"
+      (let [later (h/temp-dir! "tik-import-sig-batch")
+            ldir (doto (io/file later "processes" "by-hash") (.mkdirs))]
+        (spit (io/file ldir (str hash ".sig.agent")) "a countersignature\n")
+        (let [r (h/run-tik! env "import" "--verify" (str later))]
+          (is (zero? (:exit r)) (str (:err r) (:out r)))
+          (is (.isFile (io/file dest "processes" "by-hash" (str hash ".sig.agent")))))))
+    (testing "a signature over a definition nobody holds"
+      (let [stray (h/temp-dir! "tik-import-stray-sig")
+            sdir (doto (io/file stray "processes" "by-hash") (.mkdirs))
+            other (str "sha256-" (str/join (repeat 64 "a")))]
+        (spit (io/file sdir (str other ".sig.seb")) "a signature\n")
+        (let [r (h/run-tik! env "import" "--verify" (str stray))]
+          (is (= 1 (:exit r)))
+          (is (str/includes? (str (:err r) (:out r)) "signs a definition neither"))
+          (is (not (.exists (io/file dest "processes" "by-hash" (str other ".sig.seb"))))))))))

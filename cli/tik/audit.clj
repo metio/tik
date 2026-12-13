@@ -58,38 +58,62 @@
         (let [e (canonical/parse (String. ^bytes bytes "UTF-8"))]
           {:event (assoc e :event/id named) :file f :dir d})))))
 
+(defn- in-by-hash?
+  "Whether `f` sits in a processes/by-hash/ directory."
+  [^File f]
+  (and (.isFile f)
+       (= "by-hash" (some-> f .getParentFile .getName))
+       (= "processes" (some-> f .getParentFile .getParentFile .getName))))
+
 (defn- bundle-definitions
   "The archived definitions under a bundle root:
   processes/by-hash/<hash>.edn files."
   [^File root-dir]
-  (filterv (fn [^File f]
-             (and (.isFile f)
-                  (str/ends-with? (.getName f) ".edn")
-                  (= "by-hash" (some-> f .getParentFile .getName))
-                  (= "processes" (some-> f .getParentFile .getParentFile .getName))))
+  (filterv #(and (in-by-hash? %) (str/ends-with? (.getName ^File %) ".edn"))
            (file-seq root-dir)))
+
+(defn- bundle-definition-signatures
+  "The publication signatures under a bundle root,
+  processes/by-hash/<hash>.sig.<key> files, each with the hash of the
+  definition it signs."
+  [^File root-dir]
+  (vec (for [^File f (file-seq root-dir)
+             :when (in-by-hash? f)
+             :let [[_ h] (re-matches #"(sha256-[0-9a-f]{64})\.sig\..+" (.getName f))]
+             :when h]
+         {:file f :hash h})))
 
 (defn- import-definitions!
   "Copy the definitions the bundle at `root-dir` archives, with their
-  publication signatures, into this store. Each must hash to its own
-  name, checked before anything is written."
+  publication signatures, into this store, and return how many files it
+  copied. Each definition must hash to its own name, and each signature
+  must sign a definition the bundle or this store holds, both checked
+  before anything is written. A signature may come without its
+  definition: a definition is countersigned after it was archived."
   [^File root-dir]
-  (let [defs (bundle-definitions root-dir)]
+  (let [defs (bundle-definitions root-dir)
+        hash-of (fn [^File d] (subs (.getName d) 0 (- (count (.getName d)) 4)))
+        sigs (bundle-definition-signatures root-dir)]
     (doseq [^File d defs
-            :let [want (subs (.getName d) 0 (- (count (.getName d)) 4))
+            :let [want (hash-of d)
                   have (canonical/address-of-bytes (java.nio.file.Files/readAllBytes (.toPath d)))]
             :when (not= want have)]
       (die (str "the bundle's definition " (.getName d) " does not hash to its name"
                 " (" have ") — nothing imported")))
-    ;; with each definition, its publication signatures <hash>.sig.*
-    (doseq [^File d defs
-            :let [sig-prefix (str (subs (.getName d) 0 (- (count (.getName d)) 4)) ".sig.")]
-            ^File f (cons d (filter #(str/starts-with? (.getName ^File %) sig-prefix)
-                                    (or (.listFiles (.getParentFile d)) [])))
-            :let [dest (io/file (root) "processes" "by-hash" (.getName f))]
-            :when (not (.exists dest))]
-      (io/make-parents dest)
-      (io/copy f dest))))
+    (let [held (set (map hash-of defs))]
+      (doseq [{:keys [^File file hash]} sigs
+              :when (not (or (held hash) (.isFile (io/file (root) "processes" "by-hash" (str hash ".edn")))))]
+        (die (str "the bundle's signature " (.getName file) " signs a definition neither the bundle"
+                  " nor this store holds — nothing imported"))))
+    (reduce (fn [n ^File f]
+              (let [dest (io/file (root) "processes" "by-hash" (.getName f))]
+                (if (.exists dest)
+                  n
+                  (do (io/make-parents dest)
+                      (io/copy f dest)
+                      (inc n)))))
+            0
+            (concat defs (map :file sigs)))))
 
 (defn- import-blobs!
   "Copy the blobs under the bundle at `root-dir` into this store. Blobs
@@ -167,13 +191,17 @@
   (let [s (the-store)
         batch (admit/read-batch root-dir)]
     ;; a batch of sidecars alone, such as a witness countersignature over
-    ;; an event this store holds, is judged like any other
-    (when (and (empty? (:events batch)) (empty? (:sidecars batch)))
+    ;; an event this store holds, is judged like any other, and so is a
+    ;; batch of archived definitions alone, such as a definition published
+    ;; or countersigned in a commit of its own
+    (when (and (empty? (:events batch)) (empty? (:sidecars batch))
+               (empty? (bundle-definitions root-dir))
+               (empty? (bundle-definition-signatures root-dir)))
       (die (str "no events found under " src)))
     ;; the gate derives the frontier of gated actors, which needs the
     ;; definitions the tickets pin
-    (import-definitions! root-dir)
-    (let [result (admit/admit (admission-ctx opts) batch)]
+    (let [copied (import-definitions! root-dir)
+          result (admit/admit (admission-ctx opts) batch)]
       (doseq [e (admit/admitted-events batch result)]
         (store/append! s e)
         (when (:verbose opts)
@@ -183,7 +211,9 @@
       (import-blobs! root-dir)
       (cache-flush!)
       (when-not (emit-data opts result)
-        (print-admission result "imported"))
+        (print-admission result "imported")
+        (when (pos? copied)
+          (println (str copied " definition file(s) imported"))))
       (exit! (if (seq (admit/refused result)) 3 0)))))
 
 (defn- with-batch-dir

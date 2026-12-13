@@ -297,3 +297,38 @@
 (deftest the-deploy-key-reaches-ssh-quoted
   (is (= "ssh -i '/a b/it'\\''s' -o IdentitiesOnly=yes -o BatchMode=yes"
          (ex/ssh-command "/a b/it's"))))
+
+(defn- archive-other!
+  "Write `text` into the clone `other` as an archived definition,
+  processes/by-hash/<hash>.edn, with a publication signature beside it
+  named for `key`; their paths."
+  [other text key]
+  (let [bs (.getBytes ^String text "UTF-8")
+        h (canonical/address-of-bytes bs)
+        d (io/file other "processes" "by-hash" (str h ".edn"))
+        s (io/file other "processes" "by-hash" (str h ".sig." key))]
+    (io/make-parents d)
+    (Files/write (.toPath d) bs ^"[Ljava.nio.file.OpenOption;" (make-array java.nio.file.OpenOption 0))
+    (spit s "a signature\n")
+    {:def (str "processes/by-hash/" h ".edn") :sig (str "processes/by-hash/" h ".sig." key)}))
+
+(deftest a-remote-adding-only-archived-definitions-is-merged
+  (let [{:keys [root remote other]} (fixture!)
+        {:keys [def sig]} (archive-other! other "{:process/name :published}\n" "seb")
+        _ (push-other! other "publish a definition")
+        _ (new-ticket! root "ours")
+        r (export! root)]
+    (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+    (is (= 2 (:taken r)) (pr-str r))
+    (is (.isFile (io/file root def)))
+    (is (.isFile (io/file root sig)))
+    (is (= (git! root "rev-parse" "HEAD") (git! remote "rev-parse" "main")))
+    (testing "and a later signature over a definition the store holds"
+      (let [later (str/replace sig #"\.sig\.seb$" ".sig.agent")]
+        (spit (io/file other later) "a countersignature\n")
+        (git! other "pull" "--quiet" "--no-rebase" "origin" "main")
+        (push-other! other "countersign the definition")
+        (new-ticket! root "ours again")
+        (let [r (export! root)]
+          (is (= [:committed :pushed 1] [(:outcome r) (:push r) (:taken r)]) (pr-str r))
+          (is (.isFile (io/file root later))))))))
