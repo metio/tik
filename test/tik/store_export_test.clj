@@ -223,6 +223,77 @@
     (testing "and stays refused on the next run"
       (is (= :refused (:push (export! root)))))))
 
+(deftest a-plain-fetch-in-the-checkout-does-not-stop-the-export
+  (let [{:keys [root remote other]} (fixture!)
+        _ (new-ticket! root "pushed once")
+        _ (export! root)
+        _ (git! other "pull" "--quiet" "--ff-only" "origin" "main")
+        theirs (new-ticket! other "written behind the server's back")
+        _ (push-other! other "agent commit")
+        ;; somebody, or a job keeping clones current, fetches the checkout
+        _ (git! root "fetch" "--quiet" "origin")
+        ours (new-ticket! root "written through the server")
+        r (export! root)]
+    (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+    (is (= 1 (:taken r)) (pr-str r))
+    (is (.isDirectory (h/events-dir root theirs)))
+    (is (.isDirectory (h/events-dir root ours)))
+    (is (= (git! root "rev-parse" "HEAD") (git! remote "rev-parse" "main")))
+    (testing "a fetch after a rewrite does not make the rewritten remote look like the one the store pushed to"
+      (git! other "reset" "--quiet" "--hard" "HEAD~1")
+      (new-ticket! other "rewritten")
+      (git! other "add" "-A")
+      (git! other "-c" "user.name=agent" "-c" "user.email=agent@example.org" "commit" "--quiet" "-m" "rewrite")
+      (git! other "push" "--quiet" "--force" "origin" "HEAD:main")
+      (let [tip (git! remote "rev-parse" "main")]
+        (git! root "fetch" "--quiet" "origin")
+        (new-ticket! root "after the rewrite")
+        (let [r (export! root)]
+          (is (= :refused (:push r)) (pr-str r))
+          (is (str/includes? (str (:why r)) "rewritten") (:why r))
+          (is (= tip (git! remote "rev-parse" "main"))))))))
+
+;; ------------------------------------------------------------ an empty remote
+
+(defn- empty-remote-fixture!
+  "A bare remote created empty and the server's checkout of a store,
+  which names the remote but has never pushed to it. Returns {:remote
+  :root}."
+  []
+  (let [base (h/temp-dir! "tik-export")
+        remote (io/file base "remote.git")
+        root (io/file base "server")]
+    (git! base "init" "--quiet" "--bare" "-b" "main" (str remote))
+    (git! base "init" "--quiet" "-b" "main" (str root))
+    (git! root "remote" "add" "origin" (str remote))
+    {:remote remote :root root}))
+
+(deftest the-first-push-to-an-empty-remote-creates-its-branch
+  (let [{:keys [root remote]} (empty-remote-fixture!)
+        t (new-ticket! root "the first ticket")
+        r (export! root)]
+    (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+    (is (= (git! root "rev-parse" "HEAD") (git! remote "rev-parse" "main")))
+    (is (= (set (keys (store-files root))) (tree-files remote "main")))
+    (is (some #(str/includes? % t) (tree-files remote "main")))
+    (testing "the next run finds the remote's branch and pushes onto it"
+      (is (= [:nothing :none] ((juxt :outcome :push) (export! root))))
+      (new-ticket! root "the second ticket")
+      (let [r (export! root)]
+        (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+        (is (= (git! root "rev-parse" "HEAD") (git! remote "rev-parse" "main")))))))
+
+(deftest the-first-push-to-an-empty-remote-holds-only-ticket-files
+  (let [{:keys [root remote]} (empty-remote-fixture!)
+        _ (spit (io/file root "README.md") "a store\n")
+        _ (git! root "add" "README.md")
+        _ (git! root "-c" "user.name=seb" "-c" "user.email=seb@example.org" "commit" "--quiet" "-m" "init")
+        _ (new-ticket! root "the first ticket")
+        r (export! root)]
+    (is (= [:committed :refused] [(:outcome r) (:push r)]) (pr-str r))
+    (is (str/includes? (str (:why r)) "A README.md") (:why r))
+    (is (str/blank? (git! remote "for-each-ref")) "the remote stays empty")))
+
 ;; ------------------------------------------------------------ failures
 
 (deftest a-failing-push-leaves-the-served-store-untouched
@@ -439,3 +510,23 @@
               (:problems (open served {:checkout (str (doto (io/file checkout "nested") (.mkdirs)))}))))
     (is (some #(str/includes? % "the store's own root")
               (:problems (open checkout {:checkout (str checkout)}))))))
+
+(deftest a-separate-checkout-makes-the-first-push-to-an-empty-remote
+  (let [{:keys [root remote]} (empty-remote-fixture!)
+        t (new-ticket! root "the first ticket")
+        served (io/file (.getParentFile ^File root) "served")
+        checkout (io/file (.getParentFile ^File root) "checkout")]
+    (copy-store! root served)
+    (served! served "store" "migrate" "--to" "sqlite")
+    (git! (.getParentFile ^File root) "init" "--quiet" "-b" "main" (str checkout))
+    (git! checkout "remote" "add" "origin" (str remote))
+    (let [r (export-served! checkout served)]
+      (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+      (is (= (git! checkout "rev-parse" "HEAD") (git! remote "rev-parse" "main")))
+      (is (some #(str/includes? % t) (tree-files remote "main"))))
+    (testing "a plain fetch in the checkout leaves the next push working"
+      (git! checkout "fetch" "--quiet" "origin")
+      (served-ticket! served "the second ticket")
+      (let [r (export-served! checkout served)]
+        (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+        (is (= (git! checkout "rev-parse" "HEAD") (git! remote "rev-parse" "main")))))))
