@@ -41,9 +41,6 @@
        (.write out (ssh-string (.getBytes "ssh:" "UTF-8"))))
      (str type " " (.encodeToString (Base64/getEncoder) (.toByteArray out))))))
 
-(defn- pq-key [seed]
-  (.encodeToString (Base64/getEncoder) (byte-array (map #(unchecked-byte (* seed %)) (range 64)))))
-
 (def seb {:actor "seb" :key (key-line 1)})
 (def ana {:actor "ana" :key (key-line 2)})
 (def bob {:actor "bob" :key (key-line 3)})
@@ -66,6 +63,11 @@
                       :parents (set (map :event/id parents))
                       :path path :value value}))
 
+(defn- auth
+  "An authorities value naming `entries` under threshold 1."
+  [& entries]
+  {:threshold 1 :authorities (vec entries)})
+
 (defn- id-for [authorities] (reg/register-id (reg/roots authorities)))
 
 (defn- signed
@@ -81,7 +83,7 @@
   [authorities]
   (let [ticket (id-for authorities)
         c (create ticket)
-        g (edit ticket (:actor (first authorities)) 1 [c] reg/path-authorities authorities)]
+        g (edit ticket (:actor (first authorities)) 1 [c] reg/path-authorities (apply auth authorities))]
     {:ticket ticket :create c :genesis g}))
 
 ;; ------------------------------------------------------------ the process
@@ -142,7 +144,7 @@
 (deftest a-genesis-by-an-actor-it-does-not-name-is-no-genesis
   (let [ticket (id-for [seb])
         c (create ticket)
-        g (edit ticket "mallory" 1 [c] reg/path-authorities [seb])
+        g (edit ticket "mallory" 1 [c] reg/path-authorities (auth seb))
         r (fold ticket [c g] (signed g [seb]))]
     (is (nil? (:genesis r)))))
 
@@ -153,10 +155,14 @@
     (is (= (:event/id genesis) (:genesis (fold ticket [create genesis] v :touched v))))))
 
 (deftest a-malformed-authorities-value-is-no-genesis
-  (doseq [bad [[] [{:actor "seb"}] [{:actor "s b" :key (:key seb)}]
-               [(assoc seb :touch "yes")] [(assoc seb :extra 1)] [seb seb]
-               [(assoc seb :pq-key "!!!")]]]
-    (let [ticket (id-for (filterv map? bad))
+  (doseq [bad [(auth) (auth {:actor "seb"}) (auth {:actor "s b" :key (:key seb)})
+               (auth (assoc seb :touch "yes")) (auth (assoc seb :extra 1)) (auth seb seb)
+               (auth (assoc seb :pq-key "AAAA"))
+               [seb] {:authorities [seb]} (assoc (auth seb) :extra 1)
+               (assoc (auth seb) :threshold 0) (assoc (auth seb) :threshold 2)
+               (assoc (auth seb) :threshold "1")]]
+    (let [es (if (map? bad) (:authorities bad) bad)
+          ticket (id-for (filterv map? es))
           c (create ticket)
           g (edit ticket "seb" 1 [c] reg/path-authorities bad)]
       (is (nil? (:genesis (fold ticket [c g] #{[(:event/id g) (fpr seb)]})))
@@ -165,8 +171,8 @@
 (deftest two-differing-genesis-candidates-both-signed-are-refused
   (let [ticket (id-for [seb])
         c (create ticket)
-        g1 (edit ticket "seb" 1 [c] reg/path-authorities [seb])
-        g2 (edit ticket "seb" 2 [c] reg/path-authorities [(assoc seb :touch false)])
+        g1 (edit ticket "seb" 1 [c] reg/path-authorities (auth seb))
+        g2 (edit ticket "seb" 2 [c] reg/path-authorities (auth (assoc seb :touch false)))
         r (fold ticket [c g1 g2] (signed g1 [seb] g2 [seb]))]
     (is (nil? (:genesis r)))
     (is (some #{:register/several-genesis} (map :reason (:problems r))))))
@@ -235,7 +241,7 @@
 
 (deftest a-new-authority-may-edit-once-added
   (let [{:keys [ticket create genesis]} (genesis-log [seb])
-        add (edit ticket "seb" 2 [genesis] reg/path-authorities [seb ana])
+        add (edit ticket "seb" 2 [genesis] reg/path-authorities (auth seb ana))
         m (edit ticket "ana" 3 [add] (reg/role-path :ops) ["ana"])
         early (edit ticket "ana" 3 [genesis] (reg/role-path :ops) ["ana" "bob"])
         r (fold ticket [create genesis add m early]
@@ -249,7 +255,7 @@
 (deftest an-edit-the-removal-descends-from-keeps-counting
   (let [{:keys [ticket create genesis]} (genesis-log [seb ana])
         m (edit ticket "ana" 2 [genesis] (reg/role-path :ops) ["ana"])
-        remove-ana (edit ticket "seb" 3 [m] reg/path-authorities [seb])
+        remove-ana (edit ticket "seb" 3 [m] reg/path-authorities (auth seb))
         r (fold ticket [create genesis m remove-ana]
                 (signed genesis [seb ana] m [ana] remove-ana [seb]))]
     (is (= {:ops {:members ["ana"]}} (:roles r)))
@@ -257,7 +263,7 @@
 
 (deftest a-removed-keys-concurrent-edit-does-not-count
   (let [{:keys [ticket create genesis]} (genesis-log [seb ana])
-        remove-ana (edit ticket "seb" 3 [genesis] reg/path-authorities [seb])
+        remove-ana (edit ticket "seb" 3 [genesis] reg/path-authorities (auth seb))
         fork (edit ticket "ana" 2 [genesis] (reg/role-path :ops) ["ana"])
         r (fold ticket [create genesis remove-ana fork]
                 (signed genesis [seb ana] remove-ana [seb] fork [ana]))]
@@ -266,7 +272,7 @@
 
 (deftest a-removed-key-cannot-edit-after-the-removal
   (let [{:keys [ticket create genesis]} (genesis-log [seb ana])
-        remove-ana (edit ticket "seb" 2 [genesis] reg/path-authorities [seb])
+        remove-ana (edit ticket "seb" 2 [genesis] reg/path-authorities (auth seb))
         late (edit ticket "ana" 3 [remove-ana] (reg/role-path :ops) ["ana"])
         r (fold ticket [create genesis remove-ana late]
                 (signed genesis [seb ana] remove-ana [seb] late [ana]))]
@@ -274,8 +280,8 @@
 
 (deftest a-removed-key-cannot-re-add-itself-on-a-fork
   (let [{:keys [ticket create genesis]} (genesis-log [seb ana])
-        remove-ana (edit ticket "seb" 2 [genesis] reg/path-authorities [seb])
-        coup (edit ticket "ana" 3 [genesis] reg/path-authorities [ana])
+        remove-ana (edit ticket "seb" 2 [genesis] reg/path-authorities (auth seb))
+        coup (edit ticket "ana" 3 [genesis] reg/path-authorities (auth ana))
         r (fold ticket [create genesis remove-ana coup]
                 (signed genesis [seb ana] remove-ana [seb] coup [ana]))]
     (is (not (contains? (:credited r) (:event/id coup))))))
@@ -326,33 +332,80 @@
         r (fold ticket [create genesis a b] (signed genesis [seb] a [seb] b [seb]) :at (t 3))]
     (is (empty? (:roles r)))))
 
-;; --------------------------------------------------------- post-quantum
+;; ------------------------------------------------------------- threshold
 
-(deftest after-the-policy-from-an-edit-needs-its-authoritys-pq-signature
-  (let [seb-pq (assoc seb :pq-key (pq-key 7))
-        {:keys [ticket create genesis]} (genesis-log [seb-pq])
-        m (edit ticket "seb" 2 [genesis] (reg/role-path :ops) ["seb"])
-        v (signed genesis [seb-pq] m [seb-pq])
-        pq-fpr (reg/pq-fingerprint (:pq-key seb-pq))
-        required (fn [at] (not (.isBefore ^Instant at (t 2))))]
-    (testing "before :from the ssh signature suffices"
-      (is (= {:ops {:members ["seb"]}} (:roles (fold ticket [create genesis m] v)))))
-    (testing "after :from without the pq sidecar the edit does not count"
-      (let [r (fold ticket [create genesis m] v :pq-required? required)]
-        (is (some? (:genesis r)))
-        (is (empty? (:roles r)))
-        (is (= [:register/post-quantum-missing] (map :reason (:uncredited r))))))
-    (testing "a pq sidecar by another key does not count"
-      (is (empty? (:roles (fold ticket [create genesis m] v :pq-required? required
-                                :pq-verified #{[(:event/id m) (reg/pq-fingerprint (pq-key 9))]})))))
-    (testing "with the authority's pq signature it counts"
-      (is (= {:ops {:members ["seb"]}}
-             (:roles (fold ticket [create genesis m] v :pq-required? required
-                           :pq-verified #{[(:event/id m) pq-fpr]})))))
-    (testing "an authority without :pq-key cannot edit after :from"
-      (let [{t2 :ticket c2 :create g2 :genesis} (genesis-log [seb])
-            m2 (edit t2 "seb" 2 [g2] (reg/role-path :ops) ["seb"])]
-        (is (empty? (:roles (fold t2 [c2 g2 m2] (signed g2 [seb] m2 [seb]) :pq-required? required))))))))
+(defn- threshold-log
+  "A register rooted in seb and ana under threshold 2."
+  []
+  (let [v {:threshold 2 :authorities [seb ana]}
+        ticket (id-for [seb ana])
+        c (create ticket)
+        g (edit ticket "seb" 1 [c] reg/path-authorities v)]
+    {:ticket ticket :create c :genesis g}))
+
+(deftest the-threshold-is-part-of-the-register
+  (let [{:keys [ticket create genesis]} (genesis-log [seb])
+        r (fold ticket [create genesis] (signed genesis [seb]))]
+    (is (= 1 (:threshold r))))
+  (let [{:keys [ticket create genesis]} (threshold-log)
+        r (fold ticket [create genesis] (signed genesis [seb ana]))]
+    (is (= 2 (:threshold r)))
+    (is (= (reg/roots [seb ana]) (:roots r)) "the threshold does not change the id")))
+
+(deftest an-authority-change-needs-as-many-authorities-as-the-threshold
+  (let [{:keys [ticket create genesis]} (threshold-log)
+        add (edit ticket "seb" 2 [genesis] reg/path-authorities
+                  {:threshold 2 :authorities [seb ana bob]})
+        evs [create genesis add]]
+    (testing "one signature is below the threshold"
+      (let [r (fold ticket evs (signed genesis [seb ana] add [seb]))]
+        (is (= [seb ana] (:authorities r)))
+        (is (= [:register/below-threshold] (map :reason (:uncredited r))))))
+    (testing "two signatures by the same authority are one"
+      (is (= [seb ana] (:authorities (fold ticket evs (into (signed genesis [seb ana] add [seb])
+                                                            #{[(:event/id add) (fpr seb)]}))))))
+    (testing "a signature by a key the change adds does not count towards it"
+      (is (= [seb ana] (:authorities (fold ticket evs (signed genesis [seb ana] add [seb bob]))))))
+    (testing "two authorities in force carry it"
+      (is (= [seb ana bob] (sort-by :key (:authorities (fold ticket evs (signed genesis [seb ana] add [seb ana])))))))
+    (testing "without a signature under the event's actor it does not count"
+      (let [ana-add (edit ticket "bob" 2 [genesis] reg/path-authorities
+                          {:threshold 2 :authorities [seb ana bob]})]
+        (is (= [seb ana] (:authorities (fold ticket [create genesis ana-add]
+                                             (signed genesis [seb ana] ana-add [seb ana])))))))))
+
+(deftest the-threshold-binds-only-authority-changes
+  (let [{:keys [ticket create genesis]} (threshold-log)
+        m (edit ticket "ana" 2 [genesis] (reg/role-path :ops) ["ana"])
+        r (fold ticket [create genesis m] (signed genesis [seb ana] m [ana]))]
+    (is (= {:ops {:members ["ana"]}} (:roles r)))))
+
+(deftest a-removal-under-a-threshold-revokes-only-the-removed-keys-signature
+  (let [{:keys [ticket create genesis]} (genesis-log [seb ana bob])
+        raise (edit ticket "seb" 2 [genesis] reg/path-authorities
+                    {:threshold 2 :authorities [seb ana bob]})
+        ;; seb and bob add carol's key; concurrently seb removes bob
+        carol {:actor "carol" :key (key-line 5)}
+        add (edit ticket "seb" 3 [raise] reg/path-authorities
+                  {:threshold 2 :authorities [seb ana bob carol]})
+        drop-bob (edit ticket "seb" 3 [raise] reg/path-authorities
+                       {:threshold 2 :authorities [seb ana]})
+        evs [create genesis raise add drop-bob]
+        base (signed genesis [seb ana bob] raise [seb])]
+    (testing "the removal takes bob's signature away, so seb's alone is below the threshold"
+      (is (not (contains? (:credited (fold ticket evs (into base (signed add [seb bob] drop-bob [seb ana]))))
+                          (:event/id add)))))
+    (testing "with ana's signature too the change keeps two that count"
+      (is (contains? (:credited (fold ticket evs (into base (signed add [seb ana bob] drop-bob [seb ana]))))
+                     (:event/id add))))))
+
+(deftest concurrent-authority-sets-take-the-higher-threshold
+  (let [{:keys [ticket create genesis]} (genesis-log [seb ana])
+        a (edit ticket "seb" 2 [genesis] reg/path-authorities {:threshold 2 :authorities [seb ana]})
+        b (edit ticket "ana" 2 [genesis] reg/path-authorities {:threshold 1 :authorities [seb ana]})
+        r (fold ticket [create genesis a b] (signed genesis [seb ana] a [seb] b [ana]))]
+    (is (= 2 (:threshold r)))
+    (is (= [seb ana] (sort-by :key (:authorities r))))))
 
 ;; ------------------------------------------------------- humans and kinds
 

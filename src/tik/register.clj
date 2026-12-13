@@ -6,30 +6,37 @@
   one well-known ticket pinned to the built-in `role-register` process.
 
   Everything here is pure. The caller reads the register ticket's events,
-  checks every signature sidecar on them against the keys the register
-  names, and hands over what verified as `[event-id fingerprint]` pairs;
-  this namespace decides which edits those signatures make count.
+  checks every signature on them against the keys the register names, and
+  hands over what verified as `[event-id key-id]` pairs, `key-id` being
+  what `key-id` answers for the signing authority's key; this namespace
+  decides which edits those signatures make count. `key-id` is the one
+  seam between the register and the signature scheme: it names today's
+  SSHSIG key by its sidecar fingerprint, and the composite signature of
+  ADR 0055 replaces it there and in the caller's verification alone.
 
   The rules, each with its reason:
 
   - The genesis is the first `[:register :authorities]` assertion. It names
-    the authorities by public key and counts only when every key it names
-    signed it, so nobody can root a register in a key that did not agree.
-    The register ticket's id is the name UUID of the genesis's sorted root
-    fingerprints, so a register with other roots is another ticket.
-  - Every later edit of `[:register :authorities]`, `[:register :humans]`
-    or `[:role <role> :members]` counts only when signed by an authority
-    in force among the edit's own ancestors, under that authority's actor
-    name. The keys come from the register alone: the store's `actors` file
-    is never consulted, so a line appended there creates no authority.
+    the authorities by public key, with a threshold, and counts only when
+    every key it names signed it, so nobody can root a register in a key
+    that did not agree. The register ticket's id is the name UUID of the
+    genesis's sorted root fingerprints, so a register with other roots is
+    another ticket.
+  - Every later edit of `[:register :humans]` or `[:role <role> :members]`
+    counts only when signed by an authority in force among the edit's own
+    ancestors, under that authority's actor name. A later edit of
+    `[:register :authorities]` needs, besides that, signatures by as many
+    distinct authorities in force as their threshold names, so a second
+    maintainer can require two signatures to change who governs the
+    register without migrating it. The keys come from the register alone:
+    the store's `actors` file is never consulted, so a line appended there
+    creates no authority.
   - An authority entry with `:touch true` counts only through a signature
     whose security key reported user presence.
-  - After a signature policy's `:from` (ADR 0036), an edit also needs an
-    ML-DSA-65 signature by the authority's `:pq-key`.
-  - A removal revokes causally: an edit signed by a key counts only when
-    it is an ancestor of every counted authority change that removes the
-    key. An edit made on a fork the removal did not see counts for
-    nothing, however it is dated.
+  - A removal revokes causally: a signature by a key counts only on edits
+    that are ancestors of every counted authority change removing the key.
+    An edit made on a fork the removal did not see loses that signature,
+    however it is dated.
   - Concurrent values of one path resolve to their intersection, so a
     concurrent pair never grants what one authority withheld.
 
@@ -107,14 +114,12 @@
     (str "SHA256:" (str/replace (.encodeToString (Base64/getEncoder) (sha256 blob))
                                 #"=+$" ""))))
 
-(defn pq-fingerprint
-  "The hex SHA-256 of an ML-DSA-65 public key given as base64 DER, the
-  fingerprint its `.pqsig.` sidecar carries (tik.pqsig/fingerprint). nil
-  when the value is not base64."
-  [pq-key]
-  (when (string? pq-key)
-    (try (canonical/sha256-hex-bytes (.decode (Base64/getDecoder) ^String pq-key))
-         (catch IllegalArgumentException _ nil))))
+(defn key-id
+  "The identity under which a verified signature by `key` reaches `fold`:
+  the sidecar fingerprint of the OpenSSH key an authority entry names. The
+  signature scheme meets the register here and nowhere else."
+  [key]
+  (sidecar-fingerprint key))
 
 (defn- name-uuid
   "A UUIDv8 from SHA-256 over `s` (tik.forge/name-uuid's shape)."
@@ -156,23 +161,32 @@
 
 (defn authority-entry?
   "Whether `x` is one authority entry: an actor name, one OpenSSH public
-  key, and optionally a base64 ML-DSA-65 key and a boolean :touch. Unknown
-  keys are refused, because an entry the reader half understands could
-  mean more to its author than to the verifier."
+  key, and optionally a boolean :touch. Unknown keys are refused, because
+  an entry the reader half understands could mean more to its author than
+  to the verifier."
   [x]
   (and (map? x)
-       (every? #{:actor :key :pq-key :touch} (keys x))
+       (every? #{:actor :key :touch} (keys x))
        (identity/principal? (:actor x))
-       (some? (sidecar-fingerprint (:key x)))
-       (or (not (contains? x :pq-key)) (some? (pq-fingerprint (:pq-key x))))
+       (some? (key-id (:key x)))
        (or (not (contains? x :touch)) (boolean? (:touch x)))))
 
 (defn authorities-value?
-  "Whether `v` is a valid `[:register :authorities]` value: a non-empty
-  vector of entries with distinct keys."
+  "Whether `v` is a valid `[:register :authorities]` value:
+  `{:threshold n :authorities [entry …]}` with a non-empty vector of
+  entries with distinct keys, and a threshold between 1 and their count."
   [v]
-  (and (vector? v) (seq v) (every? authority-entry? v)
-       (apply distinct? (map (comp sidecar-fingerprint :key) v))))
+  (and (map? v)
+       (= #{:threshold :authorities} (set (keys v)))
+       (let [{n :threshold es :authorities} v]
+         (and (vector? es) (seq es) (every? authority-entry? es)
+              (apply distinct? (map (comp key-id :key) es))
+              (int? n) (<= 1 n (count es))))))
+
+(defn- entries
+  "The authority entries of an authorities value."
+  [v]
+  (vec (:authorities v)))
 
 (defn humans-value?
   "Whether `v` is a valid `[:register :humans]` value: actor name -> a
@@ -197,7 +211,7 @@
         :else false))
 
 (defn roots
-  "The root fingerprints an authorities value names, sorted."
+  "The root fingerprints of authority entries `authorities`, sorted."
   [authorities]
   (vec (sort (distinct (keep (comp root-fingerprint :key) authorities)))))
 
@@ -252,10 +266,12 @@
 ;; ---------------------------------------------------------- intersections
 
 (defn- intersect-authorities
-  "The entries every value names identically."
+  "The entries every value names identically, under the highest threshold
+  any of them sets. When fewer entries remain than that threshold, no
+  authority change can count until the authorities agree again."
   [vs]
-  (let [sets (map set vs)]
-    (vec (sort-by :key (apply set/intersection sets)))))
+  {:threshold (apply max (map :threshold vs))
+   :authorities (vec (sort-by :key (apply set/intersection (map (comp set entries) vs))))})
 
 (defn- intersect-humans
   "Actors every value names, each with the fingerprints every value pins."
@@ -287,24 +303,12 @@
        (register-path? (get-in e [:event/body :fact/path]))))
 
 (defn- signed-as?
-  "Whether `entry`'s signatures on edit `e` satisfy the rules: its ssh key
-  verified (with a touch where the entry demands one) and, when the
-  policy requires post-quantum signatures at the edit's instant, its
-  ML-DSA-65 key verified too."
-  [{:keys [verified touched pq-verified pq-required?]} e entry]
-  (let [id (:event/id e)
-        fpr (sidecar-fingerprint (:key entry))
-        pq (pq-fingerprint (:pq-key entry))]
-    (and (contains? verified [id fpr])
-         (or (not (:touch entry)) (contains? touched [id fpr]))
-         (or (not (pq-required? (:event/at e)))
-             (and pq (contains? pq-verified [id pq]))))))
-
-(defn- signing-entry
-  "The authority in `auth` under `e`'s actor whose signatures make `e`
-  count, or nil."
-  [sigs e auth]
-  (some #(when (and (= (:event/actor e) (:actor %)) (signed-as? sigs e %)) %) auth))
+  "Whether `entry`'s key signed edit `e` and, where the entry demands it,
+  its security key reported user presence."
+  [{:keys [verified touched]} e entry]
+  (let [pair [(:event/id e) (key-id (:key entry))]]
+    (and (contains? verified pair)
+         (or (not (:touch entry)) (contains? touched pair)))))
 
 (defn- genesis-candidates
   "Authorities assertions with no authorities assertion among their
@@ -321,13 +325,36 @@
   [sigs ticket e]
   (let [v (get-in e [:event/body :fact/value])]
     (and (authorities-value? v)
-         (= ticket (register-id (roots v)))
-         (some #(= (:event/actor e) (:actor %)) v)
-         (every? #(signed-as? sigs e %) v))))
+         (= ticket (register-id (roots (entries v))))
+         (some #(= (:event/actor e) (:actor %)) (entries v))
+         (every? #(signed-as? sigs e %) (entries v)))))
+
+(defn- needed
+  "How many distinct authorities must sign an edit of `path` under the
+  authorities value `auth`."
+  [path auth]
+  (if (= path path-authorities) (:threshold auth 1) 1))
+
+(defn- signers
+  "The authority entries of `auth` whose signatures on `e` count: verified,
+  touched where demanded, and not revoked."
+  [sigs revoked e auth]
+  (into #{} (filter #(and (signed-as? sigs e %)
+                          (not (contains? revoked [(:event/id e) (:key %)]))))
+        (entries auth)))
+
+(defn- counts?
+  "Whether `signed`, the counting signers of edit `e`, make it count: one
+  of them under the event's actor, and as many as the path needs."
+  [e path auth signed]
+  (and (some #(= (:event/actor e) (:actor %)) signed)
+       (<= (needed path auth) (count signed))))
 
 (defn- credit-pass
-  "One topological pass: which edits count, given the edits already
-  `revoked`. Returns {:credited {id entry} :auth {id authority-set}}."
+  "One topological pass: which edits count, given the signatures already
+  `revoked` as [event-id key] pairs. Returns {:credited {id #{entry}}
+  :auth {id authorities-value}}, :credited holding each counted edit's
+  counting signers."
   [{:keys [ancestry order genesis]} sigs revoked]
   (reduce
    (fn [{:keys [credited] :as acc} e]
@@ -337,17 +364,16 @@
                                     (= path-authorities (get-in % [:event/body :fact/path])))
                               (map (:by-id acc) (ancestry id)))
            auth (resolve-value path-authorities ancestry auth-edits)
-           entry (cond
-                   (= id (:event/id genesis)) (first (filter #(= (:event/actor e) (:actor %))
-                                                             (get-in e [:event/body :fact/value])))
-                   (or (nil? genesis)
-                       (contains? revoked id)
-                       (not (contains? (ancestry id) (:event/id genesis)))
-                       (not (valid-value? path (get-in e [:event/body :fact/value]))))
-                   nil
-                   :else (signing-entry sigs e auth))]
+           signed (cond
+                    (= id (:event/id genesis)) (set (entries (get-in e [:event/body :fact/value])))
+                    (or (nil? genesis)
+                        (not (contains? (ancestry id) (:event/id genesis)))
+                        (not (valid-value? path (get-in e [:event/body :fact/value]))))
+                    nil
+                    :else (let [s (signers sigs revoked e auth)]
+                            (when (counts? e path auth s) s)))]
        (cond-> (assoc-in acc [:auth id] auth)
-         entry (assoc-in [:credited id] entry))))
+         signed (assoc-in [:credited id] signed))))
    {:credited {} :auth {} :by-id (into {} (map (juxt :event/id identity)) order)}
    order))
 
@@ -358,83 +384,81 @@
             (let [id (:event/id e)]
               (if (and (contains? credited id)
                        (= path-authorities (get-in e [:event/body :fact/path])))
-                (let [before (set (map :key (get auth id)))
-                      after (set (map :key (get-in e [:event/body :fact/value])))]
+                (let [before (set (map :key (entries (get auth id))))
+                      after (set (map :key (entries (get-in e [:event/body :fact/value]))))]
                   (reduce #(update %1 %2 (fnil conj []) id) acc (set/difference before after)))
                 acc)))
           {} order))
 
 (defn- revoked-by
-  "The counted edits whose signing key a counted change removed without
-  having seen them."
-  [{:keys [ancestry]} {:keys [credited] :as pass}]
+  "The [event-id key] signatures on counted edits whose key a counted
+  change removed without having seen the edit."
+  [{:keys [ancestry genesis]} {:keys [credited] :as pass}]
   (let [removed (removals {:order (vals (:by-id pass))} pass)]
-    (into #{}
-          (keep (fn [[id entry]]
-                  (when (some (fn [r] (and (not= r id) (not (contains? (ancestry r) id))))
-                              (get removed (:key entry)))
-                    id)))
-          credited)))
+    (set (for [[id signed] credited
+               :when (not= id (:event/id genesis))
+               {k :key} signed
+               :when (some (fn [r] (and (not= r id) (not (contains? (ancestry r) id))))
+                           (get removed k))]
+           [id k]))))
 
 (defn- credit
   "The fixpoint of crediting and causal revocation. Revocation only ever
-  grows, so it terminates within one pass per edit; a revocation that a
-  later pass would no longer justify stays, which errs towards counting
+  grows, so it terminates within one pass per signature; a revocation that
+  a later pass would no longer justify stays, which errs towards counting
   less."
   [ctx sigs]
-  (loop [revoked #{} n 0]
-    (let [pass (credit-pass ctx sigs revoked)
-          more (into revoked (revoked-by ctx pass))]
-      (if (or (= more revoked) (> n (count (:order ctx))))
-        (assoc pass :revoked revoked)
-        (recur more (inc n))))))
+  (let [bound (inc (* (count (:order ctx))
+                      (inc (count (set (keep :key (mapcat (comp entries :fact/value :event/body)
+                                                          (:order ctx))))))))]
+    (loop [revoked #{} n 0]
+      (let [pass (credit-pass ctx sigs revoked)
+            more (into revoked (revoked-by ctx pass))]
+        (if (or (= more revoked) (> n bound))
+          (assoc pass :revoked revoked)
+          (recur more (inc n)))))))
 
 (defn- reason
   "Why edit `e` did not count, for verify's report."
   [{:keys [ancestry genesis]} sigs {:keys [auth revoked]} e]
   (let [id (:event/id e)
         path (get-in e [:event/body :fact/path])
-        claimed (filter #(= (:event/actor e) (:actor %)) (get auth id))]
+        claimed (filter #(= (:event/actor e) (:actor %)) (entries (get auth id)))
+        verified? #(contains? (:verified sigs) [id (key-id (:key %))])]
     (cond
       (nil? genesis) :register/no-genesis
-      (contains? revoked id) :register/revoked
       (not (contains? (ancestry id) (:event/id genesis))) :register/before-genesis
       (not (valid-value? path (get-in e [:event/body :fact/value]))) :register/malformed-value
       (empty? claimed) :register/not-an-authority
-      (some #(and (contains? (:verified sigs) [id (sidecar-fingerprint (:key %))])
-                  (:touch %)
-                  (not (contains? (:touched sigs) [id (sidecar-fingerprint (:key %))])))
+      (some #(contains? revoked [id (:key %)]) claimed) :register/revoked
+      (some #(and (verified? %) (:touch %)
+                  (not (contains? (:touched sigs) [id (key-id (:key %))])))
             claimed) :register/untouched
-      (some #(contains? (:verified sigs) [id (sidecar-fingerprint (:key %))]) claimed)
-      :register/post-quantum-missing
+      (some #(signed-as? sigs e %) claimed) :register/below-threshold
       :else :register/bad-signature)))
 
 (defn fold
   "The register a derivation at `at` runs against.
 
   `opts`:
-    :ticket       the register ticket's id
-    :events       its events
-    :verified     set of [event-id sidecar-fpr]: SSHSIG sidecars that
-                  verify over the event's bytes against the key with that
-                  fingerprint, in the tik-event namespace
-    :touched      the subset whose security key reported user presence
-    :pq-verified  set of [event-id pq-fpr]: ML-DSA-65 sidecars that verify
-    :pq-required? (fn [instant]) -> whether the signature policy demands
-                  a post-quantum signature for an event claimed then
-    :at           the instant (nil: every event)
+    :ticket    the register ticket's id
+    :events    its events
+    :verified  set of [event-id key-id]: signatures that verify over the
+               event's bytes against the key `key-id` names, in the
+               tik-event namespace
+    :touched   the subset whose security key reported user presence
+    :at        the instant (nil: every event)
 
-  Returns {:genesis id-or-nil :roots [fpr] :authorities [entry]
-  :humans {actor [fpr]} :roles {role {:members [actor]}} :credited #{id}
-  :uncredited [{:event id :actor a :path p :reason kw}]
-  :problems [{:reason kw ...}]}."
-  [{:keys [ticket events verified touched pq-verified pq-required? at]}]
+  Returns {:genesis id-or-nil :roots [fpr] :threshold n
+  :authorities [entry] :humans {actor [fpr]} :roles {role {:members
+  [actor]}} :credited #{id} :uncredited [{:event id :actor a :path p
+  :reason kw}] :problems [{:reason kw ...}]}."
+  [{:keys [ticket events verified touched at]}]
   (let [events (at-or-before (red/dedupe-events events) at)
         ancestry (ancestor-index events)
         order (filterv #(contains? ancestry (:event/id %)) (red/order events))
         edits (filterv edit? order)
-        sigs {:verified (set verified) :touched (set touched)
-              :pq-verified (set pq-verified) :pq-required? (or pq-required? (constantly false))}
+        sigs {:verified (set verified) :touched (set touched)}
         candidates (genesis-candidates ancestry edits)
         good (filterv #(genesis-ok? sigs ticket %) candidates)
         genesis (when (= 1 (count (distinct (map #(get-in % [:event/body :fact/value]) good))))
@@ -444,11 +468,12 @@
         credited (:credited pass)
         counted (filterv #(contains? credited (:event/id %)) edits)
         value-of (fn [path] (resolve-value path ancestry (filter #(= path (get-in % [:event/body :fact/path])) counted)))
-        authorities (or (value-of path-authorities) [])
+        auth (value-of path-authorities)
         role-paths (into (sorted-set) (keep #(role-of (get-in % [:event/body :fact/path]))) counted)]
     {:genesis (:event/id genesis)
-     :roots (if genesis (roots (get-in genesis [:event/body :fact/value])) [])
-     :authorities authorities
+     :roots (if genesis (roots (entries (get-in genesis [:event/body :fact/value]))) [])
+     :threshold (:threshold auth)
+     :authorities (entries auth)
      :humans (or (value-of path-humans) {})
      :roles (into (sorted-map) (for [r role-paths] [r {:members (value-of (role-path r))}]))
      :credited (set (keys credited))
