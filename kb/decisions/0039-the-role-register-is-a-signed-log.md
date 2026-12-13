@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-11-25
 title: The role register is a log of edits signed by authorities its genesis names, and a role a definition reserves for humans refuses agent actors
 supersedes: null
@@ -10,7 +10,10 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-11-25. Not accepted and not implemented. ADR 0038
+Proposed on 2026-11-25 and accepted by the maintainer on 2026-12-10,
+together with the answers under "Resolved questions" (2026-12-13).
+Steps 1 and 2 of the landing order under "Consequences" are
+implemented; the other steps land in their own pull requests. ADR 0038
 (point 6 and resolved question 6) asks for this decision before agents
 get identities of their own; the maintainer agreed that it lands first.
 Each choice below names the alternatives and why it was taken, ranked by
@@ -38,21 +41,27 @@ signature by a key the register pins for that human.**
    `tik verify`.
 
 2. **The authorities are rooted in the register's genesis and named by
-   key.** The fact `[:register :authorities]` holds a vector of
-   `{:actor "seb" :key "<OpenSSH public key>" :pq-key "<base64 SPKI>"
-   :touch true}`. Its first assertion, the genesis, must carry a valid
+   key.** The fact `[:register :authorities]` holds
+   `{:threshold 1 :authorities [{:actor "seb" :key "<public key>"
+   :touch true} …]}`. Its first assertion, the genesis, must carry a valid
    `tik-event` signature by every key it names. Every later assertion of
-   `[:register :authorities]`, `[:register :humans]` or
-   `[:role … :members]` counts only when signed by a key in the authority
-   set derived from the event's own ancestors. A key whose entry sets
+   `[:register :humans]` or `[:role … :members]` counts only when signed
+   by a key in the authority set derived from the event's own ancestors,
+   under that authority's actor name. A later assertion of
+   `[:register :authorities]` also needs signatures by as many distinct
+   authorities of that set as its threshold names. The threshold is 1
+   from the start, so a second maintainer can raise it without migrating
+   the register; it lies between 1 and the number of authorities, and it
+   does not enter the register's id. A key whose entry sets
    `:touch true` counts only with the security key's user-presence flag,
    which `tik.sshsig` already reads (`src/tik/sshsig.clj`, namespace
    docstring). Authority keys are verified against the register itself
    and never against `actors`, so appending a line to `actors` cannot
    create an authority.
 
-   **A removal revokes causally.** An edit signed by a key counts only if
-   it is an ancestor of every authority change that removes that key.
+   **A removal revokes causally.** A signature by a key counts on an edit
+   only if the edit is an ancestor of every authority change that removes
+   that key.
    Edits the removal saw keep counting, which is ADR 0010's prospective
    revocation; an edit the removed key made on a fork from older heads,
    concurrent with or after the removal, counts for nothing however it
@@ -146,14 +155,17 @@ signature by a key the register pins for that human.**
    register to `tik register init`; a store that keeps an unsigned
    `roles.edn` derives under it as today, with the note above.
 
-8. **Register signatures follow ADR 0036 without a path of their own.**
-   Register edits are events, so `signatures.edn` applies to them like
-   to any other: after `:from`, an edit counts only when both its
-   SSHSIG and its ML-DSA-65 sidecar verify. The ML-DSA half is checked
-   against the authority's `:pq-key` in the register, never against
-   `pq-signers`, for the same reason point 2 ignores `actors`. An
-   authority entry without `:pq-key` cannot edit after `:from`, and the
-   genesis of a register minted under a policy carries both halves.
+8. **Register signatures follow ADR 0055 without a path of their own.**
+   Register edits are events, so they carry the single mandatory
+   composite signature ADR 0055 gives every event, in the `tik-event`
+   context, and an authority entry's `:key` holds the authority's
+   composite public key. The signature is checked against the key the
+   register names, never against `actors`, for the reason point 2 gives.
+   Until ADR 0055's composite lands, the register verifies today's SSHSIG
+   sidecars, and one function, `tik.register/key-id`, maps an authority's
+   key to the identity a verified signature is reported under, so the
+   switch to the composite changes that function and the caller's
+   verification and nothing in the register's rules.
 
 9. **A later dispatcher is a scoped delegation from an authority.** An
    ADR 0037-shaped `:delegation` whose `:delegation/facts` names only
@@ -189,11 +201,13 @@ that does not parse or validate, so a malformed register in a bundle
 silently falls back to the definition's members, where the CLI's
 docstring calls that fallback a widening of authority.
 
-Neither store this machine holds has a register: on 2026-11-25 there was
+On 2026-11-25 neither store this machine held had a register: there was
 no `roles.edn` in `~/git/github.com/metio/.tik` nor in
-`~/git/git.infra.run/.tik` (checked read-only with `test -e`). Migration
-therefore changes nothing for either store until the first role is
-written.
+`~/git/git.infra.run/.tik` (checked read-only with `test -e`). Since
+2026-12-12 the metio store holds
+`{:worker {:members ["claude-mini" "mac-mini-claude-worker"]}}` in
+`roles.edn` (read on the Mac mini on 2026-12-13 at 55c938356), which
+`tik register init` imports.
 
 ### Why the file is not enough
 
@@ -297,15 +311,17 @@ signature rule with a negative case:
    role is `:humans`; a definition without `:admits` hashes as before
    (golden).
 2. **The register reader, pure.** A `tik.register` namespace taking the
-   register's events and the set of `[event-id key-fingerprint]` pairs
-   that verified, and answering the authorities, the humans and the
+   register's events and the set of `[event-id key-id]` pairs that
+   verified, and answering the authorities, the humans and the
    roles at an instant. Tests: a genesis missing one root's signature
    credits nothing; an edit by a non-authority, by an unknown key, and
    by an untouched signature where `:touch` is set each count for
    nothing; an edit the removal descends from keeps counting; a forked
    edit by a removed key does not; a conflict resolves to the
    intersection; `--at` before and after an edit; an agent named in a
-   `:humans` role is dropped.
+   `:humans` role is dropped; an authority change below the threshold
+   counts for nothing, and a removal takes away only the removed key's
+   signature.
 3. **CLI resolution and the commands.** `role-register` resolves the
    register and falls back to `roles.edn` with the note;
    `tik register init` and `tik register pin`; `tik roles add/remove`
@@ -324,14 +340,20 @@ signature rule with a negative case:
    refusal of a malformed register. Tests: tampered edit, missing
    genesis signature, wrong pin, each failing both `verify.sh` and
    `rederive`.
-7. **Post-quantum.** `:pq-key` in authority entries and the policy check
-   of point 8, tested with an OpenSSL-made ML-DSA-65 signature and its
-   negatives: missing sidecar after `:from`, sidecar by a key that is
-   not the authority's.
+7. **Composite signatures.** When ADR 0055's composite signs events,
+   `key-id` and the caller's verification switch to it, as point 8
+   describes. Tests: a register edit with a valid composite counts; one
+   with a composite by a key that is not the authority's does not.
 8. **In the metio store, through tickets:** `tik register init` with the
-   maintainer's security key, then `:admits :humans` on `:maintainer` in
-   every metio definition through the version-bump gate, which routes
-   only new tickets (ADR 0038 resolved question 7).
+   maintainer's daily security key, touch required, and an offline backup
+   security key as a second root, then `:admits :humans` on `:maintainer`
+   in every metio definition through the version-bump gate, which routes
+   only new tickets (ADR 0038 resolved question 7). The maintainer signs
+   the genesis himself. Before init, the implementation settles how
+   ADR 0055's composite maps onto a security key: OpenSSH's security-key
+   types are Ed25519 and P-256 only (`sk-ssh-ed25519`,
+   `sk-ecdsa-sha2-nistp256`), so the ML-DSA half may have to live off
+   the key.
 
 Step 3 also rewrites the register section of
 `docs/content/authoring/roles-and-authority.md`, which documents
@@ -351,8 +373,8 @@ and needs only `tik.register` from step 2.
   replicas share only the event set, and scoping a dispatcher to some
   roles would need every verifier to diff against the previous file,
   which it does not have. Events give history, union merge, delegation
-  through the existing attestation machinery and the ADR 0036 policy
-  without a second signing path.
+  through the existing attestation machinery and the signature every
+  event carries, without a second signing path.
 - **Register edits as attestations on the identity registry.** It would
   reuse the registry scan and the bundle's `identity/` directory. It is
   declined because the identity registry is any ticket pinned to its
@@ -388,29 +410,31 @@ and needs only `tik.register` from step 2.
   union grants what one authority withheld. The intersection does
   neither.
 
-## Open questions
+## Resolved questions
 
-1. **Where the pin lives for automation.** `tik-merge` and `tik-infra` run
-   on the maintainer's machine and can read the user's configuration; a
-   CI job verifying a bundle would pass `--expect-register-root`. Is a
-   per-user file keyed by store path acceptable, or should the pin travel
-   with the scripts?
-2. **A threshold for authority changes.** With one maintainer, one
-   authority signature changes the authority set. Should
-   `[:register :authorities]` carry a threshold from the start, so that a
-   second maintainer can later require two signatures to change it?
-3. **A second root key.** Should the metio register enrol an offline
-   backup security key as a second root at `init`, since losing the only
-   root key loses the register?
-4. **`:touch true` for the metio authority.** Proposed yes, matching
-   ADR 0037's setting for delegations.
-5. **Authenticated credit in derivation.** Point 6 changes what
-   `[:signed-by]` means for opted-in roles. Is the cost of a signature
-   check per maintainer fact in every lens acceptable, or should it stay
-   a `verify` rule?
-6. **Undeclared roles default to `:humans`.** It is the secure default and
-   means `request`'s `:handlers` cannot take a register-added agent until
-   a definition version declares it. Is that the intended friction?
-7. **Rung-1 key grants into the register.** Should the follow-up ADR that
-   moves `actors` into the same log come before the shared server, or
-   after?
+The maintainer answered these on 2026-12-13.
+
+1. **Where the pin lives for automation.** In a per-user file keyed by
+   store; CI passes `--expect-register-root`. Under ADR 0050's server
+   mode (its phase 2) the register root is one of the trust inputs a
+   replica pins.
+2. **A threshold for authority changes.** `[:register :authorities]`
+   carries a threshold from the start, set to 1, so a second maintainer
+   can raise it without migrating the register (point 2).
+3. **A second root key.** The metio register enrols an offline backup
+   security key as a second root at `tik register init` (step 8).
+4. **`:touch true` for the metio authority.** Yes.
+5. **Authenticated credit in derivation.** It runs in derivation, as
+   point 6 says, with signature checks cached by event id and sidecar.
+   Its cost is measured on the metio store during implementation.
+6. **Undeclared roles default to `:humans`.** Yes. A new role that admits
+   agents therefore needs a definition version declaring it
+   `:admits :agents` or `:anyone`, which is the intended friction even
+   with many small roles created often.
+7. **Rung-1 key grants into the register.** `actors` moves into the same
+   signed log after metio's phase 1 and before the hosted phase 3:
+   ADR 0050 phase 2's exit requires a replica to refuse a forged `actors`
+   line on the server.
+
+Point 8 was rewritten on the same day for ADR 0055, which replaces
+ADR 0036's SSHSIG plus ML-DSA-65 sidecar with one composite signature.
