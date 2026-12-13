@@ -297,3 +297,136 @@
 (deftest the-deploy-key-reaches-ssh-quoted
   (is (= "ssh -i '/a b/it'\\''s' -o IdentitiesOnly=yes -o BatchMode=yes"
          (ex/ssh-command "/a b/it's"))))
+
+;; ------------------------------------------------------------ packed tickets
+
+(defn- ticket-tree
+  "The file names of `ticket`'s events directory in the commit `rev` of
+  `repo`."
+  [repo rev ticket]
+  (set (map #(last (str/split % #"/"))
+            (remove str/blank?
+                    (str/split-lines (git! repo "ls-tree" "-r" "--name-only" rev "--"
+                                           (str "tickets/" ticket "/events")))))))
+
+(defn- pack-names
+  "The pack and index names among `names`."
+  [names]
+  (set (filter #(re-matches #"events(\.[0-9a-f]{64})?\.pack|events\.pack\.idx" %) names)))
+
+(defn- loose-names [names]
+  (set (filter #(re-matches #"sha256-[0-9a-f]{64}\.edn" %) names)))
+
+(defn- disk-names
+  "The file names of `ticket`'s events directory in the store at `root`."
+  [root ticket]
+  (set (map #(.getName ^File %) (.listFiles (h/events-dir root ticket)))))
+
+(defn- remote-status
+  "`tik status` of `ticket` in a fresh clone of `remote`: the clone
+  reads the ticket from what the remote holds alone."
+  [remote ticket]
+  (let [c (io/file (h/temp-dir! "tik-export-clone") "c")]
+    (git! (.getParentFile c) "clone" "--quiet" (str remote) (str c))
+    (:out (tik! c "status" ticket))))
+
+(deftest a-ticket-packed-before-its-first-export-reaches-the-remote
+  (let [{:keys [root remote]} (fixture!)
+        t (new-ticket! root "packed early")
+        _ (tik! root "set" t "x=1")
+        _ (tik! root "pack" t)
+        r (export! root)
+        names (ticket-tree remote "main" t)]
+    (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+    (is (empty? (:ignored r)) (pr-str (:ignored r)))
+    (is (= (pack-names (disk-names root t)) (pack-names names)) (pr-str names))
+    (is (= 2 (count (pack-names names))) (pr-str names))
+    (is (str/includes? (remote-status remote t) "x") "the remote alone holds every event")
+    (is (= {:outcome :nothing :push :none} (select-keys (export! root) [:outcome :push])))))
+
+(deftest packing-an-exported-ticket-replaces-its-loose-files-on-the-remote
+  (let [{:keys [root remote]} (fixture!)
+        t (new-ticket! root "packed late")
+        _ (tik! root "set" t "x=1")
+        _ (export! root)
+        _ (is (= 2 (count (loose-names (ticket-tree remote "main" t)))))
+        _ (tik! root "set" t "y=2")
+        _ (tik! root "pack" t)
+        r (export! root)
+        names (ticket-tree remote "main" t)]
+    (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+    (is (empty? (:ignored r)) (pr-str (:ignored r)))
+    (is (empty? (loose-names names)) (pr-str names))
+    (is (= (pack-names (disk-names root t)) (pack-names names)) (pr-str names))
+    (is (str/blank? (git! root "status" "--porcelain" "--" "tickets")))
+    (let [s (remote-status remote t)]
+      (is (and (str/includes? s "x") (str/includes? s "y")) s))
+    (testing "a repack after more writes replaces the pack"
+      (tik! root "set" t "z=3")
+      (export! root)
+      (tik! root "pack" t)
+      (let [r (export! root)
+            names (ticket-tree remote "main" t)]
+        (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+        (is (empty? (:ignored r)) (pr-str (:ignored r)))
+        (is (= (pack-names (disk-names root t)) (pack-names names)) (pr-str names))
+        (is (empty? (loose-names names)) (pr-str names))
+        (is (str/includes? (remote-status remote t) "z"))))))
+
+(deftest an-event-file-removed-without-a-pack-is-never-committed-or-pushed
+  (let [{:keys [root remote]} (fixture!)
+        t (new-ticket! root "losing an event")
+        _ (tik! root "set" t "x=1")
+        _ (export! root)
+        tip (git! remote "rev-parse" "main")
+        ^File ev (first (filter #(str/ends-with? (.getName ^File %) ".edn")
+                                (.listFiles (h/events-dir root t))))]
+    (.delete ev)
+    (testing "the export leaves the removal alone"
+      (let [r (export! root)]
+        (is (= :nothing (:outcome r)) (pr-str r))
+        (is (some #(str/ends-with? (:path %) (.getName ev)) (:ignored r)) (pr-str (:ignored r)))
+        (is (= tip (git! remote "rev-parse" "main")))))
+    (testing "and refuses to push a commit that makes it"
+      (git! root "rm" "--quiet" "--cached" "--" (str "tickets/" t "/events/" (.getName ev)))
+      (git! root "-c" "user.name=x" "-c" "user.email=x@example.org" "commit" "--quiet" "-m" "drop")
+      (let [r (export! root)]
+        (is (= :refused (:push r)) (pr-str r))
+        (is (= tip (git! remote "rev-parse" "main")))))))
+
+(deftest a-remote-adding-loose-events-the-store-holds-packed-is-merged
+  (let [{:keys [root remote other]} (fixture!)
+        t (new-ticket! root "packed here, loose there")
+        _ (tik! root "set" t "x=1")
+        ;; another writer pushes the same events loose before the export ran
+        _ (let [dst (io/file other "tickets" t "events")]
+            (.mkdirs dst)
+            (doseq [^File f (.listFiles (h/events-dir root t))]
+              (io/copy f (io/file dst (.getName f)))))
+        _ (push-other! other "the same ticket, loose")
+        _ (tik! root "pack" t)
+        r (export! root)]
+    (is (= :pushed (:push r)) (pr-str r))
+    (is (= (git! root "rev-parse" "HEAD") (git! remote "rev-parse" "main")))
+    (testing "the next run folds the remote's loose copies into the pack"
+      (let [r (export! root)
+            names (ticket-tree remote "main" t)]
+        (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+        (is (empty? (loose-names names)) (pr-str names))
+        (is (= (pack-names (disk-names root t)) (pack-names names)) (pr-str names))
+        (is (str/blank? (git! root "status" "--porcelain" "--" "tickets")))))))
+
+(deftest a-remote-adding-a-packed-ticket-is-admitted-event-by-event
+  (let [{:keys [root remote other]} (fixture!)
+        t (new-ticket! other "packed elsewhere")
+        _ (tik! other "set" t "x=1")
+        _ (tik! other "pack" t)
+        _ (push-other! other "a packed ticket")
+        _ (new-ticket! root "ours")
+        r (export! root)]
+    (is (= :pushed (:push r)) (pr-str r))
+    (is (str/includes? (:out (tik! root "status" t)) "x") "the store holds the remote's events")
+    (is (= (git! root "rev-parse" "HEAD") (git! remote "rev-parse" "main")))
+    (let [r2 (export! root)]
+      (is (not (#{:refused :failed} (:push r2))) (pr-str r2))
+      (is (str/includes? (remote-status remote t) "x")))))

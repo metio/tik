@@ -83,7 +83,7 @@
                                 (str "tickets/" u "/events/sha256-" (str/join (repeat 64 "b")) ".edn")
                                 (str "processes/by-hash/sha256-" h ".edn")])]
     (is (str/starts-with? m "tik export: 2 event(s) on 2 ticket(s) (0b0a6e2c, 0b0a6e2c)\n\n") m)
-    (is (str/includes? m (str "- " t ": 1 event(s), 1 sidecar or blob file(s)")) m)
+    (is (str/includes? m (str "- " t ": 1 event(s), 1 sidecar, blob or pack file(s)")) m)
     (is (str/includes? m (str "- " u ": 1 event(s)\n")) m)
     (is (str/includes? m "1 archived definition file(s)") m)))
 
@@ -100,7 +100,7 @@
   (testing "a raw diff and what it may carry"
     (let [entries (plan/raw-diff (str ":000000 100644 " (str/join (repeat 40 "0")) " " (str/join (repeat 40 "1"))
                                       " A\u0000tickets/" t "/events/sha256-" h ".edn\u0000"))]
-      (is (= [{:status "A" :blob (str/join (repeat 40 "1")) :path (str "tickets/" t "/events/sha256-" h ".edn")}]
+      (is (= [{:status "A" :mode "100644" :blob (str/join (repeat 40 "1")) :path (str "tickets/" t "/events/sha256-" h ".edn")}]
              entries))
       (is (nil? (plan/only-additions-problem entries)))
       (is (plan/only-additions-problem [{:status "M" :path (str "tickets/" t "/events/sha256-" h ".edn")}]))
@@ -109,3 +109,65 @@
     (is (plan/push-rejected? "! [rejected]        HEAD -> main (fetch first)"))
     (is (plan/push-rejected? " ! [rejected] HEAD -> main (non-fast-forward)"))
     (is (not (plan/push-rejected? "fatal: Could not read from remote repository.")))))
+
+(deftest packs-and-their-index-are-exportable
+  (let [pack (str "tickets/" t "/events/events." h ".pack")
+        idx (str "tickets/" t "/events/events.pack.idx")]
+    (is (plan/exportable? pack))
+    (is (plan/exportable? idx))
+    (is (= (str "sha256-" h) (plan/address-of pack)))
+    (is (nil? (plan/address-of idx)) "the index is rewritten by every repack")
+    (is (= t (plan/ticket-of pack)))
+    (is (not (plan/event-path? pack)))
+    (is (not (plan/exportable? (str "tickets/" t "/events/events.pack"))))
+    (is (not (plan/exportable? (str "tickets/" t "/events/events." h ".pack.tmp"))))))
+
+(deftest a-pack-change-may-remove-only-what-the-ticket-still-holds
+  (let [ev (fn [c] (str "sha256-" (str/join (repeat 64 c))))
+        dir (str "tickets/" t "/events/")
+        loose (fn [c] (str dir (ev c) ".edn"))
+        pack (fn [c] (str dir "events." (str/join (repeat 64 c)) ".pack"))
+        idx (str dir "events.pack.idx")
+        index (fn [c & ids] {:pack (str "sha256-" (str/join (repeat 64 c)))
+                             :entries (mapv (fn [i] {:id (ev i) :offset 0 :length 1}) ids)})
+        view (fn [paths index] (constantly {:paths paths :index index}))
+        loose-only (view [(loose "b") (loose "c")] nil)
+        packed (view [(pack "d") idx] (index "d" "b" "c"))]
+    (testing "packing a ticket's event files"
+      (is (nil? (plan/pack-changes-problem
+                 [{:status "D" :path (loose "b")} {:status "D" :path (loose "c")}
+                  {:status "A" :path (pack "d")} {:status "A" :path idx}]
+                 loose-only packed))))
+    (testing "a repack that folds a newer event in"
+      (is (nil? (plan/pack-changes-problem
+                 [{:status "D" :path (pack "d")} {:status "M" :path idx}
+                  {:status "A" :path (pack "e")} {:status "D" :path (loose "f")}]
+                 (view [(pack "d") idx (loose "f")] (index "d" "b" "c"))
+                 (view [(pack "e") idx] (index "e" "b" "c" "f"))))))
+    (testing "an event file removed that no pack holds"
+      (is (str/includes? (str (plan/pack-changes-problem
+                               [{:status "D" :path (loose "c")}]
+                               loose-only (view [(loose "b")] nil)))
+                         "1 event(s) it held would be gone")))
+    (testing "an index naming a pack the tree lacks"
+      (is (str/includes? (str (plan/pack-changes-problem
+                               [{:status "D" :path (loose "b")} {:status "D" :path (loose "c")}
+                                {:status "A" :path idx}]
+                               loose-only (view [idx] (index "d" "b" "c"))))
+                         "names a pack it lacks")))
+    (testing "an index that is no pack index"
+      (is (plan/pack-changes-problem [{:status "A" :path idx} {:status "A" :path (pack "d")}]
+                                     (view [] nil) (view [(pack "d") idx] [:not :an :index]))))
+    (testing "anything else removed or rewritten"
+      (is (plan/pack-changes-problem [{:status "M" :path (loose "b")}] loose-only loose-only))
+      (is (plan/pack-changes-problem [{:status "M" :path (pack "d")}] packed packed))
+      (is (plan/pack-changes-problem [{:status "D" :path (str "tickets/" t "/blobs/" (ev "b"))}]
+                                     loose-only loose-only))
+      (is (plan/pack-changes-problem [{:status "D" :path "actors"}] loose-only loose-only)))))
+
+(deftest status-changes-are-what-a-pack-leaves-in-a-checkout
+  (let [p (str "tickets/" t "/events/sha256-" h ".edn")
+        idx (str "tickets/" t "/events/events.pack.idx")]
+    (is (= [{:status "D" :path p :xy " D"} {:status "M" :path idx :xy "M "}]
+           (plan/status-changes [{:xy " D" :path p} {:xy "M " :path idx}
+                                 {:xy "??" :path idx} {:xy " M" :path "README.md"}])))))

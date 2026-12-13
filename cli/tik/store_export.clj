@@ -14,21 +14,28 @@
   1. Commit. The new exportable files of the checkout (`git status`,
      tik.export-plan/new-files) become one commit, authored by the
      store's actor, with a message naming each ticket and its event
-     count. Nothing else is staged, and somebody else's staged change
-     stays staged and out of the commit (`git commit --only`). Nothing
-     new, no commit.
+     count. What `tik pack` did to a ticket joins it: the event files
+     it folded into a pack and the pack a repack replaced are removed,
+     the rewritten index is staged, as long as the ticket still holds
+     every event it held at HEAD (tik.export-plan/pack-changes-problem).
+     Nothing else is staged, and somebody else's staged change stays
+     staged and out of the commit (`git commit --only`). Nothing new, no
+     commit.
   2. Push, plainly: never --force or --force-with-lease. Before pushing,
      everything between what the remote last held and HEAD must add
-     exportable files, so the job never pushes a change outside the
-     store's ticket files, whoever committed it.
+     exportable files or be such a pack change, so the job never pushes
+     a change outside the store's ticket files, nor one that loses an
+     event, whoever committed it.
   3. A push the remote refuses because it moved is answered by a fetch,
      never a rebase of the store's checkout. The remote's new commits
      must descend from what it held before (a rewritten remote is
      refused loudly) and may only add ticket files the store accepts:
      the files the store lacks are copied out of the remote's tree into
      a scratch directory and imported through the admission gate
-     (`tik import --verify`, ADR 0050 part 3); only once every one of
-     them is in the store with the remote's bytes does a merge commit
+     (`tik import --verify`, ADR 0050 part 3), a pack unpacked into its
+     event files first; only once every one of them is in the store with
+     the remote's bytes, or is an event file or pack whose every event
+     the store holds in a pack of its own, does a merge commit
      join the remote's tip, built in a scratch index so the checkout is
      never switched. Then the push is tried again.
 
@@ -41,7 +48,8 @@
             [tik.canonical :as canonical]
             [tik.cli-core :refer [call-with-temp-dir]]
             [tik.export-plan :as plan]
-            [tik.pipeline-run :as run])
+            [tik.pipeline-run :as run]
+            [tik.store.file :as fstore])
   (:import (java.io File)
            (java.nio.file Files)
            (java.util.concurrent LinkedBlockingQueue TimeUnit)))
@@ -92,6 +100,14 @@
    (let [r (git args env)]
      (if (ok? r) (str/trim (str (:out r))) (stop! :failed (why what r))))))
 
+(defn- git-out!
+  "The stdout of the git call `args` as git wrote it, or a stop with
+  :failed. Output whose first field may begin with a space, such as
+  `git status --porcelain`, must not be trimmed."
+  [git what args]
+  (let [r (git args)]
+    (if (ok? r) (str (:out r)) (stop! :failed (why what r)))))
+
 (defn- rev
   "The commit `name` names, or nil."
   [git name]
@@ -124,28 +140,101 @@
 
 ;; ------------------------------------------------------------ commit
 
+(defn- parse-index
+  "The parsed pack index `s`, or ::unreadable."
+  [s]
+  (try (canonical/parse (str s)) (catch Exception _ ::unreadable)))
+
+(defn- tree-view
+  "A function of a ticket to {:paths :index}: its events directory in
+  the commit `rev`, for tik.export-plan/pack-changes-problem."
+  [git rev]
+  (fn [t]
+    (let [dir (str "tickets/" t "/events")
+          paths (plan/nul-fields (git! git "ls-tree" ["ls-tree" "-r" "-z" "--name-only" rev "--" dir]))
+          idx (str dir "/events.pack.idx")]
+      {:paths paths
+       :index (when (some #{idx} paths)
+                (parse-index (git! git "cat-file" ["cat-file" "blob" (str rev ":" idx)])))})))
+
+(defn- disk-view
+  "A function of a ticket to {:paths :index}: its events directory as
+  the checkout at `root` holds it."
+  [root]
+  (fn [t]
+    (let [dir (str "tickets/" t "/events")
+          fs (filter #(.isFile ^File %) (or (.listFiles (io/file (str root) dir)) []))
+          idx (io/file (str root) dir "events.pack.idx")]
+      {:paths (mapv #(str dir "/" (.getName ^File %)) fs)
+       :index (when (.isFile idx) (parse-index (slurp idx)))})))
+
+(defn- pack-changes
+  "The changes of `status` a pack made that one commit may carry: per
+  ticket, its removed or rewritten event files, packs and index, with
+  the new packs and index it added, when the ticket still holds every
+  event it held at HEAD (`before`) as the checkout holds it (`after`).
+  Returns {:change [diff entries] :withheld #{paths}}, :withheld being
+  the new packs and index of a ticket whose change would lose events,
+  which stay out of the commit with the rest of that change."
+  [status add before after]
+  (let [changes (plan/status-changes status)
+        ticket (comp :ticket plan/events-file :path)
+        packish (filter (fn [p] (let [f (plan/events-file p)] (or (:pack f) (:index f)))) add)
+        tickets (distinct (concat (map ticket changes) (map (comp :ticket plan/events-file) packish)))]
+    (reduce (fn [acc t]
+              (let [cs (filter #(= t (ticket %)) changes)
+                    as (filter #(= t (:ticket (plan/events-file %))) packish)
+                    entries (concat cs (map (fn [p] {:status "A" :path p}) as))]
+                (if (plan/pack-changes-problem entries before after)
+                  (update acc :withheld into as)
+                  (update acc :change into cs))))
+            {:change [] :withheld #{}}
+            tickets)))
+
 (defn- commit-step
-  "Commit the checkout's new exportable files. Returns {:outcome
-  :committed|:nothing :files n :events n :ignored [entries]}."
-  [git cfg]
-  (let [{:keys [add ignored]} (plan/new-files
-                               (plan/status-entries
-                                (git! git "status" ["status" "--porcelain=v1" "-z" "--no-renames"
-                                                    "--untracked-files=all" "--"
-                                                    "tickets" "processes/by-hash"])))
-        base {:ignored ignored}]
-    (if (empty? add)
+  "Commit the checkout's new exportable files, and what `tik pack` did
+  to a ticket's event files when the ticket keeps every event it held.
+  Returns {:outcome :committed|:nothing :files n :events n :ignored
+  [entries]}."
+  [git root cfg]
+  (let [status (plan/status-entries
+                (git-out! git "status" ["status" "--porcelain=v1" "-z" "--no-renames"
+                                    "--untracked-files=all" "--"
+                                    "tickets" "processes/by-hash"]))
+        {:keys [add ignored]} (plan/new-files status)
+        head (rev git "HEAD")
+        {:keys [change withheld]} (pack-changes status add
+                                                 (if head (tree-view git head) (constantly {:paths []}))
+                                                 (disk-view root))
+        add (vec (remove withheld add))
+        changed (set (map :path change))
+        removed (vec (sort (keep #(when (= "D" (:status %)) (:path %)) change)))
+        rewritten (vec (sort (keep #(when (= "M" (:status %)) (:path %)) change)))
+        base {:ignored (into (vec (remove #(changed (:path %)) ignored))
+                             (filter #(withheld (:path %)) status))}
+        staged (into add rewritten)
+        all (vec (sort (concat staged removed)))]
+    (if (empty? all)
       (assoc base :outcome :nothing :files 0)
-      (with-pathspec-file
-        add
-        (fn [pf]
-          (git! git "add" ["add" (str "--pathspec-from-file=" pf) "--pathspec-file-nul"])
-          (git! git "commit" (into (identity-config cfg)
-                                   ["commit" "--quiet" "--only"
-                                    (str "--pathspec-from-file=" pf) "--pathspec-file-nul"
-                                    "--message" (plan/commit-message add)]))
-          (assoc base :outcome :committed :files (count add)
-                 :events (count (filter plan/event-path? add))))))))
+      (do
+        (when (seq staged)
+          (with-pathspec-file
+            staged
+            #(git! git "add" ["add" (str "--pathspec-from-file=" %) "--pathspec-file-nul"])))
+        (when (seq removed)
+          (with-pathspec-file
+            removed
+            #(git! git "rm" ["rm" "--cached" "--quiet" "--ignore-unmatch"
+                             (str "--pathspec-from-file=" %) "--pathspec-file-nul"])))
+        (with-pathspec-file
+          all
+          (fn [pf]
+            (git! git "commit" (into (identity-config cfg)
+                                     ["commit" "--quiet" "--only"
+                                      (str "--pathspec-from-file=" pf) "--pathspec-file-nul"
+                                      "--message" (plan/commit-message add removed)]))))
+        (assoc base :outcome :committed :files (count all)
+               :events (count (filter plan/event-path? add)))))))
 
 ;; ------------------------------------------------------------ the remote
 
@@ -187,10 +276,35 @@
           :when (not= want have)]
     (stop! :refused (str "the remote's " p " does not hash to its name (" have ")"))))
 
+(defn- unpack!
+  "Replace each pack below `dir` by the event files it holds, each slice
+  checked against its id, so the admission gate judges a packed event
+  like any other; a pack its index does not describe is dropped and
+  stays missing from the store. Stops with :refused when an index and
+  its pack disagree."
+  [^File dir]
+  (doseq [^File idx (file-seq dir)
+          :when (and (.isFile idx) (= "events.pack.idx" (.getName idx)))
+          :let [evdir (.getParentFile idx)
+                index (try (fstore/read-pack-index evdir) (catch Exception _ nil))]]
+    (when-not (plan/index-ids index)
+      (stop! :refused (str "the remote's " (.relativize (.toPath dir) (.toPath idx)) " is no pack index")))
+    (doseq [{:keys [id] :as entry} (:entries index)]
+      (let [bs (try (fstore/pack-slice evdir index entry)
+                    (catch clojure.lang.ExceptionInfo e
+                      (stop! :refused (str "the remote's pack in " (.relativize (.toPath dir) (.toPath evdir))
+                                           " does not hold what its index lists: " (ex-message e)))))]
+        (Files/write (.toPath (io/file evdir (str id ".edn"))) ^bytes bs
+                     ^"[Ljava.nio.file.OpenOption;" (make-array java.nio.file.OpenOption 0))))
+    (.delete idx))
+  (doseq [^File f (file-seq dir)
+          :when (and (.isFile f) (re-matches #"events\.[0-9a-f]{64}\.pack" (.getName f)))]
+    (.delete f)))
+
 (defn- take-in!
   "Copy the files the remote added that the store lacks into a scratch
-  directory and import them through the admission gate. Stops with
-  :refused unless every one is admitted."
+  directory, unpack its packs and import them through the admission
+  gate. Stops with :refused unless every one is admitted."
   [git import! tip paths]
   (call-with-temp-dir
    "tik-export"
@@ -201,38 +315,64 @@
          (git! git "restore" ["--work-tree" (str dir) "restore" (str "--source=" tip) "--worktree"
                               (str "--pathspec-from-file=" pf) "--pathspec-file-nul"])))
      (check-digests! dir paths)
+     (unpack! dir)
      (let [r (import! dir)]
        (when-not (zero? (long (:exit r)))
          (stop! :refused (str "the admission gate did not admit everything the remote holds"
                               " (tik import --verify exited " (:exit r) "); nothing was merged or pushed")))))))
 
+(defn- index-entries!
+  "Put the remote's `entries` into the index `env` names, each with the
+  mode and object id the remote's tree gives it."
+  [git entries env]
+  (doseq [chunk (partition-all 200 entries)]
+    (git! git "update-index"
+          (into ["update-index" "--add"]
+                (mapcat (fn [{:keys [mode blob path]}] ["--cacheinfo" (str mode "," blob "," path)]))
+                chunk)
+          env)))
+
 (defn- merge-commit!
   "Join the remote's `tip` to HEAD in a commit whose tree is HEAD's plus
-  the remote's `paths`, built in a scratch index from the checkout's
-  files, then stage those files in the checkout's own index too. The
-  checkout is never switched, so no file of the store is written by
-  git."
-  [git cfg head tip paths]
+  the remote's `entries`, built in a scratch index from the objects the
+  remote's tree names, then put them in the checkout's own index too.
+  Each is a file the store holds with those bytes, or an event file or
+  pack whose events the store holds packed otherwise, which the next
+  commit removes again. The checkout is never switched, so no file of
+  the store is written by git."
+  [git cfg head tip entries]
   (let [idx (File/createTempFile "tik-export" ".index")
         env {"GIT_INDEX_FILE" (str idx)}]
     (try
       (.delete idx)
       (git! git "read-tree" ["read-tree" head] env)
-      (let [tree (with-pathspec-file
-                   paths
-                   (fn [pf]
-                     (git! git "add" ["add" (str "--pathspec-from-file=" pf) "--pathspec-file-nul"] env)
-                     (git! git "write-tree" ["write-tree"] env)))
+      (index-entries! git entries env)
+      (let [tree (git! git "write-tree" ["write-tree"] env)
             c (git! git "commit-tree"
                     (into (identity-config cfg)
                           ["commit-tree" tree "-p" head "-p" tip
-                           "-m" (plan/merge-message (:remote cfg) (:branch cfg) tip paths)]))]
+                           "-m" (plan/merge-message (:remote cfg) (:branch cfg) tip (map :path entries))]))]
         (git! git "update-ref" ["update-ref" (str "refs/heads/" (:branch cfg)) c head])
-        (with-pathspec-file
-          paths
-          #(git! git "add" ["add" (str "--pathspec-from-file=" %) "--pathspec-file-nul"]))
+        (index-entries! git entries nil)
         c)
       (finally (.delete idx)))))
+
+(defn- held-elsewhere
+  "A predicate of a path of the remote's `tip` the checkout at `root`
+  lacks: whether it is an event file or a pack (or its index) whose every
+  event the store holds in another file, as `tik pack` leaves a ticket."
+  [git root tip]
+  (let [view (disk-view root)]
+    (fn [p]
+      (when-let [{:keys [ticket loose]} (plan/events-file p)]
+        (let [{:keys [paths index]} (view ticket)
+              held (plan/held-events paths index)
+              theirs (if loose
+                       #{loose}
+                       (let [idx (str "tickets/" ticket "/events/events.pack.idx")
+                             r (git ["cat-file" "blob" (str tip ":" idx)])]
+                         (when (ok? r) (plan/index-ids (parse-index (:out r))))))]
+          (boolean (and held (seq theirs) (every? held theirs))))))))
 
 (defn- reconcile!
   "Bring the remote's new commits into HEAD after the remote refused a
@@ -263,18 +403,21 @@
         (when (seq missing)
           (take-in! git import! tip missing))
         (let [have (local-blobs git root paths)
-              short (remove #(= (have %) (want %)) paths)]
+              held? (held-elsewhere git root tip)
+              short (remove #(if (have %) (= (have %) (want %)) (held? %)) paths)]
           (when (seq short)
             (stop! :refused (str "after the import the store still lacks the remote's "
                                  (str/join ", " (take 3 short)) "; nothing was merged or pushed"))))
-        (merge-commit! git cfg head tip paths)
+        (merge-commit! git cfg head tip entries)
         (count missing)))))
 
 (defn- push-guard!
   "Stop with :refused unless everything from `base` to HEAD adds
-  exportable files."
+  exportable files or makes a pack change
+  that keeps every event (tik.export-plan/pack-changes-problem)."
   [git base]
-  (when-let [p (plan/only-additions-problem (diff-entries git base "HEAD"))]
+  (when-let [p (plan/pack-changes-problem (diff-entries git base "HEAD")
+                                         (tree-view git base) (tree-view git "HEAD"))]
     (stop! :refused (str "the branch holds " p "; the export pushes only new ticket files"))))
 
 (def max-attempts
@@ -331,7 +474,7 @@
       {:outcome :deferred
        :why (str "the checkout is on " (if (ok? b) branch "a detached HEAD")
                  ", not on " (:branch cfg) "; not exporting")}
-      (let [c (commit-step git cfg)]
+      (let [c (commit-step git root cfg)]
         (try
           (cond-> c
             (:push cfg) (merge (push-step git root cfg import!)))

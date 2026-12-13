@@ -13,7 +13,8 @@
   exact shape the file store gives it, so a stray file in the checkout, a
   file a person edited or a path from the remote that names anything
   else is never staged, pushed or taken in."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [tik.canonical :as canonical]))
 
 ;; ------------------------------------------------------------ settings
 
@@ -119,8 +120,11 @@
 (def ^:private exportable-re
   "Every path an export may commit or take in, relative to the store
   root, with the ticket (group 1) and, for a content-addressed file, the
-  content address its bytes must have (group 2, 3 or 4)."
-  #"tickets/([0-9A-Za-z][0-9A-Za-z-]{0,99})/(?:events/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.(?:sig|pqsig|witness|pqwitness)\.[0-9A-Za-z_-]{1,100})|blobs/(sha256-[0-9a-f]{64}))|processes/by-hash/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.sig\.[0-9A-Za-z_-]{1,100})")
+  content address its bytes must have (group 2, 4 or 5, or the hex of
+  group 3 for a pack). A pack carries its content address in its name;
+  its index, events.pack.idx, is rewritten by every repack and has
+  none."
+  #"tickets/([0-9A-Za-z][0-9A-Za-z-]{0,99})/(?:events/(?:(sha256-[0-9a-f]{64})\.edn|events\.([0-9a-f]{64})\.pack|events\.pack\.idx|sha256-[0-9a-f]{64}\.(?:sig|pqsig|witness|pqwitness)\.[0-9A-Za-z_-]{1,100})|blobs/(sha256-[0-9a-f]{64}))|processes/by-hash/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.sig\.[0-9A-Za-z_-]{1,100})")
 
 (defn exportable?
   "Whether `p` is a store path an export may commit, push or take in."
@@ -137,8 +141,97 @@
   "The content address the bytes at the exportable path `p` must have,
   or nil for a sidecar, whose name is its key's and not its content's."
   [p]
-  (let [[_ _ ev blob dfn] (re-matches exportable-re (str p))]
-    (or ev blob dfn)))
+  (let [[_ _ ev pack blob dfn] (re-matches exportable-re (str p))]
+    (or ev (some->> pack (str canonical/address-prefix)) blob dfn)))
+
+;; ------------------------------------------------------------ packs
+
+(def ^:private events-file-re
+  #"tickets/([0-9A-Za-z][0-9A-Za-z-]{0,99})/events/(?:(sha256-[0-9a-f]{64})\.edn|events\.([0-9a-f]{64})\.pack|(events\.pack\.idx))")
+
+(defn events-file
+  "What the path `p` holds of a ticket's events: {:ticket t :loose id}
+  for an event file, {:ticket t :pack address} for a pack, {:ticket t
+  :index true} for the pack index, nil for anything else."
+  [p]
+  (when-let [[_ t id hex idx] (re-matches events-file-re (str p))]
+    (cond id {:ticket t :loose id}
+          hex {:ticket t :pack (str canonical/address-prefix hex)}
+          idx {:ticket t :index true})))
+
+(defn index-ids
+  "The event ids the parsed pack index `idx` lists, or nil when `idx` is
+  not a pack index: a map naming its :pack with one {:id …} entry per
+  event."
+  [idx]
+  (when (and (map? idx) (string? (:pack idx))
+             (sequential? (:entries idx))
+             (every? #(and (map? %) (string? (:id %))) (:entries idx)))
+    (set (map :id (:entries idx)))))
+
+(defn held-events
+  "The events a ticket's tree holds: the id of each event file among
+  `paths` and, when they include the pack index `index` (parsed), every
+  id it lists. nil when that index is no pack index or names a pack
+  `paths` lack, since then the tree cannot be read."
+  [paths index]
+  (let [fs (keep events-file paths)
+        loose (set (keep :loose fs))
+        ids (index-ids index)]
+    (cond
+      (not-any? :index fs) loose
+      (and ids (some #(= (:pack index) (:pack %)) fs)) (into loose ids)
+      :else nil)))
+
+(defn- repack-change?
+  "Whether the diff entry is one a pack makes: an event file, a pack or
+  the index removed, or the index rewritten."
+  [{:keys [status path]}]
+  (when-let [f (events-file path)]
+    (or (= "D" status) (and (= "M" status) (:index f)))))
+
+(defn pack-changes-problem
+  "Why the diff `entries` are not ones an export may commit or push, or
+  nil. Every entry adds an exportable path or is one `tik pack` makes:
+  it folds a ticket's event files into a pack and removes them, writes a
+  new pack and index and removes the pack it replaces. Each ticket such
+  a change touches must hold every event after (`after`) that it held
+  before (`before`); both are functions of a ticket to {:paths [its
+  events directory's paths] :index <its parsed pack index or nil>}."
+  [entries before after]
+  (let [bad (remove #(or (and (= "A" (:status %)) (exportable? (:path %)))
+                         (repack-change? %))
+                    entries)
+        touched (distinct (keep (fn [e]
+                                  (let [f (events-file (:path e))]
+                                    (when (and f (or (repack-change? e) (:pack f) (:index f)))
+                                      (:ticket f))))
+                                entries))
+        held (fn [view t] (let [{:keys [paths index]} (view t)] (held-events paths index)))
+        lost (keep (fn [t]
+                     (let [b (held before t) a (held after t)]
+                       (cond
+                         (nil? a) (str t ": its pack index cannot be read or names a pack it lacks")
+                         (nil? b) (str t ": its earlier pack index cannot be read")
+                         (seq (remove a b)) (str t ": " (count (remove a b)) " event(s) it held would be gone"))))
+                   touched)]
+    (cond
+      (seq bad)
+      (str (count bad) " change(s) that are not new ticket files, e.g. "
+           (str/join ", " (map #(str (:status %) " " (:path %)) (take 3 bad))))
+      (seq lost)
+      (str "a pack change that loses events: " (str/join "; " (take 3 lost))))))
+
+(defn status-changes
+  "The `status-entries` that remove or rewrite one of a ticket's event
+  files, packs or pack index, as diff entries {:status \"D\"|\"M\" :path
+  p :xy xy}: what `tik pack` leaves in a checkout."
+  [entries]
+  (vec (keep (fn [{:keys [xy path]}]
+               (when (and (events-file path) (not= "??" xy))
+                 (cond (str/includes? xy "D") {:status "D" :path path :xy xy}
+                       (str/includes? xy "M") {:status "M" :path path :xy xy})))
+             entries)))
 
 (defn event-path?
   "Whether `p` is an event file."
@@ -155,13 +248,9 @@
   (let [evs (count (filter event-path? ps))
         rest (- (count ps) evs)]
     (str "- " t ": " evs " event(s)"
-         (when (pos? rest) (str ", " rest " sidecar or blob file(s)")))))
+         (when (pos? rest) (str ", " rest " sidecar, blob or pack file(s)")))))
 
-(defn commit-message
-  "The message of the commit that holds `paths`: a subject counting the
-  events and tickets, naming up to three tickets by short id, and a body
-  with each ticket's full id and its event count (at most 50, then a
-  count of the rest)."
+(defn- commit-message*
   [paths]
   (let [by-ticket (into (sorted-map) (group-by ticket-of (filter ticket-of paths)))
         defs (remove ticket-of paths)
@@ -180,6 +269,26 @@
                 "\n"))
          (when (seq defs)
            (str (when (pos? n) "\n") (count defs) " archived definition file(s)\n")))))
+
+(defn commit-message
+  "The message of the commit that holds `paths`: a subject counting the
+  events and tickets, naming up to three tickets by short id, and a body
+  with each ticket's full id and its event count (at most 50, then a
+  count of the rest). `removed` are the event files and packs a repack
+  replaced, counted on a line of their own, or in the subject of a
+  commit that removes and adds nothing else."
+  ([paths] (commit-message paths []))
+  ([paths removed]
+   (if (and (empty? paths) (seq removed))
+     (let [ts (sort (distinct (keep ticket-of removed)))]
+       (str "tik export: remove " (count removed) " packed file(s) on " (count ts) " ticket(s)\n\n"
+            "Their tickets still hold every event:\n"
+            (str/join "\n" (map #(str "- " %) (take max-listed ts)))
+            (when (> (count ts) max-listed) (str "\n- and " (- (count ts) max-listed) " more"))
+            "\n"))
+     (str (commit-message* paths)
+          (when (seq removed)
+            (str "\n" (count removed) " event or pack file(s) removed; their tickets still hold every event\n"))))))
 
 (defn merge-message
   "The message of the commit joining the remote's `tip` after its
@@ -219,12 +328,13 @@
 
 (defn raw-diff
   "The entries of `git diff --raw -z --no-renames --no-abbrev`: one
-  {:status \"A\" :blob <the new side's object id> :path p} each."
+  {:status \"A\" :mode <the new side's mode> :blob <the new side's object
+  id> :path p} each."
   [s]
   (loop [fs (nul-fields s) out []]
     (if-let [[head path & more] (seq fs)]
-      (let [[_ _ _ dst status] (str/split (str head) #"\s+")]
-        (recur more (conj out {:status status :blob dst :path path})))
+      (let [[_ mode _ dst status] (str/split (str head) #"\s+")]
+        (recur more (conj out {:status status :mode mode :blob dst :path path})))
       out)))
 
 (defn only-additions-problem

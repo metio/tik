@@ -314,15 +314,21 @@ commits or pushes the store.
 | `:lock`, `:lock-timeout` | The lock file in the git directory the run holds, and how many seconds it waits for it. Name the lock the store's other committers take. | `tik-bridge.lock`, `120` |
 
 Each run commits the new event files, their signature and witness
-sidecars, blobs and archived definitions under `tickets/` and
+sidecars, blobs, the packs `tik pack` writes (`events.<hash>.pack` with its
+`events.pack.idx`) and archived definitions under `tickets/` and
 `processes/by-hash/` in one commit, whose message names every ticket with
-its event count, and makes no commit when there is nothing new. Every
-other change in the checkout is left alone and logged. The store root must
+its event count, and makes no commit when there is nothing new. What `tik
+pack` removes or rewrites, the event files it folded into a pack, the pack
+a repack replaced and the rewritten index, goes into the same commit when
+the ticket still holds every event it held before. Every other change in
+the checkout, an event file removed that no pack holds among them, is left
+alone and logged. The store root must
 be the top of its checkout.
 
 The push is a plain `git push`, never forced. Before it, everything
-between what the remote last held and the branch must add such files, so
-a commit that changes anything else, by whoever, is never pushed. When the
+between what the remote last held and the branch must add such files or
+be such a pack change, so a commit that changes anything else, by whoever,
+is never pushed. When the
 remote refuses the push because it moved, the run fetches and checks what
 the remote's new commits hold:
 
@@ -330,10 +336,13 @@ the remote's new commits hold:
   is refused, and stays refused until a person decides which history is the
   store's.
 - They may only add ticket files. A remote that changes `actors`, a
-  definition or a runbook is refused.
+  definition or a runbook is refused, and so is one that packed a ticket
+  itself.
 - The files the store lacks are imported through the admission gate
-  (`tik import --verify`). Unless every one is admitted, nothing is merged
-  or pushed.
+  (`tik import --verify`), a pack event by event. Unless every one is
+  admitted, nothing is merged or pushed. An event file or pack whose events
+  the store holds in a pack of its own joins the merge as the remote wrote
+  it, and the next run removes it again.
 
 Then a merge commit joins the remote's tip, built without switching the
 checkout, and the push is tried again. A push that fails for any other
