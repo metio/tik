@@ -48,6 +48,7 @@
             [tik.cli-core :as core :refer [cache-flush! root the-store]]
             [tik.dag :as dag]
             [tik.derivation-cache :as dc]
+            [tik.http-front :as front]
             [tik.identity-trust :as identity-trust]
             [tik.limits :as limits]
             [tik.mcp-auth :as auth]
@@ -457,4 +458,5 @@
          (if-let [reason (:refused verdict)]
            (assoc-in (refusal 401 reason) [:headers "WWW-Authenticate"] auth/scheme)
            (or (limits/actor-request-refusal l (:actor verdict))
-               (route s (:actor verdict) l request))))))))
+               (do (front/allow-body! request (inc max-request-bytes))
+                   (route s (:actor verdict) l request)))))))))

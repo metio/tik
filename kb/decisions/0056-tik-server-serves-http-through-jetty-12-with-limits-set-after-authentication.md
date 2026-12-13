@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-12-13
 title: tik-server serves HTTP through Jetty 12, reads a request's headers before its body and sets the body limit per request once the credentials are checked; babashka keeps http-kit
 supersedes: null
@@ -10,8 +10,8 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-12-13. Not accepted. Implementation waits for the
-maintainer's acceptance, under ticket d9cab59f of the metio store. Each
+Accepted by the maintainer on 2026-12-13. Implemented as `tik.http-front`
+and `tik.http-jetty` under ticket d9cab59f of the metio store. Each
 choice names the alternatives and why it was taken, ranked by security
 first, then extensibility and re-use, then performance.
 
@@ -63,14 +63,21 @@ fail.**
    limit on the size of a head.
 
 2. **The credentials decide the limit, and only on the paths that need
-   more.** A request without valid credentials may carry 64 KiB. A request
-   whose connection assertion (ADR 0038) or `/mcp` bearer token holds may
-   carry the sync API's 64 MiB (`tik.sync-server/max-request-bytes`), and
-   only on `/v1/` and `/mcp` paths, also below `/s/<store>/`. A declared
-   `Content-Length` over the limit is refused before a byte of the body is
-   read; a chunked body is counted as it arrives. The credentials are
-   read from the headers, so no request is ever buffered to find out who
-   sent it. The board's GET routes take no body at all.
+   more.** Every body starts at 64 KiB. The handler of `/v1/` raises it to
+   the sync API's 64 MiB (`tik.sync-server/max-request-bytes`) once the
+   request's connection assertion (ADR 0038) holds, and the handler of
+   `/mcp` to MCP's 1 MiB message limit once the assertion or the bearer
+   token holds, also below `/s/<store>/`; a handler raises it with
+   `tik.http-front/allow-body!` before it reads the body. The credentials
+   are read from the headers, so no request is ever buffered to find out
+   who sent it: one without them is answered 401 before any of its body
+   is read. A declared `Content-Length` over the limit fails the first
+   read without reading a byte, one past 64 MiB is answered 413 before a
+   handler runs, and a chunked body is counted as it arrives. A read past
+   the limit is answered 413 whatever the handler made of the failed read.
+   `webhook github` starts its bodies at the largest delivery it reads,
+   since a delivery proves itself by the HMAC over its body, and
+   `rederive` at 64 MiB. The board's GET routes take no body at all.
 
 3. **The hardening is Jetty's, configured once in one namespace.**
    - Header size: 16 KiB for a request head, 431 above it. Jetty parses a
@@ -78,16 +85,24 @@ fail.**
      refused with 431 in under a millisecond.
    - Idle timeout: 30 s on the connector, so a connection that stops
      sending is closed.
-   - Minimum data rate: `MinimumDataRateHandler` at 1 KiB/s for request
-     bodies and responses. `HttpConfiguration.setMinRequestDataRate` and
-     `setMinResponseDataRate` are inert in Jetty 12.1.16 (no class of
-     jetty-server, -http, -io or -util reads them): measured, a body
-     trickled at 0.5 B/s was read for 50 s with them set and refused
-     after 2 s with the handler.
-   - Writes: the idle timeout and the minimum response rate close a
-     connection whose client stops reading.
-   - Trailers: Jetty parses a trailer section as fields and refuses a
-     request line there with 400.
+   - Minimum data rate: a request body slower than 1 KiB/s, judged once
+     10 s have passed since its first read, is answered 408. tik's body
+     stream measures this per request, because Jetty 12.1.16 offers no
+     per-request check. `HttpConfiguration.setMinRequestDataRate` and
+     `setMinResponseDataRate` are inert: no class of jetty-server, -http,
+     -io or -util reads them, and a body trickled at 0.5 B/s was read for
+     50 s with them set. `MinimumDataRateHandler` refused that body after
+     2 s on a fresh server, but it divides the bytes *every* request has
+     read since the server started (StatisticsHandler's `getBytesRead`)
+     by the time this request has taken. After one 900 KiB upload to
+     `/mcp`, the native tik-server read a 0.5 B/s body for 40 s.
+   - Writes: the idle timeout closes a connection whose client stops
+     reading; a client that reads a byte now and then within it is not
+     refused, for the same reason Jetty's response rate is not used.
+   - Framing: Jetty parses a trailer section as fields, so a request line
+     there is never a second request. A body Jetty cannot parse fails the
+     handler's read and is answered 400, whatever the handler made of the
+     failed read; pipelined requests are answered in order.
    - Threads: the selector reads heads without a thread; a handler runs
      on a virtual thread, so a blocked body read holds no platform
      thread.
@@ -123,11 +138,10 @@ fail.**
 
 6. **babashka keeps http-kit, and the difference is written down.**
    `dev/http-front-end-probe.sh bb` runs the same probes against the
-   http-kit inside babashka. Under babashka v1.13.229 on 2026-12-13 six
-   failed and are expected to: the three body-limit probes
-   (`unauthenticated-small`, `unauthenticated-chunked`,
-   `authenticated-large`) and the three timing probes (`idle-timeout`,
-   `slow-body`, `unread-answers`). babashka is the development and test
+   http-kit inside babashka. Under babashka v1.13.229 on 2026-12-13 four
+   failed and are expected to: `unauthenticated-chunked` (http-kit reads
+   about 10 MiB of a chunked body before it refuses it) and the three
+   timing probes (`idle-timeout`, `slow-body`, `unread-answers`). babashka is the development and test
    harness; the shipped binaries are native.
 
 ## Context
@@ -162,6 +176,18 @@ thirteen probes failed:
 - `slow-body`: a body at 0.5 B/s was still read after 40 s;
 - `unread-answers`: a connection whose client never reads stayed open.
 
+That was the first version of the probes, and the implementation changed
+four of them: `authenticated-large` sent 9 MiB to `/mcp`, which MCP's
+own 1 MiB message limit refuses on any front end, and became
+`authenticated-past-small` (900 KiB), and `unauthenticated-small`,
+`unauthenticated-length` and `unauthenticated-chunked` accept the 401 a
+handler answers without reading the body; `past-every-limit` was added.
+Against the native `tik-server` of this implementation, on the same host
+and day, all fourteen probes passed: a request line in a trailer answered
+400, a 256 KiB head 431, a body without credentials 401 unread (an
+endless chunked one after 4 chunks of 64 KiB), a declared 65 MiB 413, a
+silent connection closed after 30 s, a body at 0.5 B/s 408 after 10 s,
+and a client that never reads was dropped while others were answered.
 Trailer smuggling, the quadratic head, a declared 9 MiB without
 credentials, 1000 half-sent requests and accept-loop survival held on
 http-kit itself; they were the gate's findings and stay as regressions
@@ -170,18 +196,28 @@ for the front end that replaces it. The http-kit inside babashka passed
 
 ## Consequences
 
-- One namespace owns the HTTP front end of the JVM and the native image.
-  Its limits and timeouts are constants with docstrings, and the probes
-  run against the native build in the native smoke.
-- The `:native` alias trades http-kit for `org.eclipse.jetty/jetty-server`
-  (jetty-http, jetty-io, jetty-util and slf4j-api come with it, logging
-  to SLF4J's no-op provider). The server image grows by about 4 MB.
+- `tik.http-jetty` owns the HTTP front end of the JVM and the native
+  image, behind `tik.http-front`, which babashka loads too. Its limits
+  and timeouts are constants with docstrings. `dev/native-smoke.sh` runs
+  every probe but the three timing ones against a native server binary;
+  `dev/http-front-end-probe.sh` runs them all.
+- The `:native` and `:test` aliases carry `org.eclipse.jetty/jetty-server`
+  in place of http-kit (jetty-http, jetty-io, jetty-util and slf4j-api
+  come with it). Jetty logs to SLF4J's no-op provider, and tik-server
+  prints SLF4J's three-line notice that no provider is bound when it
+  starts serving. The server image is 90.4 MB, against 87.5 MB built
+  from main 909969f with http-kit (darwin-aarch64, dynamic).
 - babashka and the native image answer hostile clients differently. The
   probes say which; the JVM test suite keeps testing handlers as Ring
   functions and does not depend on the front end.
-- A client that sends more than 64 KiB without credentials gets 413 where
-  it got 401 before; one with credentials can send up to 64 MiB to `/v1/`
-  and `/mcp`.
+- The rate and quota limits of ADR 0050 part 5 (`tik.limits`) run in the
+  handlers, on the request map the front end builds: its `:remote-addr`
+  is the peer Jetty reports. They count every request whose head
+  completed, so a burst from one address is answered 429 by the handler
+  while the front end keeps its own limits underneath.
+- A client without credentials is answered 401 without its body being
+  read, where http-kit read up to 8 MiB of it first; one with credentials
+  can send up to 64 MiB to `/v1/`.
 
 ## Alternatives considered
 

@@ -8,14 +8,15 @@
   same derivation, so nothing here is authoritative. With
   --mcp-token-file or --mcp-origin it also speaks MCP on /mcp
   (tik.mcp/http-endpoint), the one writing surface, gated by the frontier
-  like `tik-server mcp`. httpkit and tik.mcp are resolved lazily so the
-  namespace loads on babashka."
+  like `tik-server mcp`. tik.mcp is resolved lazily, and the front end
+  (tik.http-front) is Jetty or, under babashka, http-kit."
   (:require [briko.loopback :as loopback]
             [clojure.string]
             [tik.board-http :as board-http]
             [tik.cli-core :refer [*exit-fn* die now resolve-id-soft the-store]]
             [tik.context :as context]
             [tik.derivation-cache :as dc]
+            [tik.http-front :as front]
             [tik.inspect :as inspect]
             [tik.limits :as limits]
             [tik.query :as query])
@@ -246,8 +247,7 @@
   "Serve `stores` on host:port and start warming each board's records;
   returns the function that stops it."
   [{:keys [host port stores] :as opts}]
-  (let [run-server (requiring-resolve 'org.httpkit.server/run-server)
-        stop (run-server (store-router opts) {:port port :ip host})]
+  (let [stop (front/run-server (store-router opts) {:host host :port port})]
     (doseq [{:keys [ctx board?]} (vals stores) :when board?]
       (context/with-store ctx (dc/warm-in-background!)))
     stop))
@@ -265,8 +265,7 @@
   GET /board the same HTML as `tik board`, both from records the warm derivation cache re-derives whenever
   one of their inputs changed (ADR 0052); on
   loopback a passkey signs a browser in as its bound actor (ADR 0047). /tickets.edn,
-  /board.edn and /explain/<id>.edn expose the ADR 0016 data for tools. httpkit ships
-  inside babashka: zero new dependencies, and READ-ONLY on purpose —
+  /board.edn and /explain/<id>.edn expose the ADR 0016 data for tools. The board is READ-ONLY on purpose —
   writes stay with the signed CLI/bridge/MCP surfaces where authorship
   is enforced. The MCP token is the first line of --mcp-token-file, a
   file only its owner may access. --mcp-origin is the origin this server
@@ -311,9 +310,7 @@
         sync-api (when (surfaces "sync") ((requiring-resolve 'tik.sync-server/handler) origin))
         handler (request-handler {:host host :port port :board? board? :mcp mcp :sync-api sync-api
                                   :address-guard (limits/address-guard {})})]
-    ;; resolved once every option is checked, so a refused option is
-    ;; reported even where httpkit is not on the classpath (the JVM suite)
-    ((requiring-resolve 'org.httpkit.server/run-server) handler {:port port :ip host})
+    (front/run-server handler {:host host :port port})
     (when board? (dc/warm-in-background!))
     (println (str "tik serves on http://" host ":" port ": "
                   (clojure.string/join ", " (cond-> []

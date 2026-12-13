@@ -138,18 +138,35 @@
     (check "quadratic-header" "a 60 KiB whitespace field line is refused within 1 s"
            (and (not-any? #{200} statuses) (< ms 1000)) (str "answers " statuses " in " ms " ms"))))
 
-;; small-body: a request without credentials carries at most small-limit
-;; bytes; a larger declared length is refused with 413 before the client
-;; has sent any of it, and one that never declares a length is cut off
-;; once it passes the limit.
-(probe "unauthenticated-length"
+;; small-body: nothing of a request without credentials is read past
+;; small-limit. /mcp checks the credentials from the head and answers 401
+;; without reading the body; a declared length past any limit is 413
+;; before a handler runs; a body that never declares its length is cut
+;; off once it passes the limit.
+(defn- refused?
+  "Whether `status` refuses a request without reading its body."
+  [status]
+  (contains? #{401 413} status))
+
+(defn- declared-answer
+  "The status of the answer to a POST /mcp head declaring `length` bytes
+  without credentials, read before any of the body is sent."
+  [length]
   (with-open [s (connect 10000)]
     (send! s (head "POST" "/mcp" [["Content-Type" "application/json"]
-                                  ["Content-Length" (str (* 9 1024 1024))]]))
-    (let [{:keys [text]} (read-until-close s 65536)
-          status (some-> (re-find #"HTTP/1\.1 (\d{3})" text) second parse-long)]
-      (check "unauthenticated-length" "9 MiB declared without credentials is refused with 413 unread"
-             (= 413 status) (str "answer " status)))))
+                                  ["Content-Length" (str length)]]))
+    (let [{:keys [text]} (read-until-close s 65536)]
+      (some-> (re-find #"HTTP/1\.1 (\d{3})" text) second parse-long))))
+
+(probe "unauthenticated-length"
+  (let [status (declared-answer (* 9 1024 1024))]
+    (check "unauthenticated-length" "9 MiB declared without credentials is refused before it is sent"
+           (refused? status) (str "answer " status))))
+
+(probe "past-every-limit"
+  (let [status (declared-answer (inc (* 64 1024 1024)))]
+    (check "past-every-limit" "a length past 64 MiB is refused with 413 before it is sent"
+           (= 413 status) (str "answer " status))))
 
 (probe "unauthenticated-small"
   (let [body (apply str (repeat (* 1024 1024) "a"))
@@ -157,8 +174,8 @@
                                                                ["Content-Length" (str (count body))]
                                                                ["Connection" "close"]])
                                           body))]
-    (check "unauthenticated-small" (str "1 MiB without credentials passes the " small-limit "-byte limit only as 413")
-           (= [413] statuses) (str "answers " statuses))))
+    (check "unauthenticated-small" "1 MiB without credentials is refused"
+           (and (= 1 (count statuses)) (refused? (first statuses))) (str "answers " statuses))))
 
 (probe "unauthenticated-chunked"
   (with-open [s (connect 10000)]
@@ -167,15 +184,16 @@
           sent (loop [n 0] (if (and (< n 256) (send! s chunk)) (recur (inc n)) n))
           {:keys [text]} (read-until-close s 65536)
           status (some-> (re-find #"HTTP/1\.1 (\d{3})" text) second parse-long)]
-      (check "unauthenticated-chunked" "an endless chunked body without credentials is cut off with 413 within 2 MiB"
-             (and (= 413 status) (<= sent 32)) (str "answer " status " after " sent " chunks of 64 KiB")))))
+      (check "unauthenticated-chunked" "an endless chunked body without credentials is refused within 2 MiB"
+             (and (refused? status) (<= sent 32)) (str "answer " status " after " sent " chunks of 64 KiB")))))
 
-;; large-authenticated: with the /mcp bearer token, a body past the old
-;; 8 MiB default reaches the handler (which answers it as JSON-RPC, so
-;; anything but 413 means the front end let it through).
-(probe "authenticated-large"
+;; authenticated: with the /mcp bearer token, a body past small-limit
+;; reaches the handler, up to MCP's own 1 MiB message limit; it is
+;; answered as JSON-RPC, so anything but 413 means the front end let it
+;; through.
+(probe "authenticated-past-small"
   (let [body (str "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"pad\":\""
-                  (apply str (repeat (* 9 1024 1024) "a")) "\"}}")
+                  (apply str (repeat (* 900 1024) "a")) "\"}}")
         {:keys [statuses]} (exchange (str (head "POST" "/mcp" [["Content-Type" "application/json"]
                                                                ["Accept" "application/json, text/event-stream"]
                                                                ["Authorization" (str "Bearer " token)]
@@ -183,12 +201,15 @@
                                                                ["Connection" "close"]])
                                           body)
                                      60000)]
-    (check "authenticated-large" "a 9 MiB body with the bearer token reaches /mcp"
+    (check "authenticated-past-small" (str "a 900 KiB message with the bearer token passes the " small-limit "-byte limit")
            (and (seq statuses) (not-any? #{413} statuses)) (str "answers " statuses))))
 
 ;; pinned-and-slow: many connections that each hold an unfinished request
 ;; (a head without its blank line, a body that never comes) must neither
-;; exhaust a pool nor delay an ordinary client.
+;; exhaust a pool nor delay an ordinary client. The server may answer that
+;; client 429 once its per-address rate limit has counted the requests
+;; before it, all from the same loopback address; any answer within a
+;; second shows it is still serving.
 (probe "slow-clients"
   (let [n 1000
         socks (vec (for [i (range n)]
@@ -204,7 +225,7 @@
         during (fresh-answer)]
     (doseq [^Socket s socks :when s] (.close s))
     (check "slow-clients" (str n " half-sent requests leave an ordinary client answered within 1 s")
-           (and (= 200 (:status during)) (< (:ms during) 1000) (= n opened))
+           (and (contains? #{200 429} (:status during)) (< (:ms during) 1000) (= n opened))
            (str opened " opened, fresh client " during))))
 
 ;; idle-timeout: a connection that sends nothing after its first bytes is
@@ -226,11 +247,15 @@
     (send! s (head "POST" "/mcp" [["Authorization" (str "Bearer " token)]
                                   ["Content-Type" "application/json"]
                                   ["Content-Length" "100000"]]))
+    (.setSoTimeout s 100)
     (let [t0 (System/nanoTime)
+          ;; refused: an answer, a closed connection or a failed write
+          answered? (fn [] (try (not= -2 (try (.read (.getInputStream s))
+                                                (catch SocketTimeoutException _ -2)))
+                                (catch java.io.IOException _ true)))
           refused (loop [i 0]
                     (when (< i 20)
-                      (send! s "a")
-                      (if (pos? (.available (.getInputStream s)))
+                      (if (or (not (send! s "a")) (answered?))
                         (quot (- (System/nanoTime) t0) 1000000000)
                         (do (Thread/sleep 2000) (recur (inc i))))))]
       (check "slow-body" "a body sent at 0.5 bytes per second is refused within 40 s"

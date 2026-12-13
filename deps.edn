@@ -35,10 +35,10 @@
         ;; reachable; bb.edn omits it, as babashka signs through openssl
         org.bouncycastle/bcprov-jdk18on {:mvn/version "1.87"}}
  :aliases
- {;; the native binary's closed world: bb ships httpkit as a builtin,
-  ;; the JVM/native build declares it; graal-build-time
+ {;; the native binary's closed world: Jetty is tik-server's HTTP front
+  ;; end (ADR 0056; babashka keeps the http-kit it ships), graal-build-time
   ;; marks Clojure namespaces initialize-at-build-time for native-image
-  :native {:extra-deps {http-kit/http-kit {:mvn/version "2.8.1"}
+  :native {:extra-deps {org.eclipse.jetty/jetty-server {:mvn/version "12.1.16"}
                         com.github.clj-easy/graal-build-time {:mvn/version "1.0.6"}}}
   :build {:extra-paths ["."]
           :deps {io.github.clojure/tools.build {:mvn/version "0.10.6"}}
@@ -49,6 +49,8 @@
   :test {:extra-paths ["test"]
          :jvm-opts ["--enable-native-access=ALL-UNNAMED"]
          :extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}
+                      ;; the HTTP front end (tik.http-jetty) runs in the suite
+                      org.eclipse.jetty/jetty-server {:mvn/version "12.1.16"}
                       org.clojure/test.check {:mvn/version "1.1.3"}
                       ;; an in-process real IMAP/POP3/SMTP server for the mail
                       ;; ingestion end-to-end tests (JVM suite only; never in
@@ -68,7 +70,7 @@
              :extra-deps {jonase/eastwood {:mvn/version "1.4.3"}
                           org.clojure/test.check {:mvn/version "1.1.3"}
                           lambdaisland/kaocha {:mvn/version "1.91.1392"}
-                          http-kit/http-kit {:mvn/version "2.8.1"}
+                          org.eclipse.jetty/jetty-server {:mvn/version "12.1.16"}
                           ;; eastwood analyze+evals the test sources, so the mail
                           ;; e2e test's GreenMail must resolve on its classpath
                           com.icegreen/greenmail {:mvn/version "2.1.15"}

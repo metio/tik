@@ -21,6 +21,7 @@
             [tik.args :refer [read-edn-file]]
             [tik.cli-core :refer [die root]]
             [tik.context :as context]
+            [tik.http-front :as front]
             [tik.self :as self])
   (:import (java.io File InputStream)
            (java.nio.file Files)
@@ -47,7 +48,7 @@
   #{"workflow_run"})
 
 (def max-delivery-bytes
-  "The longest delivery read: http-kit's own body limit. A workflow_run
+  "The longest delivery read. A workflow_run
   delivery measured about 15 KB (2026-11-28)."
   (* 8 1024 1024))
 
@@ -155,10 +156,11 @@
         _ (when-not (self/cli-command!)
             (die "webhook github cannot name the tik executable that syncs a delivery; put tik beside tik-server or on PATH"))
         port (or (some-> (:port opts) str parse-long) (get-in cfg [:webhook :port]) 8787)
-        host (or (:host opts) "0.0.0.0")
-        run-server (requiring-resolve 'org.httpkit.server/run-server)]
-    (run-server (handler secret (syncer (.getAbsolutePath f) run-cli))
-                {:ip host :port port :max-body max-delivery-bytes})
+        host (or (:host opts) "0.0.0.0")]
+    ;; a delivery proves itself by the HMAC over its body, so every
+    ;; request may send as much as a delivery can be
+    (front/run-server (handler secret (syncer (.getAbsolutePath f) run-cli))
+                      {:host host :port port :body-limit max-delivery-bytes})
     (println (str "github webhook listening on " host ":" port " (ctrl-c stops)"))
     (flush)
     @(promise)))

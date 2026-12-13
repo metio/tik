@@ -73,7 +73,7 @@
 (def listener-namespaces
   "What the CLI must not link: the HTTP server, MCP's transports and every
   namespace that listens or serves."
-  '#{org.httpkit.server briko.http.server briko.loopback
+  '#{tik.http-front tik.http-jetty briko.http.server briko.loopback
      briko.mcp.http briko.mcp.stdio briko.mcp.session briko.mcp.inflight
      tik.serve tik.board-http tik.webauthn tik.mcp tik.backend tik.backend-stores
      tik.pipeline-run tik.schedule tik.notifier tik.webhook-github tik.rederive-service
@@ -90,7 +90,7 @@
 
 (deftest the-checker-sees-what-an-entry-point-reaches
   (testing "the positive controls: it follows tik's and the libraries' sources"
-    (is (contains? (closure 'tik.main.server #{:static}) 'org.httpkit.server))
+    (is (contains? (closure 'tik.main.server #{:static}) 'tik.http-jetty))
     (is (contains? (closure 'tik.main.server #{:static}) 'briko.mcp.stdio))
     (is (contains? (closure 'tik.main.cli #{:static}) 'tik.bridge-sync))
     (is (contains? (closure 'tik.main #{:static}) 'tik.cli))

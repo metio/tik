@@ -374,6 +374,20 @@ for a replica. The replica names the server's origin in its assertions;
 it is the store's URL unless `remote.edn` sets `:origin`, so a server is
 configured with that URL as its origin.
 
+The server reads at most 64 KiB of a request body before it has checked
+the request's credentials, which it reads from the headers. Once a
+connection assertion or the `/mcp` bearer token holds, a body below
+`/v1/` may be as large as the sync API's 64 MiB, and one on `/mcp` as
+large as an MCP message. A request without them is answered `401`
+unread, a declared `Content-Length` past what the request may send
+answers `413` before any of the body is read, and a chunked body answers
+`413` once it passes the limit. A request head may be 16 KiB (`431`
+above), a connection that sends or takes nothing for 30 s is closed, a
+body slower than 1 KiB/s once 10 s have passed answers `408`, and the
+number of connections is not capped. Under babashka the server runs on
+the http-kit babashka ships instead, which reads up to 8 MiB of every
+body before any check and has none of these timeouts (ADR 0056).
+
 `clone` shows the store's trust inputs (`actors`, `pq-signers`,
 `signatures.edn`, `definitions.edn`, `oidc.edn`, `roles.edn` and the
 issuer keys under `jwks/`) with the digests of their bytes. It pins them in the

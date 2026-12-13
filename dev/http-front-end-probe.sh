@@ -76,8 +76,8 @@ serve() {
 }
 
 status=0
-all="trailer-smuggling keep-alive header-flood quadratic-header unauthenticated-length
-unauthenticated-small unauthenticated-chunked authenticated-large slow-clients
+all="trailer-smuggling keep-alive header-flood quadratic-header unauthenticated-length past-every-limit
+unauthenticated-small unauthenticated-chunked authenticated-past-small slow-clients
 idle-timeout slow-body unread-answers accept-loop"
 main_probes=""
 run_accept=no

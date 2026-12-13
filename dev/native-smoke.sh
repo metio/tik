@@ -675,6 +675,22 @@ else
   fail "serve: nothing answered on ${base}" "${work}/serve.out"
 fi
 
+# ------------------------------------------------------- the HTTP front end
+
+# The native server answers hostile clients through Jetty (ADR 0056); a
+# babashka wrapper runs http-kit, which dev/http-front-end-probe.sh bb
+# describes, so only a binary runs the probes. The timing probes take
+# minutes and run in that script alone.
+if [ "$(head -c 2 "${server}")" = "#!" ]; then
+  echo "skip the HTTP front end: ${server} is a script, not a native binary"
+elif PROBES="trailer-smuggling keep-alive header-flood quadratic-header unauthenticated-length
+past-every-limit unauthenticated-small unauthenticated-chunked authenticated-past-small
+slow-clients accept-loop" sh dev/http-front-end-probe.sh "${server}" > "${work}/front-end.out" 2>&1; then
+  ok "serve: the HTTP front end refuses every hostile client it is probed with"
+else
+  fail "serve: the HTTP front end" "${work}/front-end.out"
+fi
+
 # ------------------------------------------------------------- backend
 
 cat > "${store}/pipelines.edn" <<EOF
