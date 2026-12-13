@@ -163,9 +163,11 @@
     (testing "the checkout's index and HEAD agree on the merged files"
       (is (str/blank? (git! root "status" "--porcelain" "--" "tickets"))))))
 
-(deftest an-event-the-gate-refuses-is-never-merged-or-pushed
-  (let [{:keys [root remote other]} (fixture!)
-        theirs (new-ticket! other "tampered")
+(defn- push-orphan!
+  "Push from the clone `other` a new ticket holding an event the
+  admission gate refuses. Returns [ticket event-id]."
+  [other]
+  (let [theirs (new-ticket! other "tampered")
         evs (.listFiles (h/events-dir other theirs))
         ^File ev (first (filter #(str/ends-with? (.getName ^File %) ".edn") evs))
         ;; a parent nobody supplies: well-formed bytes the gate refuses at step 2
@@ -174,10 +176,15 @@
                           :event/type :fact/assert
                           :event/body {:fact/path [:x] :fact/value 1}))
         bs (.getBytes ^String (canonical/emit (dissoc orphan :event/id)) "UTF-8")
-        id (canonical/address-of-bytes bs)
-        _ (Files/write (.toPath (io/file (h/events-dir other theirs) (str id ".edn"))) bs
-                       ^"[Ljava.nio.file.OpenOption;" (make-array java.nio.file.OpenOption 0))
-        _ (push-other! other "agent commit with an orphan")
+        id (canonical/address-of-bytes bs)]
+    (Files/write (.toPath (io/file (h/events-dir other theirs) (str id ".edn"))) bs
+                 ^"[Ljava.nio.file.OpenOption;" (make-array java.nio.file.OpenOption 0))
+    (push-other! other "agent commit with an orphan")
+    [theirs id]))
+
+(deftest an-event-the-gate-refuses-is-never-merged-or-pushed
+  (let [{:keys [root remote other]} (fixture!)
+        [theirs id] (push-orphan! other)
         remote-tip (git! remote "rev-parse" "main")
         _ (new-ticket! root "ours")
         r (export! root)]
@@ -187,6 +194,36 @@
     (is (not (.exists (io/file (h/events-dir root theirs) (str id ".edn")))))
     (is (= 2 (count (str/split (git! root "rev-list" "--parents" "-1" "HEAD") #" ")))
         "HEAD is the batch's own commit, not a merge")))
+
+(deftest a-bridge-in-an-exported-checkout-commits-and-leaves-the-remote-to-the-export
+  (let [{:keys [root remote other]} (fixture!)
+        _ (is (= :none (:push (export! root))))
+        [theirs id] (push-orphan! other)
+        remote-tip (git! remote "rev-parse" "main")
+        ;; the bridge wrote a ticket of its own and commits it with :push
+        ours (new-ticket! root "written by a bridge")
+        writes (vec (for [^File f (.listFiles (h/events-dir root ours))
+                          :let [n (.getName f)]
+                          :when (str/ends-with? n ".edn")]
+                      [:event ours (subs n 0 (- (count n) 4))]))
+        gcfg ((requiring-resolve 'tik.commit-plan/config) {:git {:push true}})
+        r (bc/publish! root "github" gcfg
+                       {:writes writes
+                        :git (bc/git-runner root isolated)
+                        :lock free-lock
+                        :pending-file (io/file root ".." "pending.edn")})]
+    (is (= "origin/main" (git! root "config" "--local" "--get" plan/owner-key)))
+    (is (= [:committed :export] [(:outcome r) (:push r)]) (pr-str r))
+    (is (str/includes? (with-out-str (bc/report "github" r)) "push left to the store's export"))
+    (testing "git wrote nothing of the remote's into the served store"
+      (is (not (.exists (h/events-dir root theirs))))
+      (is (not (.exists (io/file (h/events-dir root theirs) (str id ".edn"))))))
+    (is (= remote-tip (git! remote "rev-parse" "main")) "the bridge pushed nothing")
+    (testing "the export still sees the refused event and refuses"
+      (let [r (export! root)]
+        (is (= :refused (:push r)) (pr-str r))
+        (is (str/includes? (str (:why r)) "admission gate") (pr-str r))
+        (is (= remote-tip (git! remote "rev-parse" "main")))))))
 
 (deftest a-remote-changing-anything-but-ticket-files-is-refused
   (let [{:keys [root remote other]} (fixture!)

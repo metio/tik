@@ -22,13 +22,20 @@
   the timeout, a branch other than the configured one, or a working tree
   with tracked changes defers the step and loses nothing: the files stay
   on disk, their paths stay pending, and a commit that could not be
-  pushed waits on the branch for the next run."
+  pushed waits on the branch for the next run.
+
+  A checkout an export owns (tik.store-export) is committed to and never
+  fetched, rebased or pushed: the export takes the remote's files in
+  only through the admission gate and reads the remote-tracking ref as
+  what it last pushed, and a bridge's fetch and rebase would bypass
+  both."
   (:require [briko.git :as bgit]
             [briko.process :as proc]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.bridge-cursor :as cursor]
             [tik.commit-plan :as plan]
+            [tik.export-plan :as export-plan]
             [tik.store.protocol :as store])
   (:import (java.io File IOException)
            (java.nio.channels FileChannel)
@@ -271,6 +278,17 @@
                 {:outcome :committed :files (count staged)}
                 {:outcome :failed :why (why "commit" c)}))))))))
 
+(defn- export-owner
+  "The remote branch the export owning the checkout pushes to
+  (tik.export-plan/owner-key), nil when no export owns it, or
+  {:failed why} when git cannot read the checkout's config."
+  [git]
+  (let [r (git ["config" "--local" "--get" export-plan/owner-key])]
+    (case (long (:exit r))
+      0 (str/trim (str (:out r)))
+      1 nil
+      {:failed (why "config" r)})))
+
 (defn- push-step
   "Bring the branch up to date with the remote and push it, when it holds
   commits the remote does not. Returns {:push :none|:pushed|:deferred|
@@ -310,8 +328,16 @@
        :why (str "the store is on " (if (ok? b) branch "a detached HEAD")
                  ", not on " (:branch cfg) "; not committing")}
       (let [c (commit-step git source paths)]
-        (cond-> c
-          (and (:push cfg) (not= :failed (:outcome c))) (merge (push-step git cfg)))))))
+        (if-not (and (:push cfg) (not= :failed (:outcome c)))
+          c
+          (let [owner (export-owner git)]
+            (cond
+              (map? owner) (assoc c :push :failed :why (:failed owner))
+              ;; the export alone fetches, admits and pushes in its checkout
+              owner (assoc c :push :export
+                           :why (str "the checkout is exported to " owner
+                                     " by tik-server, whose export job pushes it"))
+              :else (merge c (push-step git cfg)))))))))
 
 (defn publish!
   "Commit what this run of the bridge `source` wrote to the store at
@@ -319,7 +345,8 @@
   ask for it. `env` holds :writes (the recorded writes), :git (a
   git-runner), :lock (a lock function, see `store-lock`) and
   :pending-file. Never throws for a git or lock failure; returns
-  {:outcome :committed|:nothing|:deferred|:failed :files n :push … :why
+  {:outcome :committed|:nothing|:deferred|:failed :files n :push
+  :none|:pushed|:deferred|:failed|:export :why
   :invalid [paths]}, which the caller reports.
 
   Paths that no longer exist are dropped: a path names a write this run
@@ -368,6 +395,7 @@
       nil)
     (case push
       :pushed (line "pushed")
+      :export (line "push left to the store's export: " why)
       :deferred (line "push deferred: " why)
       :failed (binding [*out* *err*] (line "push failed, the commit waits for the next run: " why))
       nil)

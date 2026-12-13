@@ -416,7 +416,9 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   the sweep wrote, under a lock on `:lock` in the git directory (flock(1)
   where the PATH has it, an in-process file lock elsewhere, as on macOS), then
   rebases and pushes; a busy lock, another branch or a failed push loses
-  nothing and is retried next sweep. Never commit a bridge's files by hand
+  nothing and is retried next sweep. In a checkout a `tik-server backend`
+  `:export` owns (git config `tik.export`), the bridge only commits and
+  leaves fetching and pushing to the export. Never commit a bridge's files by hand
   in such a store: they arrive by themselves.
 - `tik bridge oidc [--registry ID] [--actor A]` — identity rung 2 (§9): a
   device-flow (or `--user` + a password) login binds an IdP subject to a
@@ -636,9 +638,12 @@ which admits exactly the actions its actor may take on a ticket right now.
   remote that moved is fetched, its new ticket files go through `tik import
   --verify`, and a merge joins it; a rewritten remote, a remote change to
   anything but new ticket files, or a file the gate refuses stops the
-  export with `EXPORT refused` under `[<store>/export]`. When a store is
-  exported this way, write through the server and never commit or push its
-  checkout yourself.
+  export with `EXPORT refused` under `[<store>/export]`. The export marks
+  its checkout with the git config key `tik.export`, and a bridge's `:git`
+  block then commits there without fetching, rebasing or pushing. When a
+  store is exported this way, write through the server and never commit or
+  push its checkout yourself; when it no longer is, `git config --unset
+  tik.export` lets its bridges push again.
 - `tik-server notify [--config notify.edn]` — a local notifier (ADR 0040) that
   re-derives and verifies every changed ticket, then pushes a **hint** of
   each stage change to subscribers on a private Unix socket. A hint carries

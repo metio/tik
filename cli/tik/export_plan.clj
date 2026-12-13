@@ -114,6 +114,23 @@
            :every-ms (duration-ms (:every c))
            :author (or (:author x) {:name (str actor) :email (str actor "@tik.invalid")}))))
 
+;; ------------------------------------------------------------ ownership
+
+(def owner-key
+  "The git config key, in the checkout's own config, that marks the
+  checkout as owned by an export. Its value names the remote branch the
+  export pushes to. A bridge committing in such a checkout leaves the
+  remote to the export (tik.bridge-commit): a bridge's fetch would move
+  the remote-tracking ref the export reads as what it last pushed, and
+  its rebase would let git write the remote's ticket files into the
+  served store without the admission gate."
+  "tik.export")
+
+(defn owner-value
+  "The value of `owner-key` for the export settings `cfg`."
+  [{:keys [remote branch]}]
+  (str remote "/" branch))
+
 ;; ------------------------------------------------------------ paths
 
 (def ^:private exportable-re

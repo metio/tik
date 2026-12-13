@@ -9,7 +9,9 @@
   ticket under a lock. The decisions are pure (tik.export-plan); this
   namespace runs git, holds the checkout's lock and schedules the runs.
 
-  One run, under the lock the store's bridges commit under:
+  One run, under the lock the store's bridges commit under, first marks
+  the checkout as the export's (tik.export-plan/owner-key), so a bridge
+  committing there leaves fetching, merging and pushing to the export:
 
   1. Commit. The new exportable files of the checkout (`git status`,
      tik.export-plan/new-files) become one commit, authored by the
@@ -322,9 +324,23 @@
 
 ;; ------------------------------------------------------------ one run
 
+(defn mark-owned!
+  "Mark the checkout as owned by the export with the settings `cfg`
+  (tik.export-plan/owner-key), unless it already is, so a bridge
+  committing in it never fetches, rebases or pushes. Stops with :failed
+  when git cannot read or write the checkout's config."
+  [git cfg]
+  (let [v (plan/owner-value cfg)
+        r (git ["config" "--local" "--get" plan/owner-key])]
+    (when-not (and (ok? r) (= v (str/trim (str (:out r)))))
+      (when-not (contains? #{0 1} (long (:exit r)))
+        (stop! :failed (why "config" r)))
+      (git! git "config" ["config" "--local" plan/owner-key v]))))
+
 (defn- locked-run
   "Everything that runs under the lock."
   [git root cfg import!]
+  (mark-owned! git cfg)
   (let [b (git ["symbolic-ref" "--quiet" "--short" "HEAD"])
         branch (str/trim (str (:out b)))]
     (if (not= branch (:branch cfg))
@@ -462,6 +478,11 @@
   [{:keys [ctx settings] :as job} env]
   (let [{:keys [label] :as e} (job-env job env)
         root (:root ctx)]
+    ;; before the first run, so a pipeline started beside the job finds
+    ;; the checkout marked; every run marks it again under the lock
+    (try (mark-owned! (:git e) settings)
+         (catch clojure.lang.ExceptionInfo x
+           (run/emit! :err label (str "EXPORT failed: " (ex-message x)))))
     (start! root (:every-ms settings)
             (fn []
               (try (report! label (run-once! root settings e))
