@@ -404,7 +404,11 @@ An event it refuses leaves the replica for `.tik-refused/`, and its
 reason is stored beside it. `outbox` lists what is still pending and what
 was refused, and `sync` submits and pulls at once. A replica that cannot
 reach its server keeps working from what it holds, and `TIK_OFFLINE=1`
-keeps every command off the network. Two replicas that wrote while apart
+keeps every command off the network. Several tik processes may share one
+replica: their writes need no coordination, while each submission and
+each pull holds a lock on `.tik-remote.lock` in the replica, so a pull
+never takes another process's submission for a server that dropped
+events. A process that waits for that lock says so on stderr. Two replicas that wrote while apart
 hold the same events once both have synced, because the store only grows
 and every event is named by its content.
 
@@ -413,7 +417,8 @@ keeps the replica in `$XDG_STATE_HOME/tik/remotes/<host>_<port>/<store>-<digest>
 the digest taken over the whole URL, so URLs that differ in scheme or
 in a path prefix before `/s/` keep separate replicas. It clones the
 replica on first use, pinning whatever trust inputs the server serves
-at that moment, and refuses a replica directory whose `remote.edn`
+at that moment; two processes starting on the same URL at once clone it
+once, the second waiting for the first. It refuses a replica directory whose `remote.edn`
 names another URL. An entry of the host's store registry with `:url`
 opens the same replica by name, `tik --store <name> …` or `TIK_STORE`,
 and signs as the entry's actor with its key. `tik remote blob <id> <hash>` fetches one blob into

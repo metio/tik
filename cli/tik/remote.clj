@@ -53,6 +53,8 @@
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire])
   (:import (java.io File)
+           (java.nio.channels FileChannel)
+           (java.nio.file OpenOption StandardOpenOption)
            (java.time Duration Instant)))
 
 (set! *warn-on-reflection* true)
@@ -90,6 +92,22 @@
   names, loses its entry, since a server that then took the change back
   would serve the recorded heads again and pass for unchanged."
   ^File [root] (io/file (str root) ".tik-remote-heads.edn"))
+
+(defn- sync-lock-file
+  "The lock every push and pull of the replica at `root` holds. The
+  outbox and the server's answers are read at different moments of a
+  pull, and the heads file is read at its start and written at its end,
+  so a push of another process in between would pass for a server that
+  dropped events, or have its forgotten heads written back. Writes take
+  no lock: the outbox names them before they land."
+  ^File [root] (io/file (str root) ".tik-remote.lock"))
+
+(defn- clone-lock-file
+  "The lock a first-use clone into `root` holds, beside the directory,
+  which a failed clone removes and `clone!` wants empty."
+  ^File [root]
+  (let [d (.getAbsoluteFile (io/file (str root)))]
+    (io/file (.getParentFile d) (str "." (.getName d) ".lock"))))
 
 (defn read-remote
   "The remote.edn of the replica at `root`, checked."
@@ -133,6 +151,90 @@
         {})))
 
 (defn- write-state! [root st] (write-edn! (state-file root) st))
+
+;; ------------------------------------------------------------ the replica's lock
+
+(def ^:private lock-wait-ms
+  "How long a push, a pull or a first-use clone waits for another tik
+  process of the same replica before giving up."
+  (* 10 60 1000))
+
+(defonce ^{:private true
+           :doc "The lock files this process holds, by canonical path:
+  the thread holding each, how often it entered, and the channel whose
+  lock it is. The operating system's lock belongs to the process and the
+  JVM refuses a second one on a file the process holds, so the threads
+  of this process take turns here, and a thread that holds a lock
+  enters it again without waiting."}
+  held
+  (atom {}))
+
+(defn- enter!
+  "Claim `path` for the current thread: :entered when it already held
+  it, :claimed when it claimed it now, nil while another thread holds it."
+  [path]
+  (let [me (Thread/currentThread)
+        [before _] (swap-vals! held
+                               (fn [m]
+                                 (let [{:keys [thread]} (get m path)]
+                                   (cond (nil? thread) (assoc m path {:thread me :count 1})
+                                         (identical? thread me) (update-in m [path :count] inc)
+                                         :else m))))
+        {:keys [thread]} (get before path)]
+    (cond (nil? thread) :claimed
+          (identical? thread me) :entered)))
+
+(defn- leave! [path]
+  (let [[before _] (swap-vals! held (fn [m]
+                                      (if (= 1 (get-in m [path :count]))
+                                        (dissoc m path)
+                                        (update-in m [path :count] dec))))]
+    (when (= 1 (get-in before [path :count]))
+      (when-let [ch (get-in before [path :channel])]
+        (.close ^FileChannel ch)))))
+
+(defn- try-file-lock
+  "An open channel on `f` holding an exclusive lock over the whole file,
+  or nil when another process holds one. Closing the channel, or this
+  process ending however it ends, releases the lock."
+  ^FileChannel [^File f]
+  (let [ch (FileChannel/open (.toPath f)
+                             ^"[Ljava.nio.file.OpenOption;"
+                             (into-array OpenOption [StandardOpenOption/CREATE
+                                                     StandardOpenOption/WRITE]))]
+    (try (if (.tryLock ch) ch (do (.close ch) nil))
+         (catch Throwable t (.close ch) (throw t)))))
+
+(defn- with-lock
+  "Run `thunk` holding the exclusive lock on the file `lock-file`, which
+  excludes every other tik process and every other thread of this one
+  taking it; the thread holding it takes it again at once. Waits up to
+  `lock-wait-ms`, saying once on stderr that it waits, then throws
+  :remote/busy."
+  [^File lock-file thunk]
+  (.mkdirs (.getParentFile (.getAbsoluteFile lock-file)))
+  (let [path (.getCanonicalPath lock-file)
+        deadline (+ (System/currentTimeMillis) (long lock-wait-ms))]
+    (loop [said? false]
+      (let [got (case (enter! path)
+                  :entered true
+                  :claimed (if-let [ch (try (try-file-lock lock-file)
+                                            (catch Throwable t (leave! path) (throw t)))]
+                             (do (swap! held assoc-in [path :channel] ch) true)
+                             (do (leave! path) false))
+                  false)]
+        (cond
+          got nil
+          (> (System/currentTimeMillis) deadline)
+          (throw (ex-info (str "another tik process held " lock-file " for longer than "
+                               (quot (long lock-wait-ms) 1000) " s")
+                          {:reason :remote/busy :lock (str lock-file)}))
+          :else (do (when-not said?
+                      (binding [*out* *err*]
+                        (println (str "tik: waiting for another tik process of this replica (" lock-file ")"))))
+                    (Thread/sleep 50)
+                    (recur true)))))
+    (try (thunk) (finally (leave! path)))))
 
 ;; ------------------------------------------------------------ the client
 
@@ -424,14 +526,10 @@
             :when (seq (remove (get mine t #{}) (map :event/id (store/events s t))))]
       (throw (rollback t "it no longer lists the ticket")))))
 
-(defn pull!
-  "Pull the replica at the current root from its server: the tickets that
-  changed since the last pull, or every ticket whose heads differ from
-  the ones the last full comparison saw when there is no usable cursor.
-  Answers what it brought in."
-  [opts transport]
-  (let [root (core/root)
-        cfg (read-remote root)
+(defn- pull-held!
+  "Pull the replica at `root`, holding its sync lock."
+  [root opts transport]
+  (let [cfg (read-remote root)
         c (client cfg opts transport)
         st (read-state root)
         s (core/the-store)
@@ -460,6 +558,15 @@
                         :definitions defs
                         :pulled-at (System/currentTimeMillis)})
     (assoc result :tickets (count stale) :mode mode)))
+
+(defn pull!
+  "Pull the replica at the current root from its server: the tickets that
+  changed since the last pull, or every ticket whose heads differ from
+  the ones the last full comparison saw when there is no usable cursor.
+  Answers what it brought in."
+  [opts transport]
+  (let [root (core/root)]
+    (with-lock (sync-lock-file root) #(pull-held! root opts transport))))
 
 ;; ------------------------------------------------------------ push
 
@@ -537,12 +644,11 @@
                     (if b {"ticket" (str t) "name" n "bytes" b} [::gone t n]))]]
     {:ticket t :entries (concat evs scs)}))
 
-(defn push!
-  "Submit what the outbox of the current replica names. Answers the
-  counts of each verdict."
-  [opts transport]
-  (let [root (core/root)
-        pending (replica/pending root)]
+(defn- push-held!
+  "Submit what the outbox of the replica at `root` names, holding its
+  sync lock."
+  [root opts transport]
+  (let [pending (replica/pending root)]
     (if (empty? pending)
       {:stored 0 :present 0 :refused 0 :blobs 0}
       (let [c (client (read-remote root) opts transport)
@@ -575,6 +681,13 @@
         (core/cache-flush!)
         @counts))))
 
+(defn push!
+  "Submit what the outbox of the current replica names. Answers the
+  counts of each verdict."
+  [opts transport]
+  (let [root (core/root)]
+    (with-lock (sync-lock-file root) #(push-held! root opts transport))))
+
 ;; ------------------------------------------------------------ hooks
 
 (defn- warn [& msg]
@@ -595,19 +708,23 @@
   --store or TIK_STORE names, stands for on first use, pinning the trust
   inputs it serves then and saying so (trust on first use). A replica
   already there whose :url names another store is refused: its pins, its
-  outbox and the credentials it sends belong to that store."
+  outbox and the credentials it sends belong to that store. Two processes
+  that find no replica clone it once: the second waits for the first and
+  then finds its replica."
   [opts transport]
   (let [r (context/env "TIK_ROOT")
         url (if (replica/url-root? r) r (:url (registry/named-entry)))
         root (core/root)]
     (when url
-      (if (.isFile (remote-file root))
-        (let [had (:url (read-remote root))]
-          (when-not (= (replica/normal-url had) (replica/normal-url url))
-            (die (str root " is the replica of " had ", not of " url
-                      "; move it away to clone " url " there"))))
-        (do (warn "cloning " url " into " root " and pinning the trust inputs it serves now")
-            (clone! url root (assoc opts :accept-trust true) transport))))))
+      (when-not (.isFile (remote-file root))
+        (with-lock (clone-lock-file root)
+          #(when-not (.isFile (remote-file root))
+             (warn "cloning " url " into " root " and pinning the trust inputs it serves now")
+             (clone! url root (assoc opts :accept-trust true) transport))))
+      (let [had (:url (read-remote root))]
+        (when-not (= (replica/normal-url had) (replica/normal-url url))
+          (die (str root " is the replica of " had ", not of " url
+                    "; move it away to clone " url " there")))))))
 
 (defn before-command!
   "Bring the replica in line before `cmd` runs: submit its outbox and pull
@@ -630,7 +747,7 @@
                      (cond
                        (#{:remote/trust-changed :remote/rollback :remote/refused-pull} reason)
                        (if stage? (die (str "tik: " (ex-message e))) (warn (ex-message e)))
-                       (#{:remote/unreachable :remote/unauthenticated :remote/refused :remote/malformed} reason)
+                       (#{:remote/unreachable :remote/unauthenticated :remote/refused :remote/malformed :remote/busy} reason)
                        (if stage?
                          (die (str "tik " cmd " acts on a stage and must pull first: " (ex-message e)))
                          (warn "working offline from the replica: " (ex-message e)))
@@ -647,7 +764,7 @@
                (warn refused " entr" (if (= 1 refused) "y was" "ies were")
                      " refused by the server and moved to .tik-refused/; tik outbox names why")))
            (catch clojure.lang.ExceptionInfo e
-             (if (#{:remote/unreachable :remote/unauthenticated :remote/refused :remote/malformed} (:reason (ex-data e)))
+             (if (#{:remote/unreachable :remote/unauthenticated :remote/refused :remote/malformed :remote/busy} (:reason (ex-data e)))
                (warn "kept in the outbox, tik sync submits it: " (ex-message e))
                (throw e)))))))
 
