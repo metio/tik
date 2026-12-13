@@ -726,3 +726,102 @@
               (is (str/includes? (:err res) other) (:err res))
               (is (= planted (slurp (io/file dir "remote.edn"))) "the replica keeps its URL")
               (is (not (.exists (io/file dir "tickets"))) "nothing was pulled into it"))))))))
+
+;; ------------------------------------------------------------ processes sharing a replica
+
+(def ^:private other-wait-ms
+  "How long a hooked step waits for the command it started beside it.
+  A command serialised behind the hooked one cannot finish in this
+  time; one that is not serialised finishes well within it."
+  5000)
+
+(defn- with-beside
+  "Run `body` with the function of `v` wrapped so that its first call,
+  before or after the real one (`at` :before or :after), starts
+  `other` in a future and waits up to `other-wait-ms` for it. Answers
+  [body's value, the future]."
+  [v at other body]
+  (let [orig @v
+        started (promise)
+        once (atom false)
+        start! (fn []
+                 (when (compare-and-set! once false true)
+                   (let [f (future (other))]
+                     (deliver started f)
+                     (deref f other-wait-ms nil))))]
+    (with-redefs-fn {v (fn [& args]
+                         (when (= :before at) (start!))
+                         (let [r (apply orig args)]
+                           (when (= :after at) (start!))
+                           r))}
+      (fn [] [(body) (deref started 0 nil)]))))
+
+(deftest a-push-of-another-process-during-a-pull-is-no-rollback
+  ;; alice's sync pulls bob's change of t; while it stores it, another
+  ;; tik process of alice's replica writes to t and submits that write
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        b (clone! (replica srv "bob"))
+        t (first (:tickets srv))]
+    (is (zero? (:exit (run b "set" t "note=from-bob"))))
+    (let [[res other] (with-beside #'remote/admit-pulled! :before
+                        #(run a "set" t "owner=alice")
+                        #(run a "sync"))]
+      (is (zero? (:exit res)) (str (:out res) (:err res)))
+      (is (some? other) "the other process ran beside the pull")
+      (let [o (deref other 60000 nil)]
+        (is (zero? (:exit o)) (str (:out o) (:err o)))))
+    (is (zero? (:exit (run a "sync"))))
+    (is (empty? (replica/pending (:root a))))
+    (is (= (event-ids (:root srv)) (event-ids (:root a))))))
+
+(deftest a-push-of-another-process-during-a-heads-pull-keeps-its-ticket-unrecorded
+  ;; alice's sync compares heads; after it listed them, another tik
+  ;; process of her replica submits a write E to t. If the server later
+  ;; drops E, the next comparison must still notice
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))
+        before (get (event-ids (:root a)) t)]
+    (io/delete-file (io/file (:root a) ".tik-remote-state.edn"))
+    (let [[res other] (with-beside #'remote/pull-tickets! :before
+                        #(run a "set" t "owner=alice")
+                        #(run a "sync"))]
+      (is (zero? (:exit res)) (str (:out res) (:err res)))
+      (is (some? other) "the other process ran beside the pull")
+      (let [o (deref other 60000 nil)]
+        (is (zero? (:exit o)) (str (:out o) (:err o)))))
+    (is (empty? (replica/pending (:root a))) "E reached the server")
+    (let [added (remove before (get (event-ids (:root a)) t))]
+      (is (seq added))
+      (doseq [id added
+              ^java.io.File f (.listFiles (io/file (:root srv) "tickets" (str t) "events"))
+              :when (str/starts-with? (.getName f) id)]
+        (.delete f)))
+    (io/delete-file (io/file (:root a) ".tik-remote-state.edn"))
+    (let [res (run a "sync")]
+      (is (= 1 (:exit res)) "the rollback is noticed")
+      (is (str/includes? (:err res) "no longer holds") (:err res)))))
+
+(deftest two-first-uses-of-a-url-clone-it-once
+  ;; two tik processes start on a store URL that has no replica yet; the
+  ;; second starts while the first is writing the trust inputs it pins
+  (let [srv (server)
+        up (atom true)
+        tik (fn [actor & argv]
+              (binding [core/*root* nil]
+                (cli/run-argv (into [] (map str) (concat argv ["--actor" actor "--key" (get-in srv [:keys actor])]))
+                              {:transport (network srv up)})))
+        env {"TIK_ROOT" url}]
+    (with-redefs [context/env (fn [n] (get env n))
+                  paths/state-home (constantly (str (h/temp-dir! "tik-state")))]
+      (let [dir (replica/url-replica-dir url)
+            [res other] (with-beside #'remote/write-trust! :after
+                          #(tik "bob" "ls")
+                          #(tik "alice" "ls"))]
+        (is (zero? (:exit res)) (str (:out res) (:err res)))
+        (is (some? other) "the second command ran beside the clone")
+        (let [o (deref other 60000 nil)]
+          (is (zero? (:exit o)) (str (:out o) (:err o))))
+        (is (.isFile (io/file dir "remote.edn")))
+        (is (= (event-ids (:root srv)) (event-ids dir)))))))
