@@ -290,35 +290,50 @@ problem, so a running backend always serves every store it names.
 
 ### The git export
 
-A file store that is a git checkout can leave its git history to the
-backend: `:export` commits the ticket files the store gains and pushes
-them to the checkout's remote, so nobody who writes through the backend
-commits or pushes the store.
+A store can leave its git history to the backend: `:export` writes the
+ticket files the store gains into a git checkout, commits them and
+pushes them to the checkout's remote, so nobody who writes through the
+backend commits or pushes the store. The store may have any backend. A
+SQLite store, which keeps git off every write, exports into the
+checkout `:checkout` names:
 
 ```clojure
-{:stores {:metio {:root "~/git/github.com/metio/.tik" :org "metio" :actor "tik-server"
+{:stores {:metio {:root "~/.local/share/tik/metio" :org "metio" :actor "tik-server"
                   :key {:credential "tik-metio-key"}}}
  :serve {:host "127.0.0.1" :port 7777}
- :export {:metio {:every "PT1M" :remote "origin" :branch "main"
+ :export {:metio {:checkout "~/git/github.com/metio/.tik"
+                  :every "PT1M" :remote "origin" :branch "main"
                   :key {:file "~/.config/tik/deploy-key-metio"}
                   :lock "claude-loops.lock"}}}
 ```
 
 | Key | Meaning | Default |
 |---|---|---|
+| `:checkout` | The git checkout the store is exported into: the top of its checkout, and never the store's own root. Without it the store's root is the checkout, which only a file store can be. | the store's root |
 | `:every` | How often the export runs, as an ISO-8601 duration. It also runs at start, and two seconds after a write through the store's MCP endpoint. | `PT1M` |
 | `:remote`, `:branch` | Where it pushes. The checkout must be on that branch; on any other the run is deferred. | `origin`, `main` |
 | `:push` | `false` commits without pushing. | `true` |
 | `:key` | The SSH deploy key git reaches the remote with, alone and in batch mode: a path, `{:file …}`, `{:credential …}` or `{:command …}`. Without it git uses its own configuration. | |
 | `:author` | `{:name … :email …}` of the commits. | the store's `:actor`, at `tik.invalid` |
-| `:lock`, `:lock-timeout` | The lock file in the git directory the run holds, and how many seconds it waits for it. Name the lock the store's other committers take. | `tik-bridge.lock`, `120` |
+| `:lock`, `:lock-timeout` | The lock file in the checkout's git directory the run holds, and how many seconds it waits for it. Name the lock the checkout's other committers take. | `tik-bridge.lock`, `120` |
 
-Each run commits the new event files, their signature and witness
-sidecars, blobs and archived definitions under `tickets/` and
-`processes/by-hash/` in one commit, whose message names every ticket with
-its event count, and makes no commit when there is nothing new. Every
-other change in the checkout is left alone and logged. The store root must
-be the top of its checkout.
+With a `:checkout`, each run first writes into it every file of the
+store it lacks, in the file store's layout: event files, their
+signature and witness sidecars, blobs under `tickets/<id>/blobs/` and
+archived definitions under `processes/by-hash/`. Events are written as
+`tik export` writes them, so `tik verify` passes on the checkout and its
+ticket files equal those of `tik export` by `sha256sum`. A file the
+checkout already holds is never replaced. The store's trust files
+(`actors` and the others) are not exported; the checkout keeps its own,
+which `tik verify` there reads.
+
+Each run then commits the new event files, sidecars, blobs and archived
+definitions under `tickets/` and `processes/by-hash/` in one commit,
+whose message names every ticket with its event count, and makes no
+commit when there is nothing new. With a `:checkout`, only files the
+store holds with the same bytes are committed, so a ticket somebody
+wrote into the checkout directly stays out of the commit. Every other
+change in the checkout is left alone and logged.
 
 The push is a plain `git push`, never forced. Before it, everything
 between what the remote last held and the branch must add such files, so
@@ -332,14 +347,43 @@ the remote's new commits hold:
 - They may only add ticket files. A remote that changes `actors`, a
   definition or a runbook is refused.
 - The files the store lacks are imported through the admission gate
-  (`tik import --verify`). Unless every one is admitted, nothing is merged
-  or pushed.
+  (`tik import --verify`) into the served store. Unless every one is
+  admitted, nothing is merged or pushed.
 
 Then a merge commit joins the remote's tip, built without switching the
 checkout, and the push is tried again. A push that fails for any other
 reason, such as an unreachable remote, leaves the store's files as they
 are and the commit waits for the next run. A refused or failed run is
 logged as `EXPORT refused` or `EXPORT failed` under `[<store>/export]`.
+
+### Moving a served file store to SQLite
+
+A file store that is a git checkout today becomes a SQLite store with
+the checkout as its export target in four steps. Stop the backend and
+every writer of the checkout first, so no event lands in it meanwhile.
+
+1. Copy the store out of the checkout into the new root, without its
+   git directory, and convert the copy:
+
+   ```sh
+   mkdir -p ~/.local/share/tik/metio
+   rsync -a --exclude .git ~/git/github.com/metio/.tik/ ~/.local/share/tik/metio/
+   cd ~/.local/share/tik/metio && tik store migrate --to sqlite && tik verify
+   ```
+
+   `tik store migrate` moves every event and sidecar into `tik.db` and
+   the blobs to `blobs/<id>/`, checks the counts and only then removes
+   `tickets/`. The trust files and `processes/` stay where they are.
+2. Point the store's `:root` at the new directory and add `:checkout`
+   naming the old one to its `:export` block.
+3. Start the backend. Its first export finds nothing new: the checkout
+   already holds every file of the store.
+4. Point agents and scripts at the backend's replica URL; nothing
+   writes the checkout any more except the export.
+
+The checkout stays the backup. `tik verify` there and a comparison
+with `tik export` of a replica show that it holds every event the store
+does.
 
 ## Bridges and mailboxes as pipelines
 

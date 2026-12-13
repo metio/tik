@@ -221,6 +221,35 @@
           (is (= [hb] (vec (store/blob-hashes store tid)))))
         (is (= :store/malformed-address (refusal #(store/put-blob! store tid "../x" a))))))))
 
+(deftest every-backend-lists-what-it-holds-by-ticket
+  (doseq [{:keys [name store]} (backends)]
+    (testing name
+      (is (= {} (store/inventory store)))
+      (let [a (ge/ops->events [[:assert "seb" [:a] 1 10] [:assert "seb" [:b] 2 20]])
+            b [(h/seed-ticket! store {:at (java.time.Instant/parse "2026-01-01T00:00:00Z")})]
+            ta (:event/ticket (first a))
+            tb (:event/ticket (first b))
+            sc (str (:event/id (first a)) ".sig.aa")]
+        (doseq [e a] (store/append! store e))
+        (store/put-sidecar! store ta sc (utf8 "sig"))
+        (let [inv (store/inventory store)]
+          (is (= {(str ta) {:events (set (map :event/id a)) :sidecars #{sc}}
+                  (str tb) {:events (set (map :event/id b)) :sidecars #{}}}
+                 inv))
+          (testing "and agrees with the reads it summarizes"
+            (doseq [t [ta tb]]
+              (is (= (set (map :event/id (store/events store t))) (get-in inv [(str t) :events])))
+              (is (= (set (store/sidecar-names store t)) (get-in inv [(str t) :sidecars]))))))))))
+
+(deftest a-file-stores-inventory-counts-packed-events
+  (let [root (tmp "tik-pack-inventory")
+        store (fstore/file-store root)
+        events (ge/ops->events [[:assert "seb" [:a] 1 10] [:assert "seb" [:b] 2 20]])
+        tid (:event/ticket (first events))]
+    (doseq [e events] (store/append! store e))
+    (fstore/pack! root tid)
+    (is (= (set (map :event/id events)) (get-in (store/inventory store) [(str tid) :events])))))
+
 (deftest a-sidecar-of-a-packed-event-is-placed-beside-its-pack
   (let [root (tmp "tik-pack-sidecar")
         store (fstore/file-store root)

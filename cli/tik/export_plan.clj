@@ -30,7 +30,7 @@
    :lock-timeout 120})
 
 (def ^:private setting-keys
-  (into #{:key :author} (keys defaults)))
+  (into #{:key :author :checkout} (keys defaults)))
 
 (def ^:private ref-name-re
   "A remote or branch name: what git accepts for the names a store uses,
@@ -96,6 +96,11 @@
           (and (contains? x :key) (not (key-spec? (:key x))))
           (conj (str p ": :key must name the deploy key: a file path, {:file …}, {:credential …} or {:command …}"))
 
+          (and (contains? x :checkout)
+               (not (and (string? (:checkout x)) (not (str/blank? (:checkout x))))))
+          (conj (str p ": :checkout must name the git checkout the store is exported into,"
+                     " such as \"~/git/github.com/metio/.tik\""))
+
           (and (contains? x :author)
                (not (and (map? author)
                          (= #{:name :email} (set (keys author)))
@@ -139,6 +144,20 @@
   [p]
   (let [[_ _ ev blob dfn] (re-matches exportable-re (str p))]
     (or ev blob dfn)))
+
+(defn store-file
+  "What the exportable path `p` holds of a store: [:event ticket id],
+  [:sidecar ticket name], [:blob ticket hash] or [:definition file
+  name] for an archived definition or its signature, all of which live
+  under processes/by-hash/ whatever the backend. nil for any other path."
+  [p]
+  (when (exportable? p)
+    (if-let [[_ t kind n] (re-matches #"tickets/([^/]+)/(events|blobs)/([^/]+)" p)]
+      (cond
+        (= "blobs" kind) [:blob t n]
+        (str/ends-with? n ".edn") [:event t (subs n 0 (- (count n) 4))]
+        :else [:sidecar t n])
+      [:definition (subs p (count "processes/by-hash/"))])))
 
 (defn event-path?
   "Whether `p` is an event file."

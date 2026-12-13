@@ -120,21 +120,21 @@
   backend."
   [{:keys [id run watch every period]}]
   (let [selector-problem (probe-selector-problem run)]
-   (cond-> []
-    (not id) (conj "missing :id")
-    (not (and (sequential? run) (seq run))) (conj "needs a non-empty :run vector")
-    (not (or watch every)) (conj "needs :every <ISO-8601 duration> or :watch true")
-    (and every (not watch)
-         (not (try (java.time.Duration/parse every) (catch Exception _ nil))))
-    (conj (str ":every " (pr-str every) " is not an ISO-8601 duration (e.g. PT5M, PT1H, P1D)"))
-    (and period (not (period-kinds period)))
-    (conj (str ":period must be one of " period-kinds))
+    (cond-> []
+      (not id) (conj "missing :id")
+      (not (and (sequential? run) (seq run))) (conj "needs a non-empty :run vector")
+      (not (or watch every)) (conj "needs :every <ISO-8601 duration> or :watch true")
+      (and every (not watch)
+           (not (try (java.time.Duration/parse every) (catch Exception _ nil))))
+      (conj (str ":every " (pr-str every) " is not an ISO-8601 duration (e.g. PT5M, PT1H, P1D)"))
+      (and period (not (period-kinds period)))
+      (conj (str ":period must be one of " period-kinds))
     ;; rollout mints tickets; without a period each replica claims its own
     ;; wall clock, and concurrent backends mint duplicate children (ADR 0021)
-    (and (sequential? run) (= "rollout" (str (first run))) (not watch) (not period))
-    (conj "runs rollout, which needs a :period so every replica mints the same events")
+      (and (sequential? run) (= "rollout" (str (first run))) (not watch) (not period))
+      (conj "runs rollout, which needs a :period so every replica mints the same events")
 
-    selector-problem (conj selector-problem))))
+      selector-problem (conj selector-problem))))
 
 (defn with-registry-stores
   "cfg with a :stores vector of names replaced by the entries the host's
@@ -692,32 +692,46 @@
 
 (defn open-exports
   "The git export jobs of a checked config whose stores `opened` opened:
-  {:jobs [{:ctx :settings :ssh-key}]} or {:problems [...]}. A store
-  exported to git must be the top of its own checkout, since an export
-  commits the paths of the store's own files, and a deploy :key must be
-  an OpenSSH private key; it is resolved into the private runtime
-  directory `dir`."
+  {:jobs [{:ctx :settings :ssh-key :checkout}]} or {:problems [...]}.
+  The export commits in the top of a git checkout: the :checkout the
+  block names, which the store of any backend is written into, or else
+  the store's own root, which must then be a file store. The checkout is
+  never the root of the store it exports, since the file store's
+  tickets/ beside a tik.db would make the store's shape ambiguous. A
+  deploy :key must be an OpenSSH private key; it is resolved into the
+  private runtime directory `dir`."
   [cfg opened dir]
   (let [rows (for [[sname x] (sort-by key (:export cfg))
                    :let [{:keys [ctx]} (get opened (name sname))
                          p (str "export " (name sname))
-                         top (checkout-top (:root ctx))
+                         root (.getCanonicalFile (io/file (str (:root ctx))))
+                         checkout (when (contains? x :checkout)
+                                    (.getCanonicalFile (io/file (expand-home (:checkout x)))))
+                         target (or checkout root)
+                         top (checkout-top target)
                          key-path (when (contains? x :key)
                                     (try (secret/materialize-file (str p " :key") (:key x) dir
                                                                   (str "export-" (name sname) ".key"))
                                          (catch clojure.lang.ExceptionInfo e {:problem (ex-message e)})))
                          problems (cond-> []
+                                    (and (nil? checkout) (.isFile (io/file root "tik.db")))
+                                    (conj (str p ": " root " holds a tik.db, which has no files of its own"
+                                               " to commit; name the git checkout to export it into as :checkout"))
+                                    (= checkout root)
+                                    (conj (str p ": :checkout names the store's own root; leave it out"
+                                               " to export a file store from its own checkout"))
                                     (nil? top)
-                                    (conj (str p ": " (:root ctx) " is not in a git checkout"))
-                                    (and top (not= top (.getCanonicalFile (io/file (:root ctx)))))
-                                    (conj (str p ": " (:root ctx) " is not the top of its git checkout (" top ")"))
+                                    (conj (str p ": " target " is not in a git checkout"))
+                                    (and top (not= top target))
+                                    (conj (str p ": " target " is not the top of its git checkout (" top ")"))
                                     (map? key-path) (conj (:problem key-path))
                                     (and (string? key-path) (nil? (fingerprint-of key-path)))
                                     (conj (str p ": its :key is not an OpenSSH private key")))]]
                (if (seq problems)
                  {:problems problems}
                  {:job (cond-> {:ctx ctx :settings (export-plan/settings x (:actor ctx))}
-                         key-path (assoc :ssh-key (str key-path)))}))]
+                         key-path (assoc :ssh-key (str key-path))
+                         checkout (assoc :checkout (str checkout)))}))]
     (if-let [ps (seq (mapcat :problems rows))]
       {:problems (vec ps)}
       {:jobs (mapv :job rows)})))

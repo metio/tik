@@ -1,18 +1,25 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.store-export
-  "The git export job of a served file store (ADR 0050 part 7, phase 1
-  of part 9): the server owns the git history of the store it serves. On
-  a schedule, and shortly after a write through its MCP endpoint, it
-  commits the ticket files the store gained and pushes them to the
-  store's git remote, which replaces each agent committing its own
-  ticket under a lock. The decisions are pure (tik.export-plan); this
-  namespace runs git, holds the checkout's lock and schedules the runs.
+  "The git export job of a served store (ADR 0050 part 7, phase 1 of
+  part 9): the server owns the git history of the store it serves. On a
+  schedule, and shortly after a write through its MCP endpoint, it
+  commits the ticket files the store gained and pushes them to a git
+  remote, which replaces each agent committing its own ticket under a
+  lock. The checkout is the store's own root for a file store, or a
+  separate checkout the store of any backend is written into. The
+  decisions are pure (tik.export-plan); this namespace runs git, holds
+  the checkout's lock and schedules the runs.
 
-  One run, under the lock the store's bridges commit under:
+  One run, under the lock the checkout's bridges commit under:
 
+  0. Write, for a separate checkout. Every file of the store the
+     checkout lacks is written into it in the file store's layout, with
+     the bytes `tik export` writes (`materialize!`). Nothing the checkout
+     holds is replaced.
   1. Commit. The new exportable files of the checkout (`git status`,
-     tik.export-plan/new-files) become one commit, authored by the
+     tik.export-plan/new-files), for a separate checkout only those the
+     store holds with the same bytes, become one commit, authored by the
      store's actor, with a message naming each ticket and its event
      count. Nothing else is staged, and somebody else's staged change
      stays staged and out of the commit (`git commit --only`). Nothing
@@ -27,23 +34,29 @@
      refused loudly) and may only add ticket files the store accepts:
      the files the store lacks are copied out of the remote's tree into
      a scratch directory and imported through the admission gate
-     (`tik import --verify`, ADR 0050 part 3); only once every one of
-     them is in the store with the remote's bytes does a merge commit
+     (`tik import --verify`, ADR 0050 part 3) into the served store,
+     and written into a separate checkout from there; only once every
+     one of them is in the checkout with the remote's bytes does a merge commit
      join the remote's tip, built in a scratch index so the checkout is
      never switched. Then the push is tried again.
 
   A push that fails for any other reason leaves the store's files and
   its commits as they are; the next run pushes them."
-  (:require [briko.git :as bgit]
+  (:require [briko.fs :as bfs]
+            [briko.git :as bgit]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.bridge-commit :as bc]
             [tik.canonical :as canonical]
             [tik.cli-core :refer [call-with-temp-dir]]
             [tik.export-plan :as plan]
-            [tik.pipeline-run :as run])
+            [tik.pipeline-run :as run]
+            [tik.store.file :as fstore]
+            [tik.store.protocol :as store]
+            [tik.store.sqlite :as sqlite])
   (:import (java.io File)
            (java.nio.file Files)
+           (java.util Arrays)
            (java.util.concurrent LinkedBlockingQueue TimeUnit)))
 
 ;; ------------------------------------------------------------ git
@@ -122,18 +135,121 @@
   [{{:keys [name email]} :author}]
   ["-c" (str "user.name=" name) "-c" (str "user.email=" email) "-c" "commit.gpgsign=false"])
 
+;; ------------------------------------------------------------ a store apart from its checkout
+
+(defn source-of
+  "The served store at `root`, read-only, as a source the export writes
+  into a separate checkout: {:store :root}. A tik.db there is the SQLite
+  store, anything else the file store. Archived definitions and their
+  signatures live under processes/by-hash/ of `root` for either."
+  [root]
+  (let [db (io/file (str root) "tik.db")]
+    {:root (str root)
+     :store (if (.isFile db)
+              (sqlite/read-only-store (str db))
+              (fstore/file-store (str root)))}))
+
+(defn- definition-file
+  "The archived definition or its signature `n` below the root `r`."
+  ^File [r n]
+  (io/file (str r) "processes" "by-hash" (str n)))
+
+(defn- file-bytes
+  "The bytes of `f`, or nil when it is no file."
+  ^bytes [^File f]
+  (when (.isFile f) (Files/readAllBytes (.toPath f))))
+
+(defn- source-bytes
+  "The bytes the source holds under the exportable path `p`, or nil."
+  [{:keys [store root]} p]
+  (let [[kind & args] (plan/store-file p)
+        [t n] args]
+    (case kind
+      :event (when (store/has-event? store t n) (store/event-bytes store t n))
+      :sidecar (store/read-sidecar store t n)
+      :blob (store/blob-bytes store t n)
+      :definition (file-bytes (definition-file root (first args)))
+      nil)))
+
+(defn- holds?
+  "Whether the source holds the checkout's file at `p` with the same bytes."
+  [source checkout p]
+  (let [have (source-bytes source p)]
+    (boolean (and have (Arrays/equals ^bytes have (file-bytes (io/file (str checkout) p)))))))
+
+(defn- write-new-definitions!
+  "Copy each archived definition and signature of the source root
+  `from` that the checkout `to` lacks. Returns how many."
+  [from to]
+  (let [names (fn [r] (set (keep #(let [n (.getName ^File %)]
+                                    (when (plan/exportable? (str "processes/by-hash/" n)) n))
+                                 (.listFiles (definition-file r "")))))
+        new (sort (remove (names to) (names from)))]
+    (doseq [n new
+            :let [dest (definition-file to n)]]
+      (io/make-parents dest)
+      (bfs/atomic-write! (str dest) (file-bytes (definition-file from n)) {}))
+    (count new)))
+
+(defn materialize!
+  "Write every file of the `source` that the checkout at `checkout`
+  lacks into it, in the file store's layout: events, their signature and
+  witness sidecars, blobs, and the archived definitions with their
+  signatures. Events go through the file store's append, as `tik export`
+  writes them, so the two produce the same bytes; each written event is
+  checked to hash to its name. A file the checkout already holds is
+  never replaced, whatever its bytes. Returns the number of files
+  written; stops with :failed when the source cannot be read or an event
+  does not hash to its name."
+  [{:keys [store root] :as _source} checkout]
+  (let [dest (fstore/file-store (str checkout))
+        have (store/inventory dest)
+        n (volatile! 0)]
+    (try
+      (doseq [[t {:keys [events sidecars]}] (sort-by key (store/inventory store))
+              :let [held (get have t)
+                    new-events (set (remove (or (:events held) #{}) events))
+                    new-sidecars (sort (remove (or (:sidecars held) #{}) sidecars))
+                    new-blobs (sort (remove (set (store/blob-hashes dest t)) (store/blob-hashes store t)))]]
+        (when (seq new-events)
+          (doseq [e (store/events store t)
+                  :let [id (:event/id e)]
+                  :when (new-events id)]
+            (store/append! dest e)
+            (let [written (canonical/address-of-bytes (store/event-bytes dest t id))]
+              (when (not= id written)
+                (stop! :failed (str "the event " id " of " t " was written as " written
+                                    "; the checkout's copy is not the store's"))))
+            (vswap! n inc)))
+        (doseq [s new-sidecars]
+          (store/put-sidecar! dest t s (store/read-sidecar store t s))
+          (vswap! n inc))
+        (doseq [b new-blobs]
+          (store/put-blob! dest t b (store/blob-bytes store t b))
+          (vswap! n inc)))
+      (+ (long @n) (long (write-new-definitions! root checkout)))
+      (catch clojure.lang.ExceptionInfo e
+        (if (::stop (ex-data e))
+          (throw e)
+          (stop! :failed (str "writing the served store into the checkout failed: " (ex-message e))))))))
+
 ;; ------------------------------------------------------------ commit
 
 (defn- commit-step
-  "Commit the checkout's new exportable files. Returns {:outcome
+  "Commit the checkout's new exportable files; with a `source`, only those
+  the source holds with the same bytes. Returns {:outcome
   :committed|:nothing :files n :events n :ignored [entries]}."
-  [git cfg]
+  [git root cfg source]
   (let [{:keys [add ignored]} (plan/new-files
                                (plan/status-entries
                                 (git! git "status" ["status" "--porcelain=v1" "-z" "--no-renames"
                                                     "--untracked-files=all" "--"
                                                     "tickets" "processes/by-hash"])))
-        base {:ignored ignored}]
+        {add true foreign false} (if source
+                                   (group-by #(holds? source root %) add)
+                                   {true add})
+        add (vec add)
+        base {:ignored (into ignored (map (fn [p] {:xy "??" :path p :foreign true})) foreign)}]
     (if (empty? add)
       (assoc base :outcome :nothing :files 0)
       (with-pathspec-file
@@ -236,8 +352,10 @@
 
 (defn- reconcile!
   "Bring the remote's new commits into HEAD after the remote refused a
-  push. Returns the number of files taken in."
-  [git root cfg import!]
+  push. `refresh!` writes what the import added to the served store into
+  the checkout, when the two are apart. Returns the number of files
+  taken in."
+  [git root cfg {:keys [import! refresh!]}]
   (let [known (rev git (tracking-ref cfg))
         tip (fetch! git cfg)
         head (or (rev git "HEAD") (stop! :failed "HEAD names no commit"))]
@@ -261,7 +379,8 @@
                                      (str/join ", " (take 3 differs)))))
             missing (filterv #(nil? (have %)) paths)]
         (when (seq missing)
-          (take-in! git import! tip missing))
+          (take-in! git import! tip missing)
+          (when refresh! (refresh!)))
         (let [have (local-blobs git root paths)
               short (remove #(= (have %) (want %)) paths)]
           (when (seq short)
@@ -285,7 +404,7 @@
 (defn- push-step
   "Push HEAD to the remote's branch, merging the remote's new commits
   when it refuses. Returns {:push :none|:pushed :taken n}."
-  [git root cfg import!]
+  [git root cfg intake]
   (loop [attempt 1 taken 0]
     (let [known (rev git (tracking-ref cfg))
           head (rev git "HEAD")]
@@ -296,7 +415,7 @@
         (nil? known)
         ;; never pushed from here: learn what the remote holds first
         (if (< attempt max-attempts)
-          (let [n (reconcile! git root cfg import!)]
+          (let [n (reconcile! git root cfg intake)]
             (git! git "update-ref" ["update-ref" (tracking-ref cfg) "FETCH_HEAD"])
             (recur (inc attempt) (+ taken (long n))))
           (stop! :failed (str "the remote's " (:branch cfg) " could not be read")))
@@ -312,7 +431,7 @@
                   {:push :pushed :taken taken})
 
               (and (plan/push-rejected? (str (:out r) (:err r))) (< attempt max-attempts))
-              (let [n (reconcile! git root cfg import!)]
+              (let [n (reconcile! git root cfg intake)]
                 ;; the fetch shows what the remote holds; record it once merged
                 (git! git "update-ref" ["update-ref" (tracking-ref cfg) "FETCH_HEAD"])
                 (recur (inc attempt) (+ taken (long n))))
@@ -324,17 +443,18 @@
 
 (defn- locked-run
   "Everything that runs under the lock."
-  [git root cfg import!]
+  [git root cfg {:keys [source] :as intake}]
   (let [b (git ["symbolic-ref" "--quiet" "--short" "HEAD"])
         branch (str/trim (str (:out b)))]
     (if (not= branch (:branch cfg))
       {:outcome :deferred
        :why (str "the checkout is on " (if (ok? b) branch "a detached HEAD")
                  ", not on " (:branch cfg) "; not exporting")}
-      (let [c (commit-step git cfg)]
+      (let [written (if source (materialize! source root) 0)
+            c (assoc (commit-step git root cfg source) :written written)]
         (try
           (cond-> c
-            (:push cfg) (merge (push-step git root cfg import!)))
+            (:push cfg) (merge (push-step git root cfg intake)))
           (catch clojure.lang.ExceptionInfo e
             (if-let [o (::stop (ex-data e))]
               (assoc c :push o :why (ex-message e))
@@ -343,15 +463,21 @@
 (defn run-once!
   "Run the export of the checkout at `root` once, with the settings
   `cfg` (tik.export-plan/settings). `env` holds :git (a `git-runner`),
-  :lock (a lock function, tik.bridge-commit/store-lock) and :import! (a
+  :lock (a lock function, tik.bridge-commit/store-lock), :import! (a
   function of a directory that imports it through the admission gate
-  and returns {:exit n}). Never throws for a git, lock or admission
-  failure; returns {:outcome :committed|:nothing|:deferred|:refused|
-  :failed :files n :events n :push :none|:pushed|:refused|:failed|
-  :deferred :taken n :why … :ignored [entries]}."
-  [root cfg {:keys [git lock import!]}]
+  into the served store and returns {:exit n}) and, when the served
+  store is not the checkout itself, :source (`source-of` the served
+  store), whose files are written into the checkout first. Never throws
+  for a git, lock or admission failure; returns {:outcome
+  :committed|:nothing|:deferred|:refused|:failed :written n :files n
+  :events n :push :none|:pushed|:refused|:failed|:deferred :taken n
+  :why … :ignored [entries]}."
+  [root cfg {:keys [git lock import! source]}]
   (try
-    (let [r (lock #(locked-run git root cfg import!))]
+    (let [intake {:import! import!
+                  :source source
+                  :refresh! (when source #(materialize! source root))}
+          r (lock #(locked-run git root cfg intake))]
       (if-let [w (::bc/unavailable r)]
         {:outcome :deferred :why w}
         r))
@@ -367,8 +493,11 @@
   or failure at :err, and each changed file the export leaves alone at
   :warning. Returns true when the run neither failed nor refused."
   [lbl {:keys [outcome files events push taken why ignored]}]
-  (doseq [{:keys [xy path]} (take 10 ignored)]
-    (run/emit! :warning lbl (str "left alone, not a new ticket file: " xy " " path)))
+  (doseq [{:keys [xy path foreign]} (take 10 ignored)]
+    (run/emit! :warning lbl (str (if foreign
+                                   "left alone, not a file the served store holds: "
+                                   "left alone, not a new ticket file: ")
+                                 xy " " path)))
   (when (= :committed outcome)
     (run/emit! :info lbl (str "committed " files " file(s), " events " event(s)")))
   (when (and taken (pos? (long taken)))
@@ -441,14 +570,18 @@
 
 (defn job-env
   "The run-once! environment of the export job `job` ({:ctx :settings
-  :ssh-key}) in a backend that starts itself with `self` and `props`."
-  [{:keys [ctx settings ssh-key]} {:keys [self props]}]
-  (let [root (:root ctx)
+  :ssh-key :checkout}) in a backend that starts itself with `self` and
+  `props`. Git runs in the job's :checkout when it names one, which the
+  served store is then written into, else in the store's own root."
+  [{:keys [ctx settings ssh-key checkout]} {:keys [self props]}]
+  (let [root (or checkout (:root ctx))
         lbl (str "[" (:name ctx) "/export]")
         git (git-runner root (when ssh-key {:extra-env {"GIT_SSH_COMMAND" (ssh-command ssh-key)}}))
         lock-file (or (bc/lock-file git settings)
                       (io/file root ".git" (:lock settings)))]
     {:git git
+     :checkout root
+     :source (when checkout (source-of (:root ctx)))
      :lock (bc/store-lock lock-file (:lock-timeout settings) nil
                           (bc/flock-program (System/getenv "PATH")))
      :import! (fn [dir]
@@ -458,12 +591,12 @@
 
 (defn start-job!
   "Start the export job `job` in a backend whose run environment is
-  `env` (tik.backend/run-env). Returns its thread."
+  `env` (tik.backend/run-env). Returns its thread, which a write to the
+  served store nudges."
   [{:keys [ctx settings] :as job} env]
-  (let [{:keys [label] :as e} (job-env job env)
-        root (:root ctx)]
-    (start! root (:every-ms settings)
+  (let [{:keys [label checkout] :as e} (job-env job env)]
+    (start! (:root ctx) (:every-ms settings)
             (fn []
-              (try (report! label (run-once! root settings e))
+              (try (report! label (run-once! checkout settings e))
                    (catch Exception x
                      (run/emit! :err label (str "EXPORT failed: " (ex-message x)))))))))

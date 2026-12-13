@@ -10,6 +10,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.bridge-commit :as bc]
+            [tik.cli]
             [tik.canonical :as canonical]
             [tik.export-plan :as plan]
             [tik.harness :as h]
@@ -297,3 +298,144 @@
 (deftest the-deploy-key-reaches-ssh-quoted
   (is (= "ssh -i '/a b/it'\\''s' -o IdentitiesOnly=yes -o BatchMode=yes"
          (ex/ssh-command "/a b/it's"))))
+
+;; ------------------------------------------------------------ a store of another backend
+
+(defn- copy-store!
+  "Copy every file of the store at `from` except its git directory to `to`."
+  [^File from ^File to]
+  (doseq [^File f (file-seq from)
+          :let [rel (.relativize (.toPath from) (.toPath f))]
+          :when (and (.isFile f) (not= ".git" (str (.getName rel 0))))]
+    (let [dest (io/file to (str rel))]
+      (io/make-parents dest)
+      (io/copy f dest))))
+
+(defn- served!
+  "Run the CLI in this JVM against the store at `root`; throws on failure."
+  [root & args]
+  (let [r (h/with-cli-root root #(tik.cli/run-argv (mapv str args)))]
+    (when-not (zero? (long (:exit r)))
+      (throw (ex-info (str "tik " (first args) " failed") {:args args :r r})))
+    r))
+
+(defn- served-ticket!
+  "Create a ticket in the served store at `root` as seb; its id."
+  [root title]
+  (-> (served! root "new" "track" "--title" title "--actor" "seb") :out str/split-lines first str/trim))
+
+(defn- sqlite-fixture!
+  "The fixture with the server's store moved out of its checkout: a copy
+  of the checkout's store migrated to SQLite beside it. Returns {:remote
+  :checkout :served :other}."
+  []
+  (let [{:keys [root remote other base]} (fixture!)
+        served (io/file base "served")]
+    (copy-store! root served)
+    (served! served "store" "migrate" "--to" "sqlite")
+    (assert (.isFile (io/file served "tik.db")))
+    {:remote remote :checkout root :served served :other other}))
+
+(defn- served-env
+  "The run-once! environment exporting the SQLite store at `served` into
+  `checkout`: imports run in this JVM against the served store."
+  [checkout served]
+  {:git (ex/git-runner checkout isolated)
+   :lock free-lock
+   :source (ex/source-of served)
+   :import! (fn [dir] (h/with-cli-root served
+                        #(tik.cli/run-argv ["import" "--verify" "--actor" "seb" (str dir)])))})
+
+(defn- export-served! [checkout served]
+  (ex/run-once! checkout cfg (served-env checkout served)))
+
+(deftest an-event-written-to-a-sqlite-store-reaches-the-checkout-and-its-commit
+  (let [{:keys [checkout served remote]} (sqlite-fixture!)
+        before (commits checkout)
+        a (served-ticket! served "written through the server")
+        r (export-served! checkout served)]
+    (is (= [:committed :pushed 1] [(:outcome r) (:push r) (:events r)]) (pr-str r))
+    (is (= (inc before) (commits checkout)))
+    (is (.isDirectory (h/events-dir checkout a)) "the checkout holds the ticket's files")
+    (is (some #(str/starts-with? % (str "tickets/" a "/events/")) (tree-files remote "main"))
+        "and the remote's commit holds them")
+    (is (str/includes? (git! checkout "log" "-1" "--format=%B") (str "- " a ": 1 event(s)")))
+    (is (not (.exists (io/file served "tickets"))) "the served store keeps its shape")
+    (testing "a second run with nothing new makes no commit"
+      (let [head (git! checkout "rev-parse" "HEAD")
+            r (export-served! checkout served)]
+        (is (= {:outcome :nothing :push :none} (select-keys r [:outcome :push])) (pr-str r))
+        (is (= head (git! checkout "rev-parse" "HEAD")))))))
+
+(deftest the-exported-tree-verifies-and-equals-tik-export
+  (let [{:keys [checkout served]} (sqlite-fixture!)
+        a (served-ticket! served "first")
+        _ (served! served "set" a "x=1" "--actor" "seb")
+        _ (served! served "comment" a "a comment is a blob" "--actor" "seb")
+        b (served-ticket! served "second")
+        r (export-served! checkout served)
+        exported (h/temp-dir! "tik-export-cli")]
+    (is (= :pushed (:push r)) (pr-str r))
+    (served! served "export" (str exported))
+    (testing "tik verify passes on the checkout"
+      (let [v (h/run-tik! {:root (str checkout) :actor "seb"} "verify")]
+        (is (zero? (:exit v)) (str (:out v) (:err v)))))
+    (testing "the event and sidecar files equal tik export's by sha256"
+      (let [no-blobs #(into {} (remove (fn [[p]] (str/includes? p "/blobs/"))) %)]
+        (is (= (store-files exported) (no-blobs (store-files checkout))))))
+    (testing "the blobs equal the served store's"
+      (let [blob (first (.listFiles (io/file served "blobs" a)))]
+        (is (some? blob))
+        (is (= (canonical/address-of-bytes (Files/readAllBytes (.toPath ^File blob)))
+               (get (store-files checkout) (str "tickets/" a "/blobs/" (.getName ^File blob)))))))
+    (is (.isDirectory (h/events-dir checkout b)))))
+
+(deftest a-checkout-holding-foreign-changes-is-left-alone
+  (let [{:keys [checkout served remote]} (sqlite-fixture!)
+        ;; a ticket written into the checkout, which the served store never admitted
+        stray (new-ticket! checkout "written into the checkout")
+        _ (spit (io/file checkout "README.md") "edited\n")
+        ours (served-ticket! served "written through the server")
+        r (export-served! checkout served)
+        committed (set (str/split-lines (git! checkout "show" "--name-only" "--format=" "HEAD")))]
+    (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+    (is (some #(str/starts-with? % (str "tickets/" ours "/")) committed) (pr-str committed))
+    (is (not-any? #(str/starts-with? % (str "tickets/" stray "/")) committed) (pr-str committed))
+    (is (not-any? #(str/starts-with? % (str "tickets/" stray "/")) (tree-files remote "main")))
+    (is (some #(str/starts-with? (:path %) (str "tickets/" stray "/")) (:ignored r)) (pr-str (:ignored r)))
+    (testing "the foreign files stay as they were"
+      (is (.isDirectory (h/events-dir checkout stray)))
+      (is (= "edited\n" (slurp (io/file checkout "README.md"))))
+      (is (str/includes? (git! checkout "status" "--porcelain") "README.md")))))
+
+(deftest a-remote-that-moved-is-taken-into-the-sqlite-store
+  (let [{:keys [checkout served remote other]} (sqlite-fixture!)
+        theirs (new-ticket! other "written behind the server's back")
+        _ (push-other! other "agent commit")
+        ours (served-ticket! served "written through the server")
+        r (export-served! checkout served)]
+    (is (= [:committed :pushed 1] [(:outcome r) (:push r) (:taken r)]) (pr-str r))
+    (is (str/includes? (:out (served! served "status" theirs)) "written behind")
+        "the served store admitted the remote's ticket")
+    (is (not (.exists (io/file served "tickets"))))
+    (let [files (tree-files remote "main")]
+      (is (some #(str/starts-with? % (str "tickets/" theirs "/")) files))
+      (is (some #(str/starts-with? % (str "tickets/" ours "/")) files)))
+    (is (str/blank? (git! checkout "status" "--porcelain" "--" "tickets")))))
+
+(deftest a-store-of-any-backend-exports-into-the-checkout-it-names
+  (let [{:keys [checkout served]} (sqlite-fixture!)
+        open (fn [r x]
+               ((requiring-resolve 'tik.backend-stores/open-exports)
+                {:export {:metio x}}
+                {"metio" {:ctx {:name "metio" :root (str r) :actor "tik-server"}}}
+                (h/temp-dir! "tik-export-keys")))]
+    (is (some #(str/includes? % ":checkout") (:problems (open served {})))
+        "a SQLite store without a :checkout has no files of its own to commit")
+    (let [[job :as jobs] (:jobs (open served {:checkout (str checkout)}))]
+      (is (= 1 (count jobs)))
+      (is (= (str (.getCanonicalFile ^File checkout)) (:checkout job))))
+    (is (some #(str/includes? % "not the top")
+              (:problems (open served {:checkout (str (doto (io/file checkout "nested") (.mkdirs)))}))))
+    (is (some #(str/includes? % "the store's own root")
+              (:problems (open checkout {:checkout (str checkout)}))))))
