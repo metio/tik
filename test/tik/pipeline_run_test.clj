@@ -13,7 +13,8 @@
             [clojure.test :refer [deftest is]]
             [tik.backend :as backend]
             [tik.harness :as h]
-            [tik.pipeline-run :as run])
+            [tik.pipeline-run :as run]
+            [tik.self :as self])
   (:import (java.io StringWriter)
            (java.time LocalDate)))
 
@@ -252,3 +253,22 @@
       (is (re-find #"restarting in 1 s" (str e)))
       (is (re-find #"restarting in 2 s" (str e)) "the second wait is twice the first")
       (is (= "x\n" (slurp report)) "a crash loop sends one report, not one per restart"))))
+
+(deftest a_server_verb_run_carries_the_configured_exec_to_its_tik_server
+  ;; Only the config's :exec names the CLI here: the tik-server child must
+  ;; be told, since it starts the CLI for every write it takes.
+  (with-redefs [self/command! (fn [role & _] (when (= :server role) [["/opt/tik-server"] []]))]
+    (let [prev (self/use-exec! ["/x/tik" "--flag"])
+          today (LocalDate/of 2026 11 27)]
+      (try
+        (let [argv (run/run-argv [["/x/tik" "--flag"] []] {} today backend/tick-argv
+                                 {:id :w :run ["bridge" "github" "--webhook"] :as "github"
+                                  :config-path "/s/github.edn"})]
+          (is (= "/opt/tik-server" (first argv)))
+          (is (some #{"-Dtik.exec=[\"/x/tik\" \"--flag\"]"} argv) (pr-str argv))
+          (is (= ["webhook" "github" "--actor" "github" "--config" "/s/github.edn"] (subvec argv 2))))
+        (let [argv (run/run-argv [["/x/tik"] []] {} today backend/tick-argv
+                                 {:id :g :run ["bridge" "github"] :as "github"})]
+          (is (not-any? #(str/starts-with? % "-Dtik.exec") argv)
+              "a CLI run is the configured exec itself and is not told about it"))
+        (finally (self/use-exec! prev))))))

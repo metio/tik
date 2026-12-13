@@ -120,12 +120,21 @@
    (command role {:exec exec :props (runtime-properties)
                   :path (System/getenv "PATH") :file? executable-file?})))
 
+(def exec-property
+  "The system property that hands a tik-server child the CLI command its
+  parent's config names, as an EDN vector of strings. Only a tik-server
+  child is given it: the CLI's command may be a script that would read a
+  `-D` argument as its verb."
+  "tik.exec")
+
 (defn argv
   "The full argv of `command` [prefix suffix] running `args`, with the
-  forwarded properties of `props` between prefix and suffix."
+  forwarded properties of `props`, and its exec-property, between prefix
+  and suffix."
   [[prefix suffix] props args]
   (vec (concat prefix
-               (for [k forwarded-properties :let [v (get props k)] :when v] (str "-D" k "=" v))
+               (for [k (conj forwarded-properties exec-property) :let [v (get props k)] :when v]
+                 (str "-D" k "=" v))
                suffix
                args)))
 
@@ -143,11 +152,33 @@
   [exec]
   (first (reset-vals! configured-exec (when (seq exec) (vec exec)))))
 
+(defn- inherited-exec
+  "The CLI command this process's exec-property names, or nil when it is
+  unset or not a non-empty vector of strings."
+  []
+  (let [v (try (edn/read-string (str (System/getProperty exec-property)))
+               (catch Exception _ nil))]
+    (when (and (vector? v) (seq v) (every? string? v)) v)))
+
+(defn- current-exec
+  "The CLI command this process was told to run: its own config's
+  `:exec`, else the one its parent handed it."
+  []
+  (or @configured-exec (inherited-exec)))
+
 (defn cli-command!
   "The command that runs this build's tik CLI in this process: the
-  configured `:exec`, else what `command` finds."
+  configured or inherited `:exec`, else what `command` finds."
   []
-  (command! :cli @configured-exec))
+  (command! :cli (current-exec)))
+
+(defn server-properties
+  "`props` for a tik-server child: with the exec-property naming the CLI
+  this process was told to run, so the child starts the same one."
+  [props]
+  (if-let [exec (current-exec)]
+    (assoc props exec-property (pr-str exec))
+    props))
 
 (def max-output-bytes
   "The most stdout one captured CLI run may print: a board of every open

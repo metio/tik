@@ -66,3 +66,23 @@
   (is (nil? (self/server-form ["bridge" "github" "--config" "g.edn"])) "a poll is the CLI's")
   (is (nil? (self/server-form ["ls" "--edn"])))
   (is (nil? (self/server-form []))))
+
+(deftest a-tik-server-child-runs-the-cli-its-parent-was-configured-with
+  (let [prev-prop (System/getProperty "tik.exec")
+        prev-exec (self/use-exec! nil)]
+    (try
+      (System/setProperty "tik.exec" "[\"/x/tik\" \"--flag\"]")
+      (is (= [["/x/tik" "--flag"] []] (self/cli-command!))
+          "the exec its parent handed it as -Dtik.exec")
+      (is (= "[\"/x/tik\" \"--flag\"]" (get (self/server-properties {}) "tik.exec"))
+          "and hands on to a tik-server it starts itself")
+      (is (nil? (get (self/runtime-properties) "tik.exec")) "a CLI child is never told")
+      (self/use-exec! ["/y/tik"])
+      (is (= [["/y/tik"] []] (self/cli-command!)) "its own config wins")
+      (self/use-exec! nil)
+      (doseq [bad ["" "nil" "[]" "[1]" "\"/x/tik\"" "{:a 1}" "[\"/x/tik\""]]
+        (System/setProperty "tik.exec" bad)
+        (is (not= ["/x/tik"] (first (self/cli-command!))) (str "a malformed value is no exec: " bad)))
+      (finally
+        (if prev-prop (System/setProperty "tik.exec" prev-prop) (System/clearProperty "tik.exec"))
+        (self/use-exec! prev-exec)))))

@@ -70,14 +70,15 @@
   tik.self/command), the forwarded properties of `props`, the pipeline's
   verb with its delegate and period, and its config file. A server verb
   such as `bridge github --webhook` runs on tik-server in its server form
-  (tik.self/server-form), and through the CLI's shim when this build
-  cannot name tik-server."
+  (tik.self/server-form), told the CLI command this process runs
+  (tik.self/server-properties), and through the CLI's shim when this
+  build cannot name tik-server."
   [self props ^LocalDate today tick-argv {:keys [config-path] :as p}]
   (let [argv (vec (concat (tick-argv today p) (when config-path ["--config" config-path])))
         server-argv (self/server-form argv)
         server (when server-argv (self/command! :server))]
     (if server
-      (self/argv server props server-argv)
+      (self/argv server (self/server-properties props) server-argv)
       (self/argv self props argv))))
 
 (def dropped-variables

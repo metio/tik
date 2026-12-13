@@ -98,9 +98,10 @@
   stdout and stderr written line by line to the writers `out` and `err`
   as they come. Returns the exit code: 127 when it cannot start."
   [argv out err]
-  (let [[cmd run-argv] (verb-command argv)]
+  (let [[cmd run-argv] (verb-command argv)
+        props (cond-> (self/runtime-properties) (self/server-form argv) self/server-properties)]
     (if cmd
-      (let [r (process/run (self/argv cmd (self/runtime-properties) run-argv)
+      (let [r (process/run (self/argv cmd props run-argv)
                            (merge (context/child-env-options)
                                   {:timeout-ms :none :max-out-bytes 0 :max-err-bytes 0
                                    :on-out-line #(write-line! out %)
