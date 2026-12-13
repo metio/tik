@@ -15,6 +15,7 @@
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [tik.canonical :as canonical]
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.context :as context]
@@ -407,6 +408,49 @@
     (let [res (run a "sync")]
       (is (= 1 (:exit res)))
       (is (str/includes? (:err res) "no longer holds") (:err res)))))
+
+(defn- append-signed!
+  "Append `e` to store `s` with a detached signature by the key file `key`."
+  [s e key]
+  (store/append! s e)
+  (store/put-sidecar! s (:event/ticket e)
+                      (str (:event/id e) ".sig." (sign/fingerprint (sign/pubkey key)))
+                      (sign/sign-bytes key (.getBytes ^String (canonical/emit (dissoc e :event/id)) "UTF-8"))))
+
+(deftest a-signature-trusted-through-a-registry-in-a-later-chunk-is-pulled
+  ;; The signature on the fact verifies only through alice's delegation,
+  ;; which lives on an identity-registry ticket that the server lists
+  ;; after the signed ticket, so with one ticket per want request the
+  ;; registry arrives in a later chunk than the signature it vouches for.
+  (let [srv (server)
+        s (:store srv)
+        alice (get-in srv [:keys "alice"])
+        throwaway (let [f (io/file (:root srv) "throwaway_ed25519")] (h/keygen! f) (str f))
+        t #uuid "00000000-0000-4000-8000-000000000001"
+        r #uuid "ffffffff-ffff-4fff-8fff-ffffffffffff"
+        t0 (Instant/parse "2026-12-10T00:00:00Z")
+        create (event/create-ticket {:ticket t :actor "alice" :at t0 :title "signed" :process :track})
+        _ (append-signed! s create alice)
+        reg (event/create-ticket {:ticket r :actor "alice" :at t0 :title "registry"
+                                  :process :identity-registry})
+        _ (append-signed! s reg alice)
+        _ (append-signed! s (event/add-attestation
+                             {:ticket r :actor "alice" :at (.plusSeconds t0 1) :parents [(:event/id reg)]
+                              :claim {:claim :delegation
+                                      :delegation/public-key (sign/pubkey throwaway)
+                                      :delegation/not-after (.plusSeconds t0 240)
+                                      :delegation/scope #{[t (:event/id create)]}
+                                      :delegation/facts #{[:review :verdict]}}})
+                          alice)
+        verdict (event/assert-fact {:ticket t :actor "alice" :at (.plusSeconds t0 2)
+                                    :parents [(:event/id create)]
+                                    :path [:review :verdict] :value :approved})
+        _ (append-signed! s verdict throwaway)]
+    (with-redefs [remote/want-chunk 1]
+      (let [a (clone! (replica srv "bob"))]
+        (is (= (event-ids (:root srv)) (event-ids (:root a))))
+        (is (= (sidecar-set (:root srv)) (sidecar-set (:root a))))
+        (is (zero? (:exit (run a "sync"))))))))
 
 ;; ------------------------------------------------------------ writes in progress
 

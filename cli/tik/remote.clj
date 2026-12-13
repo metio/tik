@@ -343,17 +343,41 @@
            {:reason :remote/rollback :ticket (str t)}))
 
 (defn- admit-pulled!
-  "Judge pulled events and sidecars by admission steps 1 to 3 and store
-  what passes in the replica's file store; answer the refusals."
+  "Judge pulled events and sidecars by admission steps 1 to 3 against the
+  trust the replica holds now, and store what passes in the replica's
+  file store. Answers {:refused refusals :retry the refused entries, as
+  a batch}."
   [inner batch]
   (if (and (empty? (:events batch)) (empty? (:sidecars batch)))
-    []
-    (let [result (admit/admit (core/admission-ctx {}) batch)]
+    {:refused [] :retry {:events [] :sidecars []}}
+    (let [result (admit/admit (core/admission-ctx {}) batch)
+          refused-of (fn [k] (into [] (keep (fn [[entry v]] (when (= :refused (:verdict v)) entry)))
+                                   (map vector (get batch k) (get result k))))]
       (doseq [e (admit/admitted-events batch result)]
         (store/append! inner e))
       (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars batch result)]
         (store/put-sidecar! inner ticket name bytes))
-      (admit/refused result))))
+      {:refused (admit/refused result)
+       :retry {:events (refused-of :events) :sidecars (refused-of :sidecars)}})))
+
+(defn- readmit-refused!
+  "Judge the refused entries `retry` again, round after round for as long
+  as a round admits something: what one chunk refused may verify through
+  an identity-registry ticket a later chunk brought in. An entry fetched
+  twice, once with its chunk and once as a sidecar the replica lacked,
+  is judged once. Answers the refusals of the last round."
+  [inner retry]
+  (let [once (fn [k id]
+               (let [seen (volatile! #{})]
+                 (filterv #(let [n [(:ticket %) (id %)]]
+                             (when-not (@seen n) (vswap! seen conj n)))
+                          (get retry k))))]
+    (loop [retry {:events (once :events :id) :sidecars (once :sidecars :name)}
+           before Long/MAX_VALUE]
+      (let [{:keys [refused] retry' :retry} (admit-pulled! inner retry)]
+        (if (and (seq refused) (< (count refused) before))
+          (recur retry' (count refused))
+          refused)))))
 
 (defn- want-rows [c entries]
   (let [msg (ok! c "v1/want" (call c :post "v1/want" {"tickets" entries}))]
@@ -361,57 +385,63 @@
 
 (defn- pull-tickets!
   "Bring the tickets of `rows` (server rows: ticket, heads, sidecars) into
-  the replica. Answers {:events n :sidecars n}; throws on a refusal or
-  a rollback, after storing what passed."
+  the replica. Every chunk is fetched before refusals are reported,
+  since a signature may verify only through an identity-registry ticket
+  the server lists later. Answers {:events n :sidecars n}; throws on a
+  refusal or a rollback, after storing what passed."
   [c root s inner rows]
-  (reduce
-   (fn [acc chunk]
-     (let [ids (mapv #(parse-uuid (get % "ticket")) chunk)
-           [answers defs] (want-rows c (mapv (fn [t] {"ticket" (str t) "have" (vec (sort (local-heads root s t)))}) ids))
-           _ (doseq [{:strs [hash bytes]} defs]
-               (when-not (store/definition-bytes inner hash)
-                 (store/put-definition! inner hash bytes)))
-           mine (fn [t] (replica/pending-ids root t))
-           batch {:events (vec (for [a answers e (get a "events")]
-                                 {:ticket (parse-uuid (get a "ticket")) :id (get e "id") :bytes (get e "bytes")}))
-                  :sidecars (vec (for [a answers sc (get a "sidecars")]
-                                   {:ticket (parse-uuid (get a "ticket")) :name (get sc "name") :bytes (get sc "bytes")}))}]
-       (doseq [a answers]
-         (when (get a "missing") (throw (rollback (get a "ticket") "the server holds no such ticket")))
-         (let [t (parse-uuid (get a "ticket"))
-               unknown (remove (mine t) (get a "unknown"))]
-           (when (seq unknown) (throw (rollback t (str (count unknown) " event(s) unknown to it"))))))
-       (let [refused (admit-pulled! inner batch)
-             ;; sidecars added to events this replica already held
-             later (vec (for [a answers
-                              :let [t (parse-uuid (get a "ticket"))
-                                    held (set (store/sidecar-names inner t))
-                                    missing (remove held (get a "sidecar-names"))]
-                              :when (seq missing)]
-                          {"ticket" (str t) "have" (get a "heads") "sidecars" (vec missing)}))
-             refused (into refused
-                           (when (seq later)
-                             (let [[more _] (want-rows c later)]
-                               (admit-pulled! inner {:events []
-                                                     :sidecars (vec (for [a more sc (get a "sidecars")]
-                                                                      {:ticket (parse-uuid (get a "ticket"))
-                                                                       :name (get sc "name") :bytes (get sc "bytes")}))}))))]
-         (when (seq refused)
-           (throw (ex-info (str "the server served what this replica does not admit; it was not stored:\n"
-                                (str/join "\n" (for [{:keys [id name step reason detail]} refused]
-                                                 (str "  " (or id name) " step " step " " reason ": " detail))))
-                           {:reason :remote/refused-pull :refused refused})))
-         (doseq [a answers]
-           (let [t (parse-uuid (get a "ticket"))
-                 have (set (local-heads root s t))
-                 theirs (set (get a "heads"))]
-             (when (seq (remove theirs have))
-               (throw (rollback t "it serves heads that leave out events this replica holds")))))
-         (-> acc
-             (update :events + (count (:events batch)))
-             (update :sidecars + (count (:sidecars batch)))))))
-   {:events 0 :sidecars 0}
-   (partition-all want-chunk rows)))
+  (let [pulled
+        (reduce
+         (fn [acc chunk]
+           (let [ids (mapv #(parse-uuid (get % "ticket")) chunk)
+                 [answers defs] (want-rows c (mapv (fn [t] {"ticket" (str t) "have" (vec (sort (local-heads root s t)))}) ids))
+                 _ (doseq [{:strs [hash bytes]} defs]
+                     (when-not (store/definition-bytes inner hash)
+                       (store/put-definition! inner hash bytes)))
+                 mine (fn [t] (replica/pending-ids root t))
+                 batch {:events (vec (for [a answers e (get a "events")]
+                                       {:ticket (parse-uuid (get a "ticket")) :id (get e "id") :bytes (get e "bytes")}))
+                        :sidecars (vec (for [a answers sc (get a "sidecars")]
+                                         {:ticket (parse-uuid (get a "ticket")) :name (get sc "name") :bytes (get sc "bytes")}))}]
+             (doseq [a answers]
+               (when (get a "missing") (throw (rollback (get a "ticket") "the server holds no such ticket")))
+               (let [t (parse-uuid (get a "ticket"))
+                     unknown (remove (mine t) (get a "unknown"))]
+                 (when (seq unknown) (throw (rollback t (str (count unknown) " event(s) unknown to it"))))))
+             (let [first-pass (admit-pulled! inner batch)
+                   ;; sidecars added to events this replica already held
+                   later (vec (for [a answers
+                                    :let [t (parse-uuid (get a "ticket"))
+                                          held (set (store/sidecar-names inner t))
+                                          missing (remove held (get a "sidecar-names"))]
+                                    :when (seq missing)]
+                                {"ticket" (str t) "have" (get a "heads") "sidecars" (vec missing)}))
+                   second-pass (when (seq later)
+                                 (let [[more _] (want-rows c later)]
+                                   (admit-pulled! inner {:events []
+                                                         :sidecars (vec (for [a more sc (get a "sidecars")]
+                                                                          {:ticket (parse-uuid (get a "ticket"))
+                                                                           :name (get sc "name") :bytes (get sc "bytes")}))})))]
+               (-> acc
+                   (update :events + (count (:events batch)))
+                   (update :sidecars + (count (:sidecars batch)))
+                   (update-in [:retry :events] into (concat (get-in first-pass [:retry :events])
+                                                            (get-in second-pass [:retry :events])))
+                   (update-in [:retry :sidecars] into (concat (get-in first-pass [:retry :sidecars])
+                                                              (get-in second-pass [:retry :sidecars])))
+                   (update :served into (for [a answers] [(parse-uuid (get a "ticket")) (set (get a "heads"))]))))))
+         {:events 0 :sidecars 0 :retry {:events [] :sidecars []} :served []}
+         (partition-all want-chunk rows))
+        refused (readmit-refused! inner (:retry pulled))]
+    (when (seq refused)
+      (throw (ex-info (str "the server served what this replica does not admit; it was not stored:\n"
+                           (str/join "\n" (for [{:keys [id name step reason detail]} refused]
+                                            (str "  " (or id name) " step " step " " reason ": " detail))))
+                      {:reason :remote/refused-pull :refused refused})))
+    (doseq [[t theirs] (:served pulled)]
+      (when (seq (remove theirs (local-heads root s t)))
+        (throw (rollback t "it serves heads that leave out events this replica holds"))))
+    (select-keys pulled [:events :sidecars])))
 
 (defn- check-not-dropped!
   "Refuse as a rollback when the full listing `rows` leaves out a ticket
