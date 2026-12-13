@@ -269,6 +269,10 @@
         large @(requiring-resolve 'tik.sync-server/max-request-bytes)
         dir (Files/createTempDirectory "tik-http" (make-array FileAttribute 0))
         path (.resolve dir "s")
+        ;; a server stopped by a signal never calls the function returned;
+        ;; files registered later are deleted first, the socket before its directory
+        _ (.deleteOnExit (.toFile dir))
+        _ (.deleteOnExit (.toFile path))
         address (UnixDomainSocketAddress/of path)
         stop-http (run-server handler {:address-finder (fn [] address)
                                        :channel-factory (fn [_] (ServerSocketChannel/open StandardProtocolFamily/UNIX))
