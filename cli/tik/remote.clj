@@ -175,11 +175,11 @@
 
 (defn call
   "Send one request of the sync API and answer [status message-or-bytes].
-  `body` is a message to encode, or bytes sent as they are. Only a `raw?`
-  request takes an answer's bytes as they are; any other answer is a sync
-  message, so a 200 of another content type, such as a proxy's sign-in
-  page, is refused as malformed, and a refusal of another content type
-  carries no message."
+  `body` is a message to encode, or bytes sent as they are. Only the 200
+  answer of a `raw?` request is taken as bytes as they are; any other
+  answer is a sync message, so a 200 of another content type, such as a
+  proxy's sign-in page, is refused as malformed, and a refusal of another
+  content type carries no message."
   [c method path & [body {:keys [raw?]}]]
   (let [resp (try (http/request method (str (:url c) "/" path)
                                 (cond-> {:headers (cond-> {"Authorization" (authorization c)}
@@ -193,7 +193,7 @@
         status (long (:status resp))
         bs (:body resp)]
     [status (cond
-              raw? bs
+              (and raw? (= 200 status)) bs
               (str/starts-with? (str (http/header resp "content-type")) wire/content-type)
               (try (wire/decode bs)
                    (catch clojure.lang.ExceptionInfo _ (throw (malformed c path))))
@@ -812,15 +812,24 @@
                 (println "pinned the served trust inputs"))
             (core/exit! 3))))))
 
-(defn- cmd-remote-blob [{:keys [pos opts transport]}]
+(defn- cmd-remote-blob
+  "Fetch blob `h` of the ticket `t` names: a full id, which reaches the
+  server even before the replica pulled the ticket, or a unique prefix of
+  one the replica holds. Only a 404 sync/no-blob is a missing blob; any
+  other refusal is named with its status and the server's reason."
+  [{:keys [pos opts transport]}]
   (let [[_ t h] pos
-        tid (some-> t parse-uuid)
-        _ (when-not (and tid (store/address? h)) (die "usage: tik remote blob <ticket uuid> <sha256-…>"))
+        _ (when-not (and t (store/address? h)) (die "usage: tik remote blob <id> <sha256-…>"))
+        s (fstore/file-store (core/root))
+        tid (or (parse-uuid t) (core/resolve-id s t))
         c (client (read-remote (core/root)) opts transport)
-        [status b] (call c :get (str "v1/blob/" tid "/" h) nil {:raw? true})]
-    (when-not (= 200 status)
-      (die (str "the server holds no blob " h " for " tid " (" status ")")))
-    (println (name (store/put-blob! (fstore/file-store (core/root)) tid h b)) h)))
+        path (str "v1/blob/" tid "/" h)
+        [status b :as answer] (call c :get path nil {:raw? true})]
+    (cond
+      (= 200 status) (println (name (store/put-blob! s tid h b)) h)
+      (and (= 404 status) (= "sync/no-blob" (get b "error")))
+      (die (str "the server holds no blob " h " for " tid))
+      :else (ok! c path answer))))
 
 (defn cmd-remote
   "remote trust [--accept] | remote blob <ticket> <hash>: compare the

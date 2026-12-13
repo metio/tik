@@ -708,6 +708,38 @@
         (let [res (run a "sync")]
           (is (zero? (:exit res)) (:err res)))))))
 
+(deftest remote-blob-takes-a-unique-prefix-of-the-ticket-id
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))]
+    (is (zero? (:exit (run a "comment" t "hello"))))
+    (let [h (first (get (blob-set (:root a)) t))
+          f (io/file (:root a) "tickets" (str t) "blobs" h)]
+      (io/delete-file f)
+      (let [res (run a "remote" "blob" (subs (str t) 0 8) h)]
+        (is (zero? (:exit res)) (str (:out res) (:err res)))
+        (is (.isFile f) "the blob is back in the replica")))))
+
+(deftest remote-blob-names-a-refusal-as-what-it-is
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))
+        h (str "sha256-" (str/join (repeat 64 "0")))]
+    (testing "a hash the server does not hold is a missing blob"
+      (let [res (run a "remote" "blob" t h)]
+        (is (= 1 (:exit res)) (str (:out res) (:err res)))
+        (is (str/includes? (:err res) "holds no blob") (:err res))))
+    (testing "an authentication refusal names itself and the server's reason"
+      (let [refusing (fake/transport [[(constantly true)
+                                       (constantly {:status 401
+                                                    :headers {"content-type" wire/content-type}
+                                                    :body (wire/encode {"error" "auth/unknown-actor"})})]])
+            res (run-through a refusing "remote" "blob" t h)]
+        (is (= 1 (:exit res)) (str (:out res) (:err res)))
+        (is (not (str/includes? (:err res) "holds no blob")) (:err res))
+        (is (str/includes? (:err res) "401") (:err res))
+        (is (str/includes? (:err res) "auth/unknown-actor") (:err res))))))
+
 ;; ------------------------------------------------------------ a store named in the registry
 
 (deftest a-registry-entry-by-url-opens-the-store-through-its-replica
