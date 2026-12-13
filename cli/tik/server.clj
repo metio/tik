@@ -47,12 +47,23 @@
 (def known-flags
   "Every flag a server verb reads; any other is refused before a verb runs."
   #{"config" "edn" "facts" "help" "host" "mcp-origin" "mcp-token-file" "port"
-    "socket" "store" "surfaces" "ttl" "where" "actor"})
+    "socket" "store" "surfaces" "ttl" "verbose" "where" "actor"})
 
-(def ^:private starts-tik
-  "The verbs that start the tik CLI, so refuse to start beside a tik of
-  another build. backend checks the CLI its config names itself."
-  #{"serve" "mcp" "webhook"})
+(def verbs
+  "The verbs tik-server runs."
+  ["serve" "mcp" "backend" "notify" "webhook" "rederive" "version"])
+
+(defn- starts-tik?
+  "Does `verb` with `opts` start the tik CLI, so refuse to start without a
+  nameable tik of this build? MCP runs every tool as a tik child and the
+  webhook syncs every delivery with one; serve's board and sync API run
+  in-process, so serve starts tik only when it serves MCP. backend checks
+  the CLI its config names itself."
+  [verb opts]
+  (case verb
+    ("mcp" "webhook") true
+    "serve" (contains? (serve/served-surfaces opts) "mcp")
+    false))
 
 (defn- refuse!
   "Print `message` on stderr as tik-server's and exit with `code`."
@@ -91,12 +102,19 @@
       (or (contains? #{nil "help" "--help" "-h"} verb) (:help (:opts parsed)))
       (do (println usage) (exit! (if verb 0 2)))
 
-      (not (contains? #{"serve" "mcp" "backend" "notify" "webhook" "rederive" "version"} verb))
+      (and (not-any? #{verb} verbs) (self/cli-verbs verb))
       (refuse! 2 (str "'" verb "' is not a server verb; the tik CLI runs it: tik " verb " …"))
+
+      (not-any? #{verb} verbs)
+      (refuse! 2 (str "'" verb "' is not a verb of tik-server or tik; tik-server runs "
+                      (str/join ", " verbs) " — `tik-server help` shows each"))
 
       :else
       (do (check-flags! verb parsed)
-          (when (starts-tik verb)
+          (when (starts-tik? verb (:opts parsed))
+            (when-not (self/cli-command!)
+              (refuse! 2 (str "refusing to start: '" verb "' runs the tik CLI and this tik-server"
+                              " cannot name the tik executable; put tik beside tik-server or on PATH")))
             (when-let [problem (self/cli-build-problem)]
               (refuse! 2 (str "refusing to start: " problem))))
           (if (System/getenv "TIK_DEBUG")

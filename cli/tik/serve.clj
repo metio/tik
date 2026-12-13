@@ -241,6 +241,18 @@
       (context/with-store ctx (dc/warm-in-background!)))
     stop))
 
+(defn served-surfaces
+  "The surfaces serve's `opts` name: --surfaces when given, else http
+  plus mcp when --mcp-token-file or --mcp-origin is and sync when
+  --mcp-origin is. A pure function of the flags, so tik-server decides
+  from it whether serve starts the tik CLI (only MCP does)."
+  [opts]
+  (if-let [given (:surfaces opts)]
+    (set (clojure.string/split (str given) #","))
+    (cond-> #{"http"}
+      (or (:mcp-token-file opts) (:mcp-origin opts)) (conj "mcp")
+      (:mcp-origin opts) (conj "sync"))))
+
 (defn cmd-serve
   "serve [--port N] [--host H] [--mcp-token-file F] [--mcp-origin URL]
   [--surfaces http,mcp,sync]: the live board over HTTP, MCP on /mcp and
@@ -269,11 +281,7 @@
                7777)
         token-file (:mcp-token-file opts)
         origin (:mcp-origin opts)
-        surfaces (if-let [given (:surfaces opts)]
-                   (set (clojure.string/split (str given) #","))
-                   (cond-> #{"http"}
-                     (or token-file origin) (conj "mcp")
-                     origin (conj "sync")))
+        surfaces (served-surfaces opts)
         _ (when-let [unknown (seq (remove #{"http" "mcp" "sync"} surfaces))]
             (die (str "serve --surfaces knows http, mcp and sync, not "
                       (clojure.string/join "," unknown))))

@@ -59,3 +59,63 @@
       (finally
         (self/use-exec! nil)
         (reset! @#'self/verify-cli-build false)))))
+
+(deftest an-unknown-word-names-the-server-verbs-not-a-cli-verb
+  (testing "a typo of a server verb is no CLI verb, so the answer lists the server verbs"
+    (doseq [word ["serv" "srve" "listen"]]
+      (let [r (run [word "--port" "7777"])]
+        (is (= 2 (:exit r)))
+        (is (not (str/includes? (:err r) (str "tik " word))) "names no CLI verb that does not exist")
+        (is (str/includes? (:err r) "serve"))
+        (is (str/includes? (:err r) "backend")))))
+  (testing "the positive control: a verb the CLI dispatches is still sent to the CLI"
+    (is (str/includes? (:err (run ["explain" "abc"])) "the tik CLI runs it: tik explain"))))
+
+(deftest the-cli-verbs-are-the-verbs-the-cli-dispatches
+  ;; tik-server never links tik.cli, so the verb list it redirects to is
+  ;; read here from the source of the CLI's dispatch
+  (let [forms (read-string (str "[" (slurp "cli/tik/cli.clj") "]"))
+        run-command (some #(when (and (seq? %) (= 'defn- (first %)) (= 'run-command (second %))) %) forms)
+        case-form (some #(when (and (seq? %) (= 'case (first %))) %) (tree-seq coll? seq run-command))
+        keys-of (fn [k] (if (seq? k) (filter string? k) (when (string? k) [k])))
+        dispatched (set (mapcat keys-of (take-nth 2 (drop 2 case-form))))]
+    (is (contains? dispatched "explain") "the reader found the dispatch")
+    (is (= (disj dispatched "help" "--help" "-h") self/cli-verbs))))
+
+(defn- with-cli
+  "Run tik-server `args` with the CLI command resolving to `cmd` and the
+  build problem `problem`, every verb's body replaced by :started."
+  [cmd problem args]
+  (with-redefs [self/cli-command! (constantly cmd)
+                self/cli-build-problem (constantly problem)
+                server/dispatch (fn [_ _] (println "started"))]
+    (run args)))
+
+(deftest the-cli-check-follows-the-surfaces-that-start-tik
+  (let [f (java.io.File/createTempFile "tik-token" ".txt")]
+    (try
+      (testing "no nameable tik: the verbs that serve MCP refuse to start"
+        (doseq [args [["mcp"] ["serve" "--mcp-token-file" (str f)] ["serve" "--surfaces" "http,mcp" "--mcp-token-file" (str f)]]]
+          (let [r (with-cli nil nil args)]
+            (is (= 2 (:exit r)) (pr-str args))
+            (is (str/includes? (:err r) "cannot name the tik executable") (pr-str args)))))
+      (testing "a tik of another build: the board and sync API run in-process and start"
+        (doseq [args [["serve"] ["serve" "--surfaces" "http"] ["serve" "--surfaces" "http,sync" "--mcp-origin" "http://127.0.0.1:7777"]]]
+          (let [r (with-cli [["tik"] []] "another build" args)]
+            (is (nil? (:exit r)) (pr-str args))
+            (is (str/includes? (:out r) "started") (pr-str args)))))
+      (testing "the positive control: a tik of another build refuses MCP"
+        (let [r (with-cli [["tik"] []] "another build" ["serve" "--mcp-token-file" (str f)])]
+          (is (= 2 (:exit r)))
+          (is (str/includes? (:err r) "another build"))))
+      (finally (.delete f)))))
+
+(deftest notify-verbose-is-a-server-flag
+  (let [r (with-cli [["tik"] []] nil ["notify" "run" "--verbose"])]
+    (is (nil? (:exit r)) (:err r))
+    (is (str/includes? (:out r) "started"))))
+
+(deftest every-flag-a-server-verb-reads-is-known
+  (doseq [f ["serve" "notifier" "backend" "webhook_github" "rederive_service" "build_info"]
+          [_ k] (re-seq #"\(:([a-z][a-z0-9-]*) opts\)" (slurp (str "cli/tik/" f ".clj")))]
+    (is (contains? server/known-flags k) (str f ".clj reads --" k))))

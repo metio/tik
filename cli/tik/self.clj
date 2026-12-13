@@ -30,6 +30,18 @@
   others. Every other verb belongs to the tik CLI."
   #{"serve" "backend" "notify" "mcp" "webhook"})
 
+(def cli-verbs
+  "Every verb the tik CLI dispatches, server verbs included, so tik-server
+  can tell a CLI verb from a word neither binary knows without linking
+  the CLI's verb table. tik.server-test pins it to that table."
+  #{"actor" "admit" "adopt" "agent" "anchor" "attach" "attest" "author" "backend" "board"
+    "bridge" "bundle" "causal" "clone" "comment" "debug" "diff" "dispute" "dupes" "effects"
+    "explain" "export" "gallery" "gc" "import" "init" "key" "lint" "log" "ls" "mcp"
+    "mcp-auth" "new" "next" "notify" "outbox" "pack" "passkey" "plan" "prepare" "probe"
+    "process" "recur" "rederive" "remote" "reporter" "reprocess" "retract" "review" "roles"
+    "rollout" "root" "search" "serve" "set" "show" "sign" "sim" "skill" "stats" "status"
+    "store" "submit" "sync" "test" "verify" "version" "webhook" "whatif" "witness" "work"})
+
 (def ^:private main-namespaces
   "The entry point of each role on a JVM."
   {:cli "tik.main.cli" :server "tik.main.server"})
