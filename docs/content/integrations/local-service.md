@@ -278,6 +278,14 @@ the registry does not hold, or an entry with `:url`, refuses the backend.
   store itself.
 - `:notify` takes the settings of a `notify.edn` and watches every store
   of the backend.
+- `:serve :limits {:address/requests {:per-minute 600 :burst 120}}`
+  bounds the requests of each source address, whichever store it asks,
+  and `:serve :trusted-proxies ["127.0.0.1"]` names the reverse proxies
+  whose `X-Forwarded-For` names that source. A store's own `:limits`
+  bound its actors and blobs: `:actor/requests` and `:actor/bytes` (each
+  `{:per-minute n :burst m}`), `:submit/events` and `:store/blob-bytes`.
+  A limit left out keeps its default; the defaults and the answers are in
+  [Remote stores](../cli/administration.md#remote-stores).
 - `TIK_ROOT`, `TIK_STORE`, `TIK_KEY`, `TIK_PQ_KEY` and `TIK_ACTOR` must
   not be set in the backend's environment, and neither may `GITHUB_TOKEN`,
   `GITHUB_WEBHOOK_SECRET`, `GITLAB_TOKEN`, `REDMINE_API_KEY` or

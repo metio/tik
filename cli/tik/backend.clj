@@ -277,10 +277,11 @@
         more? #(or (nil? @remaining) (pos? (long @remaining)))
         on-fire #(when @remaining (swap! remaining dec))
         {watchers true scheduled false} (group-by (comp boolean :watch) pipelines)
-        {:keys [host port] :or {host "127.0.0.1" port 7777}} (:serve cfg)
+        {:keys [host port limits trusted-proxies] :or {host "127.0.0.1" port 7777}} (:serve cfg)
         stop (when (:serve cfg)
                ((requiring-resolve 'tik.serve/start-store-router!)
-                {:host host :port port :stores opened}))]
+                {:host host :port port :stores opened
+                 :limits limits :trusted-proxies trusted-proxies}))]
     (println (str "tik backend: " (count opened) " store(s) (" (str/join ", " (sort (keys opened))) "), "
                   (count watchers) " continuous, " (count scheduled) " scheduled pipeline(s)"
                   (when stop (str "; serving http://" host ":" port "/s/<store>/"))))

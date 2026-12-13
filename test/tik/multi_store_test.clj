@@ -115,6 +115,14 @@
 
 (deftest a-good-config-has-no-problems
   (is (= [] (stores/check good)))
+  (is (= [] (stores/check (-> good
+                              (assoc-in [:serve :limits] {:address/requests {:per-minute 60 :burst 10}})
+                              (assoc-in [:serve :trusted-proxies] ["127.0.0.1" "::1"])
+                              (assoc-in [:stores :alpha :limits] {:actor/requests {:per-minute 60 :burst 10}
+                                                                  :actor/bytes {:per-minute 1024 :burst 2048}
+                                                                  :submit/events 100
+                                                                  :store/blob-bytes 1000000}))))
+      "limits for the listener and a store")
   (is (stores/multi-store? good))
   (is (not (stores/multi-store? {:pipelines []})) "a pipelines.edn stays single-store"))
 
@@ -146,6 +154,13 @@
             "no :serve to answer MCP on"]
            ["bad port" (assoc good :serve {:port 0}) ":serve :port must be a port number"]
            ["unknown serve key" (assoc good :serve {:port 1 :tls true}) ":serve has unknown key(s) :tls"]
+           ["bad store limit" (assoc-in good [:stores :alpha :limits] {:submit/events 0}) "store alpha :limits: :submit/events must be a positive integer"]
+           ["unknown store limit" (assoc-in good [:stores :alpha :limits] {:actor/rate 1}) "unknown limit :actor/rate"]
+           ["address limit on a store" (assoc-in good [:stores :alpha :limits] {:address/requests {:per-minute 1 :burst 1}})
+            ":address/requests is the listener's"]
+           ["store limit on the listener" (assoc-in good [:serve :limits] {:submit/events 1}) ":serve :limits holds only :address/requests"]
+           ["half a rate" (assoc-in good [:serve :limits] {:address/requests {:per-minute 1}}) "must be {:per-minute n :burst m}"]
+           ["proxy by name" (assoc-in good [:serve :trusted-proxies] ["proxy.example"]) ":trusted-proxies must be a vector of IP address literals"]
            ["notify names stores" (assoc good :notify {:stores {}}) "the notifier watches the backend's :stores"]
            ["pipeline without store" (assoc good :pipelines [{:id :x :every "PT1M" :run ["probe"]}]) "needs :store naming one of"]
            ["pipeline unknown store" (assoc good :pipelines [{:id :x :store :gamma :every "PT1M" :run ["probe"]}]) "needs :store naming one of"]
