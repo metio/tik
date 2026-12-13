@@ -88,9 +88,10 @@ listener with content type `application/json`, the shared secret, and the
 *Workflow runs* event. Deliveries without a valid `X-Hub-Signature-256` are
 refused with 401. tik-server hands every other delivery of a completed run
 to `tik bridge github --delivery FILE`, one at a time, with the same
-config. A delivery only names the workflow; the bridge then reads that
-workflow's history from the API, so a lost delivery is repaired by the
-next poll.
+config, and signs it as the pipeline's `:as` actor like the poll beside
+it (`--actor`, else the config's `:actor`). A delivery only names the
+workflow; the bridge then reads that workflow's history from the API, so a
+lost delivery is repaired by the next poll.
 
 ## Incremental sweeps
 

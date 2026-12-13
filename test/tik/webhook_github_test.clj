@@ -4,11 +4,14 @@
   "tik-server's GitHub webhook: a delivery is authenticated before a byte
   of it is read as JSON, and an authenticated one is handed to the tik
   CLI as a file."
-  (:require [clojure.java.io :as io]
+  (:require [briko.json :as json]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.cli :as cli]
             [tik.harness :as h]
+            [tik.loopback-http :as lh]
+            [tik.store.protocol :as store]
             [tik.webhook-github :as wh])
   (:import (java.io ByteArrayInputStream)
            (java.util.concurrent CountDownLatch TimeUnit)
@@ -53,7 +56,7 @@
 (deftest a_delivery_reaches_the_cli_as_a_file_that_is_removed_after
   (let [seen (atom nil)
         done (CountDownLatch. 1)
-        submit! (wh/syncer "/s/github.edn"
+        submit! (wh/syncer "/s/github.edn" nil
                            (fn [argv]
                              (let [f (java.io.File. ^String (nth argv 3))]
                                (reset! seen {:argv argv :body (slurp f) :exists? (.isFile f)}))
@@ -86,3 +89,53 @@
       (let [r (h/with-cli-root root #(cli/run-argv ["bridge" "github" "--delivery" (str delivery) "--config" (str cfg)]))]
         (is (= 1 (:exit r)))
         (is (str/includes? (:err r) "larger than"))))))
+
+(defn- failed-run
+  "A failed run of workflow 7 on metio/tik main, `minutes` ago."
+  [minutes]
+  (let [at (str (.minusSeconds (java.time.Instant/now) (* 60 minutes)))]
+    {:id 1001 :run_number 1 :run_attempt 1 :conclusion "failure" :workflow_id 7
+     :name "verify" :event "push" :head_sha (format "%040d" 1) :head_branch "main"
+     :display_title "commit 1" :actor {:login "dev"}
+     :repository {:id 42 :full_name "metio/tik"}
+     :html_url "https://github.com/metio/tik/actions/runs/1001"
+     :created_at at :run_started_at at}))
+
+(deftest a_delivery_is_synced_as_the_actor_the_webhook_runs_as
+  (testing "the webhook hands its --actor to the delivery child"
+    (is (= ["bridge" "github" "--delivery" "/d.json" "--config" "/s/github.edn" "--actor" "ci"]
+           (wh/delivery-argv "/s/github.edn" "/d.json" "ci")))
+    (is (= ["bridge" "github" "--delivery" "/d.json" "--config" "/s/github.edn"]
+           (wh/delivery-argv "/s/github.edn" "/d.json" nil))
+        "without --actor the config's actor stands"))
+  (let [{:keys [root] s :store} (h/temp-store!)
+        cfg (io/file root "github.edn")
+        dest (io/file root "processes" "ci-failure.edn")
+        argv (atom nil)
+        done (CountDownLatch. 1)
+        submit! (wh/syncer (str cfg) "ci" (fn [a] (reset! argv a) (.countDown done) 0))]
+    (io/make-parents dest)
+    (io/copy (io/file "processes/ci-failure.edn") dest)
+    (submit! (.getBytes "{}" "UTF-8"))
+    (is (.await done 5 TimeUnit/SECONDS))
+    (lh/with-server
+      (fn [{:keys [path]}]
+        (if (= "/repos/metio/tik/actions/workflows/7/runs" path)
+          {:status 200 :headers {"content-type" "application/json"}
+           :body (json/write-string {:workflow_runs [(failed-run 30)]})}
+          {:status 404 :body "{}"}))
+      (fn [base _]
+        (spit cfg (pr-str {:repos ["metio/tik"] :actions {} :actor "github"
+                           :api base :token "t"}))
+        (let [delivery (io/file root "delivery.json")
+              _ (spit delivery (json/write-string
+                                {:action "completed"
+                                 :repository {:full_name "metio/tik" :default_branch "main"}
+                                 :workflow_run {:head_branch "main" :workflow_id 7}}))
+              a (assoc @argv 3 (str delivery))
+              r (h/with-cli-root root #(cli/run-argv a))
+              events (mapcat #(store/events s %) (store/ticket-ids s))]
+          (is (zero? (:exit r)) (str (:out r) (:err r)))
+          (is (seq events) "the failed run minted a ticket")
+          (is (= #{"ci"} (set (map :event/actor events)))
+              "every event is authored as the webhook's --actor, not the config's"))))))

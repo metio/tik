@@ -83,9 +83,11 @@
 
 (defn delivery-argv
   "The CLI argv that syncs the delivery in `file` under the bridge config
-  at `config-path`."
-  [config-path file]
-  ["bridge" "github" "--delivery" (str file) "--config" (str config-path)])
+  at `config-path`, as `actor` when one is given and else as the
+  config's actor."
+  [config-path file actor]
+  (cond-> ["bridge" "github" "--delivery" (str file) "--config" (str config-path)]
+    actor (conj "--actor" (str actor))))
 
 (defn- private-temp-file
   "A new temporary file only this user can read."
@@ -103,8 +105,9 @@
 (defn syncer
   "A submit! that syncs each delivery with `run` (argv -> exit code),
   one after another on a thread of its own, the delivery in a private
-  temporary file removed once its run ends."
-  [config-path run]
+  temporary file removed once its run ends. Each delivery is synced as
+  `actor`, or as the config's actor when it is nil."
+  [config-path actor run]
   (let [^ExecutorService pool (Executors/newSingleThreadExecutor)]
     (fn [^bytes bs]
       (.submit pool
@@ -112,7 +115,7 @@
                            (let [f (private-temp-file)]
                              (try
                                (io/copy bs f)
-                               (run (delivery-argv config-path f))
+                               (run (delivery-argv config-path f actor))
                                (catch Exception e
                                  (print-line *err* (str "github delivery: " (ex-message e))))
                                (finally (.delete f)))))))))
@@ -135,15 +138,16 @@
           127))))
 
 (defn cmd-webhook
-  "webhook github [--config github.edn] [--port N] [--host H]
+  "webhook github [--config github.edn] [--port N] [--host H] [--actor A]
   Serve GitHub webhook deliveries for the bridge config, by default
   github.edn in the store root, on --port (else the config's
   :webhook :port, else 8787) of --host (all addresses unless given).
   The secret is the config's :webhook :secret, else
-  GITHUB_WEBHOOK_SECRET. Blocks until killed."
+  GITHUB_WEBHOOK_SECRET. Every delivery is synced as --actor, else as the
+  config's :actor. Blocks until killed."
   [{:keys [pos opts runner]}]
   (when-not (= "github" (first pos))
-    (die "usage: tik-server webhook github [--config github.edn] [--port N] [--host H]"))
+    (die "usage: tik-server webhook github [--config github.edn] [--port N] [--host H] [--actor A]"))
   (let [f (io/file (or (:config opts) (str (io/file (root) "github.edn"))))
         _ (when-not (.isFile f) (die (str "no config at " f)))
         cfg (read-edn-file f)
@@ -157,7 +161,7 @@
         port (or (some-> (:port opts) str parse-long) (get-in cfg [:webhook :port]) 8787)
         host (or (:host opts) "0.0.0.0")
         run-server (requiring-resolve 'org.httpkit.server/run-server)]
-    (run-server (handler secret (syncer (.getAbsolutePath f) run-cli))
+    (run-server (handler secret (syncer (.getAbsolutePath f) (:actor opts) run-cli))
                 {:ip host :port port :max-body max-delivery-bytes})
     (println (str "github webhook listening on " host ":" port " (ctrl-c stops)"))
     (flush)
