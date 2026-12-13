@@ -260,6 +260,29 @@
     (is (empty? (replica/pending (:root a))))
     (is (= (event-ids (:root srv)) (event-ids (:root a))))))
 
+(deftest a-push-larger-than-one-submit-keeps-each-event-with-its-parents-and-signature
+  ;; a submit carries at most submit-chunk entries; four stands in for
+  ;; 1500, so twelve offline writes over two tickets span several submits
+  ;; and a boundary falls between events, their parents and signatures
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        [t1 t2] (:tickets srv)
+        before (reduce + (map count (vals (event-ids (:root srv)))))]
+    (reset! (:up a) false)
+    (doseq [i (range 6)
+            t [t1 t2]]
+      (is (zero? (:exit (run a "set" t (str "note=offline " i))))))
+    (is (= 24 (reduce + (map count (vals (replica/pending (:root a)))))))
+    (reset! (:up a) true)
+    (let [res (with-redefs [remote/submit-chunk 4] (run a "sync"))]
+      (is (zero? (:exit res)) (str (:out res) (:err res))))
+    (is (not (.exists (replica/refused-dir (:root a)))) "nothing was refused")
+    (is (= (+ before 12) (reduce + (map count (vals (event-ids (:root srv))))))
+        "the server holds every offline write")
+    (is (empty? (replica/pending (:root a))))
+    (is (= (event-ids (:root srv)) (event-ids (:root a))))
+    (is (= (sidecar-set (:root srv)) (sidecar-set (:root a))))))
+
 (deftest a-changed-trust-input-stops-the-pull-until-accepted
   (let [srv (server)
         a (clone! (replica srv "alice"))
@@ -488,6 +511,31 @@
       (.setLastModified entry (- (System/currentTimeMillis) replica/write-window-ms 1000))
       (is (zero? (:exit (run a "sync"))))
       (is (empty? (replica/pending (:root a)))))))
+
+(deftest an-event-whose-parent-is-a-write-in-progress-waits-with-it
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))
+        ids #(set (filter store/address? (get (replica/pending (:root a)) t)))]
+    (reset! (:up a) false)
+    (is (zero? (:exit (run a "set" t "note=first"))))
+    (let [first-id (first (ids))
+          f (io/file (:root a) "tickets" (str t) "events" (str first-id ".edn"))
+          aside (io/file (str f ".aside"))]
+      (is (zero? (:exit (run a "set" t "note=second"))))
+      (is (.renameTo f aside))
+      (reset! (:up a) true)
+      (testing "the child and every signature stay in the outbox, and nothing is refused"
+        (is (zero? (:exit (run a "sync"))))
+        (is (= 4 (count (get (replica/pending (:root a)) t))))
+        (is (not (.exists (replica/refused-dir (:root a))))))
+      (testing "once the parent's bytes land, both reach the server"
+        (is (.renameTo aside f))
+        (is (zero? (:exit (run a "sync"))))
+        (is (empty? (replica/pending (:root a))))
+        (is (not (.exists (replica/refused-dir (:root a)))))
+        (is (= (event-ids (:root srv)) (event-ids (:root a))))
+        (is (= (sidecar-set (:root srv)) (sidecar-set (:root a))))))))
 
 ;; ------------------------------------------------------------ convergence
 

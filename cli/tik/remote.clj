@@ -527,15 +527,71 @@
                       (replica/unmark! root t n)
                       1)))))))
 
-(defn- submit-entries [inner pending]
+(defn- parents-first
+  "The events of ticket `t` that `inner` holds among the pending `ids`,
+  ordered so each comes after every one of its parents among them, in
+  (at, id) order among those ready."
+  [inner t ids]
+  (let [evs (into {} (for [e (store/events inner t)
+                           :when (contains? ids (:event/id e))]
+                       [(:event/id e) e]))
+        downs (reduce-kv (fn [m id e] (reduce #(update %1 %2 (fnil conj []) id) m (filter evs (:event/parents e))))
+                         {} evs)
+        k (fn [id] [(:event/at (evs id)) id])]
+    (loop [waiting (into {} (for [[id e] evs] [id (count (filter evs (:event/parents e)))]))
+           ready (into (sorted-set) (for [[id n] waiting :when (zero? n)] (k id)))
+           out []]
+      (if-let [[_ id :as r] (first ready)]
+        (let [kids (get downs id)
+              waiting (reduce #(update %1 %2 dec) waiting kids)]
+          (recur waiting
+                 (into (disj ready r) (for [c kids :when (zero? (waiting c))] (k c)))
+                 (conj out (evs id))))
+        out))))
+
+(defn- submit-units
+  "The outbox `pending` as submit units: an event with the sidecars the
+  outbox names for it, or the sidecars of an event the server already
+  holds. Each ticket's events come parents first, so a cut between two
+  units never puts an event in an earlier submit than a parent it names,
+  and never parts an event from its signature, which the server requires
+  in the same submit. An entry whose bytes are missing is a write in
+  progress and appears as [::gone t name]; the descendants and sidecars
+  of such an event wait for a later push."
+  [inner pending]
   (for [[t names] pending
-        :let [evs (for [n names :when (store/address? n)
-                        :let [b (store/event-bytes inner t n)]]
-                    (if b {"ticket" (str t) "id" n "bytes" b} [::gone t n]))
-              scs (for [n names :when (store/sidecar-target n)
-                        :let [b (store/read-sidecar inner t n)]]
-                    (if b {"ticket" (str t) "name" n "bytes" b} [::gone t n]))]]
-    {:ticket t :entries (concat evs scs)}))
+        :let [ids (into #{} (filter store/address?) names)
+              scs (group-by store/sidecar-target (filter store/sidecar-target names))
+              sidecar (fn [n] (if-let [b (store/read-sidecar inner t n)]
+                                {"ticket" (str t) "name" n "bytes" b}
+                                [::gone t n]))
+              ordered (parents-first inner t ids)
+              gone (remove (set (map :event/id ordered)) (sort ids))
+              held (reduce (fn [held e]
+                             (cond-> held
+                               (some held (:event/parents e)) (conj (:event/id e))))
+                           (set gone) ordered)]
+        unit (concat
+              (for [id gone] [[::gone t id]])
+              (for [e ordered
+                    :let [id (:event/id e)
+                          b (when-not (held id) (store/event-bytes inner t id))]
+                    :when b]
+                (into [{"ticket" (str t) "id" id "bytes" b}] (map sidecar) (get scs id)))
+              (for [[target ns] scs :when (not (contains? ids target))]
+                (mapv sidecar ns)))]
+    unit))
+
+(defn- submits
+  "The entries of `units` cut into submits of at most `n`, never inside a
+  unit."
+  [n units]
+  (lazy-seq
+   (when (seq units)
+     (loop [taken [] size 0 [u & more :as left] units]
+       (if (and u (or (empty? taken) (<= (+ size (count u)) n)))
+         (recur (conj taken u) (+ size (count u)) more)
+         (cons (into [] cat taken) (submits n left)))))))
 
 (defn push!
   "Submit what the outbox of the current replica names. Answers the
@@ -547,18 +603,18 @@
       {:stored 0 :present 0 :refused 0 :blobs 0}
       (let [c (client (read-remote root) opts transport)
             inner (fstore/file-store root)
-            groups (submit-entries inner pending)
+            units (vec (submit-units inner pending))
             counts (atom {:stored 0 :present 0 :refused 0 :blobs 0})]
         ;; an entry without its bytes is a write in progress, which a later
         ;; push submits, until its write window passed: then its writer died
         ;; before the write landed or the bytes were removed by hand
-        (doseq [{:keys [entries]} groups
-                e entries :when (vector? e)
+        (doseq [u units
+                e u :when (vector? e)
                 :let [[_ t n] e]
                 :when (replica/abandoned? root t n)]
           (replica/unmark! root t n))
         (forget-heads! root (map str (keys pending)))
-        (doseq [chunk (partition-all submit-chunk (mapcat (fn [g] (remove vector? (:entries g))) groups))]
+        (doseq [chunk (submits submit-chunk (keep #(not-empty (into [] (remove vector?) %)) units))]
           (let [msg {"events" (filterv #(get % "id") chunk)
                      "sidecars" (filterv #(get % "name") chunk)}
                 answer (ok! c "v1/submit" (call c :post "v1/submit" msg))]
