@@ -220,6 +220,14 @@
   [prefix f]
   (bfs/with-private-temp-dir {:prefix prefix} (fn [dir] (f (io/file dir)))))
 
+(defn regular-file?
+  "Whether `f` is a regular file, judged without following a symbolic
+  link: a link in a directory somebody else wrote names a file of their
+  choosing, which a copy or read would take in as theirs."
+  [^File f]
+  (java.nio.file.Files/isRegularFile (.toPath f)
+                                     (into-array java.nio.file.LinkOption [java.nio.file.LinkOption/NOFOLLOW_LINKS])))
+
 
 
 (defn process-file

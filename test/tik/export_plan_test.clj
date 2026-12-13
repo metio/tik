@@ -103,11 +103,16 @@
   (testing "a raw diff and what it may carry"
     (let [entries (plan/raw-diff (str ":000000 100644 " (str/join (repeat 40 "0")) " " (str/join (repeat 40 "1"))
                                       " A\u0000tickets/" t "/events/sha256-" h ".edn\u0000"))]
-      (is (= [{:status "A" :blob (str/join (repeat 40 "1")) :path (str "tickets/" t "/events/sha256-" h ".edn")}]
+      (is (= [{:status "A" :mode "100644" :blob (str/join (repeat 40 "1")) :path (str "tickets/" t "/events/sha256-" h ".edn")}]
              entries))
       (is (nil? (plan/only-additions-problem entries)))
       (is (plan/only-additions-problem [{:status "M" :path (str "tickets/" t "/events/sha256-" h ".edn")}]))
-      (is (plan/only-additions-problem [{:status "A" :path "actors"}]))))
+      (is (plan/only-additions-problem [{:status "A" :mode "100644" :path "actors"}]))
+      (testing "only as a regular file"
+        (is (nil? (plan/only-additions-problem [(assoc (first entries) :mode "100755")])))
+        (doseq [mode ["120000" "160000" "040000" nil]
+                :let [p (plan/only-additions-problem [(assoc (first entries) :mode mode)])]]
+          (is (str/includes? (str p) (str "(mode " mode ")")) (pr-str mode p))))))
   (testing "a push refused because the remote moved"
     (is (plan/push-rejected? "! [rejected]        HEAD -> main (fetch first)"))
     (is (plan/push-rejected? " ! [rejected] HEAD -> main (non-fast-forward)"))

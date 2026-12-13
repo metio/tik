@@ -490,15 +490,17 @@
   "The batch under directory `dir`, laid out as a file store or an
   evidence bundle: every `events/` directory below it, each event file
   `<id>.edn` with the bytes it holds and every other file there as a
-  sidecar. An entry's ticket is the uuid its `events/` directory sits in,
-  or nil when that directory is not named by one. Nothing is believed
-  here; `admit` judges it."
+  sidecar; a symbolic link is no file of the batch. An entry's ticket
+  is the uuid its `events/` directory sits in, or nil when that
+  directory is not named by one. Nothing is believed here; `admit`
+  judges it."
   [^File dir]
   (let [evdirs (filter #(and (.isDirectory ^File %) (= "events" (.getName ^File %)))
                        (file-seq dir))
         files (for [^File d evdirs
                     ^File f (sort-by #(.getName ^File %) (.listFiles d))
-                    :when (.isFile f)]
+                    :when (java.nio.file.Files/isRegularFile
+                           (.toPath f) (into-array java.nio.file.LinkOption [java.nio.file.LinkOption/NOFOLLOW_LINKS]))]
                 {:file f
                  :ticket (parse-uuid (str (some-> d .getParentFile .getName)))
                  :bytes (java.nio.file.Files/readAllBytes (.toPath f))})

@@ -48,7 +48,7 @@
             [clojure.string :as str]
             [tik.bridge-commit :as bc]
             [tik.canonical :as canonical]
-            [tik.cli-core :refer [call-with-temp-dir]]
+            [tik.cli-core :refer [call-with-temp-dir regular-file?]]
             [tik.export-plan :as plan]
             [tik.pipeline-run :as run]
             [tik.store.file :as fstore]
@@ -155,9 +155,9 @@
   (io/file (str r) "processes" "by-hash" (str n)))
 
 (defn- file-bytes
-  "The bytes of `f`, or nil when it is no file."
+  "The bytes of `f`, or nil when it is no regular file."
   ^bytes [^File f]
-  (when (.isFile f) (Files/readAllBytes (.toPath f))))
+  (when (regular-file? f) (Files/readAllBytes (.toPath f))))
 
 (defn- source-bytes
   "The bytes the source holds under the exportable path `p`, or nil."
@@ -182,7 +182,7 @@
   `from` that the checkout `to` lacks. Returns how many."
   [from to]
   (let [names (fn [r] (set (keep #(let [n (.getName ^File %)]
-                                    (when (plan/exportable? (str "processes/by-hash/" n)) n))
+                                    (when (and (plan/exportable? (str "processes/by-hash/" n)) (regular-file? %)) n))
                                  (.listFiles (definition-file r "")))))
         new (sort (remove (names to) (names from)))]
     (doseq [n new
@@ -286,16 +286,19 @@
   "The object id git gives the checkout's file at each of `paths`, or
   nil for a path the checkout lacks."
   [git root paths]
-  (let [present (filterv #(.isFile (io/file (str root) %)) paths)
+  (let [present (filterv #(regular-file? (io/file (str root) %)) paths)
         ids (mapcat (fn [chunk]
                       (str/split-lines (git! git "hash-object" (into ["hash-object" "--"] chunk))))
                     (partition-all 200 present))]
     (merge (zipmap paths (repeat nil)) (zipmap present ids))))
 
 (defn- check-digests!
-  "Stop with :refused unless every content-addressed file of `paths`
-  below `dir` hashes to its name."
+  "Stop with :refused unless every one of `paths` below `dir` is a
+  regular file and every content-addressed one hashes to its name."
   [^File dir paths]
+  (doseq [p paths
+          :when (not (regular-file? (io/file dir p)))]
+    (stop! :refused (str "the remote's " p " is no regular file; nothing was merged or pushed")))
   (doseq [p paths
           :let [want (plan/address-of p)]
           :when want

@@ -238,24 +238,37 @@
 
 (defn raw-diff
   "The entries of `git diff --raw -z --no-renames --no-abbrev`: one
-  {:status \"A\" :blob <the new side's object id> :path p} each."
+  {:status \"A\" :mode <the new side's mode> :blob <the new side's object
+  id> :path p} each."
   [s]
   (loop [fs (nul-fields s) out []]
     (if-let [[head path & more] (seq fs)]
-      (let [[_ _ _ dst status] (str/split (str head) #"\s+")]
-        (recur more (conj out {:status status :blob dst :path path})))
+      (let [[_ mode _ dst status] (str/split (str head) #"\s+")]
+        (recur more (conj out {:status status :mode mode :blob dst :path path})))
       out)))
+
+(def ^:private file-modes
+  "The git modes of a regular file. A symbolic link (120000) checks out
+  as a link to wherever its blob names, and a gitlink (160000) as a
+  submodule; neither is a ticket file."
+  #{"100644" "100755"})
 
 (defn only-additions-problem
   "Why the diff `entries` is not one an export may take in or push, or
-  nil: every entry must add an exportable path. Event files are written
-  once and never changed or removed, so anything else is a change the
-  export does not make or accept."
+  nil: every entry must add an exportable path as a regular file. Event
+  files are written once and never changed or removed, so anything else
+  is a change the export does not make or accept."
   [entries]
-  (let [bad (remove #(and (= "A" (:status %)) (exportable? (:path %))) entries)]
+  (let [bad (remove #(and (= "A" (:status %))
+                          (exportable? (:path %))
+                          (contains? file-modes (:mode %)))
+                    entries)]
     (when (seq bad)
       (str (count bad) " change(s) that are not new ticket files, e.g. "
-           (str/join ", " (map #(str (:status %) " " (:path %)) (take 3 bad)))))))
+           (str/join ", " (map #(str (:status %) " " (:path %)
+                                     (when-not (contains? file-modes (:mode %))
+                                       (str " (mode " (:mode %) ")")))
+                                (take 3 bad)))))))
 
 (defn push-rejected?
   "Whether a failed push's stderr says the remote moved: refused as not

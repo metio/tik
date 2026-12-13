@@ -201,6 +201,36 @@
     (is (= tip (git! remote "rev-parse" "main")))
     (is (not (.exists (io/file root "actors"))))))
 
+(deftest a-symlink-the-remote-pushes-never-brings-a-server-file-into-the-store
+  (let [{:keys [root remote other base]} (fixture!)
+        secret (io/file base "secret.txt")
+        _ (spit secret "TOPSECRET-server-only\n")
+        bait (.getBytes "{:process/name :bait}" "UTF-8")
+        d (canonical/address-of-bytes bait)
+        by-hash (io/file other "processes" "by-hash")
+        _ (.mkdirs by-hash)
+        _ (Files/write (.toPath (io/file by-hash (str d ".edn"))) bait
+                       ^"[Ljava.nio.file.OpenOption;" (make-array java.nio.file.OpenOption 0))
+        link (io/file by-hash (str d ".sig.x"))
+        _ (Files/createSymbolicLink (.toPath link) (.toPath secret)
+                                    (make-array java.nio.file.attribute.FileAttribute 0))
+        _ (new-ticket! other "carries the bait")
+        _ (push-other! other "agent commit with a symlink")
+        tip (git! remote "rev-parse" "main")
+        _ (new-ticket! root "ours")
+        r (export! root)
+        stored (io/file root "processes" "by-hash" (str d ".sig.x"))]
+    (is (= :refused (:push r)) (pr-str r))
+    (is (= tip (git! remote "rev-parse" "main")))
+    (is (not (.exists stored)) "the store holds no copy of the link's target")
+    (testing "once the remote drops the link, nothing of the target reaches it"
+      (git! other "rm" "--quiet" (str "processes/by-hash/" d ".edn") (str "processes/by-hash/" d ".sig.x"))
+      (git! other "-c" "user.name=agent" "-c" "user.email=agent@example.org" "commit" "--quiet" "-m" "drop")
+      (git! other "push" "--quiet" "origin" "main")
+      (is (= :pushed (:push (export! root))))
+      (is (not (str/includes? (git! remote "ls-tree" "-r" "--name-only" "main") (str d ".sig.x"))))
+      (is (not (.exists stored))))))
+
 (deftest a-rewritten-remote-is-refused-loudly
   (let [{:keys [root remote other]} (fixture!)
         _ (new-ticket! root "pushed once")

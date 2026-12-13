@@ -14,7 +14,7 @@
             [tik.admit :as admit]
             [tik.bundle :as bundle]
             [tik.canonical :as canonical]
-            [tik.cli-core :refer [admission-ctx blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket
+            [tik.cli-core :refer [admission-ctx blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket regular-file?
                                   cache-flush! now pq-signing-key put-signature! registry-events
                                   registry-tickets resolve-id
                                   role-register root root-dir-roots
@@ -48,7 +48,7 @@
                        (file-seq dir))]
     (for [^File d evdirs
           ^File f (.listFiles d)
-          :when (and (.isFile f) (str/ends-with? (.getName f) ".edn"))]
+          :when (and (regular-file? f) (str/ends-with? (.getName f) ".edn"))]
       (let [bytes (java.nio.file.Files/readAllBytes (.toPath f))
             named (str/replace (.getName f) #"\.edn$" "")
             actual (canonical/address-of-bytes bytes)]
@@ -63,7 +63,7 @@
   processes/by-hash/<hash>.edn files."
   [^File root-dir]
   (filterv (fn [^File f]
-             (and (.isFile f)
+             (and (regular-file? f)
                   (str/ends-with? (.getName f) ".edn")
                   (= "by-hash" (some-> f .getParentFile .getName))
                   (= "processes" (some-> f .getParentFile .getParentFile .getName))))
@@ -84,7 +84,7 @@
     ;; with each definition, its publication signatures <hash>.sig.*
     (doseq [^File d defs
             :let [sig-prefix (str (subs (.getName d) 0 (- (count (.getName d)) 4)) ".sig.")]
-            ^File f (cons d (filter #(str/starts-with? (.getName ^File %) sig-prefix)
+            ^File f (cons d (filter #(and (regular-file? %) (str/starts-with? (.getName ^File %) sig-prefix))
                                     (or (.listFiles (.getParentFile d)) [])))
             :let [dest (io/file (root) "processes" "by-hash" (.getName f))]
             :when (not (.exists dest))]
@@ -100,7 +100,7 @@
                                  (= "blobs" (.getName ^File %)))
                            (file-seq root-dir))
           ^File b (.listFiles bd)
-          :when (.isFile b)
+          :when (regular-file? b)
           :let [tid (.getName (.getParentFile bd))
                 dest (io/file (blob-dir tid) (.getName b))]]
     (io/make-parents dest)
@@ -124,7 +124,7 @@
       ;; sidecars ride along or the import lands unsigned: a signature is
       ;; a separate file over the same bytes (ADR 0007)
       (doseq [^File sc (.listFiles ^File dir)
-              :when (and (.isFile sc)
+              :when (and (regular-file? sc)
                          (str/starts-with? (.getName sc)
                                            (str (:event/id event) "."))
                          (not (str/ends-with? (.getName sc) ".edn")))]
