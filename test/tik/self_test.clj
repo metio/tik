@@ -54,15 +54,38 @@
       (is (str/includes? (:err r) "cannot start /nonexistent/tik")))))
 
 (deftest a-server-verb-goes-to-tik-server
-  (is (= ["serve" "--port" "7777"] (self/server-form ["serve" "--port" "7777"])))
-  (is (= ["mcp"] (self/server-form ["mcp"])))
-  (is (= ["notify" "watch" "--store" "s"] (self/server-form ["notify" "watch" "--store" "s"])))
-  (is (nil? (self/server-form ["notify" "desktop" "--config" "d.edn"]))
-      "the desktop subscriber signs reviews, so the CLI runs it")
-  (is (= ["rederive" "--port" "1"] (self/server-form ["rederive" "--serve" "--port" "1"])))
-  (is (nil? (self/server-form ["rederive" "b.tgz" "--edn"])) "rederive without --serve is the CLI's")
-  (is (= ["webhook" "github" "--config" "g.edn"]
-         (self/server-form ["bridge" "github" "--config" "g.edn" "--webhook"])))
-  (is (nil? (self/server-form ["bridge" "github" "--config" "g.edn"])) "a poll is the CLI's")
-  (is (nil? (self/server-form ["ls" "--edn"])))
-  (is (nil? (self/server-form []))))
+  (let [argv (comp :argv self/server-form)]
+    (is (= ["serve" "--port" "7777"] (argv ["serve" "--port" "7777"])))
+    (is (= ["mcp"] (argv ["mcp"])))
+    (is (= ["notify" "watch" "--store" "s"] (argv ["notify" "watch" "--store" "s"])))
+    (is (nil? (self/server-form ["notify" "desktop" "--config" "d.edn"]))
+        "the desktop subscriber signs reviews, so the CLI runs it")
+    (is (= ["rederive" "--port" "1"] (argv ["rederive" "--serve" "--port" "1"])))
+    (is (nil? (self/server-form ["rederive" "b.tgz" "--edn"])) "rederive without --serve is the CLI's")
+    (is (= ["webhook" "github" "--config" "g.edn"]
+           (argv ["bridge" "github" "--config" "g.edn" "--webhook"])))
+    (is (nil? (self/server-form ["bridge" "github" "--config" "g.edn"])) "a poll is the CLI's")
+    (is (nil? (self/server-form ["ls" "--edn"])))
+    (is (nil? (self/server-form [])))))
+
+(deftest a-leading-store-goes-to-tik-server-as-its-environment
+  (testing "the verb after the prefix decides, and the store rides in TIK_STORE"
+    (is (= {:verb "serve" :argv ["serve"] :env {"TIK_STORE" "x"}}
+           (self/server-form ["--store" "x" "serve"])))
+    (is (= {:verb "mcp" :argv ["mcp"] :env {"TIK_STORE" "x"}}
+           (self/server-form ["--store=x" "mcp"])))
+    (is (= {:verb "rederive" :argv ["rederive" "--port" "1"] :env {"TIK_STORE" "x"}}
+           (self/server-form ["--store" "x" "rederive" "--serve" "--port" "1"])))
+    (is (= {:verb "bridge" :argv ["webhook" "github"] :env {"TIK_STORE" "x"}}
+           (self/server-form ["--store" "x" "bridge" "github" "--webhook"])))
+    (is (= {:verb "notify" :argv ["notify" "watch"] :env {"TIK_STORE" "x"}}
+           (self/server-form ["--store" "x" "notify" "watch"]))))
+  (testing "without the prefix the environment is left alone"
+    (is (= {:verb "serve" :argv ["serve"] :env {}} (self/server-form ["serve"]))))
+  (testing "a CLI verb after the prefix, and a prefix the CLI refuses, stay with the CLI"
+    (is (nil? (self/server-form ["--store" "x" "ls"])))
+    (is (nil? (self/server-form ["--store" "x" "notify" "desktop"])))
+    (is (nil? (self/server-form ["--store"])))
+    (is (nil? (self/server-form ["--store" "x"])))
+    (is (nil? (self/server-form ["--store" "--edn" "serve"])))
+    (is (nil? (self/server-form ["--store=" "serve"])))))

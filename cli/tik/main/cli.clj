@@ -27,23 +27,25 @@
   (:gen-class))
 
 (defn shim
-  "Run the tik-server form `server-argv` of the CLI argv `args`: say on
-  stderr where the verb went, run tik-server with this process's stdin,
-  stdout and stderr, stop it when this process is stopped, and return its
-  exit code. Without a tik-server beside this tik or on PATH, say where
-  the verb went and return 2."
-  [args server-argv]
+  "Run `form`, the tik-server form of a CLI argv (tik.self/server-form):
+  say on stderr where the verb went, run tik-server with this process's
+  stdin, stdout and stderr and the form's environment, stop it when this
+  process is stopped, and return its exit code. Without a tik-server
+  beside this tik or on PATH, say where the verb went and return 2."
+  [{:keys [verb argv env]}]
   (let [cmd (self/command! :server)
-        what (str "tik-server " (first server-argv) " …")]
+        what (str "tik-server " (first argv) " …")]
     (binding [*out* *err*]
       (if-not cmd
-        (do (println (str "tik: '" (first args) "' runs in tik-server: " what
+        (do (println (str "tik: '" verb "' runs in tik-server: " what
                           " — no tik-server beside this tik or on PATH"))
             2)
-        (do (println (str "tik: '" (first args) "' moved to tik-server; running " what
+        (do (println (str "tik: '" verb "' moved to tik-server; running " what
                           " (this shim goes away after the deprecation period)"))
             (flush)
-            (let [p (.start (.inheritIO (ProcessBuilder. ^List (self/argv cmd (self/runtime-properties) server-argv))))
+            (let [pb (.inheritIO (ProcessBuilder. ^List (self/argv cmd (self/runtime-properties) argv)))
+                  _ (.putAll (.environment pb) ^java.util.Map env)
+                  p (.start pb)
                   hook (Thread. ^Runnable #(when (.isAlive p) (.destroy p) (.waitFor p)))]
               (.addShutdownHook (Runtime/getRuntime) hook)
               (.waitFor p)))))))
@@ -51,7 +53,7 @@
 (defn -main
   "Run the CLI with `args` and exit; a server verb runs through tik-server."
   [& args]
-  (if-let [server-argv (self/server-form args)]
-    (process-exit! (shim args server-argv))
+  (if-let [form (self/server-form args)]
+    (process-exit! (shim form))
     (do (apply cli/-main args)
         (process-exit! 0))))

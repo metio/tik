@@ -61,6 +61,21 @@
           :else
           (recur (rest more) pos (assoc opts (keyword (subs a 2)) (first more))))))))
 
+(defn store-prefix
+  "argv split into the store name a leading `--store <name>` (or
+  `--store=<name>`) gives and the rest. Only a flag BEFORE the verb names
+  the store: after it, `--store` is the verb's own option (notify, the
+  bridges). A leading `--store` without a name is an empty string, which
+  the caller refuses."
+  [argv]
+  (let [[a b & more] argv]
+    (cond
+      (= "--store" a) (if (and (string? b) (not (str/starts-with? b "--")))
+                        [b (vec more)]
+                        ["" (vec (rest argv))])
+      (and (string? a) (str/starts-with? a "--store=")) [(subs a 8) (vec (rest argv))]
+      :else [nil (vec argv)])))
+
 (defn actor
   "Who acts: --actor, else TIK_ACTOR, else the actor the registry names
   for the store chosen by name, else the login name."

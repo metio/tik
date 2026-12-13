@@ -10,7 +10,7 @@
   - fact keys:   dotted paths -> keyword vectors
   - fact values: parsed as EDN; bare words become keywords"
   (:require [clojure.string :as str]
-            [tik.args :refer [parse-args switch-flags]]
+            [tik.args :refer [parse-args store-prefix switch-flags]]
             [tik.adopt :as adopt]
             [tik.admin :as admin]
             [tik.agent :as agent]
@@ -656,21 +656,6 @@
          " trusts.")
 
     nil))
-
-(defn- store-prefix
-  "argv split into the store name a leading `--store <name>` (or
-  `--store=<name>`) gives and the rest. Only a flag BEFORE the verb names
-  the store: after it, `--store` is the verb's own option (notify, the
-  bridges). A leading `--store` without a name is an empty string, which
-  the caller refuses."
-  [argv]
-  (let [[a b & more] argv]
-    (cond
-      (= "--store" a) (if (and (string? b) (not (str/starts-with? b "--")))
-                        [b (vec more)]
-                        ["" (vec (rest argv))])
-      (and (string? a) (str/starts-with? a "--store=")) [(subs a 8) (vec (rest argv))]
-      :else [nil (vec argv)])))
 
 (defn- dispatch-guarded
   "dispatch with the standard escape handling every entry point shares:

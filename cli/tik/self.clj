@@ -172,11 +172,9 @@
 
 ;; ------------------------------------------------------------ the two binaries
 
-(defn server-form
-  "The tik-server argv that runs the CLI argv `args`, or nil when the tik
-  CLI runs it itself: a server verb as it is (but `notify desktop`, a
-  subscriber that signs reviews), `rederive --serve` as `rederive`, and
-  `bridge github --webhook` as `webhook github`."
+(defn- server-argv
+  "The tik-server argv that runs the CLI argv `args`, which starts with its
+  verb, or nil when the tik CLI runs it itself."
   [args]
   (let [[verb & more] args
         {:keys [pos]} (args/parse-args (vec more))]
@@ -186,6 +184,23 @@
       (and (= "rederive" verb) (some #{"--serve"} more)) (into ["rederive"] (remove #{"--serve"} more))
       (and (= "bridge" verb) (= "github" (first pos)) (some #{"--webhook"} more))
       (into ["webhook"] (remove #{"--webhook"} more)))))
+
+(defn server-form
+  "How tik-server runs the CLI argv `args`, or nil when the tik CLI runs
+  it itself: {:verb, the CLI verb, :argv, tik-server's argv, :env, the
+  variables its process gets}. A server verb goes as it is (but `notify
+  desktop`, a subscriber that signs reviews), `rederive --serve` as
+  `rederive`, and `bridge github --webhook` as `webhook github`. A
+  leading `tik --store <name>` becomes TIK_STORE, which tik-server and
+  every tik it starts resolve as the CLI resolves the flag; a prefix
+  without a name stays with the CLI, which refuses it."
+  [args]
+  (let [[store-name args] (args/store-prefix (vec args))]
+    (when-not (= "" store-name)
+      (when-let [argv (server-argv args)]
+        {:verb (first args)
+         :argv argv
+         :env (if store-name {"TIK_STORE" store-name} {})}))))
 
 (defonce ^:private verify-cli-build
   ;; Set once by tik-server's entry point: only a server built as one of
