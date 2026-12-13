@@ -210,7 +210,7 @@
                                :claim {:type "string"}}
                   :required ["ticket" "claim"]}}
    {:name "tik_prepare"
-    :description "The event that records one action for THIS agent, for the agent to sign with its own key: give key and value to assert a fact, or claim to attest. Refused unless the frontier admits the action for the connection's actor. Returns the event's id and its exact bytes as event-base64, and writes nothing; sign the decoded bytes with ssh-keygen -Y sign -n tik-event and pass both to tik_submit (JSON)."
+    :description "The event that records one action for THIS agent, for the agent to sign with its own key: give key and value to assert a fact, or claim to attest. Refused unless the frontier admits the action for the connection's actor. Returns the event's id and its exact bytes as event-base64, and writes nothing; sign the decoded bytes with your composite key (tik key sign) and pass both to tik_submit (JSON)."
     :annotations read-only
     :inputSchema {:type "object"
                   :properties {:ticket {:type "string"}
@@ -219,7 +219,7 @@
                                :claim {:type "string"}}
                   :required ["ticket"]}}
    {:name "tik_submit"
-    :description "Store an event signed by THIS agent: event is the event-base64 tik_prepare returned, signature the base64 of the .sig file ssh-keygen -Y sign wrote, pq_signature the base64 of an ML-DSA-65 signature where the store requires one. Stored only when the bytes, their parents, the signature, the connection's actor and the store's write policy all admit it; answers every verdict (JSON)."
+    :description "Store an event signed by THIS agent: event is the event-base64 tik_prepare returned, signature the base64 composite signature tik key sign printed, pq_signature the base64 of an ML-DSA-65 signature where the store requires one. Stored only when the bytes, their parents, the signature, the connection's actor and the store's write policy all admit it; answers every verdict (JSON)."
     :annotations writes
     :inputSchema {:type "object"
                   :properties {:ticket {:type "string"}

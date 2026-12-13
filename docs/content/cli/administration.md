@@ -78,7 +78,10 @@ take from `--key`.
 composite OID) readable by its owner only, and prints its public key line,
 `mldsa87-p384 <base64>`, with the fingerprint on stderr. It never replaces
 an existing file. `tik key public <file>`, or `tik key public` with
-`--key` or `TIK_KEY`, prints the line again. Reading a key file is refused
+`--key` or `TIK_KEY`, prints the line again. `tik key sign <file>` signs
+the bytes in a file, the event `tik prepare` printed, under `tik-event`
+with the key `--key` or `TIK_KEY` names, and prints the signature in
+base64 for `tik submit`. Reading a key file is refused
 when group or others may read it, when it is a symbolic link, and when it
 holds anything but a composite key: an OpenSSH key of any type, including
 `ecdsa-sha2-nistp384`, is not one, because neither half of a composite
@@ -332,8 +335,9 @@ tik import --verify evidence.tgz
 `admit` judges a batch of events and sidecars the way a server judges what
 a client submits, and writes nothing. Each event is refused at the first
 check it fails: its bytes must be canonical and hash to its id, every
-parent must be in the store, every signature `signatures.edn` requires
-must verify as its actor, its actor must be the one `--as` names, and
+parent must be in the store, a composite signature by its actor that
+`actors` grants `tik-event` must verify, as must every signature
+`signatures.edn` requires, its actor must be the one `--as` names, and
 `write-policy.edn` must admit it. A refused event refuses its descendants.
 A sidecar is admitted only when it verifies over its event's bytes for a
 key of that event's actor and no other bytes are stored under its name.
@@ -345,16 +349,18 @@ directory and stores only what they admit.
 
 ```sh
 tik prepare set 3184 outcome=shipped --actor bot --format json
-tik submit 3184 "$EVENT_BASE64" "$(base64 < event.sig)" --as bot
+printf %s "$EVENT_BASE64" | base64 -d > event
+tik submit 3184 "$EVENT_BASE64" "$(tik key sign event --key ~/.config/tik/bot.key)" --as bot
 ```
 
 `prepare` prints the bytes of the event `tik agent set` or
 `tik agent attest` would append for an actor, refused unless the frontier
-admits it, and writes nothing. The actor signs them with
-`ssh-keygen -Y sign -n tik-event`, and `submit` stores the event and its
-signature once the same checks admit them. A submit always needs an
-`ssh-ed25519` signature that verifies as the event's actor, whether
-`signatures.edn` requires one or not.
+admits it, and writes nothing. The actor signs them with its composite
+key, `tik key sign <file>`, which prints the signature in base64, and
+`submit` stores the event and its signature once the same checks admit
+them. The signature is named by the key of the event's actor in `actors`
+that made it, so a submit signed by any other key is refused before the
+checks run.
 
 `write-policy.edn` decides who may append at all. Without it every actor
 may append any event it signed, as on a local store:
@@ -386,8 +392,9 @@ tik remote trust --accept
 A server with an origin answers the sync API below `/v1/`, or below
 `/s/<store>/v1/` for a store of a multi-store backend whose `:mcp-origin`
 is set. Every request carries a connection assertion signed by an actor of
-that store (`tik mcp-auth`), so the CLI needs `TIK_ACTOR` and `TIK_KEY`
-for a replica. The replica names the server's origin in its assertions;
+that store with its composite key (`tik mcp-auth`), so the CLI needs
+`TIK_ACTOR` and `TIK_KEY` for a replica, and the store's `actors` must
+grant that key `tik-event`. The replica names the server's origin in its assertions;
 it is the store's URL unless `remote.edn` sets `:origin`, so a server is
 configured with that URL as its origin.
 
@@ -398,6 +405,9 @@ replica's `remote.edn` once you accept them, or at once with
 `--accept-trust`, and then pulls every ticket. Each pulled event must have
 canonical bytes that hash to its id, parents the replica holds and the
 signatures `signatures.edn` requires, verified against the pinned inputs.
+A pulled event needs no composite signature, since a server may hold
+events written before every write carried one; every write the replica
+submits carries one, and the server refuses a write without it.
 The named and archived process definitions, and the signatures that
 publish them, come along. A pull whose trust inputs differ from the pins
 stops and names both digests until `tik remote trust --accept` pins the

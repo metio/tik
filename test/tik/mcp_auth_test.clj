@@ -10,13 +10,15 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [tik.actor-proof :as actor-proof]
             [tik.canonical :as canonical]
             [tik.cli :as cli]
+            [tik.composite-key :as ck]
             [tik.context :as context]
+            [tik.event-signature :as es]
             [tik.harness :as h]
             [tik.mcp :as mcp]
-            [tik.mcp-auth :as auth]
-            [tik.sign :as sign])
+            [tik.mcp-auth :as auth])
   (:import (java.time Duration Instant)
            (java.util Base64)))
 
@@ -25,19 +27,18 @@
 (def ^:private ^Instant t0 (Instant/parse "2026-12-11T10:00:00Z"))
 
 (defn- fixture
-  "A store root with an actors file granting alice's and srv's keys, and
-  eve's key beside it, granted to nobody."
+  "A store root with an actors file granting alice's and srv's composite
+  keys tik-event, carol's key only tik-witness, and eve's key beside
+  them, granted to nobody."
   []
   (let [dir (h/temp-dir! "tik-mcp-auth")
-        keyf (fn [n] (let [f (io/file dir (str n "_ed25519"))] (h/keygen! f) f))
-        alice (keyf "alice")
-        srv (keyf "srv")
-        eve (keyf "eve")]
+        keyf (fn [n] (:file (h/composite-key! (str "mcp-" n))))]
     (spit (io/file dir "actors")
-          (str (sign/allowed-signers-line "alice" (sign/pubkey alice)) "\n"
-               (sign/allowed-signers-line "srv" (sign/pubkey srv)) "\n"))
-    {:root dir :alice alice :srv srv :eve eve
-     :signers (slurp (io/file dir "actors"))}))
+          (str (h/composite-actors-line "alice" "mcp-alice") "\n"
+               (h/composite-actors-line "srv" "mcp-srv") "\n"
+               (h/composite-actors-line "carol" "mcp-carol" ["tik-witness"]) "\n"))
+    {:root dir :alice (keyf "alice") :srv (keyf "srv") :eve (keyf "eve") :carol (keyf "carol")
+     :registry (es/registry (slurp (io/file dir "actors")))}))
 
 (def ^:private fx (delay (fixture)))
 
@@ -51,15 +52,16 @@
           extra)))
 
 (defn- signed
-  "The Authorization value of `c` signed with `key` in `ns`."
-  ([key c] (signed key c auth/namespace-mcp-auth))
-  ([key c ns] (auth/header-value c (sign/sign-bytes key (auth/claims-bytes c) ns))))
+  "The Authorization value of `c` signed with the composite key file
+  `key` as an actor proof."
+  [key c]
+  (auth/header-value c (actor-proof/sign key (auth/claims-bytes c))))
 
 (defn- verdict
   "check of `v` at `now` (t0 plus one minute unless given) against the
   fixture's actors."
   ([v] (verdict v (.plusSeconds t0 60)))
-  ([v now] (auth/check v {:origin origin :now now :signers-at (constantly (:signers @fx))})))
+  ([v now] (auth/check v {:origin origin :now now :registry (:registry @fx)})))
 
 (defn- b64 [^bytes b] (.encodeToString (.withoutPadding (Base64/getUrlEncoder)) b))
 
@@ -78,7 +80,7 @@
   (is (= {:refused :mcp-auth/malformed} (verdict "tik-mcp-auth")))
   (is (= {:refused :mcp-auth/malformed} (verdict "tik-mcp-auth not.base64!")))
   (is (= {:refused :mcp-auth/malformed} (verdict "tik-mcp-auth a.b.c")))
-  (is (= {:refused :mcp-auth/malformed} (verdict (str "tik-mcp-auth " (str/join (repeat 9000 "A")) ".AA"))))
+  (is (= {:refused :mcp-auth/malformed} (verdict (str "tik-mcp-auth " (str/join (repeat 13000 "A")) ".AA"))))
   (testing "claims that are no EDN"
     (is (= {:refused :mcp-auth/malformed}
            (verdict (str "tik-mcp-auth " (b64 (.getBytes "{:a" "UTF-8")) ".AAAA"))))))
@@ -87,7 +89,7 @@
   (let [c (claims "alice")
         text (str " " (canonical/emit c))
         bs (.getBytes text "UTF-8")
-        v (str "tik-mcp-auth " (b64 bs) "." (b64 (sign/sign-bytes (:alice @fx) bs auth/namespace-mcp-auth)))]
+        v (str "tik-mcp-auth " (b64 bs) "." (b64 (actor-proof/sign (:alice @fx) bs)))]
     (is (= {:refused :mcp-auth/not-canonical} (verdict v)))))
 
 (deftest claims-of-the-wrong-shape-are-refused
@@ -125,8 +127,13 @@
     (is (= {:refused :mcp-auth/unverified} (verdict (signed (:eve @fx) (claims "alice"))))))
   (testing "another actor's key"
     (is (= {:refused :mcp-auth/unverified} (verdict (signed (:srv @fx) (claims "alice"))))))
-  (testing "the right key in another namespace, an event signature say"
-    (is (= {:refused :mcp-auth/unverified} (verdict (signed (:alice @fx) (claims "alice") sign/namespace-event)))))
+  (testing "a key granted the actor without tik-event"
+    (is (= {:refused :mcp-auth/unverified} (verdict (signed (:carol @fx) (claims "carol"))))))
+  (testing "the right key in another context, an event signature say"
+    (let [c (claims "alice")]
+      (is (= {:refused :mcp-auth/unverified}
+             (verdict (auth/header-value c (es/sign-bytes (ck/load-private-key (:alice @fx))
+                                                          (auth/claims-bytes c))))))))
   (testing "claims altered after signing"
     (let [v (signed (:alice @fx) (claims "alice"))
           [_ sig] (str/split (subs v (count "tik-mcp-auth ")) #"\.")
@@ -135,7 +142,7 @@
   (testing "a store with nothing to verify against"
     (is (= {:refused :mcp-auth/unverified}
            (auth/check (signed (:alice @fx) (claims "alice"))
-                       {:origin origin :now (.plusSeconds t0 60) :signers-at (constantly nil)})))))
+                       {:origin origin :now (.plusSeconds t0 60) :registry nil})))))
 
 (deftest an-origin-is-an-http-url-with-a-host
   (is (auth/origin? "http://127.0.0.1:7777"))

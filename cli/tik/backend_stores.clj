@@ -44,14 +44,14 @@
   X-Forwarded-For header names the source. A store's `:limits` bound its
   actors and blobs: `:actor/requests`, `:actor/bytes`, `:submit/events`
   and `:store/blob-bytes`. A limit left out keeps tik.limits/defaults."
-  (:require [briko.composite :as composite]
-            [briko.fs :as bfs]
+  (:require [briko.fs :as bfs]
             [briko.git :as bgit]
             [briko.loopback :as loopback]
             [briko.paths :as paths]
             [briko.template :as template]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [tik.actor-proof :as actor-proof]
             [tik.args :as args]
             [tik.composite-key :as ck]
             [tik.context :as context]
@@ -472,32 +472,19 @@
   (try (ck/fingerprint (ck/public-key-of key-path))
        (catch Exception _ nil)))
 
-(def actor-proof-context
-  "The context string a key proves its possession under (ADR 0055 point 2),
-  so a proof can never pass as an event signature."
-  "tik-actor-proof")
-
 (defn signs-as?
   "Does `key-path` hold a composite key that the actors file at `root`
-  grants to `actor` in `tik-event`, the context its events are signed in?
-  The key signs a challenge under `tik-actor-proof`, verified under the
-  registered public key, so a store whose key its own registry does not
-  grant to its actor never starts, and the proof is no event signature."
+  lets prove `actor` (tik.actor-proof)? The key signs a challenge under
+  `tik-actor-proof`, verified under the registered public key, so a store
+  whose key its own registry does not grant to its actor never starts,
+  and the proof is no event signature."
   [root key-path actor]
   (try
     (let [challenge (.getBytes (str "tik backend: " actor " signs for " root) "UTF-8")
-          sk (ck/load-private-key key-path)]
-      (try
-        (let [pk (composite/public-key ck/scheme sk)
-              reg (get (event-signature/registry (slurp (io/file root "actors")))
-                       (ck/fingerprint pk))
-              sig (composite/sign ck/scheme sk actor-proof-context challenge)]
-          (boolean (and reg
-                        (= actor (:actor reg))
-                        (contains? (:namespaces reg) event-signature/context)
-                        (composite/verify ck/scheme (:public-key reg) actor-proof-context
-                                          challenge sig))))
-        (finally (java.util.Arrays/fill ^bytes sk (byte 0)))))
+          sig (actor-proof/sign key-path challenge)
+          registry (event-signature/registry (slurp (io/file root "actors")))
+          fpr (ck/fingerprint (ck/public-key-of key-path))]
+      (= fpr (actor-proof/prover registry actor challenge sig)))
     (catch Exception _ false)))
 
 (defn- token-of

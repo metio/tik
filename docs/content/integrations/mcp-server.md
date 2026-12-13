@@ -5,7 +5,7 @@ tags: [mcp, agents, authorization]
 ---
 
 ```sh
-TIK_ACTOR=bot TIK_KEY=~/.config/tik/bot_ed25519 tik-server mcp
+TIK_ACTOR=bot TIK_KEY=~/.config/tik/bot.key tik-server mcp
 ```
 
 `tik-server mcp` speaks the Model Context Protocol over stdio and exposes one
@@ -16,7 +16,7 @@ steps the frontier admits for its role at that moment, so the tool list
 ## One shared server over HTTP
 
 ```sh
-TIK_ACTOR=bot TIK_KEY=~/.config/tik/bot_ed25519 \
+TIK_ACTOR=bot TIK_KEY=~/.config/tik/bot.key \
   tik-server serve --host 127.0.0.1 --port 7777 --mcp-token-file ~/.local/state/tik/mcp-token
 ```
 
@@ -50,18 +50,18 @@ offers `http`, and `mcp` too when a token file or an origin is given.
 ## Signed connection assertions
 
 ```sh
-TIK_ACTOR=bot TIK_KEY=~/.config/tik/bot_ed25519 \
+TIK_ACTOR=bot TIK_KEY=~/.config/tik/bot.key \
   tik-server serve --port 7777 --mcp-origin http://127.0.0.1:7777
 ```
 
 With `--mcp-origin`, `/mcp` also accepts a short-lived assertion signed
-by the client's own key, which proves which actor the connection is
+by the client's own composite key (`tik key generate`), which proves which actor the connection is
 without the server holding that key. `tik mcp-auth` signs one and prints
 it as the JSON object of headers that Claude Code's `headersHelper`
 reads:
 
 ```sh
-TIK_ACTOR=alice TIK_KEY=~/.config/tik/alice_ed25519 \
+TIK_ACTOR=alice TIK_KEY=~/.config/tik/alice.key \
   tik mcp-auth --origin http://127.0.0.1:7777
 ```
 
@@ -79,8 +79,9 @@ TIK_ACTOR=alice TIK_KEY=~/.config/tik/alice_ed25519 \
 
 The assertion is the canonical EDN of a map with `:mcp-auth/actor`,
 `:mcp-auth/origin`, `:mcp-auth/nonce` (128 random bits),
-`:mcp-auth/issued-at` and `:mcp-auth/not-after`, signed with
-`ssh-keygen -Y sign -n tik-mcp-auth`, and travels as
+`:mcp-auth/issued-at` and `:mcp-auth/not-after`, signed with the
+composite key under the context `tik-actor-proof`, which no event or
+other signature uses, and travels as
 `Authorization: tik-mcp-auth <claims>.<signature>`, both parts in
 unpadded base64url. The server accepts it when:
 
@@ -89,9 +90,10 @@ unpadded base64url. The server accepts it when:
   server, or for one store of a backend, opens no other;
 - it is valid for at most 15 minutes and the server's clock lies between
   `issued-at` and `not-after`, give or take 60 seconds;
-- the signature verifies, in process, for the claimed actor against the
-  store's `actors` file or a key a verified binding grants that actor
-  now. An `actors` line with `namespaces="tik-*"` admits the namespace.
+- the signature verifies, in process, under a composite key the store's
+  `actors` file registers for the claimed actor and grants `tik-event`:
+  the key that signs the actor's events is the key that speaks for it.
+  An OpenSSH key, or a key an identity binding grants, proves no actor.
 
 Anything else answers `401` with `WWW-Authenticate: tik-mcp-auth` and
 the reason as a keyword (`expired`, `wrong-origin`, `unverified`, …), so
@@ -121,20 +123,19 @@ the server never signs for it:
    `tik agent set` or `tik agent attest` would append for that actor,
    with the ticket's current heads as parents: its `id` and its exact
    bytes as `event-base64`. Nothing is written.
-2. The agent signs the decoded bytes with its own key:
+2. The agent signs the decoded bytes with its own composite key, and
+   `tik key sign` prints the signature in base64:
 
    ```sh
    printf %s "$EVENT_BASE64" | base64 -d > event
-   ssh-keygen -Y sign -n tik-event -f ~/.ssh/id_ed25519.pub event
-   base64 < event.sig
+   tik key sign event --key ~/.config/tik/alice.key
    ```
 
-   A public key file signs through the `ssh-agent` that holds its
-   private half; a private key file works as well.
 3. `tik_submit` takes the ticket, the `event-base64` and the signature
    in base64. The server recomputes the id from the bytes and stores the
    event and its signature only when the bytes are canonical, every
-   parent is present, the signature verifies as the event's actor, that
+   parent is present, the signature verifies under a composite key
+   `actors` grants the event's actor `tik-event`, that
    actor is the one the connection proved, and `write-policy.edn`
    admits it, which for a gated actor means the frontier at the moment
    of the submit. It answers every verdict; a retry of a stored event
@@ -176,7 +177,9 @@ whoever runs the server writes both. tik therefore signs the manifest
 with `TIK_KEY` as `TIK_ACTOR`, in the SSHSIG namespace
 `tik-skill-manifest`, and puts the signature in the entry's `_meta` under
 `wtf.metio/skill-manifest`. Without a key, that marker says
-`"signed": false` and why. `tik skill verify` checks a server against the
+`"signed": false` and why. A composite key in `TIK_KEY`, which every
+write needs, cannot make that SSHSIG signature, so such a server serves
+its manifests unsigned and says so. `tik skill verify` checks a server against the
 store's `actors` file:
 
 ```sh

@@ -1022,10 +1022,10 @@ kill "${bp_pid}" 2>/dev/null || true
 rs="${work}/remote-store"
 mkdir -p "${rs}"
 (cd "${rs}" && env -u TIK_ROOT "${bin}" init) > "${work}/rs-init.out" 2>&1
-ssh-keygen -q -t ed25519 -N "" -C agent -f "${work}/agent_key"
+ckey "${work}/agent_ckey"
 {
-  echo "smoke namespaces=\"tik-*\" $(cat "${work}/smoke_key.pub")"
-  echo "agent namespaces=\"tik-*\" $(cat "${work}/agent_key.pub")"
+  cline smoke "${work}/smoke_ckey"
+  cline agent "${work}/agent_ckey"
 } > "${rs}/actors"
 echo '{:pin :any}' > "${rs}/definitions.edn"
 echo '{:default :gated :actors {"smoke" :open}}' > "${rs}/write-policy.edn"
@@ -1038,14 +1038,14 @@ TIK_ROOT="${rs}" "${server}" serve --host 127.0.0.1 --port "${rs_port}" --mcp-or
 rs_pid=$!
 pids="${pids} ${rs_pid}"
 rs_events() { find "${rs}/tickets/${rs_id}/events" -name 'sha256-*.edn' | wc -l | tr -d ' '; }
-as_replica() { TIK_ROOT="${work}/replica" TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" "${bin}" "$@"; }
+as_replica() { TIK_ROOT="${work}/replica" TIK_ACTOR=smoke TIK_KEY="${work}/smoke_ckey" "${bin}" "$@"; }
 if [ -z "${rs_id}" ]; then
   fail "remote: no ticket was minted in the served store" "${work}/rs-new.err"
 elif ! wait_on "${rs_pid}" 30 sh -c "curl -s -o /dev/null -w '%{http_code}' '${rs_url}/v1/heads' | grep -q 401"; then
   fail "remote: the sync API did not answer 401 without an assertion" "${work}/rs-serve.out"
 else
   ok "remote: the sync API refuses a request without an assertion"
-  if (cd "${work}" && env -u TIK_ROOT TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" \
+  if (cd "${work}" && env -u TIK_ROOT TIK_ACTOR=smoke TIK_KEY="${work}/smoke_ckey" \
         "${bin}" clone "${rs_url}" replica --accept-trust) > "${work}/rs-clone.out" 2>&1 \
      && [ -f "${work}/replica/tickets/${rs_id}/events/$(ls "${rs}/tickets/${rs_id}/events" | head -n 1)" ] \
      && grep -q '"actors"' "${work}/replica/remote.edn"; then
@@ -1061,14 +1061,14 @@ else
   else
     fail "remote: the write did not reach the server" "${work}/rs-set.out" "${work}/rs-serve.out"
   fi
-  (cd "${work}" && env -u TIK_ROOT TIK_ACTOR=agent TIK_KEY="${work}/agent_key" \
+  (cd "${work}" && env -u TIK_ROOT TIK_ACTOR=agent TIK_KEY="${work}/agent_ckey" \
      "${bin}" clone "${rs_url}" agent-replica --accept-trust) > "${work}/rs-clone2.out" 2>&1 || true
   before=$(rs_events)
-  TIK_ROOT="${work}/agent-replica" TIK_ACTOR=agent TIK_KEY="${work}/agent_key" \
+  TIK_ROOT="${work}/agent-replica" TIK_ACTOR=agent TIK_KEY="${work}/agent_ckey" \
     "${bin}" set "${rs_id}" note=from-the-agent > "${work}/rs-refused.out" 2>&1 || true
   if [ "$(rs_events)" -eq "${before}" ] \
      && grep -q 'refused' "${work}/rs-refused.out" \
-     && TIK_ROOT="${work}/agent-replica" TIK_ACTOR=agent TIK_KEY="${work}/agent_key" \
+     && TIK_ROOT="${work}/agent-replica" TIK_ACTOR=agent TIK_KEY="${work}/agent_ckey" \
           "${bin}" outbox > "${work}/rs-outbox.out" 2>&1 \
      && grep -q 'REFUSED .*policy/not-admitted' "${work}/rs-outbox.out"; then
     ok "remote: the server refuses a gated actor's write, which leaves the replica with its reason"
@@ -1087,7 +1087,7 @@ else
   else
     fail "remote: offline write and sync" "${work}/rs-offline.out" "${work}/rs-pending.out" "${work}/rs-sync.out"
   fi
-  if TIK_ROOT="${rs_url}" TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" \
+  if TIK_ROOT="${rs_url}" TIK_ACTOR=smoke TIK_KEY="${work}/smoke_ckey" \
        "${bin}" ls --all > "${work}/rs-url.out" 2>&1 \
      && grep -q 'remote' "${work}/rs-url.out" \
      && [ -n "$(find "${XDG_STATE_HOME}/tik/remotes/127.0.0.1_${rs_port}" -path "*/_-*/remote.edn" -type f 2>/dev/null)" ]; then

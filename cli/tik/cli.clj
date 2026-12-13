@@ -366,6 +366,8 @@
                                                 print its public key line
   tik key public [<file>]                       the public key line of a composite key
                                                 (default --key or TIK_KEY)
+  tik key sign <event-file> [--key K]           the composite signature of a prepared
+                                                event's bytes, in base64, for tik submit
   tik sign <id> [--key K]                       sign your events (or set TIK_KEY to
                                                 sign every write as it happens)
   tik reprocess <id> <new.edn> [--reason R]     migrate ONE ticket onto a newer version

@@ -17,8 +17,9 @@
                   batch, a non-root event has parents, and a ticket has
                   one root (ADR 0004);
     3. signatures a composite signature (ADR 0055) verifies as the
-                  event's actor, and so does every signature the store's
-                  policy (signatures.edn, ADR 0036) requires;
+                  event's actor when the batch is a write, and so does
+                  every signature the store's policy (signatures.edn,
+                  ADR 0036) requires;
     4. actor      the event's actor is the actor the connection proved;
     5. policy     the store's write policy (write-policy.edn) admits the
                   event for that actor.
@@ -322,10 +323,15 @@
     :trust         `tik.verify/trust` of that store
     :actor         the actor the connection proved, or nil when nobody
                    connected (a local import), which skips step 4
+    :write?        true when the batch is a write into the store (a
+                   submit, a push to the sync API, an import), which
+                   step 3 admits only with a composite signature by the
+                   event's actor (ADR 0055 point 3); a replica pulling
+                   what its server already holds writes nothing new
     :load-process  state -> the definition a ticket derives under
     :role-register thunk -> the store's role register, or nil
     :now           thunk -> the gate's Instant"
-  [{:keys [root store actor] :as ctx} {:keys [events sidecars]}]
+  [{:keys [root store actor write?] :as ctx} {:keys [events sidecars]}]
   (let [sig-policy (verify/store-policy root)
         write-policy (read-write-policy root)
         ctx (assoc ctx :pq (pq-registry root))
@@ -386,7 +392,7 @@
             (cond
               (sigpolicy/malformed sig-policy)
               (refusal 3 :signature/policy-malformed (sigpolicy/malformed sig-policy))
-              (not (contains? algorithms :composite))
+              (and write? (not (contains? algorithms :composite)))
               (refusal 3 :signature/missing
                        (str "every event needs a composite signature by " (:event/actor e)
                             " that verifies (ADR 0055)"))
