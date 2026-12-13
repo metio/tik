@@ -199,7 +199,11 @@
             down (registry! {:down {:url "http://127.0.0.1:1/s/metio" :org "o" :actor "seb" :key (str k)}})]
         (refused (tik down cwd {"XDG_STATE_HOME" (str state)} "--store" "down" "ls")
                  #"cannot reach http://127.0.0.1:1/s/metio")
-        (is (empty? (file-seq-files state)) "the clone that failed removed its directory")))
+        ;; the clone's lock file stays beside the directory: removing a
+        ;; lock file another process may be waiting on would let two
+        ;; processes hold it at once
+        (is (every? #(re-matches #"\..*\.lock" (.getName ^java.io.File %)) (file-seq-files state))
+            "the clone that failed removed its directory")))
     (testing "a name that is no store name"
       (refused (tik cfg cwd {} "--store" "../x" "ls") #"is not a store name"))
     (testing "no registry at all"
