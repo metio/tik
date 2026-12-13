@@ -6,7 +6,8 @@
   reach it through a briko.http transport which hands each request to the
   router in process. A replica's network can be cut, so writing while
   disconnected and converging afterwards is tested end to end."
-  (:require [briko.http.fake :as fake]
+  (:require [briko.fs :as bfs]
+            [briko.http.fake :as fake]
             [briko.paths :as paths]
             [cheshire.core :as json]
             [clojure.java.io :as io]
@@ -536,6 +537,51 @@
         (is (not (.exists (replica/refused-dir (:root a)))))
         (is (= (event-ids (:root srv)) (event-ids (:root a))))
         (is (= (sidecar-set (:root srv)) (sidecar-set (:root a))))))))
+
+(deftest a-push-beside-a-write-in-progress-waits-for-its-signature
+  ;; a push from another process of the same replica runs while a write
+  ;; is between storing its event and storing that event's signature
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))
+        sign-bytes sign/sign-bytes
+        synced (atom nil)]
+    (with-redefs [sign/sign-bytes
+                  (fn [& args]
+                    (when (compare-and-set! synced nil :running)
+                      (reset! synced (run a "sync")))
+                    (apply sign-bytes args))]
+      (let [res (run a "set" t "note=signed")]
+        (is (zero? (:exit res)) (str (:out res) (:err res)))))
+    (is (zero? (:exit @synced)) (str (:out @synced) (:err @synced)))
+    (is (not (.exists (replica/refused-dir (:root a)))) "nothing was refused")
+    (is (empty? (replica/pending (:root a))))
+    (is (= (event-ids (:root srv)) (event-ids (:root a))))
+    (is (= (sidecar-set (:root srv)) (sidecar-set (:root a))))))
+
+(deftest a-push-that-empties-a-tickets-outbox-leaves-a-concurrent-mark-its-directory
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))
+        dummy (str "sha256-" (str/join (repeat 64 "b")))
+        d (io/file (replica/outbox-dir (:root a)) (str t))
+        atomic-write! bfs/atomic-write!
+        hooked (atom false)]
+    (replica/mark! (:root a) t dummy)
+    (with-redefs [bfs/atomic-write!
+                  (fn [path & args]
+                    ;; another process's push clears the ticket's last entry
+                    ;; between this mark!'s mkdirs and its write
+                    (when (and (= (str d) (str (.getParentFile (io/file (str path)))))
+                               (compare-and-set! hooked false true))
+                      (replica/unmark! (:root a) t dummy))
+                    (apply atomic-write! path args))]
+      (let [res (run a "set" t "note=marked")]
+        (is (zero? (:exit res)) (str (:out res) (:err res)))))
+    (is @hooked)
+    (is (zero? (:exit (run a "sync"))))
+    (is (empty? (replica/pending (:root a))))
+    (is (= (event-ids (:root srv)) (event-ids (:root a))))))
 
 ;; ------------------------------------------------------------ convergence
 

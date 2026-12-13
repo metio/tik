@@ -431,14 +431,18 @@
         context/*store* nil
         :else (registry/remote-key (registry/named-entry))))))
 
+(defn signature-name
+  "The name of the sidecar `key` signs `target-id` with: <target-id>.<kind>.<fpr>."
+  [key target-id kind]
+  (str target-id "." kind "." (sign/fingerprint (sign/pubkey key))))
+
 (defn put-signature!
   "Sign `bytes` and store the detached sidecar through the backend seam —
   a file beside the event, or a table row, the store's choice (ADR 0007).
   `kind` is \"sig\" (authorship) or \"witness\" (observation); the sidecar
   name is <target-id>.<kind>.<fpr>. Returns the name."
   [s key ticket-id target-id kind sig-namespace ^bytes bytes]
-  (let [fpr (sign/fingerprint (sign/pubkey key))
-        name (str target-id "." kind "." fpr)]
+  (let [name (signature-name key target-id kind)]
     (store/put-sidecar! s ticket-id name
                         (sign/sign-bytes key bytes sig-namespace))
     name))
@@ -522,15 +526,22 @@
     (when (composite-key/composite-key-file? k)
       (die (str k " is a composite key, and writes do not sign with one yet;"
                 " point TIK_KEY or --key at your OpenSSH key - nothing was written"))))
-  (let [bytes (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8")
+  (let [t (:event/ticket event)
+        id (:event/id event)
+        bytes (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8")
         pq (when-let [k (pq-signing-key opts)]
-             (pq-sidecar k (:event/actor event) (:event/id event) bytes))]
+             (pq-sidecar k (:event/actor event) id bytes))
+        key (signing-key opts)
+        sig (when key (signature-name key id "sig"))]
+    ;; a replica's outbox names the signatures before the event, so a
+    ;; push from another process holds the event back until they are stored
+    (doseq [n [sig (:name pq)] :when n]
+      (replica/expect-sidecar! s t n))
     (store/append! s event)
-    (when-let [key (signing-key opts)]
-      (put-signature! s key (:event/ticket event) (:event/id event)
-                      "sig" sign/namespace-event bytes))
+    (when key
+      (store/put-sidecar! s t sig (sign/sign-bytes key bytes sign/namespace-event)))
     (when pq
-      (store/put-sidecar! s (:event/ticket event) (:name pq) (:signature pq))))
+      (store/put-sidecar! s t (:name pq) (:signature pq))))
   event)
 
 (defn matching-ticket-ids
