@@ -572,7 +572,10 @@ which admits exactly the actions its actor may take on a ticket right now.
   to `.tik-refused/`. `tik outbox` names what is pending or refused and
   why (a write in progress is pending before it lands, and an entry
   whose write never landed is dropped by a push after a minute), `tik
-  sync` submits and pulls, and a pull that reports changed
+  sync` submits and pulls. Sessions may share one replica: a submission
+  or pull waits while another process holds the replica's lock, and
+  says so on stderr (`waiting for another tik process`), which is no
+  error. A pull that reports changed
   trust inputs needs the maintainer, never `tik remote trust --accept`
   run on your own judgement. The replica hashes every trust input it
   receives: a server that states a digest its bytes do not have is
