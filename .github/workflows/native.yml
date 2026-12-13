@@ -4,32 +4,53 @@
 name: Native binaries
 on:
   workflow_call:
+    inputs:
+      darwin:
+        description: Build the macOS binaries beside the Linux ones.
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
+  targets:
+    # The platforms to build, as the build job's matrix. An include entry
+    # that matches no combination becomes one of its own, so an exclude
+    # cannot drop the macOS build; the whole list is chosen here instead.
+    # macOS has no static linking, so zlib and libSystem link dynamically
+    # from the system there.
+    name: Targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      include: ${{ steps.pick.outputs.include }}
+    steps:
+      - id: pick
+        env:
+          DARWIN: ${{ inputs.darwin }}
+        run: |
+          set -eu
+          darwin='{"asset":"tik-darwin-aarch64","runner":"macos-15","platform":"Darwin-arm64","link":"dynamic"}'
+          linux='{"asset":"tik-linux-aarch64-glibc","runner":"ubuntu-24.04-arm","platform":"Linux-aarch64","link":"static"}'
+          if [ "${DARWIN}" = true ]; then
+            echo "include=[${darwin},${linux}]" >> "${GITHUB_OUTPUT}"
+          else
+            echo "include=[${linux}]" >> "${GITHUB_OUTPUT}"
+          fi
   build:
     # native-image cannot cross-compile, so each platform's arm64 binaries,
     # tik and tik-server, are built on a runner of that platform. macos-15
     # is Apple silicon and older than macos-latest, so the binaries also run
     # on macOS 15. Both go to the calling run as one artifact named after
-    # the CLI's release asset; the release publishes them, pull requests
-    # only build and smoke them. The linux/amd64 binaries are built by the
+    # the CLI's release asset; the release publishes them, the merge queue
+    # only builds and smokes them. A caller that passes darwin: false builds
+    # the Linux binaries alone. The linux/amd64 binaries are built by the
     # release job itself, which also packages them into the image.
+    needs: targets
     name: ${{ matrix.asset }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - asset: tik-darwin-aarch64
-            runner: macos-15
-            platform: Darwin-arm64
-            # macOS has no static linking, so zlib and libSystem link
-            # dynamically from the system.
-            link: dynamic
-          - asset: tik-linux-aarch64-glibc
-            runner: ubuntu-24.04-arm
-            platform: Linux-aarch64
-            link: static
+        include: ${{ fromJSON(needs.targets.outputs.include) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
