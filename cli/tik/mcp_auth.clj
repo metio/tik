@@ -12,15 +12,14 @@
      :mcp-auth/issued-at #inst \"…\"
      :mcp-auth/not-after #inst \"…\"}
 
-  signed with `ssh-keygen -Y sign -n tik-mcp-auth`, the namespace an
-  `actors` line's `namespaces=\"tik-*\"` already admits and no event,
-  definition or witness signature uses. It travels as
+  signed with the actor's composite key as an actor proof
+  (tik.actor-proof, ADR 0055): under the context `tik-actor-proof`, which
+  no event, definition or witness signature uses. It travels as
 
     Authorization: tik-mcp-auth <base64url(claims)>.<base64url(signature)>
 
-  and is verified against the store's `actors` and every binding that
-  holds now (tik.identity-trust/signer-view), in process only: a request
-  nobody has authenticated yet never starts ssh-keygen.
+  and is verified against the composite keys the store's `actors` grants
+  the claimed actor with `tik-event`, in process.
 
   It is porcelain authentication. It is never stored, is not an event and
   credits nothing; it selects whose identity-dependent reads a request is
@@ -31,20 +30,15 @@
   distinct in logs and adds no replay protection of its own."
   (:require [briko.json :as json]
             [clojure.string :as str]
+            [tik.actor-proof :as actor-proof]
             [tik.canonical :as canonical]
             [tik.cli-core :as core]
             [tik.context :as context]
             [tik.identity :as identity]
-            [tik.identity-trust :as identity-trust]
-            [tik.sign :as sign]
             [tik.verify :as verify])
   (:import (java.security SecureRandom)
            (java.time Duration Instant)
            (java.util Base64)))
-
-(def namespace-mcp-auth
-  "The ssh-keygen -Y namespace of a connection assertion."
-  "tik-mcp-auth")
 
 (def scheme
   "The HTTP authentication scheme an assertion travels under."
@@ -59,9 +53,10 @@
   (Duration/ofSeconds 60))
 
 (def ^:private max-header-chars
-  "The longest Authorization value read: an Ed25519 assertion is about
-  600 characters, so anything near this bound is not one."
-  8192)
+  "The longest Authorization value read: a composite signature is at
+  most 4731 bytes, so an assertion is about 6800 characters and anything
+  near this bound is not one."
+  12288)
 
 (def ^:private claim-keys
   #{:mcp-auth/actor :mcp-auth/origin :mcp-auth/nonce :mcp-auth/issued-at :mcp-auth/not-after})
@@ -96,8 +91,8 @@
   (.getBytes ^String (canonical/emit claims) "UTF-8"))
 
 (defn header-value
-  "The Authorization value carrying `claims` and their detached SSHSIG
-  signature `sig` (armored bytes)."
+  "The Authorization value carrying `claims` and their composite actor
+  proof `sig`."
   [claims ^bytes sig]
   (str scheme " " (b64url (claims-bytes claims)) "." (b64url sig)))
 
@@ -132,11 +127,11 @@
 
 (defn mint
   "The Authorization value of a fresh assertion for `actor` on `origin`,
-  signed with the private key file `key`, issued at `now`, valid for
+  signed with the composite key file `key`, issued at `now`, valid for
   `ttl`."
   [{:keys [key actor origin now ttl]}]
   (let [c (claims {:actor actor :origin origin :now now :ttl ttl :nonce (nonce)})]
-    (header-value c (sign/sign-bytes key (claims-bytes c) namespace-mcp-auth))))
+    (header-value c (actor-proof/sign key (claims-bytes c)))))
 
 ;; ------------------------------------------------------------ verifying
 
@@ -173,10 +168,10 @@
 (defn check
   "The verdict on the Authorization value `v` for the server at `origin`
   at `now`: {:actor a} when it is an assertion for that origin, valid at
-  `now` and signed by a key `signers-at` grants its actor, else
-  {:refused reason}. `signers-at` is a function from an instant to the
-  allowed-signers text that judges a signature made then, nil when there
-  is none (tik.identity-trust/signer-view).
+  `now` and signed by a composite key `registry` lets prove its actor
+  (tik.actor-proof), else {:refused reason}. `registry` is
+  tik.event-signature/registry of the store's `actors`, nil when it has
+  none.
 
   The reasons, in the order they are judged: :mcp-auth/missing,
   :mcp-auth/malformed, :mcp-auth/not-canonical, :mcp-auth/bad-claims,
@@ -184,7 +179,7 @@
   :mcp-auth/not-yet-valid, :mcp-auth/expired, :mcp-auth/unverified. The
   signature is judged last, so the cheap checks bound the work an
   unauthenticated request can cause."
-  [v {:keys [origin now signers-at]}]
+  [v {:keys [origin now registry]}]
   (if-not (and (assertion? v) (<= (count v) max-header-chars))
     (refuse (if (string? v) :mcp-auth/malformed :mcp-auth/missing))
     (let [token (str/trim (subs v (inc (str/index-of v " "))))
@@ -198,26 +193,23 @@
             parsed
             (if-let [problem (claims-problem parsed origin now)]
               (refuse problem)
-              (let [actor (:mcp-auth/actor parsed)
-                    text (signers-at now)
-                    ok? (and text
-                             (binding [sign/*ssh-keygen-fallback* false]
-                               (true? (sign/verify-text text cb sb actor namespace-mcp-auth))))]
-                (if ok? {:actor actor} (refuse :mcp-auth/unverified))))))))))
+              (let [actor (:mcp-auth/actor parsed)]
+                (if (actor-proof/prover registry actor cb sb)
+                  {:actor actor}
+                  (refuse :mcp-auth/unverified))))))))))
 
-(defn store-signers
-  "The signer view of the store the current context names: its `actors`
-  and the keys every verified binding of its identity registry grants."
+(defn store-registry
+  "The composite keys the `actors` of the store the current context names
+  registers (tik.event-signature/registry), nil without the file."
   []
-  (or (identity-trust/signer-view (core/root) (verify/registry-events (core/the-store)))
-      (constantly nil)))
+  (verify/composite-registry (core/root)))
 
 (defn check-request
   "`check` of the Authorization header of the ring `request` against the
   store the current context names, at the current time."
   [request origin]
   (check (get-in request [:headers "authorization"])
-         {:origin origin :now (Instant/now) :signers-at (store-signers)}))
+         {:origin origin :now (Instant/now) :registry (store-registry)}))
 
 ;; ------------------------------------------------------------ the verb
 
@@ -225,7 +217,7 @@
   "mcp-auth --origin URL [--actor A] [--key F] [--ttl PT15M]: prints the
   headers of a fresh connection assertion as one JSON object, the output
   Claude Code's headersHelper reads. The actor is --actor or TIK_ACTOR,
-  the key --key or TIK_KEY."
+  the composite key --key or TIK_KEY."
   [{:keys [opts]}]
   (let [origin (:origin opts)
         actor (or (:actor opts) (context/env "TIK_ACTOR"))

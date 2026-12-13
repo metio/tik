@@ -49,7 +49,6 @@
             [tik.dag :as dag]
             [tik.derivation-cache :as dc]
             [tik.http-front :as front]
-            [tik.identity-trust :as identity-trust]
             [tik.limits :as limits]
             [tik.mcp-auth :as auth]
             [tik.store.protocol :as store]
@@ -320,7 +319,7 @@
       (limits/refusal :submit/events (limits/who l actor) (str "at most " most " events and " most " sidecars per submit"))
 
       :else
-      (let [result (admit/admit (core/admission-ctx {:as actor}) b)]
+      (let [result (admit/admit (assoc (core/admission-ctx {:as actor}) :write? true) b)]
         (doseq [e (admit/admitted-events b result)]
           (store/append! s e))
         (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars b result)]
@@ -391,42 +390,13 @@
 
 ;; ------------------------------------------------------------ authentication
 
-(def ^:private plain-tickets
-  "Per store root, the tickets known not to be identity registries."
-  (atom {}))
-
-(defn- registry-events
-  "Every event of every identity-registry ticket of `s`, as
-  tik.verify/registry-events reads them, reading only the tickets not yet
-  known to be plain. A ticket is plain once a :ticket/create event that
-  pins another process was read from it, since the event that names a
-  ticket's process cannot change; a ticket without a create event yet is
-  read again next time. Every request is authenticated against the
-  registry, so this spares reading the whole store per request."
-  [s]
-  (let [r (str (root))
-        plain (get @plain-tickets r #{})
-        scan (reduce (fn [acc id]
-                       (if (contains? plain id)
-                         (update acc :plain conj id)
-                         (let [evs (try (store/events s id) (catch Exception _ nil))]
-                           (condp some evs
-                             verify/identity-registry-create? (update acc :registries conj [id evs])
-                             #(= :ticket/create (:event/type %)) (update acc :plain conj id)
-                             acc))))
-                     {:registries [] :plain #{}}
-                     (store/ticket-ids s))]
-    (swap! plain-tickets assoc r (:plain scan))
-    (into [] (mapcat second) (:registries scan))))
-
 (defn- authenticate
-  "tik.mcp-auth/check of `request`'s assertion against the actors and
-  the identity registry of the store `s`."
-  [s request origin]
+  "tik.mcp-auth/check of `request`'s assertion against the composite
+  keys of the store's `actors`."
+  [request origin]
   (auth/check (get-in request [:headers "authorization"])
               {:origin origin :now (Instant/now)
-               :signers-at (or (identity-trust/signer-view (root) (registry-events s))
-                               (constantly nil))}))
+               :registry (verify/composite-registry (root))}))
 
 (defn sync-uri?
   "Whether `uri` is one the sync API answers."
@@ -454,7 +424,7 @@
    (let [l (limits/store-limiter policy store-name #(blob-usage (the-store)))]
      (fn [request]
        (let [s (the-store)
-             verdict (authenticate s request origin)]
+             verdict (authenticate request origin)]
          (if-let [reason (:refused verdict)]
            (assoc-in (refusal 401 reason) [:headers "WWW-Authenticate"] auth/scheme)
            (or (limits/actor-request-refusal l (:actor verdict))

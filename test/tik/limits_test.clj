@@ -14,7 +14,6 @@
             [tik.limits :as limits]
             [tik.mcp-auth :as auth]
             [tik.serve :as serve]
-            [tik.sign :as sign]
             [tik.sync-wire :as wire])
   (:import (java.io ByteArrayInputStream InputStream)
            (java.time Duration Instant)))
@@ -37,12 +36,11 @@
   listener limits `listener` and the store limits `store-limits`."
   [& [{:keys [listener store-limits trusted-proxies]}]]
   (let [{:keys [root store]} (h/temp-store!)
-        keyf (fn [n] (let [f (io/file root (str n "_ed25519"))] (h/keygen! f) (str f)))
-        ks (into {} (for [n ["alice" "bob"]] [n (keyf n)]))
+        ks (into {} (for [n ["alice" "bob"]] [n (:file (h/composite-key! (str "limits-" n)))]))
         t (random-uuid)]
     (spit (io/file root "actors")
           (str/join (for [n ["alice" "bob"]]
-                      (str (sign/allowed-signers-line n (sign/pubkey (ks n))) "\n"))))
+                      (str (h/composite-actors-line n (str "limits-" n)) "\n"))))
     (h/signs-no-definitions! root)
     (h/seed-ticket! store {:ticket t :at (Instant/parse "2026-12-01T00:00:00Z") :title "limited"})
     {:root (str root) :store store :keys ks :ticket t

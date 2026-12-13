@@ -19,15 +19,16 @@
             [tik.canonical :as canonical]
             [tik.cli :as cli]
             [tik.cli-core :as core]
+            [tik.composite-key :as ck]
             [tik.context :as context]
             [tik.dag :as dag]
             [tik.event :as event]
+            [tik.event-signature :as es]
             [tik.harness :as h]
             [tik.mcp-auth :as auth]
             [tik.remote :as remote]
             [tik.replica-store :as replica]
             [tik.serve :as serve]
-            [tik.sign :as sign]
             [tik.store-registry :as registry]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
@@ -43,21 +44,25 @@
 
 (defn- server
   "A file store served as store t of a multi-store router: its actors
-  grant alice's, bob's and srv's keys, eve's key is granted to nobody,
-  and it holds two :track tickets."
+  grant alice's, bob's and srv's composite keys tik-event, eve's key is
+  granted to nobody, srv also holds the OpenSSH key it publishes
+  definitions with (:publisher), and it holds two :track tickets."
   []
   (let [{:keys [root store]} (h/temp-store!)
-        keyf (fn [n] (let [f (io/file root (str n "_ed25519"))] (h/keygen! f) (str f)))
-        ks (into {} (for [n ["alice" "bob" "srv" "eve"]] [n (keyf n)]))
+        ks (into {} (for [n ["alice" "bob" "srv" "eve"]]
+                      [n (str (:file (h/composite-key! (str "rs-" n))))]))
+        publisher (io/file root "srv_ed25519")
+        publisher-pub (h/keygen! publisher)
         tickets (vec (repeatedly 2 random-uuid))]
     (spit (io/file root "actors")
-          (str/join (for [n ["alice" "bob" "srv"]]
-                      (str (sign/allowed-signers-line n (sign/pubkey (ks n))) "\n"))))
+          (str (str/join (for [n ["alice" "bob" "srv"]]
+                           (str (h/composite-actors-line n (str "rs-" n)) "\n")))
+               "srv namespaces=\"tik-*\" " (str/trim publisher-pub) "\n"))
     (h/signs-no-definitions! root)
     (doseq [[i t] (map-indexed vector tickets)]
       (h/seed-ticket! store {:ticket t :at (Instant/parse (str "2026-12-0" (inc i) "T00:00:00Z"))
                              :title (str "ticket " i)}))
-    {:root (str root) :store store :keys ks :tickets tickets
+    {:root (str root) :store store :keys ks :tickets tickets :publisher (str publisher)
      :router (serve/store-router {:host "127.0.0.1" :port 7777
                                   :stores {"t" {:ctx {:name "t" :root (str root) :actor "srv"}
                                                 :origin url :board? false}}})}))
@@ -117,6 +122,12 @@
                             {:transport (network srv up)}))]
     (is (zero? (:exit res)) (str (:out res) (:err res)))
     r))
+
+(defn- eve-key-text
+  "The base64 of the composite public key in the key file `eve`, as an
+  actors line carries it."
+  [eve]
+  (second (str/split (ck/public-key-line (ck/public-key-of eve)) #" ")))
 
 (defn- event-ids
   "Every event id the file store at `root` holds, by ticket."
@@ -237,8 +248,9 @@
             (is (zero? exit) err)
             (json/parse-string out))
         ev (get p "event-base64")
+        bs (.decode (Base64/getDecoder) ^String ev)
         sig (.encodeToString (Base64/getEncoder)
-                             (sign/sign-bytes (:key a) (.decode (Base64/getDecoder) ^String ev)))
+                             ^bytes (:signature (es/signed (:key a) (get p "id") bs)))
         res (run a "submit" t ev sig "--as" "alice")]
     (is (zero? (:exit res)) (str (:out res) (:err res)))
     (is (empty? (replica/pending (:root a))) "the event and its signature left the outbox")
@@ -290,11 +302,11 @@
         a (clone! (replica srv "alice"))
         eve (get-in srv [:keys "eve"])]
     (spit (io/file (:root srv) "actors")
-          (str (sign/allowed-signers-line "alice" (sign/pubkey eve)) "\n") :append true)
+          (str (h/composite-actors-line "alice" "rs-eve") "\n") :append true)
     (let [res (run a "sync")]
       (is (= 1 (:exit res)))
       (is (str/includes? (:err res) "tik remote trust --accept") (:err res)))
-    (is (not (str/includes? (slurp (io/file (:root a) "actors")) (str/trim (sign/pubkey eve))))
+    (is (not (str/includes? (slurp (io/file (:root a) "actors")) (eve-key-text eve)))
         "the replica keeps its pinned actors")
     (is (= 3 (:exit (run a "remote" "trust"))))
     (is (zero? (:exit (run a "remote" "trust" "--accept"))))
@@ -342,12 +354,11 @@
 (deftest a-trust-input-under-a-misstated-digest-is-refused
   (let [srv (server)
         a (clone! (replica srv "alice"))
-        eve (get-in srv [:keys "eve"])
         actors (io/file (:root a) "actors")
         pinned (:trust (remote/read-remote (:root a)))
         lying (misstating srv pinned)]
     (spit (io/file (:root srv) "actors")
-          (str (sign/allowed-signers-line "alice" (sign/pubkey eve)) "\n") :append true)
+          (str (h/composite-actors-line "alice" "rs-eve") "\n") :append true)
     (testing "a pull refuses actors served under the pinned digest of other bytes"
       (let [held (slurp actors)
             res (run-through a lying "sync")]
@@ -493,8 +504,8 @@
       (let [s (replica/replica-store (:root a) inner)
             k (:key a)]
         (doseq [{:event/keys [ticket id]} [e1 e2]]
-          (store/put-sidecar! s ticket (str id ".sig." (sign/fingerprint (sign/pubkey k)))
-                              (sign/sign-bytes k (store/event-bytes inner ticket id)))))
+          (let [{:keys [name signature]} (es/signed k id (store/event-bytes inner ticket id))]
+            (store/put-sidecar! s ticket name signature))))
       (let [res (run a "sync")] (is (zero? (:exit res)) (str (:out res) (:err res))))
       (is (empty? (replica/pending (:root a))))
       (is (= (event-ids (:root a)) (event-ids (:root srv)))))))
@@ -545,9 +556,9 @@
   (let [srv (server)
         a (clone! (replica srv "alice"))
         t (first (:tickets srv))
-        sign-bytes sign/sign-bytes
+        sign-bytes es/sign-bytes
         synced (atom nil)]
-    (with-redefs [sign/sign-bytes
+    (with-redefs [es/sign-bytes
                   (fn [& args]
                     (when (compare-and-set! synced nil :running)
                       (reset! synced (run a "sync")))
@@ -648,7 +659,7 @@
   ;; metio's does: the definition, its publishing signature and the pin
   ;; policy all reach the replica, which then mints offline
   (let [srv (server)
-        srv-key (get-in srv [:keys "srv"])]
+        srv-key (:publisher srv)]
     (spit (io/file (:root srv) "definitions.edn") "{:pin :published-by-another}\n")
     (let [res (binding [core/*root* (:root srv)]
                 (cli/run-argv ["process" "sign" "track" "--key" srv-key "--actor" "srv"]))]
@@ -710,7 +721,7 @@
   ;; the server takes a blob only for a ticket it holds, so the events
   ;; that create the ticket have to arrive before its blobs
   (let [srv (server)
-        srv-key (get-in srv [:keys "srv"])]
+        srv-key (:publisher srv)]
     (spit (io/file (:root srv) "definitions.edn") "{:pin :published-by-another}\n")
     (is (zero? (:exit (binding [core/*root* (:root srv)]
                         (cli/run-argv ["process" "sign" "track" "--key" srv-key "--actor" "srv"])))))
@@ -730,7 +741,7 @@
 
 (deftest a-blob-of-a-ticket-the-server-refused-leaves-the-outbox
   (let [srv (server)
-        srv-key (get-in srv [:keys "srv"])]
+        srv-key (:publisher srv)]
     (spit (io/file (:root srv) "definitions.edn") "{:pin :published-by-another}\n")
     (is (zero? (:exit (binding [core/*root* (:root srv)]
                         (cli/run-argv ["process" "sign" "track" "--key" srv-key "--actor" "srv"])))))

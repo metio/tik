@@ -498,6 +498,23 @@ store's `actors` grants to its actor with `tik-event`; it proves holding
 the key by signing a challenge under `tik-actor-proof`, so the proof can
 never pass as an event signature.
 
+The same actor proof authenticates connections (`tik.actor-proof`): the
+assertion of `tik mcp-auth`, which a client of `/mcp` and every replica
+of the sync API sends, is signed with the composite key in `TIK_KEY`
+under `tik-actor-proof`, and a server accepts it when a key its `actors`
+registers for the claimed actor with `tik-event` verifies it. An OpenSSH
+key, and a key an identity binding grants, no longer authenticate a
+connection. The admission gate judges `.csig.` sidecars like `tik
+verify` and, for a write (a submit, a push to the sync API, `tik import
+--verify` and `tik admit`), refuses an event without a composite
+signature by its actor. A replica's pull runs the gate as no write, so
+it still takes the events its server holds from before this ticket.
+`tik prepare` tells the agent to sign with `tik key sign`, which prints
+the composite signature of an event file in base64, and `tik submit`
+names the sidecar by the key `actors` grants the event's actor under
+which the signature verifies, since a composite signature does not name
+its key.
+
 `tik review --batch` makes its throwaway key as a composite key in a
 private directory removed when the batch ends or the process exits, and
 the delegation names `mldsa87-p384 <base64>`. A delegation is trusted
@@ -514,9 +531,19 @@ Decided in this ticket, most secure first:
   writer and grants nobody anything, while a registration check would
   need the delegation logic at write time and would refuse the first
   write of a store whose `actors` does not exist yet.
-- The sidecar is stored before the event, so a crash between the two
-  leaves a signature without an event instead of an event without a
-  signature.
+- The signature is made before anything is stored, and the event is
+  stored before its sidecar, since a store refuses a sidecar whose event
+  it does not hold. A crash between the two leaves an event without its
+  signature, which no verifier credits; a replica's outbox names the
+  sidecar before the event, so no push submits such an event.
+- A connection proof needs the key granted `tik-event` rather than a
+  grant of `tik-actor-proof`: the key that may sign an actor's events
+  is the key that may speak for the actor, and a second grant per key
+  would let an `actors` file grant one without the other. The context
+  string still keeps a proof from ever passing as an event signature.
+- A replica's pull does not require a composite signature, because the
+  stores it pulls from hold events written before this ticket; ticket
+  10 decides what derivation credits, and the pull is no write.
 - An import refuses an event without a composite signature, since it is
   a write, and an event signed by a key outside the importing store's
   `actors`, since a bundle's own `actors` would let it vouch for itself.
@@ -526,7 +553,8 @@ Decided in this ticket, most secure first:
 What still makes SSHSIG signatures with an OpenSSH key until ticket 5:
 definition publication (`tik process sign`, `tik review` for unsigned
 definitions), witness marks, skill manifests, `tik sign`, and the key an
-identity binding binds (`bridge oidc`, `bridge workload`). The release workflow records the release with a
+identity binding binds (`bridge oidc`, `bridge workload`). A server whose
+`TIK_KEY` is composite serves its skill manifests unsigned until then. The release workflow records the release with a
 workload-bound OpenSSH key, so it cannot record a release once this
 ticket ships until ticket 5 lets a binding bind a composite key. The
 bundle's `verify.sh` and `tik rederive` count only SSHSIG signatures

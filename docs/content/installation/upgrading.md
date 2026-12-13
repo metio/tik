@@ -66,6 +66,17 @@ grants `tik-event`. Events written before the upgrade carry no such
 signature, so a bundle holding them no longer imports; import any such
 bundle before upgrading.
 
+Connection assertions, which `tik mcp-auth` prints and every replica
+sends to its server, are signed with the composite key in `TIK_KEY` and
+verified against the composite keys a store's `actors` grants
+`tik-event`; an OpenSSH key, or a key an identity binding grants, no
+longer authenticates a client of `/mcp` or of the sync API. An agent
+writing through `tik prepare` and `tik submit` signs the prepared bytes
+with `tik key sign` instead of `ssh-keygen -Y sign`, and a server that
+writes with a composite `TIK_KEY` serves its skill manifests unsigned.
+A replica still pulls events written before the upgrade, but its server
+stores only writes that carry a composite signature.
+
 A key bound through `tik bridge workload` or `tik bridge oidc` cannot
 sign writes, so a CI job that records evidence with a per-run OpenSSH key
 fails at its first write. A security key no longer satisfies

@@ -561,16 +561,17 @@ which admits exactly the actions its actor may take on a ticket right now.
   it rather than shelling out: every call is signed as the server's actor.
 - `tik-server serve --mcp-origin URL` also accepts a signed connection assertion
   instead of the token: `tik mcp-auth --origin URL` (your own `TIK_ACTOR`
-  and `TIK_KEY`) prints `{"Authorization": "tik-mcp-auth …"}`, valid for
+  and composite `TIK_KEY`, granted `tik-event` in `actors`) prints `{"Authorization": "tik-mcp-auth …"}`, valid for
   at most 15 minutes, which is what a `headersHelper` returns. `tik_next`
   (your inbox), `tik_explain` and `tik_actions` then answer for the actor
   the assertion proves, never for one named in an argument, and the
   writing tools run only when that actor is the server's own. Write as
   yourself through such a server with `tik_prepare` (the event's bytes as
-  `event-base64`), `ssh-keygen -Y sign -n tik-event -f <key or key.pub>` over
-  the decoded bytes, and `tik_submit` with both in base64; the server
-  stores the event only when the signature verifies as the connection's
-  actor and the frontier still admits it. A `401`
+  `event-base64`), `tik key sign <file> --key <your composite key>` over
+  the decoded bytes (it prints the signature in base64), and `tik_submit`
+  with both; the server stores the event only when the composite
+  signature verifies as the connection's actor and the frontier still
+  admits it. A `401`
   names why the assertion was refused (`expired`, `wrong-origin`,
   `unverified`, …); sign a fresh one.
 - A store served over HTTP is worked through a replica: `tik clone <url>

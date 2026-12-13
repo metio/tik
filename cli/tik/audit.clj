@@ -235,7 +235,7 @@
     ;; the gate derives the frontier of gated actors, which needs the
     ;; definitions the tickets pin
     (import-definitions! root-dir)
-    (let [result (admit/admit (admission-ctx opts) batch)]
+    (let [result (admit/admit (assoc (admission-ctx opts) :write? true) batch)]
       (doseq [e (admit/admitted-events batch result)]
         (store/append! s e)
         (when (:verbose opts)
@@ -313,7 +313,7 @@
         (let [batch (admit/read-batch d)]
           (when (empty? (:events batch))
             (die (str "no events found under " src)))
-          (let [result (admit/admit (admission-ctx opts) batch)]
+          (let [result (admit/admit (assoc (admission-ctx opts) :write? true) batch)]
             (when-not (emit-data opts result)
               (print-admission result "admissible"))
             (exit! (if (seq (admit/refused result)) 3 0))))))))
