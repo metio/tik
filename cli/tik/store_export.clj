@@ -34,8 +34,7 @@
 
   A push that fails for any other reason leaves the store's files and
   its commits as they are; the next run pushes them."
-  (:require [briko.git :as bgit]
-            [clojure.java.io :as io]
+  (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.bridge-commit :as bc]
             [tik.canonical :as canonical]
@@ -48,19 +47,10 @@
 
 ;; ------------------------------------------------------------ git
 
-(defn git-runner
-  "A function running git in the checkout at `root`: (git args) or (git
-  args extra-env), returning briko.git's result map. Pathspecs are
-  literal, paths printed unquoted, two minutes per call, never a prompt.
-  `opts` are briko.git options, :extra-env among them, which a call's
-  own extra-env extends."
-  [root opts]
-  (fn git
-    ([args] (git args nil))
-    ([args extra-env]
-     (bgit/git (into ["-C" (str root) "--literal-pathspecs" "-c" "core.quotepath=off"] args)
-               (cond-> (merge {:timeout-ms 120000} opts)
-                 extra-env (update :extra-env merge extra-env))))))
+(def git-runner
+  "A function running git in the checkout at `root`, the one a bridge
+  commit uses: (git args) or (git args extra-env)."
+  bc/git-runner)
 
 (defn ssh-command
   "The GIT_SSH_COMMAND that makes git reach the remote with the deploy
@@ -73,11 +63,7 @@
 
 (defn- ok? [r] (zero? (long (:exit r))))
 
-(defn- why
-  "One line naming a failed git call."
-  [what r]
-  (str "git " what " failed with exit " (:exit r) ": "
-       (str/trim (last (str/split-lines (str (if (str/blank? (:err r)) (:out r) (:err r)) " "))))))
+(def ^:private why bc/git-failure)
 
 (defn- stop!
   "End this run with `outcome` (:refused, :failed or :deferred) and the
@@ -407,20 +393,26 @@
 (defn start!
   "Run `export!`, a thunk exporting the store at `root` once, on a daemon
   thread: at once, then every `every-ms`, and `settle-ms` after a
-  `nudge!`, until `stop?` (tests) says stop. Returns the thread."
-  [root every-ms export! & {:keys [stop? settle] :or {stop? (constantly false) settle settle-ms}}]
+  `nudge!`, until `stop?` (tests) says stop. A run that throws anything,
+  an Error included, is logged as `EXPORT failed` under `label` and the
+  job goes on, so the store is exported again at the next interval or
+  nudge. Returns the thread."
+  [root every-ms export! & {:keys [stop? settle label] :or {stop? (constantly false) settle settle-ms}}]
   (let [q (LinkedBlockingQueue.)
+        thread-name (str "tik-export-" (.getName (io/file (str root))))
+        label (or label (str "[" thread-name "]"))
         ^Runnable body (bound-fn []
                          (try
                            (loop []
                              (when-not (stop?)
-                               (export!)
+                               (try (export!)
+                                    (catch Throwable x
+                                      (run/emit! :err label (str "EXPORT failed: " (or (ex-message x) (str x))))))
                                (when (.poll q (long every-ms) TimeUnit/MILLISECONDS)
                                  (Thread/sleep (long settle))
                                  (.clear q))
                                (recur)))
-                           (finally (swap! queues dissoc (canonical-root root)))))
-        thread-name (str "tik-export-" (.getName (io/file (str root))))]
+                           (finally (swap! queues dissoc (canonical-root root)))))]
     (swap! queues assoc (canonical-root root) q)
     (doto (Thread. body thread-name)
       (.setDaemon true)
@@ -463,7 +455,5 @@
   (let [{:keys [label] :as e} (job-env job env)
         root (:root ctx)]
     (start! root (:every-ms settings)
-            (fn []
-              (try (report! label (run-once! root settings e))
-                   (catch Exception x
-                     (run/emit! :err label (str "EXPORT failed: " (ex-message x)))))))))
+            #(report! label (run-once! root settings e))
+            :label label)))

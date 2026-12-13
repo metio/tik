@@ -296,3 +296,47 @@
                   *err* (java.io.StringWriter.)]
           (is (= 1 (:code (try (sync/bridge-store {:git {:remote "-x"}} nil) nil
                                (catch clojure.lang.ExceptionInfo e (ex-data e)))))))))))
+
+;; ------------------------------------------------------------ git calls
+
+(defn- hook!
+  "Install the shell script `body` as the pre-commit hook of `root`."
+  [root body]
+  (let [f (io/file root ".git" "hooks" "pre-commit")]
+    (io/make-parents f)
+    (spit f (str "#!/bin/sh\n" body "\n"))
+    (.setExecutable f true)))
+
+(deftest every_git_call_gets_a_stop_grace
+  (is (pos? (long (:stop-grace-ms bc/git-options 0))))
+  (is (= 120000 (:timeout-ms bc/git-options))))
+
+(deftest a_git_call_stopped_at_its_deadline_leaves_no_index_lock
+  (let [{:keys [root]} (repos!)
+        writes (write-event! root (id-of 20) (eid-of "lock"))
+        _ (hook! root "sleep 30")
+        slow (assoc (env root writes free-lock) :git (bc/git-runner root (assoc isolated :timeout-ms 1000)))
+        r (bc/publish! root "github" (plan/config {:git {}}) slow)]
+    (is (= :failed (:outcome r)) (pr-str r))
+    (is (not (.exists (io/file root ".git" "index.lock")))
+        "git got SIGTERM and removed its lock")
+    (testing "the next run commits"
+      (hook! root "exit 0")
+      (is (= :committed (:outcome (bc/publish! root "github" (plan/config {:git {}})
+                                               (env root writes free-lock))))))))
+
+(deftest a_failed_git_call_names_gits_own_reason
+  (let [{:keys [root remote]} (repos!)
+        writes (write-event! root (id-of 21) (eid-of "why"))]
+    (.renameTo ^java.io.File remote (io/file (str remote ".away")))
+    (let [r (bc/publish! root "github" (plan/config {:git {:push true}}) (env root writes free-lock))]
+      (is (= :failed (:push r)) (pr-str r))
+      (is (re-find #"failed with exit \d+: \S" (str (:why r))) (:why r)))))
+
+(deftest a_reason_is_the_last_line_git_printed
+  (is (= "git push failed with exit 128: fatal: no remote"
+         (bc/git-failure "push" {:exit 128 :err "hint: x\nfatal: no remote\n\n" :out ""})))
+  (is (= "git push failed with exit 1: done"
+         (bc/git-failure "push" {:exit 1 :err "  \n" :out "done\n"})))
+  (is (= "git push failed with exit 1: no output"
+         (bc/git-failure "push" {:exit 1 :err nil :out nil}))))

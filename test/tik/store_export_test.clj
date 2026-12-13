@@ -297,3 +297,48 @@
 (deftest the-deploy-key-reaches-ssh-quoted
   (is (= "ssh -i '/a b/it'\\''s' -o IdentitiesOnly=yes -o BatchMode=yes"
          (ex/ssh-command "/a b/it's"))))
+
+;; ------------------------------------------------------------ git calls
+
+(deftest a-failing-git-call-names-gits-own-reason
+  (let [{:keys [root base]} (fixture!)
+        _ (new-ticket! root "first")
+        _ (git! root "remote" "set-url" "origin" (str (io/file base "gone.git")))
+        r (export! root)]
+    (is (= :failed (:push r)) (pr-str r))
+    (is (re-find #"failed with exit \d+: \S" (str (:why r))) (:why r))))
+
+(deftest an-export-stopped-inside-git-leaves-no-index-lock
+  (let [{:keys [root]} (fixture!)
+        hook (io/file root ".git" "hooks" "pre-commit")
+        _ (io/make-parents hook)
+        _ (spit hook "#!/bin/sh\nsleep 30\n")
+        _ (.setExecutable hook true)
+        _ (new-ticket! root "first")
+        slow (assoc (env root) :git (ex/git-runner root (assoc isolated :timeout-ms 1000)))
+        r (ex/run-once! root cfg slow)]
+    (is (= :failed (:outcome r)) (pr-str r))
+    (is (not (.exists (io/file root ".git" "index.lock"))) "git got SIGTERM and removed its lock")
+    (testing "the next run commits"
+      (.delete hook)
+      (is (= :committed (:outcome (export! root)))))))
+
+(deftest the-job-survives-an-error
+  (let [root (h/temp-dir! "tik-export-error")
+        runs (atom 0)
+        stop (atom false)
+        t (binding [*err* (java.io.StringWriter.)]
+            (ex/start! root 50 #(when (= 1 (swap! runs inc)) (throw (AssertionError. "boom")))
+                       :stop? #(deref stop) :settle 10))]
+    (try
+      (loop [n 0] (when (and (< @runs 2) (< n 300)) (Thread/sleep 10) (recur (inc n))))
+      (is (<= 2 @runs) "it runs again after every-ms")
+      (is (.isAlive ^Thread t))
+      (let [seen @runs]
+        (ex/nudge! root)
+        (loop [n 0] (when (and (= seen @runs) (< n 300)) (Thread/sleep 10) (recur (inc n))))
+        (is (< seen @runs) "a nudge still reaches it"))
+      (finally
+        (reset! stop true)
+        (ex/nudge! root)
+        (.join ^Thread t 5000)))))

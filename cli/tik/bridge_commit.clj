@@ -227,26 +227,43 @@
 
 ;; ------------------------------------------------------------ git
 
+(def git-options
+  "The briko.git options every git call of a bridge commit or the store
+  export starts from: two minutes per call, and five seconds between
+  SIGTERM and SIGKILL when a call is stopped, at its deadline or when
+  the backend exits. git removes its lock files (index.lock, a ref's
+  .lock) from its SIGTERM handler; SIGKILL leaves them behind and every
+  later git call in the checkout fails until somebody deletes them."
+  {:timeout-ms 120000 :stop-grace-ms 5000})
+
 (defn git-runner
-  "A function running git in the store at `root` with an argument
-  vector and returning briko.git's result map: pathspecs literal, paths
-  printed unquoted, two minutes per call, never a prompt. `opts` are
-  briko.git options, :runner and :extra-env among them."
+  "A function running git in the checkout at `root`: (git args) or (git
+  args extra-env), returning briko.git's result map. Pathspecs are
+  literal, paths printed unquoted, `git-options` per call, never a
+  prompt. `opts` are briko.git options over `git-options`, :runner and
+  :extra-env among them, which a call's own extra-env extends."
   [root opts]
-  (fn [args]
-    (bgit/git (into ["-C" (str root) "--literal-pathspecs" "-c" "core.quotepath=off"] args)
-              (merge {:timeout-ms 120000} opts))))
+  (fn git
+    ([args] (git args nil))
+    ([args extra-env]
+     (bgit/git (into ["-C" (str root) "--literal-pathspecs" "-c" "core.quotepath=off"] args)
+               (cond-> (merge git-options opts)
+                 extra-env (update :extra-env merge extra-env))))))
 
 (defn- ok?
   "Whether a git result exited 0."
   [r]
   (zero? (long (:exit r))))
 
-(defn- why
-  "One line naming a failed git call."
+(defn git-failure
+  "One line naming the failed git call `what` with result `r`: its exit
+  and the last non-blank line git printed, on stderr or else on stdout,
+  where git puts its fatal reason."
   [what r]
-  (str "git " what " failed with exit " (:exit r) ": "
-       (str/trim (last (str/split-lines (str (if (str/blank? (:err r)) (:out r) (:err r)) " "))))))
+  (let [text (str (if (str/blank? (:err r)) (:out r) (:err r)))]
+    (str "git " what " failed with exit " (:exit r) ": "
+         (or (some-> (last (remove str/blank? (str/split-lines text))) str/trim)
+             "no output"))))
 
 (defn- commit-step
   "Stage and commit the existing paths among `paths`, under the lock.
@@ -256,11 +273,11 @@
     {:outcome :nothing :files 0}
     (let [add (git (into ["add" "--"] paths))]
       (if-not (ok? add)
-        {:outcome :failed :why (why "add" add)}
+        {:outcome :failed :why (git-failure "add" add)}
         (let [diff (git (into ["diff" "--cached" "--name-only" "--relative" "-z" "--"] paths))
               staged (vec (sort (filter (set paths) (plan/nul-separated (:out diff)))))]
           (cond
-            (not (ok? diff)) {:outcome :failed :why (why "diff" diff)}
+            (not (ok? diff)) {:outcome :failed :why (git-failure "diff" diff)}
             ;; every path is committed already, by somebody else
             (empty? staged) {:outcome :committed :files 0}
             :else
@@ -269,7 +286,7 @@
                                staged))]
               (if (ok? c)
                 {:outcome :committed :files (count staged)}
-                {:outcome :failed :why (why "commit" c)}))))))))
+                {:outcome :failed :why (git-failure "commit" c)}))))))))
 
 (defn- push-step
   "Bring the branch up to date with the remote and push it, when it holds
@@ -283,22 +300,22 @@
       {:push :none}
       (let [dirty (git ["status" "--porcelain" "--untracked-files=no" "-z"])]
         (cond
-          (not (ok? dirty)) {:push :failed :why (why "status" dirty)}
+          (not (ok? dirty)) {:push :failed :why (git-failure "status" dirty)}
           (seq (plan/nul-separated (:out dirty)))
           {:push :deferred
            :why "the working tree has tracked changes that are not the bridge's; not rebasing"}
           :else
           (let [fetch (git ["fetch" "--quiet" remote branch])]
             (if-not (ok? fetch)
-              {:push :failed :why (why "fetch" fetch)}
+              {:push :failed :why (git-failure "fetch" fetch)}
               (let [rebase (git ["rebase" "--quiet" upstream])]
                 (if-not (ok? rebase)
                   (do (git ["rebase" "--abort"])
-                      {:push :failed :why (why "rebase" rebase)})
+                      {:push :failed :why (git-failure "rebase" rebase)})
                   (let [push (git ["push" "--quiet" remote (str "HEAD:" branch)])]
                     (if (ok? push)
                       {:push :pushed}
-                      {:push :failed :why (why "push" push)})))))))))))
+                      {:push :failed :why (git-failure "push" push)})))))))))))
 
 (defn- locked-steps
   "Everything that runs under the lock: check the branch, commit, push."
