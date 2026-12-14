@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-11-25
 title: The role register is a log of edits signed by authorities its genesis names, and a role a definition reserves for humans refuses agent actors
 supersedes: null

@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-11-27
 title: The mail bridge records a DKIM-authenticated sender of a new ticket as a keyed pseudonym, keeps the address in a private table outside the store, and refuses blocked senders before writing anything
 supersedes: null
@@ -10,7 +10,7 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-11-27. Not accepted. It is implemented in `tik.reporter`,
+Proposed on 2026-11-27 and accepted by the maintainer on 2026-12-13. It is implemented in `tik.reporter`,
 `tik.reporter-cmd` and `tik.bridge` under ticket 717990fb of the metio
 store, and builds on ADR 0019 and ADR 0042. Each choice names the
 alternatives and why it was taken, ranked by security first, then

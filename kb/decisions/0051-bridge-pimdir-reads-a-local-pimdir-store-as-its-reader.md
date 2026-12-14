@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-12-03
 title: bridge pimdir reads a local pimdir store as a spec-conforming reader and hands each message to the shared mail ingest
 supersedes: null
@@ -10,7 +10,7 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-12-03. Not accepted. It is implemented under ticket
+Proposed on 2026-12-03 and accepted by the maintainer on 2026-12-13. It is implemented under ticket
 8b792c8a of the metio store, as `tik.pimdir` (pure judgements),
 `tik.pimdir-store` (the SQLite and blob reads) and `tik.bridge-pimdir`
 (the sweep and the watch), all in the CLI module as ADR 0048 places

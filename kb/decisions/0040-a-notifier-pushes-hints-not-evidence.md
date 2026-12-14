@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-11-27
 title: A local notifier pushes hints of verified stage changes to subscribers on a private Unix socket, and never evidence
 supersedes: null
@@ -10,7 +10,7 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-11-27. Not accepted. It is implemented as
+Proposed on 2026-11-27 and accepted by the maintainer on 2026-12-13. It is implemented as
 `tik notify`, under ticket 19030002 of the metio store. Each choice
 below names the alternatives and why it was taken, ranked by security
 first, then extensibility and re-use, then performance.
