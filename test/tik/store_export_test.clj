@@ -164,6 +164,62 @@
     (testing "the checkout's index and HEAD agree on the merged files"
       (is (str/blank? (git! root "status" "--porcelain" "--" "tickets"))))))
 
+(deftest a-remote-that-moved-reaches-the-store-while-it-writes-nothing
+  (let [{:keys [root remote other]} (fixture!)
+        theirs (new-ticket! other "written while the server is idle")
+        _ (push-other! other "agent commit")
+        tip (git! remote "rev-parse" "main")
+        r (export! root)]
+    (is (= [:nothing :none 1] [(:outcome r) (:push r) (:taken r)]) (pr-str r))
+    (is (str/includes? (:out (tik! root "status" theirs)) "written while")
+        "the served store admitted the remote's ticket in one run")
+    (testing "HEAD fast-forwards to the remote's tip, with no merge commit to push"
+      (is (= tip (git! root "rev-parse" "HEAD")))
+      (is (= tip (git! remote "rev-parse" "main")))
+      (is (str/blank? (git! root "status" "--porcelain" "--" "tickets"))))
+    (testing "the next run with nothing new on either side changes nothing"
+      (let [r (export! root)]
+        (is (= [:nothing :none 0] [(:outcome r) (:push r) (:taken r)]) (pr-str r))
+        (is (= tip (git! root "rev-parse" "HEAD")))))
+    (testing "a batch after it pushes on top of the remote's tip"
+      (new-ticket! root "ours")
+      (let [r (export! root)]
+        (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+        (is (= tip (git! remote "rev-parse" "main^")))))))
+
+(deftest a-moved-remote-is-checked-also-when-nothing-is-pushed
+  (testing "a change outside ticket files stops the export loudly"
+    (let [{:keys [root remote other]} (fixture!)
+          head (git! root "rev-parse" "HEAD")
+          _ (spit (io/file other "actors") "mallory ssh-ed25519 AAAA\n")
+          _ (push-other! other "a trust change")
+          tip (git! remote "rev-parse" "main")
+          r (export! root)
+          out (with-out-str (binding [*err* *out*] (ex/report! "[metio/export]" r)))]
+      (is (= [:nothing :refused] [(:outcome r) (:push r)]) (pr-str r))
+      (is (str/includes? (:why r) "A actors") (:why r))
+      (is (str/includes? out "EXPORT refused") out)
+      (is (= head (git! root "rev-parse" "HEAD")))
+      (is (= tip (git! remote "rev-parse" "main")))
+      (is (not (.exists (io/file root "actors"))))))
+  (testing "a rewritten remote is refused"
+    (let [{:keys [root remote other]} (fixture!)
+          _ (new-ticket! root "pushed once")
+          _ (export! root)
+          pushed (git! root "rev-parse" "HEAD")
+          _ (git! other "reset" "--quiet" "--hard" "HEAD")
+          rewritten (new-ticket! other "rewritten")
+          _ (git! other "add" "-A")
+          _ (git! other "-c" "user.name=agent" "-c" "user.email=agent@example.org" "commit" "--quiet" "-m" "rewrite")
+          _ (git! other "push" "--quiet" "--force" "origin" "HEAD:main")
+          tip (git! remote "rev-parse" "main")
+          r (export! root)]
+      (is (= [:nothing :refused] [(:outcome r) (:push r)]) (pr-str r))
+      (is (str/includes? (:why r) "rewritten") (:why r))
+      (is (= pushed (git! root "rev-parse" "HEAD")))
+      (is (= tip (git! remote "rev-parse" "main")))
+      (is (not (.exists (h/events-dir root rewritten)))))))
+
 (deftest an-event-the-gate-refuses-is-never-merged-or-pushed
   (let [{:keys [root remote other]} (fixture!)
         theirs (new-ticket! other "tampered")
@@ -421,6 +477,19 @@
     (let [files (tree-files remote "main")]
       (is (some #(str/starts-with? % (str "tickets/" theirs "/")) files))
       (is (some #(str/starts-with? % (str "tickets/" ours "/")) files)))
+    (is (str/blank? (git! checkout "status" "--porcelain" "--" "tickets")))))
+
+(deftest a-remote-that-moved-reaches-the-sqlite-store-while-it-writes-nothing
+  (let [{:keys [checkout served remote other]} (sqlite-fixture!)
+        theirs (new-ticket! other "written while the server is idle")
+        _ (push-other! other "agent commit")
+        tip (git! remote "rev-parse" "main")
+        r (export-served! checkout served)]
+    (is (= [:nothing :none 1] [(:outcome r) (:push r) (:taken r)]) (pr-str r))
+    (is (str/includes? (:out (served! served "status" theirs)) "written while")
+        "the served store admitted the remote's ticket in one run")
+    (is (not (.exists (io/file served "tickets"))))
+    (is (= tip (git! checkout "rev-parse" "HEAD")))
     (is (str/blank? (git! checkout "status" "--porcelain" "--" "tickets")))))
 
 (deftest a-store-of-any-backend-exports-into-the-checkout-it-names

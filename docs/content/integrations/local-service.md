@@ -343,11 +343,10 @@ store holds with the same bytes are committed, so a ticket somebody
 wrote into the checkout directly stays out of the commit. Every other
 change in the checkout is left alone and logged.
 
-The push is a plain `git push`, never forced. Before it, everything
-between what the remote last held and the branch must add such files, so
-a commit that changes anything else, by whoever, is never pushed. When the
-remote refuses the push because it moved, the run fetches and checks what
-the remote's new commits hold:
+Each run then fetches the remote, also when it has nothing to push, so
+ticket files others push to the remote reach the served store within one
+run while the store writes nothing of its own. When the remote moved, the
+run checks what its new commits hold:
 
 - They must descend from what the backend pushed last. A rewritten remote
   is refused, and stays refused until a person decides which history is the
@@ -358,10 +357,17 @@ the remote's new commits hold:
   (`tik import --verify`) into the served store. Unless every one is
   admitted, nothing is merged or pushed.
 
-Then a merge commit joins the remote's tip, built without switching the
-checkout, and the push is tried again. A push that fails for any other
-reason, such as an unreachable remote, leaves the store's files as they
-are and the commit waits for the next run. A refused or failed run is
+Then the branch joins the remote's tip without switching the checkout:
+by a fast-forward when it holds nothing the remote lacks, else by a merge
+commit.
+
+The push is a plain `git push`, never forced. Before it, everything
+between what the remote last held and the branch must add such files, so
+a commit that changes anything else, by whoever, is never pushed. A push
+the remote refuses because it moved meanwhile is answered by the same
+fetch and checks, and then tried again. A fetch or push that fails for
+any other reason, such as an unreachable remote, leaves the store's files
+as they are and the commit waits for the next run. A refused or failed run is
 logged as `EXPORT refused` or `EXPORT failed` under `[<store>/export]`.
 
 ### Moving a served file store to SQLite

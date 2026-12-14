@@ -24,21 +24,26 @@
      count. Nothing else is staged, and somebody else's staged change
      stays staged and out of the commit (`git commit --only`). Nothing
      new, no commit.
-  2. Push, plainly: never --force or --force-with-lease. Before pushing,
-     everything between what the remote last held and HEAD must add
-     exportable files, so the job never pushes a change outside the
-     store's ticket files, whoever committed it.
-  3. A push the remote refuses because it moved is answered by a fetch,
-     never a rebase of the store's checkout. The remote's new commits
+  2. Fetch, on every run, also when there is nothing to push, so files
+     others pushed to the remote reach the served store while it writes
+     nothing of its own. A remote that moved is taken in, never by a
+     rebase of the store's checkout. The remote's new commits
      must descend from what it held before (a rewritten remote is
      refused loudly) and may only add ticket files the store accepts:
      the files the store lacks are copied out of the remote's tree into
      a scratch directory and imported through the admission gate
      (`tik import --verify`, ADR 0050 part 3) into the served store,
      and written into a separate checkout from there; only once every
-     one of them is in the checkout with the remote's bytes does a merge commit
-     join the remote's tip, built in a scratch index so the checkout is
-     never switched. Then the push is tried again.
+     one of them is in the checkout with the remote's bytes does HEAD
+     join the remote's tip: by a fast-forward when HEAD holds nothing the
+     remote lacks, else by a merge commit built in a scratch index, so
+     the checkout is never switched.
+  3. Push, plainly: never --force or --force-with-lease. Before pushing,
+     everything between what the remote last held and HEAD must add
+     exportable files, so the job never pushes a change outside the
+     store's ticket files, whoever committed it. A push the remote
+     refuses because it moved meanwhile is answered as in 2, and the
+     push is tried again.
 
   A push that fails for any other reason leaves the store's files and
   its commits as they are; the next run pushes them."
@@ -350,10 +355,22 @@
         c)
       (finally (.delete idx)))))
 
+(defn- fast-forward!
+  "Move the branch from `head` to the remote's `tip`, which descends
+  from it, and stage the remote's `paths` in the checkout's index, where
+  the import already wrote them. The checkout is never switched, so no
+  file of the store is written by git."
+  [git cfg head tip paths]
+  (git! git "update-ref" ["update-ref" (str "refs/heads/" (:branch cfg)) tip head])
+  (with-pathspec-file
+    paths
+    #(git! git "add" ["add" (str "--pathspec-from-file=" %) "--pathspec-file-nul"]))
+  tip)
+
 (defn- reconcile!
-  "Bring the remote's new commits into HEAD after the remote refused a
-  push. `refresh!` writes what the import added to the served store into
-  the checkout, when the two are apart. Returns the number of files
+  "Fetch the remote and bring its new commits into HEAD. `refresh!`
+  writes what the import added to the served store into the checkout,
+  when the two are apart. Returns the number of files
   taken in."
   [git root cfg {:keys [import! refresh!]}]
   (let [known (rev git (tracking-ref cfg))
@@ -386,7 +403,9 @@
           (when (seq short)
             (stop! :refused (str "after the import the store still lacks the remote's "
                                  (str/join ", " (take 3 short)) "; nothing was merged or pushed"))))
-        (merge-commit! git cfg head tip paths)
+        (if (ancestor? git head tip)
+          (fast-forward! git cfg head tip paths)
+          (merge-commit! git cfg head tip paths))
         (count missing)))))
 
 (defn- push-guard!
@@ -401,26 +420,25 @@
   that moved meanwhile."
   3)
 
-(defn- push-step
-  "Push HEAD to the remote's branch, merging the remote's new commits
-  when it refuses. Returns {:push :none|:pushed :taken n}."
+(defn- sync!
+  "Fetch the remote, take in what it gained and record its tip as what
+  it holds. Returns the number of files taken in."
   [git root cfg intake]
-  (loop [attempt 1 taken 0]
+  (let [n (reconcile! git root cfg intake)]
+    ;; the fetch shows what the remote holds; record it once merged
+    (git! git "update-ref" ["update-ref" (tracking-ref cfg) "FETCH_HEAD"])
+    (long n)))
+
+(defn- push-step
+  "Fetch the remote and take in its new commits, then push HEAD to the
+  remote's branch, taking in the remote's new commits again when it
+  refuses. Returns {:push :none|:pushed :taken n}."
+  [git root cfg intake]
+  (loop [attempt 1 taken (sync! git root cfg intake)]
     (let [known (rev git (tracking-ref cfg))
           head (rev git "HEAD")]
-      (cond
-        (and known head (ancestor? git head known))
+      (if (ancestor? git head known)
         {:push :none :taken taken}
-
-        (nil? known)
-        ;; never pushed from here: learn what the remote holds first
-        (if (< attempt max-attempts)
-          (let [n (reconcile! git root cfg intake)]
-            (git! git "update-ref" ["update-ref" (tracking-ref cfg) "FETCH_HEAD"])
-            (recur (inc attempt) (+ taken (long n))))
-          (stop! :failed (str "the remote's " (:branch cfg) " could not be read")))
-
-        :else
         (do
           (push-guard! git known)
           (let [r (git ["push" "--quiet" "--porcelain" (:remote cfg)
@@ -431,10 +449,7 @@
                   {:push :pushed :taken taken})
 
               (and (plan/push-rejected? (str (:out r) (:err r))) (< attempt max-attempts))
-              (let [n (reconcile! git root cfg intake)]
-                ;; the fetch shows what the remote holds; record it once merged
-                (git! git "update-ref" ["update-ref" (tracking-ref cfg) "FETCH_HEAD"])
-                (recur (inc attempt) (+ taken (long n))))
+              (recur (inc attempt) (+ taken (sync! git root cfg intake)))
 
               :else
               (stop! :failed (why "push" r)))))))))
