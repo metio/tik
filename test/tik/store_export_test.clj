@@ -51,6 +51,8 @@
     (git! base "init" "--quiet" "-b" "main" (str root))
     (spit (io/file root "README.md") "a store\n")
     (spit (io/file root ".gitignore") ".derived-cache.json\n.derived-cache.edn\n.verify-cache\n")
+    (spit (io/file root "actors") (str (h/composite-actors-line "seb") "\n"))
+    (h/signs-no-definitions! root)
     (new-ticket! root "seeded")
     (git! root "add" "-A")
     (git! root "-c" "user.name=seb" "-c" "user.email=seb@example.org" "commit" "--quiet" "-m" "init")
@@ -151,7 +153,7 @@
         ours (new-ticket! root "written through the server")
         r (export! root)]
     (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
-    (is (= 1 (:taken r)) (pr-str r))
+    (is (= 2 (:taken r)) "the remote's event and its signature")
     (testing "the served store holds both tickets, the remote's admitted"
       (is (.isDirectory (h/events-dir root theirs)))
       (is (.isDirectory (h/events-dir root ours)))
@@ -197,9 +199,9 @@
         _ (new-ticket! root "ours")
         r (export! root)]
     (is (= :refused (:push r)) (pr-str r))
-    (is (str/includes? (:why r) "A actors") (:why r))
+    (is (str/includes? (:why r) "M actors") (:why r))
     (is (= tip (git! remote "rev-parse" "main")))
-    (is (not (.exists (io/file root "actors"))))))
+    (is (not (str/includes? (slurp (io/file root "actors")) "mallory")))))
 
 (deftest a-rewritten-remote-is-refused-loudly
   (let [{:keys [root remote other]} (fixture!)
@@ -485,7 +487,7 @@
         _ (push-other! other "agent commit")
         ours (served-ticket! served "written through the server")
         r (export-served! checkout served)]
-    (is (= [:committed :pushed 1] [(:outcome r) (:push r) (:taken r)]) (pr-str r))
+    (is (= [:committed :pushed 2] [(:outcome r) (:push r) (:taken r)]) (pr-str r))
     (is (str/includes? (:out (served! served "status" theirs)) "written behind")
         "the served store admitted the remote's ticket")
     (is (not (.exists (io/file served "tickets"))))

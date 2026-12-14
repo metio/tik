@@ -65,6 +65,7 @@
             [tik.pipeline-run :as run]
             [tik.schedule :as schedule]
             [tik.select :as select]
+            [tik.sign :as sign]
             [briko.secret :as secret]
             [tik.store-registry :as registry])
   (:import (java.io File)))
@@ -472,6 +473,14 @@
   (try (ck/fingerprint (ck/public-key-of key-path))
        (catch Exception _ nil)))
 
+(defn- ssh-fingerprint-of
+  "The fingerprint of the OpenSSH public key of the private key at
+  key-path, or nil when it holds none or cannot be read. Git reaches an
+  export's remote over ssh, so its deploy key is an OpenSSH key."
+  [key-path]
+  (try (sign/fingerprint (sign/pubkey key-path))
+       (catch Exception _ nil)))
+
 (defn signs-as?
   "Does `key-path` hold a composite key that the actors file at `root`
   lets prove `actor` (tik.actor-proof)? The key signs a challenge under
@@ -759,7 +768,7 @@
                                     (and top (not= top target))
                                     (conj (str p ": " target " is not the top of its git checkout (" top ")"))
                                     (map? key-path) (conj (:problem key-path))
-                                    (and (string? key-path) (nil? (fingerprint-of key-path)))
+                                    (and (string? key-path) (nil? (ssh-fingerprint-of key-path)))
                                     (conj (str p ": its :key is not an OpenSSH private key")))]]
                (if (seq problems)
                  {:problems problems}

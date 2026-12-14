@@ -186,7 +186,7 @@ echo '{:pin :any}' > "${store}/definitions.edn"
 # A write signs its event with the composite key before it stores
 # anything, so the sidecar beside the event verifies as its actor, and a
 # write without a key, or with an OpenSSH key, stores nothing at all.
-tickets_here() { find "${store}/tickets" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l; }
+tickets_here() { find "${store}/tickets" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d " "; }
 before=$(tickets_here)
 if ! as_smoke new ci-failure --title "composite write" --no-repo > "${work}/cwrite.out" 2>&1; then
   fail "write: a composite write failed" "${work}/cwrite.out"
