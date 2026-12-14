@@ -649,7 +649,11 @@ which admits exactly the actions its actor may take on a ticket right now.
   remote that moved is fetched, its new ticket files go through `tik import
   --verify`, and a merge joins it; a rewritten remote, a remote change to
   anything but new ticket files, or a file the gate refuses stops the
-  export with `EXPORT refused` under `[<store>/export]`. When a store is
+  export with `EXPORT refused` under `[<store>/export]`. The export keeps
+  what the remote last held in its own ref under `refs/tik-export/`, so a
+  plain `git fetch` in the checkout is harmless; a remote without the
+  branch (a freshly created, empty repository) gets it from the first push
+  when the branch holds nothing but ticket files. When a store is
   exported this way, write through the server and never commit or push its
   checkout yourself.
 - `tik-server notify [--config notify.edn]` — a local notifier (ADR 0040) that

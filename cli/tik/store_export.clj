@@ -25,9 +25,14 @@
      stays staged and out of the commit (`git commit --only`). Nothing
      new, no commit.
   2. Push, plainly: never --force or --force-with-lease. Before pushing,
-     everything between what the remote last held and HEAD must add
+     everything HEAD adds to what the remote last held must add
      exportable files, so the job never pushes a change outside the
-     store's ticket files, whoever committed it.
+     store's ticket files, whoever committed it. What the remote last
+     held is the export's own record, a ref below refs/tik-export/ that
+     only a push or a merge of the export moves, so a plain `git fetch`
+     in the checkout changes nothing the export decides by. A remote
+     without the branch held nothing: the first push creates it, and
+     everything HEAD holds must then be exportable files.
   3. A push the remote refuses because it moved is answered by a fetch,
      never a rebase of the store's checkout. The remote's new commits
      must descend from what it held before (a rewritten remote is
@@ -268,11 +273,34 @@
 (defn- tracking-ref [{:keys [remote branch]}]
   (str "refs/remotes/" remote "/" branch))
 
+(defn- pushed-ref
+  "The export's record of the remote's tip it last pushed or merged.
+  Outside refs/remotes/, so no fetch's refspec ever moves it."
+  [{:keys [remote branch]}]
+  (str "refs/tik-export/" remote "/" branch))
+
+(defn- known-tip
+  "What the remote last held as far as the export knows: its own
+  record, or, in a checkout the export has never pushed from, the
+  remote-tracking ref of whoever set the checkout up. Nil when neither
+  exists."
+  [git cfg]
+  (or (rev git (pushed-ref cfg)) (rev git (tracking-ref cfg))))
+
+(defn- remote-has-branch?
+  "Whether the remote holds the branch at all; a freshly created,
+  empty repository does not."
+  [git {:keys [remote branch]}]
+  (let [r (git ["ls-remote" "--exit-code" remote (str "refs/heads/" branch)])]
+    (case (long (:exit r))
+      0 true
+      2 false
+      (stop! :failed (why "ls-remote" r)))))
+
 (defn- fetch!
   "Fetch the remote's branch into FETCH_HEAD alone and return its tip.
-  --refmap= keeps git from moving the remote-tracking ref on its own,
-  which would make a rewritten remote look like the one the store
-  pushed to."
+  --refmap= leaves the remote-tracking ref alone: the export records
+  what it took from the remote in its own ref once the merge is made."
   [git {:keys [remote branch]}]
   (git! git "fetch" ["fetch" "--quiet" "--no-tags" "--refmap=" remote (str "refs/heads/" branch)])
   (or (rev git "FETCH_HEAD") (stop! :failed "git fetch left no FETCH_HEAD")))
@@ -356,7 +384,7 @@
   the checkout, when the two are apart. Returns the number of files
   taken in."
   [git root cfg {:keys [import! refresh!]}]
-  (let [known (rev git (tracking-ref cfg))
+  (let [known (known-tip git cfg)
         tip (fetch! git cfg)
         head (or (rev git "HEAD") (stop! :failed "HEAD names no commit"))]
     (when (and known (not (ancestor? git known tip)))
@@ -389,12 +417,28 @@
         (merge-commit! git cfg head tip paths)
         (count missing)))))
 
+(defn- head-files
+  "Every path HEAD holds, as entries adding it to an empty tree."
+  [git]
+  (into []
+        (comp (remove str/blank?) (map (fn [p] {:status "A" :path p})))
+        (str/split (git! git "ls-tree" ["ls-tree" "-r" "-z" "--full-tree" "--name-only" "HEAD"])
+                   #"\u0000")))
+
 (defn- push-guard!
-  "Stop with :refused unless everything from `base` to HEAD adds
-  exportable files."
-  [git base]
-  (when-let [p (plan/only-additions-problem (diff-entries git base "HEAD"))]
-    (stop! :refused (str "the branch holds " p "; the export pushes only new ticket files"))))
+  "Stop with :refused unless everything HEAD adds to `known`, the
+  remote's tip as the export knows it, adds exportable files. The diff
+  starts at their merge base, so commits the remote holds and HEAD does
+  not yet are no part of what the push sends. A nil `known` is a remote
+  without the branch: then every file HEAD holds is pushed."
+  [git cfg known]
+  (let [entries (if known
+                  (diff-entries git (git! git "merge-base" ["merge-base" known "HEAD"]) "HEAD")
+                  (head-files git))]
+    (when-let [p (plan/only-additions-problem entries)]
+      (stop! :refused (str "the branch holds " p "; the export pushes only new ticket files"
+                           (when-not known
+                             (str " and the remote has no " (:branch cfg) " yet")))))))
 
 (def max-attempts
   "Pushes one run tries: the first, and one after each merge of a remote
@@ -406,34 +450,34 @@
   when it refuses. Returns {:push :none|:pushed :taken n}."
   [git root cfg intake]
   (loop [attempt 1 taken 0]
-    (let [known (rev git (tracking-ref cfg))
+    (let [known (known-tip git cfg)
           head (rev git "HEAD")]
       (cond
-        (and known head (ancestor? git head known))
+        (or (nil? head) (and known (ancestor? git head known)))
         {:push :none :taken taken}
 
-        (nil? known)
+        (and (nil? known) (remote-has-branch? git cfg))
         ;; never pushed from here: learn what the remote holds first
         (if (< attempt max-attempts)
           (let [n (reconcile! git root cfg intake)]
-            (git! git "update-ref" ["update-ref" (tracking-ref cfg) "FETCH_HEAD"])
+            (git! git "update-ref" ["update-ref" (pushed-ref cfg) "FETCH_HEAD"])
             (recur (inc attempt) (+ taken (long n))))
           (stop! :failed (str "the remote's " (:branch cfg) " could not be read")))
 
         :else
         (do
-          (push-guard! git known)
+          (push-guard! git cfg known)
           (let [r (git ["push" "--quiet" "--porcelain" (:remote cfg)
                         (str "HEAD:refs/heads/" (:branch cfg))])]
             (cond
               (ok? r)
-              (do (git! git "update-ref" ["update-ref" (tracking-ref cfg) head])
+              (do (git! git "update-ref" ["update-ref" (pushed-ref cfg) head])
                   {:push :pushed :taken taken})
 
               (and (plan/push-rejected? (str (:out r) (:err r))) (< attempt max-attempts))
               (let [n (reconcile! git root cfg intake)]
                 ;; the fetch shows what the remote holds; record it once merged
-                (git! git "update-ref" ["update-ref" (tracking-ref cfg) "FETCH_HEAD"])
+                (git! git "update-ref" ["update-ref" (pushed-ref cfg) "FETCH_HEAD"])
                 (recur (inc attempt) (+ taken (long n))))
 
               :else

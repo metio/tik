@@ -343,11 +343,17 @@ store holds with the same bytes are committed, so a ticket somebody
 wrote into the checkout directly stays out of the commit. Every other
 change in the checkout is left alone and logged.
 
-The push is a plain `git push`, never forced. Before it, everything
-between what the remote last held and the branch must add such files, so
-a commit that changes anything else, by whoever, is never pushed. When the
-remote refuses the push because it moved, the run fetches and checks what
-the remote's new commits hold:
+The push is a plain `git push`, never forced. Before it, everything the
+branch adds to what the remote last held must add such files, so a commit
+that changes anything else, by whoever, is never pushed. What the remote
+last held is the backend's own record under `refs/tik-export/`, which only
+its pushes and merges move; a `git fetch` in the checkout changes nothing
+the export decides by. A remote that lacks the branch, such as a freshly
+created empty repository, gets it from the first push, as long as every
+file of the branch is such a file; otherwise push the branch once yourself
+and the export continues from there. When the remote refuses the push
+because it moved, the run fetches and checks what the remote's new commits
+hold:
 
 - They must descend from what the backend pushed last. A rewritten remote
   is refused, and stays refused until a person decides which history is the
