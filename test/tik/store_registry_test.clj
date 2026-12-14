@@ -195,8 +195,7 @@
       (refused (tik cfg cwd {"TIK_STORE" "nope"} "ls") #"no store named nope"))
     (testing "a remote store whose server cannot be reached leaves no replica behind"
       (let [state (h/temp-dir! "tik-state")
-            k (io/file (h/temp-dir! "tik-key") "id")
-            _ (h/keygen! k)
+            k (h/test-key)
             down (registry! {:down {:url "http://127.0.0.1:1/s/metio" :org "o" :actor "seb" :key (str k)}})]
         (refused (tik down cwd {"XDG_STATE_HOME" (str state)} "--store" "down" "ls")
                  #"cannot reach http://127.0.0.1:1/s/metio")

@@ -404,16 +404,23 @@
 
 ;; ------------------------------------------------------------ the CLI
 
-(defn- store! [prefix]
+(defn- store!
+  "A store whose actors grant the run's composite test key to fuzz,
+  the actor every write of these tests signs as, so admission can verify
+  them. A key registered for two actors speaks for neither."
+  [prefix]
   (let [root (h/temp-dir! prefix)]
     (h/run-tik! {:root (str root)} "init")
+    (spit (io/file root "actors")
+          (str (h/composite-actors-line "fuzz") "\n"))
+    (h/signs-no-definitions! root)
     (io/copy (io/file repo "processes/support-request.edn")
              (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
     root))
 
 (deftest import-verify-stores-what-admission-admits-and-names-the-rest
   (let [src (store! "tik-admit-src")
-        env {:root (str src) :actor "seb"}
+        env {:root (str src) :actor "fuzz"}
         id (h/new-ticket! (h/tik-runner (str src)) "support-request" "--title" "a report")
         _ (h/tik! env "set" id "category=:billing")
         _ (h/tik! env "set" id "severity=:high")
@@ -424,7 +431,7 @@
         root-file (first (filter #(str/includes? (slurp %) ":ticket/create") files))
         _ (spit root-file (str (slurp root-file) " "))
         dest (store! "tik-admit-dest")
-        denv {:root (str dest) :actor "seb"}]
+        denv {:root (str dest) :actor "fuzz"}]
     (testing "tik admit judges, names the refusals, exits 3 and writes nothing"
       (let [r (h/run-tik! denv "admit" (str work))]
         (is (= 3 (:exit r)) (str (:err r) (:out r)))
