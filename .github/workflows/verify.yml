@@ -55,9 +55,12 @@ jobs:
     # repos; every gate runs with the toolchain .breto.edn names. Pinned to the
     # release SHA (Renovate bumps it via the version comment).
     name: Clojure
-    uses: metio/ci/.github/workflows/clojure.yml@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+    uses: metio/ci/.github/workflows/clojure.yml@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
     with:
       kondo-paths: src cli test
+      # The whole suite takes about 29 of the test job's 30 minutes in one
+      # job; four shards keep each well inside the limit.
+      test-shards: 4
   tla:
     needs: changes
     if: needs.changes.outputs.tla == 'true'
@@ -71,7 +74,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           registries: github:metio/toolchains
       - run: bash spec/check.sh
@@ -92,11 +95,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           registries: github:metio/toolchains
           packages: lean4@4.36.0 @graalvm @clojure
-      - uses: metio/ci/clojure-deps@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/clojure-deps@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           prepare: |
             bb prepare
@@ -114,10 +117,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           registries: github:metio/toolchains
-      - uses: metio/ci/clojure-deps@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/clojure-deps@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           prepare: |
             bb prepare
@@ -155,10 +158,10 @@ jobs:
           set -euo pipefail
           tik rederive \
             "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/evidence-${VERSION}.tgz"
-      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           registries: github:metio/toolchains
-      - uses: metio/ci/clojure-deps@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/clojure-deps@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           prepare: |
             bb prepare
@@ -217,10 +220,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           registries: github:metio/toolchains
-      - uses: metio/ci/clojure-deps@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/clojure-deps@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           prepare: |
             bb prepare
@@ -268,7 +271,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           registries: github:metio/toolchains
       - env:
