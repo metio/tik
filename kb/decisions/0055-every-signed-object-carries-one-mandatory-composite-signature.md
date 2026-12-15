@@ -627,6 +627,47 @@ was checked byte for byte against `briko.composite/message-representative`
 and its P-384 half against signatures briko made, under `sh` and `dash`;
 the ML-DSA-87 half runs where OpenSSL 3.5 does, as in CI.
 
+### Ticket 7: `tik migrate composite` (2026-12-15)
+
+`tik migrate composite` writes the anchor `tik.migration-anchor` defines.
+It reads `actors` once, hashes it into `:anchor/actors`, and judges every
+event of every ticket. An event a `.csig.` sidecar covers as its own actor,
+directly or through a trusted delegation, as `tik verify` judges it, stays
+out of the anchor. Every other event gets the verdict of its `.sig.`
+sidecars under the signer view `tik verify` uses (rung 1, live identity
+bindings, trusted delegations): `:verified` with the event's actor and the
+OpenSSH fingerprint (`SHA256:<base64>`) of the key in the signature that
+verified, `:unsigned` without a sidecar, and `:failed` when sidecars exist
+and none verifies.
+
+Before it signs, the command derives every ticket twice at the same
+instant, over every event and over the events point 6 would credit (those a
+composite signature covers, and those the anchor lists `:verified` for the
+actor the event names), and lists each ticket whose reached stages differ,
+with the stages lost and gained and how many of its events go uncredited.
+A ticket whose create event is uncredited reaches nothing. `--dry-run`
+stops after the list, and `--edn` prints it as data.
+
+Decided in this ticket, most secure first:
+
+- The witness key is checked before anything is judged: `TIK_KEY` must be
+  a composite key `actors` registers as a witness key, so an actor key is
+  refused before the store is read. The signature is checked against
+  `actors` the way every verifier checks it before anything is written.
+- The signature is written before the anchor, and neither replaces an
+  existing file: an interrupted run leaves a signature no anchor matches,
+  which credits nothing, never an anchor without its signature.
+- A replica is refused. The anchor is a store file beside `actors`, not an
+  event, and nothing carries a replica's root files to its server.
+- Readers pin the digest with `tik verify --expect-anchor <sha256>` or with
+  `:anchor` in the store's entry of the host's `stores.edn`. A pin fails
+  `verify` unless an anchor of that digest is in the store and all its
+  witness signatures verify, and every other anchor is named as crediting
+  nothing; without a pin every anchor is checked and named unpinned.
+- The derivation filter itself stays with ticket 10: the dry run computes
+  what that filter would credit, and `tik verify` still credits every event
+  as before.
+
 ### The ECDSA nonce
 
 The P-384 half keeps the JDK's ECDSA, which draws each nonce from a

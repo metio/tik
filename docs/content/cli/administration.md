@@ -272,6 +272,57 @@ meets the policy when `TIK_PQ_KEY` is set: its verdicts carry the
 throwaway key's delegated Ed25519 signature and an ML-DSA-65 signature by
 the reviewer's own key.
 
+### The migration anchor
+
+```sh
+tik migrate composite --dry-run
+TIK_KEY=~/.config/tik/witness tik migrate composite
+tik verify --expect-anchor <sha256>
+```
+
+A store whose history was signed with Ed25519 moves to composite
+signatures through one signed file, the migration anchor
+`anchors/<instant>.edn`. `migrate composite` is the only command that
+still reads the SSHSIG signature of an event. It judges every event that
+no composite signature by its own actor covers against `actors` as it
+stands, and records one verdict per event: `:verified` with the actor and
+the key's fingerprint (`SHA256:…`) when an SSHSIG signature verifies as
+the event's actor, `:unsigned` when the event carries none, and `:failed`
+when none of its signatures verifies. The anchor also records its
+instant and the SHA-256 of the `actors` file it judged against.
+
+Before it writes anything, the command lists every ticket whose reached
+stages change once only covered events count: an event a composite
+signature by its own actor covers, or one the anchor lists `:verified`
+for the actor the event names. A ticket whose create event is neither
+reaches nothing. `--dry-run` prints that list and stops; `--edn` prints
+it as data. Without `--dry-run` the anchor is signed with the key
+`TIK_KEY` names, which must be a witness key: `actors` grants it
+`tik-anchor` and nothing beyond `tik-anchor` and `tik-witness`.
+
+```text
+witness namespaces="tik-anchor,tik-witness" mldsa87-p384 <base64>
+```
+
+Any other key is refused before anything is judged. The signature is the
+sidecar `anchors/<instant>.csig.<fingerprint>`, and the command prints
+the anchor's digest, the hex SHA-256 of its bytes. Record that digest
+outside the store, on the migration ticket and in each reader's
+configuration. `tik verify --expect-anchor <digest>`, or `:anchor` in the
+store's entry of `~/.config/tik/stores.edn`, pins it:
+
+```clojure
+{:stores {:metio {:root "~/git/github.com/metio/.tik" :org "metio" :actor "seb"
+                  :anchor "<64 hex>"}}}
+```
+
+With a pin, `verify` fails unless the store holds an anchor of that
+digest whose witness signatures all verify, and names every other anchor
+as crediting nothing. Without one, it checks every anchor and names each
+as unpinned. The command refuses a replica, because the anchor is a
+store file and a replica's files never reach the server it mirrors; run
+it where the store lives on disk.
+
 ## Moving tickets to newer rules
 
 ```sh

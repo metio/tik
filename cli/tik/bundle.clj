@@ -563,9 +563,12 @@
   anchor under its own name and carries witness signatures that verify,
   by keys `actors` grants `tik-anchor` and nothing beyond `tik-witness`.
   With `pin`, the anchor with that digest must be among them, and no
-  other anchor credits anything."
-  [report pin]
-  (let [stem-text #(str anchor/directory "/" (:stem %) ".edn")]
+  other anchor credits anything. `place` is :bundle (the default) or
+  :store, which the messages name."
+  ([report pin] (anchor-checks report pin :bundle))
+  ([report pin place]
+  (let [stem-text #(str anchor/directory "/" (:stem %) ".edn")
+        bundle? (not= :store place)]
     (vec
      (concat
       (for [{:keys [error judged body] :as a} report
@@ -582,19 +585,23 @@
         pin
         (concat
          [(if (some #(and (:ok? %) (= pin (:digest %))) report)
-            (ok (str "the anchor you pinned (" (subs pin 0 16) "…) travels and verifies"))
-            (bad (str "you pinned the anchor " pin ", and no anchor in this bundle"
-                      " with that digest verifies")))]
+            (ok (str "the anchor you pinned (" (subs pin 0 16) "…) "
+                     (if bundle? "travels" "is in the store") " and verifies"))
+            (bad (str "you pinned the anchor " pin ", and no anchor in this "
+                      (if bundle? "bundle" "store") " with that digest verifies")))]
          (for [a report
                :when (and (:ok? a) (not= pin (:digest a)))]
            (note (str (stem-text a) " is not the anchor you pinned and credits nothing"))))
 
         (some :ok? report)
         (for [a report :when (:ok? a)]
-          (note (str (stem-text a) " is unpinned (" (:digest a) "): its witness key is"
-                     " one this bundle's actors names, so pin the digest you trust")))
+          (note (if bundle?
+                  (str (stem-text a) " is unpinned (" (:digest a) "): its witness key is"
+                       " one this bundle's actors names, so pin the digest you trust")
+                  (str (stem-text a) " is unpinned (" (:digest a) "): pin the digest you"
+                       " trust with --expect-anchor or :anchor in stores.edn"))))
 
-        :else [])))))
+        :else []))))))
 
 (defn coverage-checks
   "What ADR 0055 point 6 credits, as notes: how many events a composite

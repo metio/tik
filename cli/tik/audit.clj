@@ -33,6 +33,7 @@
             [tik.sign :as sign]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
+            [tik.store-registry :as store-registry]
             [tik.verify :as verify])
   (:import (java.io File)))
 
@@ -1551,6 +1552,37 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
     (with-registry-events s
       (fn [] (call-with-temp-dir "tik-bundle" #(write-bundle! s id state phash out runner %))))))
 
+(defn expected-anchor
+  "The migration anchor digest this reader pins (ADR 0055 point 9):
+  --expect-anchor, else :anchor in the entry of the host's stores.edn that
+  names this store; nil when neither does. A pin that is not a full
+  SHA-256 is refused, never ignored."
+  [opts]
+  (try
+    (if-some [a (:expect-anchor opts)]
+      (bundle/parse-expected-anchor a)
+      (some-> (store-registry/entry-for-root (store-registry/read-registry) (root))
+              :anchor
+              bundle/parse-expected-anchor))
+    (catch clojure.lang.ExceptionInfo e (die (ex-message e)))))
+
+(defn verify-anchors
+  "Audit anchors/: every migration anchor reads as a valid anchor under
+  its own name and carries witness signatures that all verify. With
+  `pin`, the anchor of that digest must be among them, and every other
+  one is named as crediting nothing. Prints each result; `check`
+  receives the passing and failing ones."
+  [pin check]
+  (let [report (bundle/anchor-report {:anchors-dir (io/file (root) anchor/directory)
+                                      :actors (io/file (root) "actors")})]
+    (when (or pin (seq report))
+      (println "migration anchors")
+      (doseq [{:keys [ok? note? msg]} (bundle/anchor-checks report pin :store)]
+        (cond
+          note? (println (str "  note  " msg))
+          ok? (do (println (str "  ok    " msg)) (check true msg))
+          :else (check false msg))))))
+
 (defn verify-definitions
   "Audit processes/by-hash/: every archived definition's bytes hash to
   its filename (the ADR 0007 property applied to governance), and every
@@ -1627,6 +1659,7 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
                            (tint "32" "ok")
                            (str (count (store/events s id)) " event(s)")))))))
       (verify-definitions check)
+      (verify-anchors (expected-anchor (:opts parsed)) check)
       (verify-roots s check)
       (check-identity-bindings s check)
       (when (pos? @skipped)
@@ -1709,6 +1742,11 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
      (fn [ok? msg]
        (println (str (if ok? "  ok    " "  FAIL  ") msg))
        (when-not ok? (exit! 1))))
+    (verify-anchors (expected-anchor (:opts parsed))
+                    (fn [ok? msg]
+                      (when-not ok?
+                        (println (str "  FAIL  " msg))
+                        (exit! 1))))
     (when (pos? f) (exit! 1))))
 
 (defn verify-ticket
