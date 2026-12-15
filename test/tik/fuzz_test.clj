@@ -360,6 +360,8 @@
     :gen (gen/let [bs (gen/vector gen/any-equatable 0 5)]
            [bs (constantly true)])}
    {:sym 'tik.identity/public-key-line? :f identity/public-key-line? :gen (one gen/any-equatable)}
+   {:sym 'tik.identity/composite-key-line? :f identity/composite-key-line? :gen (one gen/any-equatable)}
+   {:sym 'tik.identity/binding-key-line? :f identity/binding-key-line? :gen (one gen/any-equatable)}
    {:sym 'tik.delegation/delegations :f delegation/delegations
     :gen (gen/let [garbage (gen/vector gen-garbage 0 5)
                    valid ge/gen-events]

@@ -30,6 +30,7 @@
             [tik.delegation :as delegation]
             [tik.delegation-trust :as delegation-trust]
             [tik.event :as event]
+            [tik.event-signature :as event-signature]
             [tik.explain :as explain]
             [tik.guard :as guard]
             [tik.identity-trust :as identity-trust]
@@ -42,7 +43,8 @@
             [tik.sign :as sign]
             [tik.stage :as stage]
             [tik.store.file :as fstore]
-            [tik.store.protocol :as store])
+            [tik.store.protocol :as store]
+            [tik.witness-mark :as witness-mark])
   (:import (java.io File)
            (java.time Instant)))
 
@@ -493,26 +495,45 @@
         [(ok (str "every event meets signatures.edn (" (count events) " checked)"))]))))
 
 (defn witness-checks
-  "L3: countersignatures over a head. One signature timestamps the whole
-  ancestry that head commits to."
-  [{:keys [events-dir actors]} events]
+  "L3: witness marks and countersignatures over a head. One mark
+  timestamps the whole ancestry that head commits to. A composite mark
+  (`.cwitness.`, ADR 0055 point 9) counts under a dedicated witness key
+  the bundle's `actors` registers; an SSHSIG countersignature
+  (`.witness.`) under a principal it registers for tik-witness."
+  [{:keys [events-dir ^File actors]} events]
   (let [heads (dag/heads events)
+        ticket (some :event/ticket events)
+        registry (if (.isFile actors) (event-signature/registry (slurp actors)) {})
+        marks (for [h heads, ^File sc (sidecar-files events-dir h witness-mark/kind)]
+                [h sc])
         pairs (for [h heads, ^File sc (sidecar-files events-dir h "witness")]
                 [h sc])]
-    (if (empty? pairs)
+    (if (and (empty? marks) (empty? pairs))
       [(note "no countersigned heads")]
-      (vec (for [[h ^File sc] pairs
-                 :let [ev (io/file events-dir (str h ".edn"))
-                       bytes (java.nio.file.Files/readAllBytes (.toPath ev))
-                       sb (java.nio.file.Files/readAllBytes (.toPath sc))
-                       who (first (sign/find-principals-bytes
-                                   actors bytes sb sign/namespace-witness))]]
-             (if (and who (sign/verify-bytes actors bytes sb who
-                                             sign/namespace-witness))
-               (ok (str (subs h 0 15) "… witnessed by " who
-                        " (whole ancestry)"))
-               (bad (str (subs h 0 15) "… carries a countersignature that"
-                         " does not verify"))))))))
+      (into
+       (vec (for [[h ^File sc] marks
+                  :let [{:keys [verdict witness at]}
+                        (witness-mark/judge registry
+                                            {:name (.getName sc) :target h
+                                             :expect {:witness/ticket ticket :witness/head h}
+                                             :mark-bytes (java.nio.file.Files/readAllBytes (.toPath sc))})]]
+              (if (= :verified verdict)
+                (ok (str (subs h 0 15) "… witnessed by " witness " at " at
+                         " with a composite key (whole ancestry)"))
+                (bad (str (subs h 0 15) "… carries a witness mark that "
+                          (witness-mark/verdict-text verdict))))))
+       (for [[h ^File sc] pairs
+             :let [ev (io/file events-dir (str h ".edn"))
+                   bytes (java.nio.file.Files/readAllBytes (.toPath ev))
+                   sb (java.nio.file.Files/readAllBytes (.toPath sc))
+                   who (first (sign/find-principals-bytes
+                               actors bytes sb sign/namespace-witness))]]
+         (if (and who (sign/verify-bytes actors bytes sb who
+                                         sign/namespace-witness))
+           (ok (str (subs h 0 15) "… witnessed by " who
+                    " (whole ancestry)"))
+           (bad (str (subs h 0 15) "… carries a countersignature that"
+                     " does not verify"))))))))
 
 ;; ------------------------------------------------------------ rung 2
 

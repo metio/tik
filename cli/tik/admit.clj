@@ -26,9 +26,10 @@
 
   A sidecar is admitted only when its event is in the store or admitted,
   its name is `<event id>.<kind>.<fingerprint>`, it verifies over the
-  event's bytes for a key the event's actor holds (a witness for any
-  registered key allowed to witness), its name carries that key's
-  fingerprint, and no other bytes are stored under its name.
+  event's bytes for a key the event's actor holds (a witness mark over
+  the event as a head, for a dedicated witness key; ADR 0055 point 9),
+  its name carries that key's fingerprint, and no other bytes are stored
+  under its name.
 
   The write policy is store policy (ADR 0011): it decides who may append
   at all, never which appended events count. Without a write-policy.edn
@@ -51,7 +52,8 @@
             [tik.sign :as sign]
             [tik.stage :as stage]
             [tik.store.protocol :as store]
-            [tik.verify :as verify])
+            [tik.verify :as verify]
+            [tik.witness-mark :as witness-mark])
   (:import (java.io File)))
 
 ;; ------------------------------------------------------------ write policy
@@ -194,7 +196,7 @@
 ;; ------------------------------------------------------------ the batch
 
 (def ^:private sidecar-name
-  #"^(sha256-[0-9a-f]{64})\.(csig|sig|witness|pqsig|pqwitness)\.([0-9a-f]+)$")
+  #"^(sha256-[0-9a-f]{64})\.(csig|sig|witness|pqsig|pqwitness|cwitness)\.([0-9a-f]+)$")
 
 (defn- refusal [step reason detail]
   {:verdict :refused :step step :reason reason :detail detail})
@@ -272,6 +274,17 @@
           (unverified (str "its name does not carry the signing key's fingerprint "
                            (sign/signature-fingerprint sig)))
           :else {:algorithm :ssh-ed25519}))
+
+      "cwitness"
+      (let [{:keys [verdict witness]}
+            (witness-mark/judge (or (:composite trust) {})
+                                {:name name :target (:event/id e)
+                                 :expect {:witness/ticket (:event/ticket e)
+                                          :witness/head (:event/id e)}
+                                 :mark-bytes sig})]
+        (if (= :verified verdict)
+          {:witness witness}
+          (unverified (str "the witness mark " (witness-mark/verdict-text verdict)))))
 
       "witness"
       (let [actors (io/file (str root) "actors")
@@ -470,7 +483,7 @@
                         (cond
                           (not target)
                           (refusal 3 :sidecar/malformed-name
-                                   "a sidecar is named <event id>.<csig|sig|witness|pqsig|pqwitness>.<fingerprint>")
+                                   "a sidecar is named <event id>.<csig|sig|witness|pqsig|pqwitness|cwitness>.<fingerprint>")
                           (not (bytes? bytes))
                           (refusal 3 :sidecar/unreadable "the sidecar has no bytes")
                           (nil? e)

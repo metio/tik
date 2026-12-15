@@ -224,10 +224,11 @@
 ;; ----------------------------------------------------- tik skill verify
 
 (defn- key!
-  "A fresh ed25519 key name in dir: its private key file and public key."
-  [dir name]
-  (let [k (io/file dir name)]
-    {:name name :key (str k) :pub (h/keygen! k {:comment name})}))
+  "This run's composite test key `name`: its key file, and the actors
+  line granting it tik-skill-manifest as `name`."
+  [_dir name]
+  {:name name :key (str (:file (h/composite-key! name)))
+   :line (str (h/composite-actors-line name name ["tik-skill-manifest"]) "\n")})
 
 (defn- with-mcp-server
   "Calls (f url) with tik's MCP endpoint, its manifests signed as
@@ -262,7 +263,7 @@
         alice (key! root "alice")
         by-alice (signed-by (:key alice) "alice")
         token-file (io/file root "token")]
-    (spit (io/file root "actors") (str "alice namespaces=\"tik-*\" " (:pub alice) "\n"))
+    (spit (io/file root "actors") (:line alice))
     (spit token-file (:token config))
     (with-mcp-server by-alice identity
       (fn [url]
@@ -300,7 +301,7 @@
   (let [root (h/temp-dir! "tik-skill-verify-file")
         alice (key! root "alice")
         saved (io/file root "list.json")]
-    (spit (io/file root "actors") (str "alice namespaces=\"tik-*\" " (:pub alice) "\n"))
+    (spit (io/file root "actors") (:line alice))
     (spit saved (json/generate-string (h/mcp-handle "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"skills/list\"}"
                                                     (signed-by (:key alice) "alice"))))
     (let [r (verify-run root saved)]

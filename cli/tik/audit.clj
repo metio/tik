@@ -15,12 +15,13 @@
             [tik.bundle :as bundle]
             [tik.canonical :as canonical]
             [tik.cli-core :refer [admission-ctx blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket
-                                  cache-flush! now pq-signing-key put-signature! registry-events
+                                  cache-flush! now pq-signing-key registry-events
                                   registry-tickets resolve-id
                                   role-register root root-dir-roots
                                   with-registry-events
                                   signing-key sidecar-names-for store-root-doc
                                   the-store]]
+            [tik.composite-key :as composite-key]
             [tik.dag :as dag]
             [tik.delegation :as delegation]
             [tik.delegation-trust :as delegation-trust]
@@ -32,7 +33,8 @@
             [tik.sign :as sign]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
-            [tik.verify :as verify])
+            [tik.verify :as verify]
+            [tik.witness-mark :as witness-mark])
   (:import (java.io File)))
 
 (declare verify-ticket cmd-verify-store verify-one check-identity-bindings)
@@ -82,10 +84,12 @@
             :when (not= want have)]
       (die (str "the bundle's definition " (.getName d) " does not hash to its name"
                 " (" have ") — nothing imported")))
-    ;; with each definition, its publication signatures <hash>.sig.*
+    ;; with each definition, its publication signatures <hash>.csig.* and
+    ;; <hash>.sig.*
     (doseq [^File d defs
-            :let [sig-prefix (str (subs (.getName d) 0 (- (count (.getName d)) 4)) ".sig.")]
-            ^File f (cons d (filter #(str/starts-with? (.getName ^File %) sig-prefix)
+            :let [stem (subs (.getName d) 0 (- (count (.getName d)) 4))]
+            ^File f (cons d (filter #(or (str/starts-with? (.getName ^File %) (str stem ".csig."))
+                                         (str/starts-with? (.getName ^File %) (str stem ".sig.")))
                                     (or (.listFiles (.getParentFile d)) [])))
             :let [dest (io/file (root) "processes" "by-hash" (.getName f))]
             :when (not (.exists dest))]
@@ -352,21 +356,26 @@
     (println "exported" n "event(s)," sc "sidecar(s) to" target)))
 
 (defn cmd-witness
-  "witness <id> [--key K]: countersign every current head — a detached
-  <head>.witness.<fpr> sidecar over the head event's stored bytes. One
-  signature timestamps the entire ancestry the head commits to
-  (ADR 0004); observation, not authorship, hence its own namespace."
+  "witness <id> [--key K]: countersign every current head with the
+  dedicated composite witness key (ADR 0055 point 9) - a detached
+  <head>.cwitness.<fpr> mark whose signed body names the ticket, the head
+  and the instant. One mark timestamps the entire ancestry the head
+  commits to (ADR 0004); observation, not authorship, hence its own
+  context string tik-witness."
   [{:keys [pos opts]}]
   (let [s (the-store)
         id (resolve-id s (first pos))
         key (or (signing-key opts) (die "no key: pass --key or set TIK_KEY"))
-        fpr (sign/fingerprint (sign/pubkey key))
-        heads (dag/heads (store/events s id))]
+        heads (dag/heads (store/events s id))
+        at (now)
+        have (set (store/sidecar-names s id))]
     (doseq [head heads
-            :let [name (str head ".witness." fpr)]]
-      (when-not (some #{name} (store/sidecar-names s id))
-        (put-signature! s key id head "witness" sign/namespace-witness
-                        (store/event-bytes s id head)))
+            :let [{:keys [name bytes]}
+                  (try (witness-mark/sign key head (witness-mark/head-body id head at))
+                       (catch clojure.lang.ExceptionInfo e
+                         (die (str "cannot witness " (shash head) "…: " (ex-message e)))))]]
+      (when-not (contains? have name)
+        (store/put-sidecar! s id name bytes))
       (println "witnessed" (shash head) "…"))
     (println (count heads) "head(s) countersigned — each timestamps its"
              "entire ancestry")))
@@ -420,17 +429,16 @@
     (when (:witness opts)
       (let [key (or (signing-key opts) (die "no key: pass --key or set TIK_KEY"))
             dir (io/file (root-dir-roots))
-            f (io/file dir (str root ".edn"))]
-        (io/make-parents f)
-        (spit f bytes)
-        (let [produced (sign/sign! key f (str root ".witness-tmp")
-                                   sign/namespace-witness)
-              target (io/file dir (str root ".witness."
-                                       (sign/fingerprint (sign/pubkey key))))]
-          (.renameTo ^File produced target)
-          ;; the doc regenerates; only the endorsement is worth keeping
-          (io/delete-file f)
-          (println "witnessed" (shash root) "… ->" (.getName target)))))
+            {:keys [name bytes]}
+            (try (witness-mark/sign key root (witness-mark/root-body root (now)))
+                 (catch clojure.lang.ExceptionInfo e
+                   (die (str "cannot witness the root: " (ex-message e)))))
+            target (io/file dir name)]
+        ;; the root document regenerates; only the mark is worth keeping,
+        ;; and its body names the root it observed
+        (io/make-parents target)
+        (when-not (.exists target) (io/copy ^bytes bytes target))
+        (println "witnessed" (shash root) "… ->" (.getName target))))
     (when (:anchor opts)
       ;; DELIBERATELY light integration: anchoring shells out to the
       ;; external `ots` tool if — and only if — the operator installed
@@ -461,38 +469,53 @@
         (io/delete-file f)))))
 
 (defn verify-roots
-  "Every kept root countersignature must verify against the FRESHLY
-  re-derived root document — if the store changed since witnessing,
-  the root it attests simply is not this store's current root (which
-  is fine; roots are moments), but the signature must still verify
-  against its own root's regenerated bytes when the root matches."
+  "Every kept root mark must name the root it sits beside, and verify
+  under a dedicated witness key `actors` registers. A mark over the
+  store's current root is checked; one over an earlier root is a note,
+  since roots are moments and the store has grown since. An SSHSIG root
+  countersignature (`<root>.witness.<fpr>`) is checked the same way
+  against the regenerated root document."
   [s check]
-  (let [dir (root-dir-roots)
-        signers (io/file (root) "actors")]
+  (let [dir (root-dir-roots)]
     (when (.isDirectory dir)
       (println "roots")
-      (let [current-doc (store-root-doc s)
-            current-bytes (canonical/emit current-doc)
-            current-root (canonical/address-of-text current-bytes)]
-        (doseq [^File sc (.listFiles dir)
-                :when (str/includes? (.getName sc) ".witness.")
-                :let [attested-root (first (str/split (.getName sc)
-                                                      #"\.witness\."))]]
-          (if (= attested-root current-root)
-            (let [tmp (io/file dir (str attested-root ".edn"))]
-              (spit tmp current-bytes)
-              (let [who (and (.exists signers)
-                             (first (sign/find-principals
-                                     signers tmp sc
-                                     sign/namespace-witness)))]
-                (check (boolean (and who (sign/verify signers tmp sc who
-                                                      sign/namespace-witness)))
-                       (str (shash attested-root)
-                            "… CURRENT root witnessed by " (or who "<unregistered>"))))
-              (io/delete-file tmp))
-            (println (str "  note  " (shash attested-root)
-                          "… witnessed root is historical (store has"
-                          " grown since)"))))))))
+      (let [current-root (canonical/address-of-text (canonical/emit (store-root-doc s)))
+            registry (or (verify/composite-registry (root)) {})]
+        (doseq [^File sc (sort (.listFiles dir))
+                :let [n (.getName sc)]]
+          (cond
+            (witness-mark/mark-name? n)
+            (let [attested (first (str/split n #"\.cwitness\."))
+                  {:keys [verdict witness]}
+                  (witness-mark/judge registry {:name n :target attested
+                                                :expect {:witness/root attested}
+                                                :mark-bytes (java.nio.file.Files/readAllBytes (.toPath sc))})]
+              (if (= attested current-root)
+                (check (= :verified verdict)
+                       (str (shash attested) "… CURRENT root witnessed by "
+                            (or witness (str "nobody: the mark "
+                                             (witness-mark/verdict-text verdict)))))
+                (println (str "  note  " (shash attested)
+                              "… witnessed root is historical (store has"
+                              " grown since)"))))
+
+            ;; SSHSIG countersignatures stay readable until every store
+            ;; has migrated (ADR 0055 point 8)
+            (str/includes? n ".witness.")
+            (let [attested (first (str/split n #"\.witness\."))
+                  signers (io/file (root) "actors")]
+              (if (= attested current-root)
+                (let [tmp (io/file dir (str attested ".edn"))]
+                  (spit tmp (canonical/emit (store-root-doc s)))
+                  (let [who (and (.exists signers)
+                                 (first (sign/find-principals signers tmp sc sign/namespace-witness)))]
+                    (check (boolean (and who (sign/verify signers tmp sc who sign/namespace-witness)))
+                           (str (shash attested) "… CURRENT root witnessed by "
+                                (or who "<unregistered>"))))
+                  (io/delete-file tmp))
+                (println (str "  note  " (shash attested)
+                              "… witnessed root is historical (store has"
+                              " grown since)"))))))))))
 
 (def bundle-verify-sh
   "POSIX shell + coreutils + ssh-keygen, plus openssl when the bundle
@@ -1144,9 +1167,18 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
           ;; two bindings for one key (a re-run, a rotation back) are one
           ;; signers line: ssh-keygen would not mind, but a duplicate
           ;; reads as two grants where there is one
+          ;; a bound composite key travels as a composite line granted
+          ;; tik-event, which is all a binding grants (ADR 0055 point 2);
+          ;; one `actors` already registers stays as that line has it
+          registered (set (map :fingerprint (:keys (composite-key/read-actors base))))
           lines (distinct
-                 (map #(sign/allowed-signers-line (:actor %) (:public-key %))
-                      granting))]
+                 (keep #(let [pk (composite-key/parse-public-key-line (:public-key %))]
+                          (cond
+                            (nil? pk) (sign/allowed-signers-line (:actor %) (:public-key %))
+                            (contains? registered (composite-key/fingerprint pk)) nil
+                            :else (str (:actor %) " namespaces=\"" event-signature/context "\" "
+                                       (composite-key/public-key-line pk))))
+                       granting))]
       (spit (io/file bdir "actors")
             (str base (when (and (seq base) (seq lines)) "\n")
                  (str/join "\n" lines) (when (seq lines) "\n")))

@@ -73,6 +73,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
+            [tik.composite-key :as ck]
             [tik.identity :as identity]
             [tik.jwks :as jwks]
             [tik.sign :as sign])
@@ -515,7 +516,10 @@
        (fn [at]
          (let [granted (granted-at verified (epoch-seconds at) leeway)
                lines (vec (for [[actor keys*] (sort-by key granted)
-                                k (sort keys*)]
+                                k (sort keys*)
+                                ;; a composite key is judged by
+                                ;; `composite-view`, never by SSHSIG
+                                :when (identity/public-key-line? k)]
                             (sign/allowed-signers-line actor k)))]
            (cond
              (seq lines)
@@ -528,3 +532,33 @@
              base base
 
              :else nil)))))))
+
+(defn composite-view
+  "A function from an event's claimed instant to the composite keys a
+  verified binding grants at that instant (ADR 0055 point 2), by
+  fingerprint, each as a registration of tik.event-signature/registry:
+  {:actor :namespaces #{\"tik-event\"} :public-key :fingerprint}. A key
+  bound to more than one actor at that instant grants nothing, as a key
+  named on two `actors` lines does. The instant is the claimed one, as
+  for `signer-view`."
+  ([root registry-events]
+   (composite-view root registry-events default-leeway-seconds))
+  ([root registry-events leeway]
+   (let [verified (into []
+                        (keep #(when-let [c (token-claims (:id-token %))]
+                                 (when (identity/composite-key-line? (:public-key %))
+                                   (assoc % :claims c))))
+                        (verified-bindings root registry-events))]
+     (fn [at]
+       (if (empty? verified)
+         {}
+         (let [regs (for [[actor keys*] (granted-at verified (epoch-seconds at) leeway)
+                          k keys*
+                          :let [pk (ck/parse-public-key-line k)]
+                          :when pk]
+                      {:actor actor :namespaces #{"tik-event"} :public-key pk
+                       :fingerprint (ck/fingerprint pk)})
+               by-fpr (group-by :fingerprint regs)]
+           (into {} (for [[fpr rs] by-fpr
+                          :when (= 1 (count (distinct (map :actor rs))))]
+                      [fpr (first rs)]))))))))

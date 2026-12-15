@@ -37,9 +37,14 @@ anything is stored; each event gets one `<id>.csig.<fingerprint>` sidecar
 that `tik verify` credits only when `actors` grants that key `tik-event`
 for the event's own actor. `tik import` refuses a bundle unless every new
 event carries such a signature against the importing store's own
-`actors`. `tik process sign`, `tik witness`, `tik sign` and skill
-manifests still sign SSHSIG with an OpenSSH key passed as `--key`, and
-`tik key public` refuses an OpenSSH key, P-384 included. Confirm with
+`actors`. `tik process sign` (context `tik-process`, sidecar
+`<hash>.csig.<fpr>`), `tik witness` and `tik root --witness` (`tik-witness`,
+`<head>.cwitness.<fpr>`) and skill manifests (`tik-skill-manifest`) sign
+with the composite key too; a witness mark counts only for a key `actors`
+grants `tik-witness` and nothing beyond `tik-witness` and `tik-anchor`.
+`tik sign` adds your composite signature to your own events, or an SSHSIG
+one when given an OpenSSH key, and `tik key public` refuses an OpenSSH
+key, P-384 included. Confirm with
 `tik ls`.
 
 A store's **backend** is derived from its own shape, never a global
@@ -205,7 +210,10 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   by a key `actors` grants them. That attestation must be valid for at most
   five minutes, scope the exact `[ticket head]` pairs and the allowed fact
   paths, and, with `{:delegation {:require-touch true}}` in `oidc.edn`,
-  come from a touched security key. A `:delegation` map with any other
+  also carry a touched security key's SSHSIG beside the composite
+  signature (`tik review --batch --touch-key K` or `TIK_TOUCH_KEY`, an
+  `sk-` key `actors` registers for the reviewer; the touch never counts
+  alone). A `:delegation` map with any other
   key, or without `:require-touch`, is malformed and credits no delegation.
   `verify` names a delegation that credits nothing, with the reason.
   A post-quantum sidecar (`<id>.pqsig.<fpr>`, ML-DSA-65, ADR 0036) is
@@ -445,14 +453,16 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   already issues, and binds the two, so no long-lived key is stored anywhere:
 
   ```sh
-  ssh-keygen -t ed25519 -N "" -f ./ci_key
-  tik bridge workload --github --registry <id> --public-key ./ci_key.pub --actor ci
-  TIK_KEY=./ci_key tik set <ticket> commit=$GITHUB_SHA --actor ci
+  tik key generate ./ci_key
+  export TIK_KEY=./ci_key
+  tik bridge workload --github --registry <id> --actor ci
+  tik set <ticket> commit=$GITHUB_SHA --actor ci
   ```
 
-  A binding binds an OpenSSH key, and a write signs with a composite key,
-  so a bound key cannot sign a write until composite keys can be bound
-  (ADR 0055 ticket 5): the `set` above is refused.
+  The binding binds the composite public key of `TIK_KEY` (or of the key
+  file or public key line `--public-key` names), and inside the token's
+  window `tik verify` credits that key's `tik-event` signatures to the
+  bound actor. A key bound to two actors speaks for neither.
 
   A SPIFFE JWT-SVID binds the same way (`--token-file`): it may omit `iss`,
   and its trust domain (`spiffe://example.org`) is then the issuer, pinned
@@ -601,9 +611,10 @@ which admits exactly the actions its actor may take on a ticket right now.
 - Both servers also serve this skill over MCP (the Skills extension,
   `skill://tik/SKILL.md`), so a client that registers one lists it as
   `<server>:tik`, the copy matching that server's version. Its manifest
-  is signed with `TIK_KEY` when that is an OpenSSH key, and carries an
-  unsigned marker with the reason when it is a composite key (ADR 0055
-  ticket 5); `tik skill verify <mcp-url> --token-file F`
+  is signed with the composite key in `TIK_KEY` under
+  `tik-skill-manifest` (format `skill-manifest-composite-v1`), and carries
+  an unsigned marker with the reason when there is no composite key;
+  `tik skill verify <mcp-url> --token-file F`
   checks the signature against the store's `actors` and every file
   against the manifest, and exits 1 for anything unsigned or changed.
 - `tik_new` mints a ticket over MCP: `{"process": "change", "title": "…",

@@ -70,9 +70,14 @@ with `tik-event`, and names the rule a sidecar breaks otherwise: a key
 `actors` does not register, one registered for another actor or without
 `tik-event`, or a signature that does not verify under the key it names.
 
-Publishing a definition, witnessing a head, signing a skill manifest and
-`tik sign` still make SSHSIG signatures with an OpenSSH key, which they
-take from `--key`.
+Every other object tik signs is signed with the composite key too, each
+under its own context: a published definition under `tik-process`, a
+witness mark under `tik-witness` and a skill manifest under
+`tik-skill-manifest`. A signature of one context never verifies under
+another, so a key granted `tik-process` alone publishes definitions and
+signs no events. `tik verify` still reads the SSHSIG signatures of stores
+that have not migrated: `.sig.` definition signatures, `.witness.` marks
+and skill manifests in briko's `skill-manifest-v1` format.
 
 `key generate` writes one new file, a PEM `PRIVATE KEY` (PKCS#8 with the
 composite OID) readable by its owner only, and prints its public key line,
@@ -104,10 +109,25 @@ each of these before writing, and `actor check` reports every such line
 in a hand-edited registry and exits 1. OpenSSH skips composite lines as
 keys it cannot read, so the file keeps working for SSH signatures.
 
-Exporting `TIK_KEY` signs every write as it happens; `sign` adds an SSHSIG
-signature to your own earlier events that carry none, and only your own —
-signing somebody else's would assert something false. `witness` countersigns a ticket's head, and one
-signature timestamps the entire ancestry beneath it.
+Exporting `TIK_KEY` signs every write as it happens; `sign` adds your
+composite signature to your own earlier events that carry none, and only
+your own — signing somebody else's would assert something false. Given an
+OpenSSH key, `sign` writes an SSHSIG `.sig.` sidecar instead, the last
+classical signature an event receives before a store migrates.
+
+`witness` marks every head of a ticket with a witness key, and one mark
+timestamps the entire ancestry beneath it. The mark is a sidecar
+`<head>.cwitness.<fingerprint>` holding the canonical EDN
+`{:witness/ticket … :witness/head … :witness/at … :witness/signature …}`;
+the signature covers the rest of the map, so the instant cannot change
+without the key. A witness key is dedicated: `verify` counts its mark
+only when `actors` grants the key `tik-witness` and nothing beyond
+`tik-witness` and `tik-anchor`, so a key that signs events cannot witness
+them.
+
+```text
+w namespaces="tik-anchor,tik-witness" mldsa87-p384 <base64>
+```
 
 ## Roles
 
@@ -134,7 +154,10 @@ A ticket is judged by the definition it pins, so a store whose `actors`
 file registers an actor pins only published definitions: `tik new`, `tik_new` over MCP,
 `rollout`, `recur`, `reprocess --apply` and the bridges that open tickets
 refuse a definition that no registered actor has signed with
-`tik process sign`, and write nothing. Signing covers one content hash, so
+`tik process sign`, and write nothing. `process sign` signs the archived
+`processes/by-hash/<hash>.edn` with the composite key under `tik-process`
+and writes `<hash>.csig.<fingerprint>` beside it; the signature counts for
+the actor `actors` grants that key with `tik-process`. Signing covers one content hash, so
 an edited definition is unpublished until it is signed again.
 
 `definitions.edn` in the store root states the rule explicitly:
@@ -167,7 +190,9 @@ tik root --witness
 `verify` runs the ladder: content addressing, schema, signatures, and
 re-derivation. `--changed` skips unchanged heads for a fast drift check
 rather than the full audit. `root` prints one hash committing to the entire
-store, optionally countersigned, optionally anchored to a third-party
+store, optionally marked by a witness key as
+`roots/<root>.cwitness.<fingerprint>` over
+`{:witness/root … :witness/at …}`, optionally anchored to a third-party
 timestamp.
 
 A review verdict can also be signed by a throwaway key the reviewer
@@ -190,7 +215,11 @@ ticket and head pair the scope lists. It must also assert a fact path
 the delegation allows. A key granted through an identity binding or
 another delegation cannot delegate. With
 `{:delegation {:require-touch true}}` in `oidc.edn`, the delegation must
-come from a touched security key. The `:delegation` map holds exactly
+also carry a touched security key's SSHSIG over its bytes beside the
+composite signature; the touch adds user presence and never counts on
+its own. `tik review --batch` makes it with the `sk-` key in
+`--touch-key` or `TIK_TOUCH_KEY`, which `actors` registers for the
+reviewer, before it stores anything. The `:delegation` map holds exactly
 `:require-touch` with `true` or `false`; any other key, a missing one or
 another value makes the setting malformed, and a malformed setting
 credits no delegation at all. A delegation that credits nothing is

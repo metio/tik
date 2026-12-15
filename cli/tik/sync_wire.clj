@@ -139,7 +139,7 @@
 (def archived-sidecar-re
   "The name of a signature beside an archived definition: the hash it
   signs, its kind and the signer's fingerprint."
-  #"(sha256-[0-9a-f]{64})\.(sig|pqsig)\.[0-9A-Za-z_-]{1,100}")
+  #"(sha256-[0-9a-f]{64})\.(csig|sig|pqsig)\.[0-9A-Za-z_-]{1,100}")
 
 (defn archived-sidecar-target
   "The definition hash the archived signature `name` signs, or nil."

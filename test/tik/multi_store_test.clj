@@ -23,6 +23,7 @@
             [tik.event-signature :as es]
             [tik.self :as self]
             [tik.serve :as serve]
+            [tik.skills :as skills]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store])
   (:import (java.nio.file Files LinkOption)
@@ -33,22 +34,20 @@
 ;; ------------------------------------------------------------ fixtures
 
 (defn- key!
-  "The keys of `name` in dir: a composite key that signs its writes, as
-  :key, and an ed25519 key that publishes definitions, as :ssh."
+  "The composite key of `name` in dir: it signs the actor's writes and,
+  for the maintainer, publishes definitions."
   [dir name]
-  (let [k (io/file dir (str name "_ssh"))
-        pub (h/keygen! k {:comment name})
-        c (h/composite-key! (str (.getName (io/file dir)) "-" name))]
-    {:name name :key (:file c) :public-key (:public-key c) :ssh (str k) :pub pub
+  (let [c (h/composite-key! (str (.getName (io/file dir)) "-" name))]
+    {:name name :key (:file c) :public-key (:public-key c)
      :fpr (tik.composite-key/fingerprint (:public-key c))}))
 
 (defn- actors!
-  "The actors file of root, registering both keys of each grant."
+  "The actors file of root, registering each grant's key for tik-event,
+  tik-process and tik-skill-manifest."
   [root & grants]
   (spit (io/file root "actors")
-        (str/join (for [[actor {:keys [pub public-key]}] grants]
-                    (str actor " namespaces=\"tik-*\" " pub "\n"
-                         (tik.composite-key/actors-line actor ["tik-event"] public-key) "\n"))))
+        (str/join (for [[actor {:keys [public-key]}] grants]
+                    (str (tik.composite-key/actors-line actor ["tik-event" "tik-process" "tik-skill-manifest"] public-key) "\n"))))
   (h/signs-no-definitions! root))
 
 (defn- token-file!
@@ -77,7 +76,7 @@
     (actors! root ["claude" claude] ["maintainer" maint])
     (let [m {:name sname :root (str (.getCanonicalFile root)) :key (:key maint) :actor "maintainer"}]
       (in m "new" "track" "--title" (str "seed " sname) "--no-repo")
-      (in (assoc m :key (:ssh maint)) "process" "sign" "track"))
+      (in m "process" "sign" "track"))
     {:name sname :root (.getCanonicalFile root) :claude claude :maint maint
      :token (apply str sname "-" (repeat 40 "t"))}))
 
@@ -427,13 +426,14 @@
       (is (str/includes? (:body (get* "/s/beta/")) "seed beta")))
     (testing "a rebinding host is refused before routing"
       (is (= 421 (:status (handler {:uri "/s/alpha/" :request-method :get :headers {"host" "evil.example"}})))))
-    (testing "the skill manifest says why the store's composite key leaves it unsigned"
-      ;; manifests are SSHSIG signatures until ADR 0055 ticket 5
+    (testing "the skill manifest is signed with the store's composite key"
       (let [skills (get-in (rpc handler "beta" (:token b) "skills/list" {}) [:body :result :skills])
-            meta (some-> skills first :_meta vals first)]
+            entry (some-> skills first json/generate-string json/parse-string)
+            meta (get-in entry ["_meta" skills/meta-key])]
         (is (seq skills))
-        (is (false? (:signed meta)) (pr-str meta))
-        (is (str/includes? (str (:reason meta)) "signing with TIK_KEY failed") (pr-str meta))))))
+        (is (= skills/composite-format (get meta "format")) (pr-str meta))
+        (is (= {:verdict :verified :actor "claude" :namespace "tik-skill-manifest"}
+               (skills/verify-entry (slurp (io/file (:root b) "actors")) entry)))))))
 
 (deftest an-mcp-write-signs-with-its-stores-key
   (let [{:keys [a b] :as fx} (two-stores!)

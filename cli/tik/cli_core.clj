@@ -24,6 +24,7 @@
             [tik.dag :as dag]
             [tik.event-signature :as event-signature]
             [tik.link :as link]
+            [tik.object-signature :as object-signature]
             [tik.guard :as guard]
             [tik.next :as next-lens]
             [tik.process :as process]
@@ -940,17 +941,40 @@
 
 (defn definition-publishers
   "The registered actors whose tik-process signature over the archived
-  definition `hash` verifies; empty when it is unarchived or unsigned."
+  definition `hash` verifies (tik.verify/definition-signatures); empty
+  when it is unarchived or unsigned."
   [hash]
   (let [f (by-hash-file hash)
         signers (io/file (root) "actors")]
     (if (and (.isFile f) (.isFile signers))
       (into (sorted-set)
-            (for [sig (sign/sidecars (.getParentFile f) hash)
-                  who (sign/find-principals signers f sig sign/namespace-process)
-                  :when (sign/verify signers f sig who sign/namespace-process)]
-              who))
+            (keep :publisher)
+            (verify/definition-signatures (.getParentFile f) hash signers))
       (sorted-set))))
+
+(defn publish-definition!
+  "Sign the archived definition `hash` with the composite key in the key
+  file `key` under `tik-process` (ADR 0055) and write the signature beside
+  it as <hash>.csig.<fingerprint>. A key that already published the
+  definition leaves its signature as it is. Returns the sidecar File.
+  Dies, before anything is written, when the key does not sign."
+  ^File [key hash]
+  (let [f (by-hash-file hash)
+        {:keys [signature fingerprint]}
+        (try (object-signature/sign key object-signature/process-context
+                                    (java.nio.file.Files/readAllBytes (.toPath f)))
+             (catch clojure.lang.ExceptionInfo e
+               (die (str "cannot publish " hash ": " (ex-message e)
+                         " - nothing was written"))))
+        target (io/file (.getParentFile f)
+                        (object-signature/sidecar-name hash event-signature/kind fingerprint))]
+    (when-not (.exists target)
+      (let [tmp (io/file (.getParentFile f) (str "." (.getName target) ".tmp"))]
+        (io/copy ^bytes signature tmp)
+        (java.nio.file.Files/move (.toPath tmp) (.toPath target)
+                                  (into-array java.nio.file.CopyOption
+                                              [java.nio.file.StandardCopyOption/ATOMIC_MOVE]))))
+    target))
 
 (defn pin-policy
   "The store's definitions.edn, parsed (ADR 0054), or nil."

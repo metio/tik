@@ -18,6 +18,7 @@
             [tik.delegation-trust :as delegation-trust]
             [tik.event :as event]
             [tik.event-signature :as event-signature]
+            [tik.object-signature :as object-signature]
             [tik.identity-trust :as identity-trust]
             [tik.pqsig :as pqsig]
             [tik.process :as process]
@@ -28,7 +29,8 @@
             [tik.stage :as stage]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
-            [tik.store.sqlite :as sqlite])
+            [tik.store.sqlite :as sqlite]
+            [tik.witness-mark :as witness-mark])
   (:import (java.io File)
            (java.time Instant)))
 
@@ -95,7 +97,8 @@
 (defn trust
   "The part of the ladder that is the same for every ticket of a store:
   the identity-registry events, the signer view rung 1 and rung 2 grant,
-  the composite keys `actors` registers, and every delegation on the
+  the composite keys `actors` registers, the composite keys a verified
+  binding grants at each instant, and every delegation on the
   registry with its verdict. A caller that verifies many tickets builds it
   once and passes it to `ticket-ladder` as :trust; it is a function of
   `actors`, `oidc.edn`, `jwks/` and the registry tickets' events and
@@ -105,6 +108,7 @@
   {:registry-events registry-events
    :signers-at (identity-trust/signer-view root registry-events)
    :composite (composite-registry root)
+   :composite-bound-at (identity-trust/composite-view root registry-events)
    :delegations (delegation-trust/assess root s registry-events)})
 
 (defn signature-verdict
@@ -142,32 +146,77 @@
   [items]
   (filterv #(and (= :check (:kind %)) (not (:ok? %))) items))
 
+(defn definition-signature-files
+  "The publication signature files of the archived definition `hash` in
+  `dir`, composite `.csig.` and SSHSIG `.sig.` alike, sorted by name."
+  [dir hash]
+  (->> (.listFiles (io/file dir))
+       (filter (fn [^File f]
+                 (and (.isFile f)
+                      (or (str/starts-with? (.getName f) (str hash ".csig."))
+                          (str/starts-with? (.getName f) (str hash ".sig."))))))
+       (sort-by (fn [^File f] (.getName f)))))
+
+(defn definition-signatures
+  "Every publication signature over the archived definition `hash` in the
+  directory `dir`, judged against the `actors` file `actors`:
+  [{:file :kind :publisher :ok? :reason}]. A composite `.csig.` sidecar
+  (ADR 0055) counts when `actors` registers the key it names with
+  `tik-process` and the signature verifies under it; an SSHSIG `.sig.`
+  sidecar counts when a principal `actors` registers made it in the
+  `tik-process` namespace, which stays readable until the stores have
+  migrated."
+  [dir hash actors]
+  (let [f (io/file dir (str hash ".edn"))
+        text (when (.isFile (io/file actors)) (slurp actors))
+        registry (when text (event-signature/registry text))
+        message (when (.isFile f) (java.nio.file.Files/readAllBytes (.toPath ^File f)))]
+    (vec
+     (for [^File sig (definition-signature-files dir hash)
+           :let [n (.getName sig)]]
+       (if (str/starts-with? n (str hash ".csig."))
+         (let [{:keys [verdict actor]}
+               (object-signature/judge (or registry {}) object-signature/process-context
+                                       {:fingerprint (object-signature/sidecar-fingerprint
+                                                      hash event-signature/kind n)
+                                        :message message
+                                        :signature (java.nio.file.Files/readAllBytes (.toPath ^File sig))})]
+           {:file sig :kind :composite :publisher (when (= :verified verdict) actor)
+            :ok? (= :verified verdict) :reason verdict})
+         (let [who (when (and text message)
+                     (first (sign/find-principals actors f sig sign/namespace-process)))
+               ok? (boolean (and who (sign/verify actors f sig who sign/namespace-process)))]
+           {:file sig :kind :sshsig :publisher (when ok? who) :ok? ok?
+            :reason (if ok? :verified :bad-signature)}))))))
+
 (defn definition-items
   "The checks of one archived definition, processes/by-hash/<stem>.edn:
   its bytes hash to its name (ADR 0007 applied to governance), and every
-  publication signature (namespace tik-process, ADR 0015) verifies as a
-  principal `actors` registers. An unsigned definition is a note."
+  publication signature (`definition-signatures`) verifies as an actor
+  `actors` registers. An unsigned definition is a note."
   [root stem]
   (let [dir (io/file root "processes" "by-hash")
         f (io/file dir (str stem ".edn"))
-        signers (io/file root "actors")
-        sigs (sign/sidecars dir stem)]
+        sigs (definition-signatures dir stem (io/file root "actors"))]
     (into [{:kind :check :level :l3 :check :definition-hash :definition stem
             :ok? (= stem (canonical/address-of-text (slurp f)))
             :text (str (shash stem) "… definition bytes hash to filename")}]
           (if (empty? sigs)
             [{:kind :note :level :l3 :note :unsigned-definition :definition stem
               :text (str (shash stem) "… unsigned definition (tik process sign)")}]
-            (for [sig sigs
-                  :let [who (and (.exists signers)
-                                 (first (sign/find-principals
-                                         signers f sig sign/namespace-process)))]]
+            (for [{:keys [kind publisher ok? reason]} sigs]
               {:kind :check :level :l3 :check :definition-publication :definition stem
-               :ok? (boolean (and who (sign/verify signers f sig who
-                                                   sign/namespace-process)))
-               :publisher who
+               :ok? ok?
+               :publisher publisher
+               :signature kind
                :text (str (shash stem) "… published by "
-                          (or who "<unregistered key>"))})))))
+                          (cond
+                            (and ok? (= :composite kind)) (str publisher " with a composite key")
+                            ok? publisher
+                            (= :composite kind)
+                            (str "<nobody>: the composite signature "
+                                 (object-signature/verdict-text reason))
+                            :else "<unregistered key>"))})))))
 
 (defn- l0-sqlite [db id check]
   ;; the raw BLOB must be the exact hashed region — checked against
@@ -229,22 +278,30 @@
   "How the composite sidecar `name` with signature `sig` over event `e`,
   whose stored bytes are `ev-bytes`, stands against `trust` (as `trust`
   returns it): {:verdict :verified} when `actors` grants the named key
-  `tik-event` for the event's actor and it verifies, {:verdict :delegated
-  :delegation d} when only the trusted delegation `d` covers it, and
-  otherwise {:verdict :failed :reason r} with the verdict of
-  tik.event-signature/judge as `r` (:unreadable without bytes)."
-  [{:keys [composite delegations]} e ^bytes ev-bytes name ^bytes sig]
-  (let [{:keys [verdict]} (if (and ev-bytes sig)
-                            (event-signature/judge (or composite {})
-                                                   {:actor (:event/actor e)
-                                                    :event-id (:event/id e)
-                                                    :event-bytes ev-bytes
-                                                    :name name
-                                                    :signature sig})
+  `tik-event` for the event's actor and it verifies, {:verdict :verified
+  :bound true} when a verified identity binding live at the event's
+  claimed instant binds the named key to the event's actor and it
+  verifies, {:verdict :delegated :delegation d} when only the trusted
+  delegation `d` covers it, and otherwise {:verdict :failed :reason r}
+  with the verdict of tik.event-signature/judge against `actors` as `r`
+  (:unreadable without bytes). A key `actors` registers is judged by its
+  line there alone, so a binding never widens what that line grants."
+  [{:keys [composite composite-bound-at delegations]} e ^bytes ev-bytes name ^bytes sig]
+  (let [claim {:actor (:event/actor e)
+               :event-id (:event/id e)
+               :event-bytes ev-bytes
+               :name name
+               :signature sig}
+        {:keys [verdict]} (if (and ev-bytes sig)
+                            (event-signature/judge (or composite {}) claim)
                             {:verdict :unreadable})
-        delegated (when (and (not= :verified verdict) ev-bytes sig)
+        bound (when (and (= :unknown-key verdict) composite-bound-at)
+                (= :verified (:verdict (event-signature/judge
+                                        (composite-bound-at (:event/at e)) claim))))
+        delegated (when (and (not= :verified verdict) (not bound) ev-bytes sig)
                     (delegation-trust/credit-composite delegations e ev-bytes sig))]
     (cond (= :verified verdict) {:verdict :verified}
+          bound {:verdict :verified :bound true}
           delegated {:verdict :delegated :delegation delegated}
           :else {:verdict :failed :reason verdict})))
 
@@ -396,27 +453,46 @@
 
 (defn- l3-witnesses [{:keys [root store id]} evs item! check]
   (let [signers (io/file root "actors")
+        registry (or (composite-registry root) {})
         heads (dag/heads evs)
+        marks (for [head heads
+                    name (sidecar-names-for store id head witness-mark/kind)]
+                [head name])
         witnessed (for [head heads
                         name (sidecar-names-for store id head "witness")]
                     [head name])]
-    (if (empty? witnessed)
+    (when (and (empty? marks) (empty? witnessed))
       (item! {:kind :note :level :l3 :note :no-witness
-              :text "no countersigned heads (tik witness <id>)"})
-      (doseq [[head name] witnessed
-              :let [ev-bytes (store/event-bytes store id head)
-                    sig (store/read-sidecar store id name)
-                    who (and (.exists signers) ev-bytes sig
-                             (first (sign/find-principals-bytes
-                                     signers ev-bytes sig
-                                     sign/namespace-witness)))]]
-        (check (boolean (and who (sign/verify-bytes signers ev-bytes sig who
-                                                    sign/namespace-witness)))
-               :witness head
-               (str (shash head) "… witnessed by "
-                    (or who "<unregistered key>")
-                    " (whole ancestry)")
-               {:sidecar name :witness who})))))
+              :text "no countersigned heads (tik witness <id>)"}))
+    (doseq [[head name] marks
+            :let [{:keys [verdict witness at]}
+                  (witness-mark/judge registry
+                                      {:name name :target head
+                                       :expect {:witness/ticket id :witness/head head}
+                                       :mark-bytes (store/read-sidecar store id name)})]]
+      (check (= :verified verdict)
+             :witness head
+             (str (shash head) "… witnessed by "
+                  (if (= :verified verdict)
+                    (str witness " at " at " with a composite key")
+                    (str "nobody: the mark " (witness-mark/verdict-text verdict))))
+             {:sidecar name :witness witness :at at :reason verdict}))
+    ;; SSHSIG countersignatures stay readable until every store has
+    ;; migrated (ADR 0055 point 8)
+    (doseq [[head name] witnessed
+            :let [ev-bytes (store/event-bytes store id head)
+                  sig (store/read-sidecar store id name)
+                  who (and (.exists signers) ev-bytes sig
+                           (first (sign/find-principals-bytes
+                                   signers ev-bytes sig
+                                   sign/namespace-witness)))]]
+      (check (boolean (and who (sign/verify-bytes signers ev-bytes sig who
+                                                  sign/namespace-witness)))
+             :witness head
+             (str (shash head) "… witnessed by "
+                  (or who "<unregistered key>")
+                  " (whole ancestry)")
+             {:sidecar name :witness who}))))
 
 (defn- l2-reproducibility [{:keys [load-process role-register now]} evs check]
   (let [state (red/ticket-state evs)

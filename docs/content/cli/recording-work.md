@@ -111,11 +111,12 @@ Arguments without `=` narrow the batch to a process name or a ticket id
 prefix. Publishing a definition needs a key, given with `--key` or
 `TIK_KEY`.
 
-Each fact is one signature, so with a security key a list of forty
-tickets is forty touches. `--batch` signs the tickets with one:
+A list of forty tickets is forty signatures. `--batch` signs the
+tickets with one:
 
 ```sh
 tik review review.verdict=approved --batch
+tik review review.verdict=approved --batch --touch-key ~/.ssh/id_ed25519_sk
 ```
 
 Your key signs a single delegation on the identity registry. It names a
@@ -126,7 +127,12 @@ afterwards. A ticket that changed after the list was drawn makes the
 batch sign nothing, because the delegation would cover an event you did
 not see. With several identity-registry tickets in the store, pass
 `--registry <id>`. Definitions are still signed one by one with your
-key. `tik verify` credits the facts to you as described under
+key. A store with `{:delegation {:require-touch true}}` in `oidc.edn`
+also asks for a touch of a security key on the delegation: pass the
+`sk-` key `actors` registers for you as `--touch-key` or
+`TIK_TOUCH_KEY`, and the batch makes its SSHSIG beside your composite
+signature before it stores anything. Without one, or with a key that is
+not a security key, the batch writes nothing. `tik verify` credits the facts to you as described under
 [Store administration](/cli/administration/).
 
 ## Derive facts from the world

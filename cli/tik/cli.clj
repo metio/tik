@@ -326,6 +326,10 @@
                                                 recorded facts plus the k=v you pass;
                                                 a pin <process>@<hash> or <id>@<heads>
                                                 names one item only while it is unchanged
+         [--batch [--touch-key K]]              --batch delegates the facts to a throwaway
+                                                key; --touch-key (or TIK_TOUCH_KEY) names
+                                                the security key that adds the touch a
+                                                store with :require-touch asks for
   tik agent actions|set|attest <id> --actor A   the GATED agent surface: only what the
                                                 frontier admits for the role; everything
                                                 else is refused with the derived reason
@@ -482,7 +486,7 @@
     "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "origin" "out" "params" "parent" "parent-title"
     "password" "password-command" "password-file" "period" "population" "port" "pricing" "public-key" "published-only"
     "reason" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
-    "threshold" "title"
+    "threshold" "title" "touch-key"
     "to" "token-env" "token-file" "ttl" "until" "user" "verbose" "verify" "watch" "webhook" "where"
     "withdraw"
     "witness" "yes"})

@@ -160,11 +160,11 @@
 ;; ------------------------------------------------------------ end to end
 
 (defn- store-with-key!
-  "A store holding the change process, with seb's composite key and seb's
-  OpenSSH key registered in actors, and claude's composite key (the run's
-  test key, which `run` signs with). Returns [root composite-key-file
-  openssh-key-file]: writes sign with the composite key, and definitions
-  are still published with the OpenSSH key."
+  "A store holding the change process, with seb's composite key granted
+  tik-event and tik-process and seb's OpenSSH key registered in actors,
+  and claude's composite key (the run's test key, which `run` signs
+  with). Returns [root key-file publishing-key-file]: seb writes and
+  publishes definitions with the same composite key."
   []
   (let [root (h/temp-dir! "tik-review")
         ssh (io/file root "seb_ssh")]
@@ -175,10 +175,10 @@
                          :process/purpose "one change, merged and reviewed")))
     (spit (io/file root "actors")
           (str "seb namespaces=\"tik-*\" " (h/keygen! ssh {:comment "seb"}) "\n"
-               (h/composite-actors-line "seb" "seb") "\n"
+               (h/composite-actors-line "seb" "seb" ["tik-event" "tik-process"]) "\n"
                (h/composite-actors-line "claude") "\n"))
     (h/signs-no-definitions! root)
-    [root (:file (h/composite-key! "seb")) (str ssh)]))
+    (let [k (:file (h/composite-key! "seb"))] [root k k])))
 
 (defn- run
   "Run tik with `args` against the store at `root` as `who`, without
@@ -188,7 +188,7 @@
   (apply h/run-tik! {:root root :dir root :actor who :env {"NO_COLOR" "1"}} args))
 
 (deftest review_lists_signs_and_then_finds_nothing
-  (let [[root key ssh] (store-with-key!)
+  (let [[root key publisher] (store-with-key!)
         id (str/trim (first (str/split-lines (:out (run root "claude" "new" "change" "--title" "a change")))))
         _ (h/tik! {:root root :dir root :actor "claude"} "set" id "merge.commit=46db877")
         listed (:out (run root "seb" "review" "review.verdict=approved" "--list"))]
@@ -203,7 +203,7 @@
                               (subs id 0 8)))))
     (testing "--list signs nothing"
       (is (str/includes? (:out (run root "seb" "status" id)) "stage:   merged")))
-    (let [p (run root "seb" "review" "--yes" "--key" ssh)
+    (let [p (run root "seb" "review" "--yes" "--key" publisher)
           r (run root "seb" "review" "review.verdict=approved" "--yes" "--key" key)]
       (is (zero? (:exit p)) (:err p))
       (is (str/includes? (:out p) "published change"))
@@ -218,8 +218,8 @@
                        "nothing waits for seb"))))
 
 (deftest yes_before_an_id_keeps_the_id_as_the_filter
-  (let [[root key ssh] (store-with-key!)
-        _ (run root "seb" "review" "--yes" "--key" ssh)
+  (let [[root key publisher] (store-with-key!)
+        _ (run root "seb" "review" "--yes" "--key" publisher)
         mint (fn [title]
                (let [id (str/trim (first (str/split-lines (:out (run root "claude" "new" "change" "--title" title)))))]
                  (h/tik! {:root root :dir root :actor "claude"} "set" id "merge.commit=46db877")
@@ -235,7 +235,7 @@
         "the ticket the filter left out stays unsigned")))
 
 (deftest a_pin_signs_its_item_only_while_it_is_unchanged
-  (let [[root key ssh] (store-with-key!)
+  (let [[root key publisher] (store-with-key!)
         mint (fn [title]
                (let [id (str/trim (first (str/split-lines (:out (run root "claude" "new" "change" "--title" title)))))]
                  (h/tik! {:root root :dir root :actor "claude"} "set" id "merge.commit=46db877")
@@ -255,7 +255,7 @@
         (is (not (str/includes? out (subs b 0 8))))))
     (h/tik! {:root root :dir root :actor "claude"} "set" a "merge.commit=46db878")
     (testing "a ticket that moved after its pin was taken is not signed"
-      (let [p (run root "seb" "review" "--yes" "--key" ssh defp)
+      (let [p (run root "seb" "review" "--yes" "--key" publisher defp)
             r (run root "seb" "review" "review.verdict=approved" "--yes" "--key" key pinned-a (pin-of b))]
         (is (str/includes? (:out p) "published change") (:err p))
         (is (zero? (:exit r)) (:err r))
@@ -305,10 +305,10 @@
            id))))
 
 (deftest batch_review_signs_one_delegation_and_the_verdicts_with_a_throwaway_key
-  (let [[root key ssh] (store-with-key!)
+  (let [[root key publisher] (store-with-key!)
         registry (with-registry! root key)
         ids (two-merged-changes! root)
-        _ (run root "seb" "review" "--yes" "--key" ssh)
+        _ (run root "seb" "review" "--yes" "--key" publisher)
         r (run root "seb" "review" "review.verdict=approved" "--yes" "--batch"
                "--registry" registry "--key" key)]
     (is (zero? (:exit r)) (:err r))
@@ -338,10 +338,10 @@
                           (file-seq (h/temp-root!))))))))
 
 (deftest a_throwaway_key_that_cannot_be_made_signs_nothing
-  (let [[root key ssh] (store-with-key!)
+  (let [[root key publisher] (store-with-key!)
         registry (with-registry! root key)
         ids (two-merged-changes! root)
-        _ (run root "seb" "review" "--yes" "--key" ssh)
+        _ (run root "seb" "review" "--yes" "--key" publisher)
         before (count (store/events (fstore/file-store (str root)) (java.util.UUID/fromString registry)))
         ;; a temp directory that does not exist, so no key directory can be made in it
         r (h/run-tik! {:root root :dir root :actor "seb" :env {"NO_COLOR" "1"}
@@ -362,7 +362,7 @@
   ;; for an ssh-ed25519 signature, which a composite throwaway key cannot
   ;; make, so until ADR 0055 ticket 11 removes signatures.edn a store
   ;; with one fails verification on every batch verdict
-  (let [[root seb-key seb-ssh] (store-with-key!)
+  (let [[root seb-key seb-publisher] (store-with-key!)
         pq (into {} (for [who ["seb" "claude"]
                           :let [k (pq-keys/jdk-key) f (io/file root (str who ".pq.pem"))]]
                       (do (spit f (:pem k)) [who {:file (str f) :b64 (:public-key-b64 k)}])))
@@ -380,7 +380,7 @@
                    (let [id (str/trim (first (str/split-lines (:out (as "claude" (h/test-key) "new" "change" "--title" title)))))]
                      (as "claude" (h/test-key) "set" id "merge.commit=46db877")
                      id)))
-        _ (as "seb" seb-key "review" "--yes" "--key" seb-ssh)]
+        _ (as "seb" seb-key "review" "--yes" "--key" seb-publisher)]
     (testing "without the reviewer's ML-DSA key the batch writes nothing and leaves no key behind"
       (let [batch-dirs #(set (filter (fn [^java.io.File f] (str/starts-with? (.getName f) "tik-batch-key"))
                                      (.listFiles (h/temp-root!))))
@@ -405,9 +405,9 @@
       (is (str/includes? out "ssh-ed25519") out))))
 
 (deftest batch_review_needs_a_registry
-  (let [[root key ssh] (store-with-key!)
+  (let [[root key publisher] (store-with-key!)
         _ (two-merged-changes! root)
-        _ (run root "seb" "review" "--yes" "--key" ssh)
+        _ (run root "seb" "review" "--yes" "--key" publisher)
         r (run root "seb" "review" "review.verdict=approved" "--yes" "--batch" "--key" key)]
     (is (= 1 (:exit r)))
     (is (str/includes? (:err r) "identity-registry"))))

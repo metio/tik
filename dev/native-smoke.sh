@@ -137,7 +137,7 @@ for p in ci-failure redmine-issue odoo-task; do
 done
 # Every write signs its event with a composite key (ADR 0055), so each
 # actor that writes holds one, registered for tik-event. The OpenSSH keys
-# still publish definitions and stand in for a key a write refuses.
+# stand in for a key a write refuses.
 ssh-keygen -q -t ed25519 -N "" -C smoke -f "${work}/smoke_key"
 ssh-keygen -q -t ed25519 -N "" -C bridge -f "${work}/bridge_key"
 # ckey <file>: a composite key at <file>, its public key line in <file>.pub
@@ -826,11 +826,11 @@ for s in alpha beta; do
   {
     cline claude "${work}/ms-${s}-claude"
     echo "smoke namespaces=\"tik-*\" $(cat "${work}/smoke_key.pub")"
-    cline smoke "${work}/smoke_ckey"
+    echo "smoke namespaces=\"tik-event,tik-process\" $(cat "${work}/smoke_ckey.pub")"
   } > "${work}/ms/${s}/actors"
-  # the maintainer (smoke) publishes track, so claude may mint it over MCP;
-  # a definition is still published with an OpenSSH key
-  TIK_ROOT="${work}/ms/${s}" TIK_ACTOR=smoke TIK_KEY="${work}/smoke_key" "${bin}" process sign track \
+  # the maintainer (smoke) publishes track with the composite key granted
+  # tik-process, so claude may mint it over MCP
+  TIK_ROOT="${work}/ms/${s}" TIK_ACTOR=smoke TIK_KEY="${work}/smoke_ckey" "${bin}" process sign track \
     > "${work}/ms-sign-${s}.out" 2>&1 \
     || fail "multi-store: publish track in ${s}" "${work}/ms-sign-${s}.out"
   TIK_ROOT="${work}/ms/${s}" as_smoke new track --title "seed ${s}" --no-repo > /dev/null 2>&1 || true

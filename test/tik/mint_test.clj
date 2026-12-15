@@ -36,16 +36,16 @@
   (:out (run root "status" id)))
 
 (defn- key!
-  "A fresh ed25519 key name in dir: its private key file and public key."
-  [dir name]
-  (let [k (io/file dir name)]
-    {:name name :key k :pub (h/keygen! k {:comment name})}))
+  "This run's composite test key named `name`: its name and key file."
+  [_dir name]
+  {:name name :key (:file (h/composite-key! name))})
 
 (defn- actors!
-  "The actors file of root, registering each key."
+  "The actors file of root, granting each key tik-event and tik-process."
   [root & ks]
   (spit (io/file root "actors")
-        (str/join (for [{:keys [name pub]} ks] (str name " namespaces=\"tik-*\" " pub "\n")))))
+        (str/join (for [{:keys [name]} ks]
+                    (str (h/composite-actors-line name name ["tik-event" "tik-process"]) "\n")))))
 
 (defn- sole-id
   "The first ticket id in the text out, or nil."

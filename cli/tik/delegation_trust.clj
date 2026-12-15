@@ -10,8 +10,12 @@
   sidecar through the composite keys `actors` grants `tik-event`
   (ADR 0055), or an SSHSIG `.sig.` sidecar through its OpenSSH lines. A key that rung 2 or
   another delegation grants cannot delegate, so there are no chains. With
-  `{:delegation {:require-touch true}}` in `oidc.edn` that signature must
-  also come from a security key, whose touch briko.sshsig already requires.
+  `{:delegation {:require-touch true}}` in `oidc.edn` the delegation also
+  needs a touch: an SSHSIG by a security key `actors` registers for the
+  delegator over the same attestation, whose touch briko.sshsig already
+  requires. No security key the maintainer holds signs ML-DSA, so the
+  touch rides beside the composite signature (ADR 0055 point 10), and
+  `tik review --batch --touch-key` makes it.
   An `oidc.edn` that does not parse trusts no delegation, because a typo
   must not reopen what the setting closes."
   (:require [clojure.java.io :as io]

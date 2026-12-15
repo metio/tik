@@ -45,19 +45,18 @@
 (defn- server
   "A file store served as store t of a multi-store router: its actors
   grant alice's, bob's and srv's composite keys tik-event, eve's key is
-  granted to nobody, srv also holds the OpenSSH key it publishes
+  granted to nobody, srv also holds a second composite key it publishes
   definitions with (:publisher), and it holds two :track tickets."
   []
   (let [{:keys [root store]} (h/temp-store!)
         ks (into {} (for [n ["alice" "bob" "srv" "eve"]]
                       [n (str (:file (h/composite-key! (str "rs-" n))))]))
-        publisher (io/file root "srv_ed25519")
-        publisher-pub (h/keygen! publisher)
+        publisher (:file (h/composite-key! "rs-srv-publisher"))
         tickets (vec (repeatedly 2 random-uuid))]
     (spit (io/file root "actors")
           (str (str/join (for [n ["alice" "bob" "srv"]]
                            (str (h/composite-actors-line n (str "rs-" n)) "\n")))
-               "srv namespaces=\"tik-*\" " (str/trim publisher-pub) "\n"))
+               (h/composite-actors-line "srv" "rs-srv-publisher" ["tik-process"]) "\n"))
     (h/signs-no-definitions! root)
     (doseq [[i t] (map-indexed vector tickets)]
       (h/seed-ticket! store {:ticket t :at (Instant/parse (str "2026-12-0" (inc i) "T00:00:00Z"))

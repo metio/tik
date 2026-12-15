@@ -560,6 +560,84 @@ ticket ships until ticket 5 lets a binding bind a composite key. The
 bundle's `verify.sh` and `tik rederive` count only SSHSIG signatures
 until ticket 6. Derivation still reads no signature (ticket 10).
 
+### Ticket 5: the other signed objects (2026-12-15)
+
+Every object tik signs besides an event now signs with the composite key
+under its own context string, through `tik.object-signature`, which
+signs, checks the signature against the key's own public key before
+returning it, and judges a signature against the composite keys of
+`actors` (`:verified`, `:unknown-key`, `:not-granted`,
+`:not-a-witness`, `:bad-signature` or `:bad-name`).
+
+- **Definitions.** `tik process sign` and `tik review` for an unsigned
+  definition sign the `processes/by-hash/` file under `tik-process` and
+  write `<hash>.csig.<fingerprint>`. A definition counts as published by
+  an actor when `actors` grants that actor the key under `tik-process`;
+  minting, pin policies, `tik adopt` and `tik verify` judge publications
+  through one function, and `tik gc` keeps both signature forms.
+- **Witness marks.** `tik witness` and `tik root --witness` write
+  `<head>.cwitness.<fingerprint>` and `roots/<root>.cwitness.<fingerprint>`.
+  A mark's bytes are the canonical EDN of its body,
+  `{:witness/ticket … :witness/head … :witness/at …}` or
+  `{:witness/root … :witness/at …}`, with the base64 signature under
+  `:witness/signature`; the signature covers the body without it. A
+  reader accepts only that canonical form and only a body naming the
+  head or root the sidecar sits beside. A key counts as a witness only
+  when `actors` grants it `tik-witness` and nothing outside `tik-witness`
+  and `tik-anchor`, so a key that signs events cannot witness them.
+  `tik verify`, `tik admit`, the admission gate and bundles check marks
+  this way.
+- **Skill manifests.** A server whose `TIK_KEY` is composite signs its
+  manifests under `tik-skill-manifest` in the format
+  `skill-manifest-composite-v1`, whose marker names the actor and the
+  key's fingerprint; the signature covers the manifest bytes of briko's
+  `skill-manifest-v1`. `tik skill verify` accepts it when `actors` grants
+  that key to that actor under `tik-skill-manifest`.
+- **Identity bindings.** `bridge oidc` and `bridge workload` bind a
+  composite public key line, by default the one of the key in
+  `TIK_KEY`, and the token commits to that line. Inside the token's
+  window `tik verify` credits the bound key's `tik-event` signatures to
+  the bound actor when `actors` does not register the key itself. A key
+  bound to two actors grants nothing.
+- **Delegation touch.** In a store with
+  `{:delegation {:require-touch true}}`, `tik review --batch` needs
+  `--touch-key` or `TIK_TOUCH_KEY` naming an `sk-` OpenSSH key that
+  `actors` registers for the delegator. Before anything is stored it makes
+  the security key's SSHSIG over the delegation's bytes under
+  `tik-event` and checks that it is a security key's signature; the
+  signature is stored as a `.sig.` sidecar beside the delegation's
+  composite one. The delegation's trust is judged as ticket 4 left it:
+  the composite signature is required, and the touch is required beside
+  it.
+- **`tik sign`.** With a composite key it adds the actor's composite
+  signature to each of the actor's events that lacks one. With an
+  OpenSSH key it still writes an SSHSIG `.sig.` sidecar: that is the
+  last classical signature of point 8, for events the migration anchor
+  should list as verified.
+- **Actor proofs** were done in ticket 4 (`tik.actor-proof`, under
+  `tik-actor-proof`).
+
+Decided in this ticket, most secure first:
+
+- Every object writes the composite signature only, and the verifiers
+  still read the SSHSIG forms (`.sig.` definition signatures, `.witness.`
+  marks, briko's `skill-manifest-v1`) until ticket 11 removes them, so
+  stores that have not migrated keep verifying. A key that cannot sign
+  the composite publishes, witnesses and signs nothing.
+- A witness key must not hold `tik-event` or `tik-process`, rather than
+  only needing `tik-witness`: point 9 asks for dedicated keys, and the
+  subset rule makes the dedication checkable from `actors` alone.
+- The witness instant is inside the signed body rather than a sidecar's
+  mtime or name, so a mark cannot be redated without the key.
+- The touch is made before anything is stored, so a batch whose touch
+  key fails or is not a security key writes no delegation at all.
+- The variable `TIK_TOUCH_KEY` is read from the environment and not
+  through a store context, since a review never runs inside a multi-store
+  backend.
+
+kajero still serves briko's SSHSIG manifests; a composite format for
+briko, which kajero could share with tik, is left to briko.
+
 ### The ECDSA nonce
 
 The P-384 half keeps the JDK's ECDSA, which draws each nonce from a

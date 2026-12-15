@@ -45,9 +45,9 @@
     ;; ticket migrates — exactly the metio renovate flow that orphaned v1
     (spit (io/file procs "gct.edn") v1)
     ;; v1 is published, so collecting it must take its signature along
-    (let [key (io/file store "publisher")]
+    (let [key (:file (h/composite-key! "publisher"))]
       (spit (io/file store "actors")
-            (str "seb namespaces=\"tik-*\" " (h/keygen! key {:comment "seb"}) "\n"))
+            (str (h/composite-actors-line "seb" "publisher" ["tik-event" "tik-process"]) "\n"))
       (h/grant-composite! store "seb")
       (h/signs-no-definitions! store)
       (h/tik! {:root store :dir store :actor "seb"}
@@ -69,7 +69,7 @@
                                            (.listFiles by-hash)))]
         (is (re-find #"verify: PASS" verify-before))
         (is (= 2 archives-before) "both v1 and v2 are archived")
-        (is (= 1 (count (filter #(str/includes? (.getName ^java.io.File %) ".sig.")
+        (is (= 1 (count (filter #(str/includes? (.getName ^java.io.File %) ".csig.")
                                 (.listFiles by-hash))))
             "v1 carries its publication signature")
 
@@ -95,13 +95,13 @@
   (let [store (h/temp-dir! "tik-gc-current")
         procs (doto (io/file store "processes") .mkdirs)
         by-hash (io/file store "processes" "by-hash")
-        key (io/file store "publisher")
+        key (:file (h/composite-key! "publisher"))
         sign! #(h/tik! {:root store :dir store :actor "seb"}
                        "process" "sign" "gct" "--key" key)
         names #(sort (map (fn [^java.io.File f] (.getName f)) (.listFiles by-hash)))]
     (.mkdirs (io/file store "tickets"))
     (spit (io/file store "actors")
-          (str "seb namespaces=\"tik-*\" " (h/keygen! key {:comment "seb"}) "\n"))
+          (str (h/composite-actors-line "seb" "publisher" ["tik-event" "tik-process"]) "\n"))
     (spit (io/file procs "gct.edn") v1)
     (sign!)
     (testing "a published definition no ticket pins yet stays, with its signature"

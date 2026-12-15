@@ -23,17 +23,20 @@
   writes ordinary signed facts, and stores nothing of its own."
   (:require [briko.exit :as exit]
             [briko.fs :as bfs]
+            [briko.sshsig :as sshsig]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [actor parse-key typed-value]]
             [tik.cli-core :refer [append!* archive-process! available-processes
-                                  by-hash-file die load-process now
+                                  definition-publishers die load-process now publish-definition!
                                   registry-events resolve-id root
                                   signing-key stage-delta the-store ticket-ctx
                                   ticket-row]]
+            [tik.canonical :as canonical]
             [tik.composite-key :as composite-key]
             [tik.dag :as dag]
             [tik.delegation :as delegation]
+            [tik.delegation-trust :as delegation-trust]
             [tik.design :as design]
             [tik.event :as event]
             [tik.explain :as explain]
@@ -126,15 +129,7 @@
   "Does a publication signature over the archived definition `hash`
   verify as `who`'s, against the store's actors registry?"
   [hash who]
-  (let [dir (io/file (root) "processes" "by-hash")
-        f (by-hash-file hash)
-        signers (io/file (root) "actors")]
-    (and (.exists f) (.exists signers)
-         (boolean
-          (some #(and (= who (first (sign/find-principals
-                                     signers f % sign/namespace-process)))
-                      (sign/verify signers f % who sign/namespace-process))
-                (sign/sidecars dir hash))))))
+  (contains? (definition-publishers hash) who))
 
 (defn unsigned-definitions
   "The store's current definitions that lint clean and carry no
@@ -157,11 +152,11 @@
      {:process nm :hash hash})))
 
 (defn sign-definition!
-  "Archive the definition `nm` by hash and sign its canonical bytes in
-  the tik-process namespace. Returns the hash."
+  "Archive the definition `nm` by hash and publish it with the composite
+  key `key` under tik-process. Returns the hash."
   [key nm]
   (let [hash (archive-process! (load-process nm))]
-    (sign/sign! key (by-hash-file hash) hash sign/namespace-process)
+    (publish-definition! key hash)
     hash))
 
 ;; --------------------------------------------------------------- tickets
@@ -253,9 +248,45 @@
                          (die (str "could not make the throwaway key: " (ex-message e)))))]
          (f {:key-file kf :public-key (:public-key made)}))))))
 
+(defn touch-key
+  "The security key that adds the touch signature a store with
+  `{:delegation {:require-touch true}}` asks of a delegation: --touch-key,
+  else TIK_TOUCH_KEY, else nil. A review is the maintainer's own
+  command and never runs inside a multi-store backend's store context,
+  so the variable is read from the environment."
+  [opts]
+  (let [k (or (:touch-key opts) (System/getenv "TIK_TOUCH_KEY"))]
+    (when-not (str/blank? (str k)) (str k))))
+
+(defn touch-signature
+  "The touch signature of the delegation `d` (ADR 0055 point 10): an
+  SSHSIG by the security key in `key` over the delegation's stored bytes
+  in the tik-event namespace, {:name :signature}. It adds user presence
+  beside the delegator's composite signature and never trusts a
+  delegation alone. Dies, before anything is stored, when the key is not
+  a security key or `actors` does not register it for the delegator,
+  since a touch no reader credits leaves the batch untrusted."
+  [key d]
+  (let [bytes (.getBytes (canonical/emit (dissoc d :event/id)) "UTF-8")
+        sig (try (sign/sign-bytes key bytes sign/namespace-event)
+                 (catch Exception e
+                   (die (str "the touch signature failed: " (or (ex-message e) (str e))
+                             " - nothing was written"))))
+        actors (io/file (root) "actors")]
+    (when-not (some-> (sshsig/signer-key-type sig) (str/starts-with? "sk-"))
+      (die (str key " is not a security key, so it adds no touch - nothing was written")))
+    (when-not (and (.isFile actors)
+                   (true? (sign/verify-text (slurp actors) bytes sig (:event/actor d)
+                                            sign/namespace-event)))
+      (die (str key " is not registered for " (:event/actor d) " in actors, so its touch"
+                " counts for nobody - nothing was written")))
+    {:name (str (:event/id d) ".sig." (sign/signature-fingerprint sig)) :signature sig}))
+
 (defn approve-batch!
   "Sign one delegation with the reviewer's key, then every step of
-  `tickets` with a throwaway key it names. Each fact's parents are the
+  `tickets` with a throwaway key it names. A store that requires a touch
+  gets the security key's touch signature beside the delegation
+  (`touch-signature`), made before anything is stored. Each fact's parents are the
   heads the reviewer was shown, because the delegation's scope names
   exactly those; chaining the facts would put all but the first outside
   it. The throwaway key is a composite key (ADR 0055) that lives only
@@ -284,7 +315,16 @@
                           :delegation/facts (set (for [{:keys [steps]} tickets
                                                        [path _] steps]
                                                    path))}})]
-          (append!* s d opts)
+          (let [touch (when (:require-touch (delegation-trust/policy (root)))
+                        (touch-signature (or (touch-key opts)
+                                             (die (str "this store requires a touch on every delegation"
+                                                       " (oidc.edn :require-touch): pass --touch-key"
+                                                       " or set TIK_TOUCH_KEY to a security key"
+                                                       " - nothing was written")))
+                                         d))]
+            (append!* s d opts)
+            (when touch
+              (store/put-sidecar! s reg (:name touch) (:signature touch))))
           (doseq [{:keys [id steps]} tickets
                   [path value] steps
                   :let [t (now)]]

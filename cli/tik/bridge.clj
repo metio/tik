@@ -19,6 +19,7 @@
                                   die exit! load-process now
                                   registry-ticket-ids
                                   resolve-id root the-store ticket-ctx]]
+            [tik.composite-key :as ck]
             [tik.dag :as dag]
             [tik.event :as event]
             [tik.bridge-sync :as sync]
@@ -65,6 +66,26 @@
                          (:password opts))
     :else nil)))
 
+(defn- bound-key-line
+  "The public key line a binding binds: read from the file `given` (a
+  public key line, or a composite private key file whose public key is
+  taken), else from TIK_KEY, whose public key is taken when it holds a
+  composite key (ADR 0055) and read from TIK_KEY.pub otherwise. Dies
+  naming `hint` when there is neither."
+  [given hint]
+  (let [from-file (fn [f]
+                    (if (ck/composite-key-file? f)
+                      (try (ck/public-key-line (ck/public-key-of f))
+                           (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
+                      (str/trim (slurp-existing "key" f))))
+        env (context/env "TIK_KEY")]
+    (cond
+      given (from-file given)
+      (not (str/blank? env)) (if (ck/composite-key-file? env)
+                               (from-file env)
+                               (from-file (str env ".pub")))
+      :else (die hint))))
+
 (defn cmd-bridge-oidc
   "bridge oidc: identity rung 2 (PLAN §9). Login against the config's
   issuer — device flow by default, or the resource-owner password grant
@@ -87,10 +108,8 @@
                                    "  tik new identity-registry --title 'identity registry'\n"
                                    "then pass --registry <its id>")))
         who (actor opts)
-        key-file (or (:key opts)
-                     (some-> (context/env "TIK_KEY") (str ".pub"))
-                     (die "which key binds to this login? --key <pubkey.pub> or set TIK_KEY"))
-        public-key (str/trim (slurp-existing "key" key-file))
+        public-key (bound-key-line (:key opts)
+                                   "which key binds to this login? --key <pubkey.pub> or set TIK_KEY")
         s (the-store)
         registry-id (resolve-id s registry-ref)
         endpoints (oidc/discover oidc/http-get issuer)
@@ -414,11 +433,9 @@
                                      "  tik new identity-registry --title 'identity registry'\n"
                                      "then pass --registry <its id>"))))
         who (actor opts)
-        key-file (or (:public-key opts) (:key opts)
-                     (some-> (context/env "TIK_KEY") (str ".pub"))
-                     (die (str "which key binds to this workload?"
-                               " --public-key <key.pub> or set TIK_KEY")))
-        public-key (str/trim (slurp-existing "key" key-file))
+        public-key (bound-key-line (or (:public-key opts) (:key opts))
+                                   (str "which key binds to this workload?"
+                                        " --public-key <key.pub> or set TIK_KEY"))
         token (workload-token opts (identity-trust/key-commitment public-key))
         claims (try (oidc/decode-jwt-payload token)
                     (catch clojure.lang.ExceptionInfo e (die (ex-message e))))

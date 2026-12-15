@@ -15,8 +15,8 @@
             [tik.lint :as lint]
             [tik.process :as process]
             [tik.render :refer [print-problems]]
-            [tik.sign :as sign]
             [tik.template :as template]
+            [tik.verify :as verify]
             [malli.core :as m])
   (:import (java.io File)))
 (defn field-hint
@@ -127,19 +127,8 @@
       {:archived? false}
       (let [dest-dir (io/file dest-root "processes" "by-hash")
             dest (io/file dest-dir (str hash ".edn"))
-            signers (io/file dest-root "actors")
-            sigs (filter (fn [^File f]
-                           (str/starts-with? (.getName f) (str hash ".sig.")))
-                         (or (.listFiles src-dir) []))
-            grants? (fn [^File sig]
-                      (boolean
-                       (when (.isFile signers)
-                         (when-let [who (first (sign/find-principals
-                                                signers archived sig
-                                                sign/namespace-process))]
-                           (sign/verify signers archived sig who
-                                        sign/namespace-process)))))
-            [ok skipped] [(filterv grants? sigs) (remove grants? sigs)]]
+            judged (verify/definition-signatures src-dir hash (io/file dest-root "actors"))
+            [ok skipped] [(mapv :file (filter :ok? judged)) (remove :ok? judged)]]
         (io/make-parents dest)
         (when-not (.exists dest) (io/copy archived dest))
         (doseq [^File sig ok
