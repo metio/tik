@@ -158,18 +158,126 @@
   ([root actor n]
    (spit (io/file (str root) "actors") (str (composite-actors-line actor n) "\n") :append true)))
 
+(defn- harness-key-of
+  "This run's composite key with the fingerprint `fpr`, or nil."
+  [fpr]
+  (some (fn [[_ k]] (when (= fpr (ck/fingerprint (:public-key k))) k)) @composite-keys))
+
+(defn actor-key!
+  "The composite key of this run a write by `actor` into the store at
+  `root` signs with, so that derivation credits it (ADR 0055 point 6):
+
+  - the harness key `actors` already registers for `actor`, when it
+    registers one;
+  - the default test key, when `actors` registers only keys the harness
+    does not hold for `actor`, so a fixture that registered a key of its
+    own keeps the write it set up;
+  - otherwise the key named `actor-<actor>`, registered for `actor` with
+    tik-event on the way. One key registered for two actors speaks for
+    neither, so every actor gets a key of its own. A store that had no
+    `actors` file also gets `definitions.edn` with {:pin :any}, since an
+    `actors` file that registers anybody otherwise asks every definition
+    to be published (ADR 0054).
+
+  Nothing is registered when `root` is not a directory or `actor` cannot
+  stand in an `actors` line; the default test key is returned."
+  [root actor]
+  (let [dir (io/file (str root))
+        f (io/file dir "actors")
+        regs (when (.isFile f) (:keys (ck/read-actors (slurp f))))
+        own (filter #(= actor (:actor %)) regs)]
+    (cond
+      (seq own) (or (some #(harness-key-of (:fingerprint %)) own) (composite-key!))
+      (not (.isDirectory dir)) (composite-key!)
+      :else
+      (let [k (composite-key! (str "actor-" actor))
+            line (try (ck/actors-line actor ["tik-event"] (:public-key k))
+                      (catch Exception _ nil))]
+        (if-not line
+          (composite-key!)
+          (locking composite-keys
+            (when-not (.isFile f)
+              (let [defs (io/file dir "definitions.edn")]
+                (when-not (.exists defs) (spit defs "{:pin :any}\n"))))
+            (spit f (str line "\n") :append true)
+            k))))))
+
+(def ^:private store-files
+  "What `credited-copy!` copies of a store root: its tickets and the
+  files a derivation or a verification reads."
+  ["tickets" "processes" "templates" "roles.edn" "actors" "definitions.edn"
+   "oidc.edn" "jwks" "write-policy.edn"])
+
+(defn- copy-tree!
+  "Copy the file or directory `src` to `dst`, skipping symbolic links."
+  [^File src ^File dst]
+  (cond
+    (Files/isSymbolicLink (.toPath src)) nil
+    (.isDirectory src)
+    (do (.mkdirs dst)
+        (doseq [^File f (.listFiles src)]
+          (copy-tree! f (io/file dst (.getName f)))))
+    :else
+    (do (io/make-parents dst)
+        (io/copy src dst))))
+
+(defonce ^:private credited-copies (atom {}))
+
+(defn credited-copy!
+  "A copy of the store at `src` below the run's temp root in which every
+  event carries a composite signature by its own actor's key from
+  `actor-key!`, registered in the copy's `actors`: a checked-in store,
+  such as the repository's own or a conformance corpus case, holds
+  events no composite key signed, and derivation credits none of them
+  (ADR 0055 point 6). Made once per run and `src`; treat it as read-only."
+  ^File [src]
+  (let [k (str (.getCanonicalFile (io/file (str src))))]
+    (locking credited-copies
+      (or (get @credited-copies k)
+          (let [dst (temp-dir! "tik-credited")
+                s (fstore/file-store (str dst))
+                sign (requiring-resolve 'tik.event-signature/signed)]
+            (doseq [n store-files
+                    :let [f (io/file k n)]
+                    :when (.exists f)]
+              (copy-tree! f (io/file dst n)))
+            (doseq [id (store/ticket-ids s)
+                    e (store/events s id)
+                    :let [bytes (store/event-bytes s id (:event/id e))
+                          key-file (:file (actor-key! dst (:event/actor e)))
+                          {:keys [name signature]} (sign key-file (:event/id e) bytes)]]
+              (store/put-sidecar! s id name signature))
+            (swap! credited-copies assoc k dst)
+            dst)))))
+
 (defn pre-load
-  "kaocha pre-load hook: an in-process write that names no key signs with
-  this run's composite test key, as if the test JVM ran with TIK_KEY set
-  (every write needs one, ADR 0055). Inside a store context the store's
-  own key stays the only one, and --key and TIK_KEY still win."
+  "kaocha pre-load hook: an in-process write that names no key signs as
+  if the test JVM ran with TIK_KEY set (every write needs one, ADR 0055).
+  An event signs with its actor's key from `actor-key!`, registered in
+  the store's `actors` when it names none, so derivation credits it; any
+  other signature uses this run's composite test key. Inside a store
+  context the store's own key stays the only one, and --key and TIK_KEY
+  still win."
   [config]
   (let [v (requiring-resolve 'tik.cli-core/signing-key)
+        sig (requiring-resolve 'tik.cli-core/event-signature)
+        root (requiring-resolve 'tik.cli-core/root)
+        env (requiring-resolve 'tik.context/env)
         store (requiring-resolve 'tik.context/*store*)]
     (when-not (::test-key (meta @v))
       (alter-var-root v (fn [given]
                           (with-meta (fn [opts] (or (given opts) (when-not @store (test-key))))
-                            {::test-key true})))))
+                            {::test-key true}))))
+    (when-not (::test-key (meta @sig))
+      (alter-var-root sig (fn [given]
+                            (with-meta
+                              (fn [event bytes opts]
+                                (if (or (:key opts) (not (str/blank? (@env "TIK_KEY"))) @store)
+                                  (given event bytes opts)
+                                  (let [k (try (actor-key! (@root) (:event/actor event))
+                                               (catch Exception _ (composite-key!)))]
+                                    (given event bytes (assoc opts :key (:file k))))))
+                              {::test-key true})))))
   config)
 
 (defn temp-store!
@@ -185,14 +293,32 @@
   [root]
   (spit (io/file root "definitions.edn") "{:pin :any}\n"))
 
+(defn sign-event!
+  "Put a composite signature by its actor's `actor-key!` beside the event
+  `e` the file store `s` holds, as a write through the CLI does, so that
+  derivation credits it; returns `e`. A store with no root directory, such
+  as a SQLite one, is left as it is."
+  [s e]
+  (let [root (:root s)]
+    (when (and root (.isDirectory (io/file (str root))))
+      (let [t (:event/ticket e)
+            id (:event/id e)
+            {:keys [name signature]} ((requiring-resolve 'tik.event-signature/signed)
+                                      (:file (actor-key! root (:event/actor e)))
+                                      id (store/event-bytes s t id))]
+        (store/put-sidecar! s t name signature))))
+  e)
+
 (defn seed-ticket!
-  "Append a create event (and nothing else) for a new ticket; returns
-  the created event. `opts` may carry :ticket :actor :at :title :process."
-  [s {:keys [ticket actor at title process]
-      :or {actor "seb" title "seeded" process :track}}]
-  (store/append! s (event/create-ticket
-                    {:ticket (or ticket (random-uuid)) :actor actor
-                     :at at :title title :process process})))
+  "Append a create event (and nothing else) for a new ticket, signed by
+  its actor (`sign-event!`) unless :sign? is false; returns the created
+  event. `opts` may carry :ticket :actor :at :title :process :sign?."
+  [s {:keys [ticket actor at title process sign?]
+      :or {actor "seb" title "seeded" process :track sign? true}}]
+  (cond->> (store/append! s (event/create-ticket
+                             {:ticket (or ticket (random-uuid)) :actor actor
+                              :at at :title title :process process}))
+    sign? (sign-event! s)))
 
 (defn subprocess-env
   "This process's environment with TMPDIR pointing at the run's temp root,
@@ -208,6 +334,24 @@
   [& args]
   (into ["bb" (str "-Djava.io.tmpdir=" (temp-root!))] args))
 
+(defn- discovered-store
+  "The store the CLI finds from cwd `dir` with no TIK_ROOT, as
+  tik.cli-core/discover-root walks: the nearest ancestor's `.tik`, else
+  the nearest ancestor holding `tickets/`, `tik.db` or `remote.edn`. Only
+  directories below the run's temp root are considered, so a test never
+  registers a key in a store outside it, such as the repository's own."
+  [dir]
+  (when dir
+    (let [top (str (.getCanonicalFile ^File (temp-root!)))]
+      (loop [^File d (.getCanonicalFile (io/file (str dir)))]
+        (when (and d (str/starts-with? (str d) top))
+          (cond
+            (.isDirectory (io/file d ".tik")) (io/file d ".tik")
+            (or (.isDirectory (io/file d "tickets"))
+                (.isFile (io/file d "tik.db"))
+                (.isFile (io/file d "remote.edn"))) d
+            :else (recur (.getParentFile d))))))))
+
 (defn run-tik!
   "Shell `bb tik <args>` against a store; the raw sh/sh map
   {:exit :out :err}. Always passes --config with the repo's bb.edn, so
@@ -216,8 +360,13 @@
   opts: :root  the TIK_ROOT (nil scrubs it from the env — discovery
                tests must find stores without it)
         :actor TIK_ACTOR (default \"fuzz\")
-        TIK_KEY is the run's composite test key (`test-key`) unless
-        :env names another
+        TIK_KEY is the key `actor-key!` gives the actor the command
+        writes as (--actor, TIK_ACTOR, :actor, else \"fuzz\") in :root,
+        or without one in the store discovered from :dir, registering
+        it there when `actors` names none. Where no store exists yet, the
+        actor's own key signs and is registered in the store the command
+        made. :env or --key may name another key, which is registered
+        nowhere.
         :dir   cwd for the process (default the repo)
         :env   extra env entries (merged last)
         :in    stdin for the process
@@ -225,18 +374,33 @@
   Args are str-coerced, so ids/files can be passed as-is."
   [{:keys [root actor dir env in tmpdir]} & args]
   (let [repo (System/getProperty "user.dir")
-        tmp (str (or tmpdir (temp-root!)))]
-    (apply sh/sh (concat ["bb" (str "-Djava.io.tmpdir=" tmp)
-                          "--config" (str repo "/bb.edn") "tik"]
-                         (map str args)
-                         (when in [:in in])
-                         [:dir (str (or dir repo))
-                          :env (merge (cond-> (assoc (subprocess-env) "TMPDIR" tmp)
-                                        true (dissoc "TIK_ROOT")
-                                        root (assoc "TIK_ROOT" (str root)))
-                                      {"TIK_ACTOR" (or actor "fuzz")
-                                       "TIK_KEY" (test-key)}
-                                      env)]))))
+        tmp (str (or tmpdir (temp-root!)))
+        ;; the actor the command writes as: --actor, else TIK_ACTOR
+        writer (str (or (second (drop-while #(not= "--actor" (str %)) args))
+                        (get env "TIK_ACTOR")
+                        actor
+                        "fuzz"))
+        own-key? (not (or (contains? env "TIK_KEY") (some #{"--key"} (map str args))))
+        store-root (or root (discovered-store dir))
+        key-file (:file (if store-root
+                          (try (actor-key! store-root writer)
+                               (catch Exception _ (composite-key!)))
+                          (composite-key! (str "actor-" writer))))
+        r (apply sh/sh (concat ["bb" (str "-Djava.io.tmpdir=" tmp)
+                                "--config" (str repo "/bb.edn") "tik"]
+                               (map str args)
+                               (when in [:in in])
+                               [:dir (str (or dir repo))
+                                :env (merge (cond-> (assoc (subprocess-env) "TMPDIR" tmp)
+                                              true (dissoc "TIK_ROOT")
+                                              root (assoc "TIK_ROOT" (str root)))
+                                            {"TIK_ACTOR" (or actor "fuzz")
+                                             "TIK_KEY" (str key-file)}
+                                            env)]))]
+    (when-not store-root
+      (when-let [made (and own-key? (discovered-store dir))]
+        (actor-key! made writer)))
+    r))
 
 (defn tik-runner
   "A curried run-tik!: (tik-runner root) -> (fn [& args] …). The shape

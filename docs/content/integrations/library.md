@@ -20,6 +20,7 @@ starts a process.
 ;;     :current [:scoped] :reached [:scoped]
 ;;     :facts {[:kind] {:status :present :value :feat :by "claude"} …}
 ;;     :missing-parents nil
+;;     :uncredited []
 ;;     :definition {:pinned "sha256-…" :derived-under "sha256-…" :source :archive}
 ;;     :at #inst "…"}
 
@@ -34,15 +35,20 @@ Add tik as a git dependency in `deps.edn`:
 
 ## The calls
 
-- `(open-store root)` or `(open-store root {:limits {…}})` opens the store
-  whose root is `root`, the directory holding `tickets/` (file store) or
-  `tik.db` (SQLite store). Nothing is discovered from parent directories.
+- `(open-store root)` or `(open-store root {:limits {…} :anchor sha256})`
+  opens the store whose root is `root`, the directory holding `tickets/`
+  (file store) or `tik.db` (SQLite store). Nothing is discovered from
+  parent directories. `:anchor` pins the store's migration anchor by the
+  SHA-256 of its file, as `:anchor` in `stores.edn` does for the CLI.
 - `(resolve-id store ref)` takes a uuid, the full id, or a prefix of at
   least 8 characters naming exactly one ticket.
 - `(ticket store ref)` returns the ticket's events in reduction order.
 - `(derive store ref {:at instant})` returns the ticket's title, rules,
   current and reached stages and facts. They equal what
-  `tik status <id> --edn --at <instant>` prints. When the definition found
+  `tik status <id> --edn --at <instant>` prints. Like every derivation,
+  it reads only the events a composite signature by their own actor or
+  the migration anchor covers; `:uncredited` names every other event with
+  the reason it contributes nothing. When the definition found
   in the store does not hash to the ticket's pin, `derive` refuses unless
   `{:allow-unpinned-definition true}` is passed.
 - `(verify-ticket store ref)` runs the `tik verify` ladder for that ticket

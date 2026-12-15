@@ -752,6 +752,77 @@ Decided in this ticket, most secure first:
   what that filter would credit, and `tik verify` still credits every event
   as before.
 
+### Ticket 10: derivation credits only covered events (2026-12-15)
+
+`tik.credit` splits a ticket's events before the reducer runs, and
+`ticket-ctx`, the opener of every lens, derives over the credited ones.
+An event is credited when the bytes the store holds for it hash to its
+id, which is what its signature covers and what the reducer read, and
+either a `.csig.` sidecar verifies under a key
+`actors` registers for the event's actor with `tik-event` (or under the
+key of a trusted delegation that covers the event, as `tik verify`
+judges it), or a crediting migration anchor lists the event `:verified`
+for that actor. An anchor credits when it reads as a valid anchor under
+its own name and its witness signatures all verify; with `:anchor` in the
+store's entry of `stores.edn`, only the anchor of that digest credits.
+Every other event stays in the log: heads and missing ancestors are read
+off the whole log, so a write still names every head as its parent. A
+ticket whose create event is uncredited pins no definition and derives
+nothing; a single-ticket command says why, and a listing shows it as a
+ticket that cannot derive.
+
+Each uncredited event carries its reason as data (`:credit/unaddressed`,
+`:credit/unsigned`, `:credit/signature` with each sidecar's verdict,
+`:credit/anchor-unsigned`, `:credit/anchor-failed`,
+`:credit/anchor-other-actor`). `tik status` prints them and returns them
+as `:uncredited`, `tik explain --edn` appends `{:uncredited […]}` after
+the stage blocks, `tik log` names them after the timeline, and `tik
+verify` notes each one and derives L2 over the credited events. `tik.api`
+derives the same way, with an `:anchor` pin on `open-store`, and the
+admission gate's frontier check reads the credited events.
+
+The cost question of point 6 (research q20) was answered by q27 (kajero
+b60e2936), q29 (a9437be1) and q30 (8408f509): without a persisted cache,
+1100 post-migration events add about 3 s to `review --list`, and parsing
+the anchor's EDN costs 0.1 to 1.3 s per process. The implementation
+follows them:
+
+- Positive verdicts are kept in `.verdict-cache` in the store root, one
+  line per sidecar whose signature verified over bytes hashing to its
+  event id under the key its name carries. That fact does not depend on
+  `actors`, so the grant is looked up on every derive and a removed key
+  stops crediting at once; `actors` therefore is not part of a verdict's
+  key, which q27's control c6 showed would re-verify every event after
+  any change of `actors`. Failed verdicts are never kept. `tik verify`,
+  `tik.api` and the bundle never read or write the cache (ADR 0013).
+- The anchor is parsed and checked for its canonical form once per
+  digest; the cache records the digest, and later processes verify the
+  witness signatures and read the verdicts out of the canonical bytes
+  with one pattern, as `verify.sh` does.
+- `.derived-cache.json` keys a row on every file name of the ticket's
+  directory, signature sidecars included, and on a token of `actors`,
+  the anchors directory and the reader's pin; the warm cache of ADR 0052
+  adds the same token to its salt. A row or record whose credit rests on
+  a delegation is never cached, since the identity registry it lives on
+  stamps no file of the store root, and a server reads delegations afresh
+  on every pass.
+
+Decided in this ticket, most secure first:
+
+- The verdict cache is unsigned. q27 measured a cache signed by a pinned
+  local key at no extra cost, but `.derived-cache.json` beside it serves
+  derived rows unsigned, so whoever can write the store root can already
+  show any stage; a signed verdict cache alone would protect nothing. It
+  goes with a signed row cache, which neither ADR 0052 nor this record
+  decides.
+- The anchor stays the canonical EDN of ticket 6 rather than q29's sorted
+  line format or a local binary index: the one-time parse per digest and
+  the pattern read leave no per-process parse, and the anchor keeps one
+  format for every verifier.
+- A ticket whose create event is uncredited is an error for the lens
+  rather than a ticket with no stages: its process cannot be chosen by an
+  event the store does not credit.
+
 ### The ECDSA nonce
 
 The P-384 half keeps the JDK's ECDSA, which draws each nonce from a

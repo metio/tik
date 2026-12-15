@@ -51,7 +51,7 @@
     (git! base "init" "--quiet" "--bare" "-b" "main" (str remote))
     (git! base "init" "--quiet" "-b" "main" (str root))
     (spit (io/file root "README.md") "a store\n")
-    (spit (io/file root ".gitignore") ".derived-cache.json\n.derived-cache.edn\n.verify-cache\n")
+    (spit (io/file root ".gitignore") ".derived-cache.json\n.derived-cache.edn\n.verdict-cache\n.verify-cache\n")
     (spit (io/file root "actors") (str (h/composite-actors-line "seb") "\n"))
     (h/signs-no-definitions! root)
     (new-ticket! root "seeded")

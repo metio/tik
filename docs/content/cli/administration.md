@@ -348,7 +348,11 @@ store's entry of `~/.config/tik/stores.edn`, pins it:
 With a pin, `verify` fails unless the store holds an anchor of that
 digest whose witness signatures all verify, and names every other anchor
 as crediting nothing. Without one, it checks every anchor and names each
-as unpinned. The command refuses a replica, because the anchor is a
+as unpinned. Derivation follows the same pin: with `:anchor` in
+`stores.edn`, only that anchor credits events in `tik status`, `tik
+explain` and every other lens, and without one every anchor whose
+witness signatures verify does. `tik verify <id>` notes each event of the
+ticket that derivation does not credit, with the reason. The command refuses a replica, because the anchor is a
 store file and a replica's files never reach the server it mirrors; run
 it where the store lives on disk.
 

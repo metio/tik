@@ -14,7 +14,7 @@
             [tik.context :as context]
             [tik.args :refer [actor parse-key read-edn-file typed-value]]
             [tik.cli-core :as cli-core :refer [all-ticket-ctx append!* archive-process! available-processes blob-dir
-                                  cache-flush!
+                                  cache-flush! credited-events
                                   db-path die display-title exit! git-tracked? link-lines
                                   load-process load-ticket now parse-instant process-file
                                   process-name repo-key resolve-file resolve-id root
@@ -767,7 +767,7 @@
                            :let [path (parse-key k)
                                  value (typed-value process path (str/trim v))]
                            :when (not= value (red/fact-value
-                                              (red/ticket-state (store/events s id))
+                                              (red/ticket-state (credited-events s id))
                                               path))]
                        (do (append!* s (event/assert-fact
                                         {:ticket id :actor (actor opts) :at (now)
@@ -775,7 +775,7 @@
                                          :path path :value value})
                                      opts)
                            [k value])))
-                after (stage/effective-reached process (store/events s id) (now) roles)]
+                after (stage/effective-reached process (credited-events s id) (now) roles)]
             (assoc base :outcome :ran :facts asserted
                    :gained (vec (sort-by str (remove before after))))))))))
 

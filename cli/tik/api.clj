@@ -6,8 +6,8 @@
 
   Contract, version 1 (`version`):
 
-  - `(open-store root)` or `(open-store root {:limits {...}})` returns a
-    read-only handle on the store whose root is `root`: a directory
+  - `(open-store root)` or `(open-store root {:limits {...} :anchor
+    sha256})` returns a read-only handle on the store whose root is `root`: a directory
     holding `tickets/` (file store) or `tik.db` (SQLite store). The
     handle is a map; :tik.api/version, :tik.api/root and
     :tik.api/backend (:file or :sqlite) are part of the contract, every
@@ -18,9 +18,13 @@
   - `(ticket store ref)` returns the ticket's events in reduction order.
   - `(derive store ref)` or `(derive store ref {:at instant})` returns
     {:ticket :title :rules {:process :version :hash} :current :reached
-     :facts :missing-parents :definition :at}. :current, :reached, :facts
-    and :missing-parents equal what `tik status <id> --edn` prints for
-    the same ticket at the same instant. The definition must hash to the
+     :facts :missing-parents :uncredited :definition :at}. :current,
+    :reached, :facts, :missing-parents and :uncredited equal what `tik
+    status <id> --edn` prints for the same ticket at the same instant
+    when both pin the same migration anchor. The derivation reads only
+    the events a composite signature or the migration anchor covers
+    (ADR 0055 point 6); :uncredited names every other event with its
+    reason. The definition must hash to the
     ticket's pin unless {:allow-unpinned-definition true} is given.
   - `(verify-ticket store ref)` returns {:ticket :ok? :failures :events
     :items}: the `tik verify <id>` ladder (L0, L1, L3, L2) as data, plus
@@ -57,6 +61,7 @@
             [clojure.string :as str]
             [tik.admit :as admit]
             [tik.canonical :as canonical]
+            [tik.credit :as credit]
             [tik.dag :as dag]
             [tik.process :as process]
             [tik.reduce :as red]
@@ -226,15 +231,21 @@
   "A read-only handle on the store at `root` (a path or File). The root is
   the directory holding `tickets/` or `tik.db`, never a directory above
   it: nothing is discovered. `opts` takes :limits, a map overriding
-  entries of `default-limits`."
+  entries of `default-limits`, and :anchor, the hex SHA-256 of the
+  migration anchor the caller pins (ADR 0055 point 9): only that anchor
+  then credits events, where without it every anchor whose witness
+  signatures verify does."
   ([root] (open-store root {}))
-  ([root {:keys [limits] :as opts}]
+  ([root {:keys [limits anchor] :as opts}]
    (when-not (or (string? root) (instance? File root))
      (refuse ::invalid-argument "the store root is a path string or a File" {:root root}))
    (when-not (or (nil? opts) (map? opts))
      (refuse ::invalid-argument "options are a map" {:opts opts}))
-   (when-let [unknown (seq (remove #{:limits} (keys opts)))]
+   (when-let [unknown (seq (remove #{:limits :anchor} (keys opts)))]
      (refuse ::invalid-argument (str "unknown options " (vec unknown)) {:unknown (vec unknown)}))
+   (when-not (or (nil? anchor) (and (string? anchor) (re-matches #"[0-9a-f]{64}" anchor)))
+     (refuse ::invalid-argument ":anchor is the anchor's SHA-256, 64 lower-case hex characters"
+             {:anchor anchor}))
    (let [limits (check-limits limits)
          dir (io/file (str root))
          _ (when-not (.isDirectory dir)
@@ -261,7 +272,8 @@
             ::backend backend
             ::limits limits
             ::db (when (= :sqlite backend) (sqlite/read-only-db db))
-            ::trust (atom nil)}
+            ::trust (atom nil)
+            ::anchor anchor}
          inner (if (= :sqlite backend)
                  (sqlite/read-only-store db)
                  (fstore/file-store (str dir)))]
@@ -395,7 +407,18 @@
 
 (defn- derive* [h id {:keys [at allow-unpinned-definition]}]
   (let [t (instant! at)
-        evs (store/events (::store h) id)
+        s (::store h)
+        log (store/events s id)
+        ;; a read-only handle writes no verdict cache
+        {evs :credited :keys [uncredited]}
+        (credit/judge (credit/context s (::root h) {:pin (::anchor h)
+                                                    :registry-events #(verify/registry-events s)
+                                                    :cache? false})
+                      s id log)
+        _ (when (and (seq log) (not-any? #(= :ticket/create (:event/type %)) evs))
+            (refuse ::underivable
+                    (str "ticket " id " derives nothing: no create event of its log is credited")
+                    {:ticket id :reason :credit/create-uncredited :uncredited uncredited}))
         state (red/ticket-state evs)
         {proc :process source :source} (load-definition h state)
         pin (:process-hash state)
@@ -408,7 +431,7 @@
         roles (process/resolve-roles (:process/roles proc {}) (role-register h))
         reached (stage/effective-reached proc evs t roles)
         current (stage/current-stages proc reached)
-        absent (dag/missing-parents evs)]
+        absent (dag/missing-parents log)]
     {:ticket id
      :title (or (red/fact-value state [:title]) (:title state))
      :rules {:process (or (:process/id proc) (:process state))
@@ -421,6 +444,7 @@
                        [path (select-keys (red/fact-status state path)
                                           [:status :value :by :note])]))
      :missing-parents (when (seq absent) (vec (sort absent)))
+     :uncredited uncredited
      :definition {:pinned pin :derived-under actual :source source}
      :at t}))
 
@@ -546,6 +570,9 @@
         items (verify/ticket-ladder
                {:root (::root h) :store s :db (::db h) :id id
                 :trust trust
+                :credit (credit/context s (::root h) {:pin (::anchor h)
+                                                      :registry-events #(verify/registry-events s)
+                                                      :cache? false})
                 :load-process #(:process (load-definition h %))
                 :role-register #(role-register h)
                 :now (constantly t)})

@@ -39,13 +39,17 @@
             "the body teaches the reply convention")))
 
     (testing "the reply's tik> lines become facts and settle the stage"
-      (tik! root "bridge" "email"
-            :in (str "From: customer@example.test\n"
-                     "Subject: Re: [tik " id "] need the invoice id — open\n"
-                     "\n"
-                     "Hi! Sure, here you go:\n"
-                     "tik> outcome=invoice 2026-0042, paid last week\n"
-                     "Best, C.\n"))
+      ;; the bridge signs the customer's claims, so the store grants the
+      ;; key it signs with to customer: derivation credits a fact only
+      ;; under a key its own actor holds
+      (h/tik! {:root root :actor "customer"
+               :in (str "From: customer@example.test\n"
+                        "Subject: Re: [tik " id "] need the invoice id — open\n"
+                        "\n"
+                        "Hi! Sure, here you go:\n"
+                        "tik> outcome=invoice 2026-0042, paid last week\n"
+                        "Best, C.\n")}
+              "bridge" "email")
       (let [status (tik! root "status" id)]
         (is (re-find #"stage:\s+done" status))
         (is (re-find #"invoice 2026-0042, paid last week" status)

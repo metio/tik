@@ -125,6 +125,10 @@
 (deftest a_write_stores_its_event_with_one_composite_signature
   (let [root (store! "ws-ok")
         {:keys [file public-key]} (h/composite-key!)
+        ;; the store grants the key to alice, so that derivation credits
+        ;; both writes
+        _ (spit (io/file root "actors") (str (ck/actors-line "alice" ["tik-event"] public-key) "\n"))
+        _ (h/signs-no-definitions! root)
         r (run root {"TIK_KEY" file} "new" "track" "--title" "signed")
         id (ticket-of r)
         _ (is (zero? (:exit r)) (:err r))

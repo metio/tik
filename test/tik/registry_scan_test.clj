@@ -93,6 +93,10 @@
           bytes (.getBytes ^String text "UTF-8")
           dir (doto (io/file root "tickets" unusual "events") (.mkdirs))
           _ (io/copy bytes (io/file dir (str (canonical/address-of-bytes bytes) ".edn")))
+          ;; signed over its stored bytes, as every write is
+          _ (h/sign-event! s {:event/ticket (parse-uuid unusual)
+                              :event/id (canonical/address-of-bytes bytes)
+                              :event/actor (:event/actor create)})
           kept (a/credential)
           revoked (a/credential)
           bind! (fn [cred]

@@ -19,20 +19,25 @@
     is noticed; a ticket whose pin is not archived derives under the
     mutable named file and is never cached;
   - the store salt: the digests of roles.edn, actors, signatures.edn and
-    pq-signers, which change who counts without touching any ticket;
+    pq-signers, and the token of what the store credits (the anchors and
+    the reader's pin, tik.credit), which change who counts without
+    touching any ticket;
   - now: a record is valid from the instant it was derived until the next
     instant at which a guard could change its verdict (see
     `tik.cli-core/horizon`).
 
   The record is derived state and never authoritative (ADR 0013): it is
   served only when every key part matches, `clear!` throws it away at no
-  cost but time, and nothing is written to disk. Derivation reads no
-  signature verdicts, so the cache cannot hold a stage that verification
-  would refuse and the derivation would not also produce."
+  cost but time, and nothing is written to disk. Derivation credits only
+  the events a composite signature or the migration anchor covers
+  (ADR 0055 point 6), and every input of that verdict is in the key
+  except the identity registry's delegations, so a record whose credit
+  rests on one is never cached."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.cli-core :as core]
+            [tik.credit :as credit]
             [tik.explain :as explain]
             [tik.guard :as guard]
             [tik.next :as next-lens]
@@ -85,11 +90,13 @@
   ["roles.edn" "actors" "signatures.edn" "pq-signers"])
 
 (defn store-salt
-  "A digest of the files in `salt-files`. A change to any of them makes
-  every warm record of the store stale."
+  "A digest of the files in `salt-files` and the token of what the store
+  credits (tik.credit: `actors`, the anchors and the reader's pin). A
+  change to any of them makes every warm record of the store stale."
   []
   (canonical/sha256-hex
-   (str/join "\n" (map #(str % " " (file-digest (io/file (core/root) %))) salt-files))))
+   (str (str/join "\n" (map #(str % " " (file-digest (io/file (core/root) %))) salt-files))
+        "\ncredit " (:token (core/credit-context (core/the-store))))))
 
 (defn- stat
   "The size and modification time of `f`, for files whose name may be
@@ -197,7 +204,7 @@
   "The full derived record of ticket `id` at `t`: what the board and the
   listing render, with no event kept."
   [s t id ctx-opts]
-  (let [{:keys [events state process roles heads missing-parents]}
+  (let [{:keys [events state process roles heads missing-parents credit-registry?]}
         (core/ticket-ctx s id ctx-opts)
         reached (stage/effective-reached process events t roles)
         current (stage/current-stages process reached)
@@ -229,7 +236,8 @@
                                  (str title " " (str/join " " (map (comp str :value)
                                                                    (vals (:facts state))))))}
                (seq missing-parents) (assoc :missing-parents missing-parents))
-     :until (core/horizon process events t)}))
+     :until (core/horizon process events t)
+     :uncacheable? (boolean credit-registry?)}))
 
 (defn- fresh?
   "Does the warm `entry` answer for ticket token `tok`, salt `salt`,
@@ -270,12 +278,12 @@
   cached. A record that cannot derive is an error record and is never
   cached, so a transient failure does not outlive the request; neither
   is a record whose definition is not archived, since the mutable named
-  file can change unseen."
+  file can change unseen, nor one whose credit rests on a delegation."
   [s ^Instant t id {tok :token :as listing} {:keys [rk salt ctx-opts stamp-of]}]
   (let [uncached (str id " uncached " t)]
     (try
-      (let [{:keys [record until]} (derive-record s t id @ctx-opts)
-            stamp (stamp-of (:process-hash record))]
+      (let [{:keys [record until uncacheable?]} (derive-record s t id @ctx-opts)
+            stamp (when-not uncacheable? (stamp-of (:process-hash record)))]
         (if stamp
           (let [line (str id " " (canonical/sha256-hex tok) " " stamp " " t " " until)
                 e (merge listing {:salt salt :stamp stamp :from t :until until
@@ -306,6 +314,9 @@
   refuses to read is left for each ticket to report, as ticket-ctx
   would), and the definition stamps, read once per definition."
   []
+  ;; a delegation lives on the identity registry, which no salt file
+  ;; stamps, so every pass reads the delegations afresh when it needs them
+  (credit/refresh-delegations!)
   (let [rk (root-key)
         stamps (atom {})]
     {:rk rk

@@ -9,6 +9,7 @@
             [tik.cli-core :as core]
             [tik.derivation-cache :as dc]
             [tik.explain :as explain]
+            [tik.harness :as h]
             [tik.inspect :as inspect]
             [tik.next :as next-lens]
             [tik.reduce :as red]
@@ -22,11 +23,14 @@
 (def ^:private repo (System/getProperty "user.dir"))
 
 (defn- fixture-stores
-  "The repository's own store and every corpus case that holds tickets."
+  "The repository's own store and every corpus case that holds tickets,
+  each as a copy whose events carry composite signatures derivation
+  credits (h/credited-copy!)."
   []
-  (concat [(io/file repo)]
-          (filter #(.isDirectory (io/file ^File % "tickets"))
-                  (.listFiles (io/file repo "corpus")))))
+  (map h/credited-copy!
+       (concat [(io/file repo)]
+               (filter #(.isDirectory (io/file ^File % "tickets"))
+                       (.listFiles (io/file repo "corpus"))))))
 
 (defn- derives
   "Call f with the store at `root` and every id it holds whose log derives."

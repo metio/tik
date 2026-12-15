@@ -934,7 +934,9 @@
                                    [:dir (str dir)
                                     :env (assoc (h/subprocess-env)
                                                 "TIK_ACTOR" "fuzz"
-                                                "TIK_KEY" (h/test-key))])))]
+                                                ;; the key the hidden store grants fuzz, once
+                                                ;; init has made it
+                                                "TIK_KEY" (str (:file (h/actor-key! (io/file top ".tik") "fuzz"))))])))]
     (doseq [evil ["my repo" "wei{rd" "tick] et"]]
       (.mkdirs (io/file top evil ".git")))
     (run top "init" "--hidden")
