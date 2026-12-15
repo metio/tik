@@ -91,20 +91,36 @@
       (io/make-parents dest)
       (io/copy f dest))))
 
-(defn- import-blobs!
-  "Copy the blobs under the bundle at `root-dir` into this store. Blobs
-  are addressed by hash like everything else, so a re-import writes the
-  same bytes to the same name."
+(defn- bundle-blobs
+  "Every blob under the bundle at `root-dir` as {:ticket :hash :bytes},
+  each checked against its own name before it is believed, like the
+  events: a blob whose bytes do not hash to its name stops the import
+  before anything is written."
   [^File root-dir]
-  (doseq [^File bd (filter #(and (.isDirectory ^File %)
-                                 (= "blobs" (.getName ^File %)))
-                           (file-seq root-dir))
-          ^File b (.listFiles bd)
-          :when (.isFile b)
-          :let [tid (.getName (.getParentFile bd))
-                dest (io/file (blob-dir tid) (.getName b))]]
-    (io/make-parents dest)
-    (io/copy b dest)))
+  (vec
+   (for [^File bd (filter #(and (.isDirectory ^File %)
+                                (= "blobs" (.getName ^File %)))
+                          (file-seq root-dir))
+         ^File b (.listFiles bd)
+         :when (.isFile b)]
+     (let [dir-name (.getName (.getParentFile bd))
+           tid (or (parse-uuid dir-name)
+                   (die (str "the bundle's blob " (.getName b) " sits under " dir-name
+                             ", which is no ticket id — nothing imported")))
+           bytes (java.nio.file.Files/readAllBytes (.toPath b))
+           have (canonical/address-of-bytes bytes)]
+       (when-not (= (.getName b) have)
+         (die (str "the bundle's blob " (.getName b) " does not hash to its name"
+                   " (" have ") — nothing imported")))
+       {:ticket tid :hash have :bytes bytes}))))
+
+(defn- import-blobs!
+  "Store the `blobs` of a bundle through the store `s`, which names each
+  in a replica's outbox. Blobs are addressed by hash like everything
+  else, so a re-import finds them present."
+  [s blobs]
+  (doseq [{:keys [ticket hash bytes]} blobs]
+    (store/put-blob! s ticket hash bytes)))
 
 (defn- import-dir!
   "The import of the bundle `src`, unpacked at `root-dir`."
@@ -113,7 +129,8 @@
         found (bundle-events root-dir)
         present (into #{} (mapcat #(map :event/id (store/events s %)))
                       (store/ticket-ids s))
-        new-events (remove #(contains? present (:event/id (:event %))) found)]
+        new-events (remove #(contains? present (:event/id (:event %))) found)
+        blobs (bundle-blobs root-dir)]
     (when (empty? found)
       (die (str "no events found under " src)))
     ;; the definitions the tickets pin travel with them
@@ -132,7 +149,7 @@
                             (java.nio.file.Files/readAllBytes (.toPath sc))))
       (when (:verbose opts)
         (println (str "  + " (shash (:event/id event)) "… " (:event/type event)))))
-    (import-blobs! root-dir)
+    (import-blobs! s blobs)
     (cache-flush!)
     (println (str "imported " (count new-events) " event(s)"
                   (let [dup (- (count found) (count new-events))]
@@ -165,7 +182,8 @@
   admission gate: what it admits is stored, what it refuses is named."
   [src ^File root-dir opts]
   (let [s (the-store)
-        batch (admit/read-batch root-dir)]
+        batch (admit/read-batch root-dir)
+        blobs (bundle-blobs root-dir)]
     ;; a batch of sidecars alone, such as a witness countersignature over
     ;; an event this store holds, is judged like any other
     (when (and (empty? (:events batch)) (empty? (:sidecars batch)))
@@ -180,7 +198,7 @@
           (println (str "  + " (shash (:event/id e)) "… " (:event/type e)))))
       (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars batch result)]
         (store/put-sidecar! s ticket name bytes))
-      (import-blobs! root-dir)
+      (import-blobs! s blobs)
       (cache-flush!)
       (when-not (emit-data opts result)
         (print-admission result "imported"))

@@ -30,11 +30,10 @@
             [briko.http.json :as hjson]
             [briko.net :as net]
             [briko.ssh-tunnel :as ssh-tunnel]
-            [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
-            [tik.cli-core :as cli-core]
-            [tik.event :as event])
+            [tik.event :as event]
+            [tik.store.protocol :as store])
   (:import (java.net URI URLEncoder)
            (java.time Instant)))
 
@@ -471,9 +470,8 @@
 ;; ---------------------------------------------------------------- store side
 
 (defn write-blob!
-  "Store a blob by hash under the ticket, the layout `tik attach` uses."
-  [root id hash text]
-  (let [dest (io/file (cli-core/blob-dir root id) hash)]
-    (when-not (.exists dest)
-      (io/make-parents dest)
-      (spit dest text))))
+  "Store `text` as the blob `hash` of ticket `id` through the store `s`,
+  which checks the hash and, in a replica, names the blob in the outbox
+  so a push submits it."
+  [s id hash ^String text]
+  (store/put-blob! s id hash (.getBytes text "UTF-8")))

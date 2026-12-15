@@ -16,6 +16,7 @@
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [tik.canonical :as canonical]
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.context :as context]
@@ -820,3 +821,50 @@
               (is (str/includes? (:err res) other) (:err res))
               (is (= planted (slurp (io/file dir "remote.edn"))) "the replica keeps its URL")
               (is (not (.exists (io/file dir "tickets"))) "nothing was pulled into it"))))))))
+
+(defn- bundle-with-blob!
+  "A directory bundle holding ticket `t`'s events as replica `r` holds
+  them, plus `bytes` as a blob of `t` named `name`."
+  [r t name ^bytes bytes]
+  (let [dir (h/temp-dir! "tik-bundle")
+        src (io/file (:root r) "tickets" (str t) "events")
+        dest (io/file dir "tickets" (str t) "events")]
+    (.mkdirs dest)
+    (doseq [^java.io.File f (.listFiles src)]
+      (io/copy f (io/file dest (.getName f))))
+    (let [b (io/file dir "tickets" (str t) "blobs" name)]
+      (io/make-parents b)
+      (io/copy bytes b))
+    (str dir)))
+
+(deftest an-imported-blob-reaches-the-server-on-sync
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))
+        bytes (.getBytes "hello blob\n" "UTF-8")
+        hash (canonical/address-of-bytes bytes)
+        bundle (bundle-with-blob! a t hash bytes)]
+    (reset! (:up a) false)
+    (let [res (run a "import" bundle)]
+      (is (zero? (:exit res)) (str (:out res) (:err res))))
+    (is (contains? (get (blob-set (:root a)) t) hash))
+    (is (= {t #{(str "blob." hash)}} (replica/pending (:root a)))
+        "the outbox names the imported blob")
+    (reset! (:up a) true)
+    (let [res (run a "sync")]
+      (is (zero? (:exit res)) (:err res)))
+    (is (empty? (replica/pending (:root a))))
+    (is (contains? (get (blob-set (:root srv)) t) hash))))
+
+(deftest an-imported-blob-that-does-not-hash-to-its-name-imports-nothing
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        t (first (:tickets srv))
+        bytes (.getBytes "hello blob\n" "UTF-8")
+        wrong (canonical/address-of-bytes (.getBytes "other" "UTF-8"))
+        bundle (bundle-with-blob! a t wrong bytes)
+        res (run a "import" bundle)]
+    (is (= 1 (:exit res)) (str (:out res) (:err res)))
+    (is (str/includes? (:err res) "does not hash to its name"))
+    (is (empty? (get (blob-set (:root a)) t)))
+    (is (empty? (replica/pending (:root a))))))

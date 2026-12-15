@@ -12,6 +12,7 @@
             [tik.cli-core :as core]
             [tik.harness :as h]
             [tik.redmine :as rm]
+            [tik.replica-store :as replica]
             [tik.stage :as stage]
             [tik.store.protocol :as store])
   (:import (java.time Instant)))
@@ -208,3 +209,15 @@
       (is (str/includes? (:err r) "nothing was written"))
       (is (not (str/includes? (:err r) "bug in tik")) (:err r))
       (is (empty? (store/ticket-ids store))))))
+
+(deftest a_replica_outbox_names_the_blobs_of_a_synced_issue
+  ;; a replica submits only what its outbox names, so the bridge writes
+  ;; its blobs through the store that marks them
+  (let [{:keys [root store]} (store-with-process!)
+        id (rm/ticket-id "redmine.example" 4711)]
+    (poll! {:root root :store (replica/replica-store root store)} [4711] {4711 issue})
+    (let [hashes (set (store/blob-hashes store id))]
+      (is (= 2 (count hashes)) "the description and the journal note")
+      (is (= (into #{} (map #(str "blob." %)) hashes)
+             (into #{} (filter #(str/starts-with? % "blob."))
+                   (get (replica/pending root) id)))))))
