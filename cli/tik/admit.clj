@@ -330,7 +330,10 @@
                    what its server already holds writes nothing new
     :load-process  state -> the definition a ticket derives under
     :role-register thunk -> the store's role register, or nil
-    :now           thunk -> the gate's Instant"
+    :now           thunk -> the gate's Instant
+    :credit        (store ticket-id events) -> the events the store credits
+                   (tik.credit), which the frontier of step 5 derives
+                   over; every event when absent"
   [{:keys [root store actor write?] :as ctx} {:keys [events sidecars]}]
   (let [sig-policy (verify/store-policy root)
         write-policy (read-write-policy root)
@@ -341,6 +344,12 @@
                        (let [evs (vec (store/events store tid))
                              k {:ids (into #{} (map :event/id) evs)
                                 :events evs
+                                ;; the frontier reads what derivation reads:
+                                ;; the stored events the store credits, and
+                                ;; what this batch admitted
+                                :frontier (if-let [credit (:credit ctx)]
+                                            (vec (credit store tid evs))
+                                            evs)
                                 :create? (boolean (some #(= :ticket/create (:event/type %)) evs))
                                 :sidecars (set (store/sidecar-names store tid))}]
                          (swap! known assoc tid k)
@@ -372,6 +381,7 @@
                            (fn [k] (-> k
                                        (update :ids conj (:event/id e))
                                        (update :events conj e)
+                                       (update :frontier conj e)
                                        (update :create? #(or % (= :ticket/create (:event/type e)))))))
                     :refused (swap! refused conj (:event/id e))
                     nil))
@@ -407,7 +417,7 @@
               (refusal 5 :policy/malformed (write-policy-malformed write-policy))
               (or (= :open class)
                   (and (map? class) (some #(writes? % e) (:writes class)))
-                  (frontier-admits? ctx (:events k) e))
+                  (frontier-admits? ctx (:frontier k) e))
               {:verdict :admitted}
               :else
               (refusal 5 :policy/not-admitted

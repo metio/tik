@@ -46,7 +46,7 @@
         new-proc (read-edn-file (io/file new-file))
         _ (when (print-problems (lint/lint new-proc))
             (die "refusing to migrate to a definition with lint errors"))
-        {:keys [events process]} (ticket-ctx s id)
+        {:keys [events process heads]} (ticket-ctx s id)
         t (now)
         register (role-register)
         old-roles (process/resolve-roles (:process/roles process {}) register)
@@ -79,7 +79,7 @@
       (do (archive-process! new-proc)
           (append!* s (event/migrate-process
                        {:ticket id :actor (actor opts) :at t
-                        :parents (dag/heads events)
+                        :parents heads
                         :version (:process/version new-proc)
                         :process-hash new-hash
                         :reason (:reason opts)})

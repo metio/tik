@@ -238,6 +238,9 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   (`actors` grants it `tik-anchor` and nothing beyond `tik-witness`),
   and the command prints the digest readers pin with `tik verify
   --expect-anchor <sha256>` or `:anchor` in their `stores.edn` entry.
+  Derivation credits only events a composite signature by their own
+  actor or that anchor covers; `tik status` and `tik explain` name every
+  other event as uncredited, with its reason, and it contributes nothing.
 - `tik bundle <id> --out ev.tgz` — one ticket as a portable evidence bundle
   (`tik-evidence-bundle` version 2): events, signatures, witness marks, key
   bindings and their issuer keys, the pinned definition, `roles.edn`, the

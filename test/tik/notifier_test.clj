@@ -109,7 +109,9 @@
         (quiet-tick! st c (at 5000))
         (is (empty? @got))
         (is (str/includes? err id))
-        (is (str/includes? err "carry no signature"))))
+        ;; derivation credits the unsigned create nothing, so the ticket
+        ;; cannot derive before verification is reached
+        (is (str/includes? err "carries no composite signature") err)))
     (testing "a signature that does not verify"
       (let [id (new-ticket! s "forged")
             dir (h/events-dir (:root s) id)
@@ -125,8 +127,11 @@
             st2 (with-sink (notifier/new-state {}) [["b" "s2" "" sink]])
             c2 (assoc cfg :stores {"s2" (str (:root s2))})]
         (quiet-tick! st2 c2 (at 0))
-        (new-ticket! s2 "unverifiable")
-        (is (str/includes? (quiet-tick! st2 c2 (at 100)) "no actors registry"))
+        ;; the write lands, though derivation credits it nothing
+        (binding [core/*root* (str (:root s2))]
+          (tik.cli/run-argv ["new" "track" "--title" "unverifiable" "--actor" "seb" "--key" (:key s2)]))
+        (let [err (quiet-tick! st2 c2 (at 100))]
+          (is (re-find #"no actors registry|does not register" err) err))
         (quiet-tick! st2 c2 (at 5000))
         (is (empty? @got))))))
 
@@ -546,9 +551,8 @@
         st (with-fact-sink (notifier/new-state {}) "s" [["q" ["merge.queue"] sink]])
         c (assoc cfg :stores {"s" (str (:root s))})]
     (quiet-tick! st c (at 0))
-    ;; without :key the write signs with the run's test key, which this
-    ;; store's actors does not register
-    (tik! (dissoc s :key) "set" id "merge.queue=queued")
+    ;; a key this store's actors does not register
+    (tik! (assoc s :key (:file (h/composite-key! "stranger"))) "set" id "merge.queue=queued")
     (let [err (quiet-tick! st c (at 100))]
       (quiet-tick! st c (at 5000))
       (is (empty? @got))

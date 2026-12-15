@@ -15,8 +15,7 @@
             [tik.harness :as h]
             [tik.next :as next-lens]
             [tik.process :as process])
-  (:import (java.io File)
-           (java.nio.file Files)))
+  (:import (java.io File)))
 
 (defn- forget-rows!
   "Drop every derivation cache row this JVM holds in memory, so the next
@@ -99,30 +98,16 @@
   (forget-rows!)
   (set (map :role (roles-edn root))))
 
-(defn- copy-tree!
-  "Copy `src` (a file or directory) to `dest`, skipping symbolic links."
-  [^File src ^File dest]
-  (cond
-    (Files/isSymbolicLink (.toPath src)) nil
-    (.isDirectory src) (do (.mkdirs dest)
-                           (doseq [^File c (.listFiles src)]
-                             (copy-tree! c (io/file dest (.getName c)))))
-    (.isFile src) (do (io/make-parents dest) (io/copy src dest))))
-
 (defn- fixture-copies
   "A temp copy of the repository's own store and of every corpus case
   that holds tickets, so the cache file a command writes stays out of
-  the checkout."
+  the checkout, each with its events signed so derivation credits them
+  (h/credited-copy!)."
   []
-  (for [^File root (concat [(io/file repo)]
-                           (filter #(.isDirectory (io/file ^File % "tickets"))
-                                   (.listFiles (io/file repo "corpus"))))
-        :let [dest (h/temp-dir! "tik-roles-copy")]]
-    (do (doseq [n ["tickets" "processes" "actors" "roles.edn" "signatures.edn" "pq-signers"]
-                :let [src (io/file root n)]
-                :when (.exists src)]
-          (copy-tree! src (io/file dest n)))
-        dest)))
+  (map h/credited-copy!
+       (concat [(io/file repo)]
+               (filter #(.isDirectory (io/file ^File % "tickets"))
+                       (.listFiles (io/file repo "corpus"))))))
 
 (deftest roles-from-rows-are-roles-derived-on-every-fixture-store
   (doseq [root (fixture-copies)]

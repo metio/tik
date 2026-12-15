@@ -149,11 +149,14 @@
 ;; ------------------------------------------------------------ agreement
 
 (defn- fixture-stores
-  "The repository's own store and every corpus case that holds tickets."
+  "The repository's own store and every corpus case that holds tickets,
+  each as a copy whose events carry composite signatures derivation
+  credits (h/credited-copy!)."
   []
-  (concat [(io/file repo)]
-          (filter #(.isDirectory (io/file ^File % "tickets"))
-                  (.listFiles (io/file repo "corpus")))))
+  (map h/credited-copy!
+       (concat [(io/file repo)]
+               (filter #(.isDirectory (io/file ^File % "tickets"))
+                       (.listFiles (io/file repo "corpus"))))))
 
 (deftest unmet-deps-from-rows-are-unmet-deps-derived-on-every-fixture-ticket
   (doseq [root (fixture-stores)]

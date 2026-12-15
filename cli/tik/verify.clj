@@ -14,6 +14,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
+            [tik.credit :as credit]
             [tik.dag :as dag]
             [tik.delegation-trust :as delegation-trust]
             [tik.event :as event]
@@ -418,6 +419,27 @@
                     " (whole ancestry)")
                {:sidecar name :witness who})))))
 
+(defn- credit-items
+  "What derivation credits of the ticket's events `evs` under the credit
+  context `cctx` (tik.credit, read without the verdict cache), as notes:
+  how many events count, and each that contributes nothing with its
+  reason. Returns the credited events."
+  [{:keys [store id]} cctx evs item!]
+  (let [{:keys [credited uncredited]} (credit/judge cctx store id evs)]
+    (doseq [p (:anchor-problems cctx)]
+      (item! {:kind :note :level :l1 :note :anchor-credits-nothing
+              :text (credit/anchor-problem-text p)}))
+    (item! {:kind :note :level :l1 :note :credited :count (count credited)
+            :text (str (count credited) " of " (count evs) " event(s) credited"
+                       (when (seq (:anchors cctx))
+                         " (by a composite signature or the migration anchor)"))})
+    (doseq [u uncredited]
+      (item! (merge {:kind :note :level :l1 :note :uncredited :event (:event u)
+                     :text (str (credit/describe #(str (shash %) "…") u)
+                                " — it contributes nothing to the derivation")}
+                    (select-keys u [:reason :signatures]))))
+    credited))
+
 (defn- l2-reproducibility [{:keys [load-process role-register now]} evs check]
   (let [state (red/ticket-state evs)
         proc (load-process state)]
@@ -456,7 +478,11 @@
                      :registry-events when given
     :load-process    state -> the definition the ticket derives under
     :role-register   thunk -> the store's role register, or nil
-    :now             thunk -> the verifier's Instant"
+    :now             thunk -> the verifier's Instant
+    :credit          the credit context (tik.credit/context, built with
+                     :cache? false so no verdict cache is read), or nil;
+                     with it, L1 names every event derivation does not
+                     credit and L2 derives over the credited events alone"
   [{:keys [root store db id now] :as ctx}]
   (let [items (transient [])
         item! (fn [m] (conj! items m))
@@ -505,8 +531,15 @@
       (section! :l1 "L1 authenticity")
       (let [classical-ok (l1-signatures ctx evs item! check)]
         (l1-post-quantum ctx evs classical-ok item! check))
-      (section! :l3 "L3 provenance (witness countersignatures)")
-      (l3-witnesses ctx evs item! check)
-      (section! :l2 "L2 reproducibility")
-      (l2-reproducibility ctx evs check))
+      (let [credited (if-let [cctx (:credit ctx)]
+                       (credit-items ctx cctx evs item!)
+                       evs)]
+        (section! :l3 "L3 provenance (witness countersignatures)")
+        (l3-witnesses ctx evs item! check)
+        (section! :l2 "L2 reproducibility")
+        ;; a ticket whose create event is uncredited pins no definition
+        (if (some #(= :ticket/create (:event/type %)) credited)
+          (l2-reproducibility ctx credited check)
+          (item! {:kind :note :level :l2 :note :derives-nothing
+                  :text "derives nothing: its create event is not credited"}))))
     (persistent! items)))

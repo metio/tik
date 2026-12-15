@@ -165,7 +165,10 @@
   (let [root (h/temp-dir! "tik-actor")
         cfg (registry! {:alpha {:root (str root) :org "o" :actor "alice"}})
         elsewhere (h/temp-dir! "tik-cwd")
-        signed {"TIK_KEY" (h/test-key)}
+        ;; each actor signs with a key the store grants it, so that
+        ;; derivation credits what it writes
+        signed-as (fn [actor] {"TIK_KEY" (str (:file (h/actor-key! root actor)))})
+        signed (signed-as "alice")
         made (tik cfg elsewhere signed "--store" "alpha" "new" "track" "--title" "by the registry" "--no-repo")
         id (re-find #"[0-9a-f]{8}-[0-9a-f-]{27}" (:out made))]
     (is (zero? (:exit made)) (:err made))
@@ -175,8 +178,8 @@
       (is (zero? (:exit (tik cfg elsewhere signed "--store" "alpha" "set" id "x=1"))))
       (is (re-find #"\[:x\] = 1 \(by alice\)" (:out (tik cfg elsewhere {} "--store" "alpha" "status" id)))))
     (testing "TIK_ACTOR and --actor still beat it"
-      (tik cfg elsewhere (assoc signed "TIK_ACTOR" "bob") "--store" "alpha" "set" id "y=1")
-      (tik cfg elsewhere signed "--store" "alpha" "set" id "z=1" "--actor" "carol")
+      (tik cfg elsewhere (assoc (signed-as "bob") "TIK_ACTOR" "bob") "--store" "alpha" "set" id "y=1")
+      (tik cfg elsewhere (signed-as "carol") "--store" "alpha" "set" id "z=1" "--actor" "carol")
       (let [out (:out (tik cfg elsewhere {} "--store" "alpha" "status" id))]
         (is (re-find #"\[:y\] = 1 \(by bob\)" out) out)
         (is (re-find #"\[:z\] = 1 \(by carol\)" out) out)))))

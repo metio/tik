@@ -11,7 +11,7 @@
             [tik.args :refer [parse-value]]
             [tik.causal :as causal]
             [tik.cli-core :refer [*chosen-instant?* cache-flush! call-with-cache-rows display-title eval-instant link-facts
-                                  link-row-lines link-rows link-target-ids load-ticket now resolve-id-soft
+                                  link-row-lines link-rows link-target-ids load-ticket now print-uncredited resolve-id-soft
                                   the-store ticket-ctx ticket-row ticket-row-alone]]
             [tik.derivation-cache :as dc]
             [tik.explain :as explain]
@@ -68,7 +68,7 @@
   "cmd-status once the row cache is bound for its instant."
   [{:keys [pos opts]}]
   (let [s (the-store)
-        {:keys [id events state process roles missing-parents]}
+        {:keys [id events state process roles missing-parents uncredited]}
         (load-ticket s (first pos))
         t (eval-instant opts)
         reached (stage/effective-reached process events t roles)
@@ -108,6 +108,9 @@
               ;; must be able to tell a complete derivation from a
               ;; mid-sync one without parsing stderr
               :missing-parents missing-parents
+              ;; events the store does not credit stay in the log and
+              ;; contribute nothing (ADR 0055 point 6)
+              :uncredited (or uncredited [])
               :at (when (:at opts) t)}]
     (when-not (emit-data opts data)
      (println "ticket: " id)
@@ -127,6 +130,7 @@
       (println "log:    " (str "INCOMPLETE — " (count missing-parents)
                                " referenced ancestor(s) absent; this view"
                                " may show conflicts a complete log resolves")))
+    (print-uncredited uncredited)
     (when-let [deps (seq blocked)]
       (println "blocked:"
                (str/join ", "
@@ -201,7 +205,7 @@
 
 (defn cmd-explain [{:keys [pos opts]}]
   (let [s (the-store)
-        {:keys [events process roles state]} (load-ticket s (first pos))
+        {:keys [events process roles state uncredited]} (load-ticket s (first pos))
         t (eval-instant opts)
         reached (stage/effective-reached process events t roles)
         blocks (explain/explain process events t roles reached state)
@@ -211,10 +215,13 @@
         blocks (if-let [who (:actor opts)]
                  (explain/for-actor blocks roles who)
                  blocks)]
-    (when-not (emit-data opts blocks)
+    ;; an event the store does not credit is named after the blocks, as
+    ;; one more element, so a reader of the stage blocks is undisturbed
+    (when-not (emit-data opts (cond-> (vec blocks) (seq uncredited) (conj {:uncredited uncredited})))
       (if (seq blocks)
         (print (paint-explain (explain/render blocks)))
-        (println (no-frontier process reached))))))
+        (println (no-frontier process reached)))
+      (print-uncredited uncredited))))
 
 (defn cmd-causal
   "Which signed events made each reached stage true — forensics: the
@@ -243,10 +250,12 @@
 (defn cmd-log
   "The evidence timeline: stored events interleaved with DERIVED stage
   transitions, computed at render time from the evolve fold and never
-  stored — the one law applied to the UI's own furniture."
+  stored — the one law applied to the UI's own furniture. The timeline
+  holds the events derivation credits; every other event is named after
+  it with the reason it contributes nothing."
   [{:keys [pos opts]}]
   (let [s (the-store)
-        {:keys [events process roles]} (load-ticket s (first pos))
+        {:keys [events process roles uncredited]} (load-ticket s (first pos))
         timeline (:timeline (stage/evolve process events roles (now)))
         entries (for [[prev entry] (map vector (cons nil timeline) timeline)
                       :let [e (first (filter #(= (:event-id entry) (:event/id %))
@@ -261,7 +270,8 @@
         (println (str at) (name type) actor (pr-str body))
         (doseq [stage-id derived]
           (println (str at) "derived —"
-                   (str "stage " stage-id " became reachable")))))))
+                   (str "stage " stage-id " became reachable"))))
+      (print-uncredited uncredited))))
 
 (defn- cold-inbox-tickets
   "inbox-tickets for a one-shot command: settled? from the disk-cached

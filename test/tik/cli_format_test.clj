@@ -76,10 +76,10 @@
         t (Instant/parse "2026-01-01T00:00:00Z")
         parse-json (requiring-resolve 'cheshire.core/parse-string)]
     (h/seed-ticket! store {:ticket id :at t :title "json fodder"})
-    (store/append! store (event/assert-fact
-                          {:ticket id :actor "seb" :at (.plusSeconds t 1)
-                           :parents (tik.dag/heads (store/events store id))
-                           :path [:sev] :value :low}))
+    (h/sign-event! store (store/append! store (event/assert-fact
+                                               {:ticket id :actor "seb" :at (.plusSeconds t 1)
+                                                :parents (tik.dag/heads (store/events store id))
+                                                :path [:sev] :value :low})))
     (h/with-cli-root root
       (fn []
         (doseq [[cmd args] machine-invocations

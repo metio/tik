@@ -113,31 +113,11 @@
            :reached (set (:reached row))
            :blocks (vec (explain/explain process events t roles reached)))))
 
-(defn- copy-tree!
-  "Copy `src` (a file or directory) to `dest`, skipping symbolic links."
-  [^File src ^File dest]
-  (cond
-    (Files/isSymbolicLink (.toPath src)) nil
-    (.isDirectory src) (do (.mkdirs dest)
-                           (doseq [^File c (.listFiles src)]
-                             (copy-tree! c (io/file dest (.getName c)))))
-    (.isFile src) (do (io/make-parents dest) (io/copy src dest))))
-
-(defn- copy-store!
-  "A temp copy of the store at `root`."
-  [^File root]
-  (let [dest (h/temp-dir! "tik-dc-copy")]
-    (doseq [n ["tickets" "processes" "actors" "roles.edn" "signatures.edn" "pq-signers"]
-            :let [src (io/file root n)]
-            :when (.exists src)]
-      (copy-tree! src (io/file dest n)))
-    dest))
-
 (deftest cached-and-uncached-records-agree-on-every-fixture-ticket
   (doseq [^File d (concat [(io/file repo)]
                           (filter #(.isDirectory (io/file ^File % "tickets"))
                                   (.listFiles (io/file repo "corpus"))))
-          :let [root (copy-store! d)]]
+          :let [root (h/credited-copy! d)]]
     (testing (str d)
       (in-store
        root
@@ -164,7 +144,7 @@
   (doseq [^File d (concat [(io/file repo)]
                           (filter #(.isDirectory (io/file ^File % "tickets"))
                                   (.listFiles (io/file repo "corpus"))))
-          :let [root (copy-store! d)]]
+          :let [root (h/credited-copy! d)]]
     (testing (str d)
       (in-store
        root

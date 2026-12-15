@@ -226,7 +226,7 @@
     (testing name
       (is (= {} (store/inventory store)))
       (let [a (ge/ops->events [[:assert "seb" [:a] 1 10] [:assert "seb" [:b] 2 20]])
-            b [(h/seed-ticket! store {:at (java.time.Instant/parse "2026-01-01T00:00:00Z")})]
+            b [(h/seed-ticket! store {:at (java.time.Instant/parse "2026-01-01T00:00:00Z") :sign? false})]
             ta (:event/ticket (first a))
             tb (:event/ticket (first b))
             sc (str (:event/id (first a)) ".sig.aa")]

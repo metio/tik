@@ -121,8 +121,8 @@
   (concat
    (for [^File d (.listFiles (io/file repo "corpus"))
          :when (.isDirectory (io/file d "tickets"))]
-     [(str "corpus " (.getName d)) (copy-store! d)])
-   [["the repository's own store" (copy-store! (io/file repo))]
+     [(str "corpus " (.getName d)) (h/credited-copy! d)])
+   [["the repository's own store" (h/credited-copy! (io/file repo))]
     ["built file store" (:root (built-store! :file))]
     ["built sqlite store" (:root (built-store! :sqlite))]]))
 
@@ -430,6 +430,13 @@
     (is (= :tik.api/invalid-argument (api-type #(api/derive {} "aaaaaaaa"))))
     (is (= 1 api/version (:tik.api/version (api/open-store (doto (h/temp-dir!) (-> (io/file "tickets") .mkdirs)) {}))))))
 
+(def ^:private openssl-has-ml-dsa-87?
+  "Whether the host's openssl knows ML-DSA-87, through which babashka
+  checks the composite signatures derivation credits."
+  (delay (try (boolean (re-find #"(?i)ml-dsa-87"
+                                (:out (sh/sh "openssl" "list" "-signature-algorithms"))))
+              (catch Exception _ false))))
+
 (deftest babashka-loads-the-library-and-derives
   (let [{:keys [root ids]} (built-store! :file)
         r (apply sh/sh (concat (h/bb-command "--config" (str repo "/bb.edn") "-e"
@@ -439,9 +446,13 @@
                                                   "(prn (:ok? (api/verify-ticket (api/open-store \"" root "\") \""
                                                   (first ids) "\")))"))
                                [:dir repo :env (h/subprocess-env)]))]
-    (is (zero? (:exit r)) (:err r))
-    (is (= [(:current (api/derive (api/open-store root) (first ids))) true]
-           (mapv read-edn (str/split-lines (str/trim (:out r))))))))
+    (if @openssl-has-ml-dsa-87?
+      (do (is (zero? (:exit r)) (:err r))
+          (is (= [(:current (api/derive (api/open-store root) (first ids))) true]
+                 (mapv read-edn (str/split-lines (str/trim (:out r)))))))
+      (testing "without ML-DSA-87 babashka checks no composite signature, credits nothing and says so"
+        (is (not (zero? (:exit r))))
+        (is (str/includes? (:err r) "derives nothing") (:err r))))))
 
 ;; ------------------------------------------------------------ many tickets
 
