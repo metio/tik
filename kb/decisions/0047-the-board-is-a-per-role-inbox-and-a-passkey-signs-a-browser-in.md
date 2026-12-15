@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-12-02
 title: The served board is a per-role inbox derived by tik next's own code, and a user-verified passkey bound by the actor's signed attestation signs a browser in
 supersedes: null
@@ -10,7 +10,7 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-12-02. Not accepted. It is implemented in
+Proposed on 2026-12-02 and accepted by the maintainer on 2026-12-13. It is implemented in
 `tik.next` (`work`, `admits?`, `role-index`), `tik.board`,
 `tik.board-http`, `tik.webauthn` and `tik.passkey`, under ticket 3de6e7df
 of the metio store. The write path from the browser is not implemented;

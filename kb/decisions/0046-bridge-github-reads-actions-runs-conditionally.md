@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-12-01
 title: bridge github reads each repository's Actions runs with the ETag of its last sync and skips a repository that answers 304
 supersedes: null
@@ -10,7 +10,7 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-12-01. Not accepted. It is implemented as the
+Proposed on 2026-12-01 and accepted by the maintainer on 2026-12-13. It is implemented as the
 incremental sweep of the `:actions` source of `tik bridge github`
 (`tik.github-actions`, `tik.bridge-actions`), under ticket f0d9da85 of
 the metio store. Each choice names the alternatives and why it was

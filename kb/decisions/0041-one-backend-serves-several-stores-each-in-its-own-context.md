@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-11-27
 title: One tik backend serves several stores, each in its own context with its own key, actor, actors file, board and MCP token
 supersedes: null
@@ -10,7 +10,7 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-11-27. Not accepted. It is implemented in `tik
+Proposed on 2026-11-27 and accepted by the maintainer on 2026-12-13. It is implemented in `tik
 backend` under ticket 03ec81f1 of the metio store. Each choice below names
 the alternatives and why it was taken, ranked by security first, then
 extensibility and re-use, then performance.

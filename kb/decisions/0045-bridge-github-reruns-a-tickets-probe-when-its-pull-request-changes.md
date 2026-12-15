@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-12-01
 title: bridge github watches the pull requests of open tickets and re-runs each ticket's own probe when its pull request changes
 supersedes: null
@@ -10,7 +10,7 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-12-01. Not accepted. It is implemented as the `:pulls`
+Proposed on 2026-12-01 and accepted by the maintainer on 2026-12-13. It is implemented as the `:pulls`
 source of `tik bridge github` (`tik.github-pulls`, `tik.bridge-pulls`),
 under ticket 816531be of the metio store. Each choice names the
 alternatives and why it was taken, ranked by security first, then

@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-12-04
 title: an IMAP mailbox reads named folders and prefix patterns of its own account, resolved on every read, and IDLEs on its first folder while reading the others on every wake
 supersedes: null
@@ -10,7 +10,7 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-12-04. Not accepted. It is implemented under ticket
+Proposed on 2026-12-04 and accepted by the maintainer on 2026-12-13. It is implemented under ticket
 03439e68 of the metio store, in `tik.imap` and `tik.mailbox`. A mailbox
 of `bridge imap` reads several folders of one account from one config
 entry, so a provider that files plus-addressed mail into one folder per

@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-11-28
 title: tik.api reads, verifies and derives one ticket of a store in process, never writes, and judges signatures with the code tik verify runs
 supersedes: null
@@ -10,7 +10,7 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-11-28. Not accepted. It is implemented in `cli/tik/api.clj`
+Proposed on 2026-11-28 and accepted by the maintainer on 2026-12-13. It is implemented in `cli/tik/api.clj`
 under ticket f106aa78 of the metio store. Each choice names the
 alternatives, ranked by security first, then reuse, then performance.
 
