@@ -34,6 +34,16 @@
         ;; its consumers. Pure Java, so the native image carries what is
         ;; reachable; bb.edn omits it, as babashka signs through openssl
         org.bouncycastle/bcprov-jdk18on {:mvn/version "1.87"}}
+ ;; Google's mirror of Maven Central, under a name of its own so that
+ ;; tools.deps asks it after central and clojars. clj-watson looks up the
+ ;; latest version of every dependency with an advisory by reading
+ ;; maven-metadata.xml from these repositories, and it puts its own
+ ;; central and clojars over any of the same name. Central answers the
+ ;; shared CI runners with HTTP 429 at times; clojars then holds only a
+ ;; SNAPSHOT of jackson-core, so without a second source of central's
+ ;; metadata the lookup finds no version and the scan fails with a
+ ;; NullPointerException instead of a verdict.
+ :mvn/repos {"central-mirror" {:url "https://maven-central.storage-download.googleapis.com/maven2/"}}
  :aliases
  {;; the native binary's closed world: bb ships httpkit as a builtin,
   ;; the JVM/native build declares it; graal-build-time
