@@ -60,7 +60,7 @@ survives its own evidence; a derivation ages with it.
 
 ## Gating on a bundle
 
-Three flags turn re-derivation into a check a consumer's own CI can stand on:
+Four flags turn re-derivation into a check a consumer's own CI can stand on:
 
 ```sh
 tik rederive https://example.com/evidence.tgz \
@@ -105,6 +105,20 @@ with a token a key you pinned for that issuer signed. A subject ending in
 its `actors` file passes and says that no signer rests on a binding. A
 file without `:bindings`, or one that does not parse, is refused: a
 policy that says nothing would pass every bundle.
+
+**Pin the migration anchor.** A store that moved to composite signatures
+covers its earlier events through one anchor signed by a witness key
+(ADR 0055), and the witness key is one the bundle's own `actors` names.
+`--expect-anchor` takes the SHA-256 of the anchor file you trust,
+published outside the store:
+
+```sh
+tik rederive evidence.tgz --expect-anchor sha256-<64 hex>
+./verify.sh --expect-anchor sha256-<64 hex>
+```
+
+The bundle then fails unless that anchor travels and verifies, and no
+other anchor covers an event.
 
 ## In GitHub Actions
 

@@ -238,9 +238,14 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   not a failure — it grants nothing, and events are never deleted, so failing
   would trap a store forever. Evidence of forgery does fail.
 - `tik bundle <id> --out ev.tgz` — one ticket as a portable evidence bundle
-  (`tik-evidence-bundle` version 1): events, signatures, witness marks, key
-  bindings and their issuer keys, the pinned definition, `roles.edn`, and a
-  `verify.sh` that checks the lot with coreutils + `ssh-keygen`. Post-quantum
+  (`tik-evidence-bundle` version 2): events, signatures, witness marks, key
+  bindings and their issuer keys, the pinned definition, `roles.edn`, the
+  store's migration anchor under `anchors/`, and a `verify.sh` that checks
+  the lot with coreutils and OpenSSL 3.5 or later (`ssh-keygen` for SSHSIG
+  sidecars). Composite `.csig.` signatures (ADR 0055) must verify as their
+  event's actor through `actors`; `verify.sh` fails one it cannot check.
+  `verify.sh --expect-anchor <sha256>` and `rederive --expect-anchor` pin
+  the anchor, so only it covers events without a composite signature. Post-quantum
   sidecars travel with `pq-signers`; `verify.sh` checks them with OpenSSL 3.5
   or later and fails, rather than passes, where OpenSSL has no ML-DSA. A
   verdict from `tik review --batch` travels with the delegation that covers
@@ -254,6 +259,8 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   make it a gate for a consumer's CI — and belong together, because a bundle
   brings the rules that judged it, so a stage means something only once the
   reader pins WHICH definition (hence the full hash, no prefixes).
+  `--expect-anchor <sha256>` pins the migration anchor (fails unless that
+  anchor travels and a witness key signed it).
   `--expect-bindings <oidc.edn>` applies the reader's own `:bindings`
   policy: every key earned through an identity binding must come from an
   issuer and subject that file permits for the actor, with a token signed

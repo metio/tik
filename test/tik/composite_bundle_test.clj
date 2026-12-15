@@ -1,0 +1,312 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+(ns tik.composite-bundle-test
+  "The evidence bundle of format version 2 (ADR 0055 point 11): composite
+  `.csig.` signatures and the migration anchor travel, and `tik rederive`
+  and the bundle's own verify.sh check them, the script with OpenSSL
+  alone. verify.sh needs OpenSSL 3.5 or later for ML-DSA-87; on a host
+  without it every composite signature must fail rather than pass
+  unchecked, which is asserted instead."
+  (:require [clojure.java.io :as io]
+            [clojure.java.shell :as sh]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [tik.bundle :as bundle]
+            [tik.cli :as cli]
+            [tik.harness :as h]
+            [tik.migration-anchor :as anchor])
+  (:import (java.io File)
+           (java.nio.file Files OpenOption)
+           (java.time Instant)))
+
+(def ^:private repo (System/getProperty "user.dir"))
+
+(def ^:private openssl-has-ml-dsa-87?
+  "Whether the host's openssl knows ML-DSA-87, which verify.sh needs."
+  (delay (try (boolean (re-find #"(?i)ml-dsa-87"
+                                (:out (sh/sh "openssl" "list" "-signature-algorithms"))))
+              (catch Exception _ false))))
+
+(defn- tik!
+  "tik with `args` in this JVM against the store at `root`, as seb with
+  seb's composite key; throws unless it exits 0."
+  [root & args]
+  (let [r (h/with-cli-root root
+            #(cli/run-argv (into (mapv str args)
+                                 ["--actor" "seb" "--key" (:file (h/composite-key! "seb"))])))]
+    (when-not (zero? (:exit r))
+      (throw (ex-info (str "tik " (first args) " failed") r)))
+    r))
+
+(def ^:private anchored-at (Instant/parse "2026-12-15T10:00:00Z"))
+
+(defn- write-anchor!
+  "Write the anchor `body` into `dir` (a store root or a bundle), signed
+  with the composite key named `signer`; returns its bytes."
+  ^bytes [dir body signer]
+  (let [adir (doto (io/file dir anchor/directory) (.mkdirs))
+        stem (anchor/file-stem (:anchor/at body))
+        bytes (anchor/emit body)
+        {:keys [name signature]} (anchor/signed (:file (h/composite-key! signer)) stem bytes)]
+    (Files/write (.toPath (io/file adir (anchor/file-name (:anchor/at body)))) bytes
+                 ^"[Ljava.nio.file.OpenOption;" (make-array OpenOption 0))
+    (Files/write (.toPath (io/file adir name)) ^bytes signature
+                 ^"[Ljava.nio.file.OpenOption;" (make-array OpenOption 0))
+    bytes))
+
+(defn- store!
+  "A store with one support-request ticket, every event signed with seb's
+  composite key, a witness key in `actors`, and a migration anchor that
+  lists the ticket's newest event as verified for seb. Returns {:root :id
+  :tgz :anchored :digest}."
+  []
+  (let [root (h/temp-dir! "tik-composite-bundle")]
+    (io/copy (io/file repo "processes" "support-request.edn")
+             (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
+    (h/grant-composite! root "seb" "seb")
+    (spit (io/file root "actors")
+          (str (h/composite-actors-line "witness" "witness" ["tik-anchor" "tik-witness"]) "\n")
+          :append true)
+    (h/signs-no-definitions! root)
+    (let [id (str/trim (first (str/split-lines (:out (tik! root "new" "support-request"
+                                                           "--title" "composite evidence")))))
+          _ (tik! root "set" id "category=:billing" "severity=:low")
+          newest (->> (.listFiles (h/events-dir root id))
+                      (filter #(str/ends-with? (.getName ^File %) ".edn"))
+                      (map #(str/replace (.getName ^File %) #"\.edn$" ""))
+                      (remove #(str/includes? (slurp (io/file (h/events-dir root id) (str % ".edn")))
+                                              ":event/parents #{}"))
+                      sort first)
+          bytes (write-anchor! root
+                               (anchor/body anchored-at (str/join (repeat 64 "a"))
+                                            {newest {:verdict :verified :actor "seb"
+                                                     :key "SHA256:AAAA"}
+                                             (str "sha256-" (str/join (repeat 64 "0")))
+                                             {:verdict :unsigned}})
+                               "witness")
+          tgz (io/file root "evidence.tgz")]
+      (tik! root "bundle" id "--out" (str tgz))
+      {:root root :id id :tgz tgz :anchored newest :digest (anchor/digest bytes)})))
+
+(defn- unpacked
+  "The bundle of `store` unpacked into a fresh directory."
+  ^File [{:keys [tgz]}]
+  (let [dir (h/temp-dir! "tik-composite-bundle-dest")]
+    (bundle/untar-gz! tgz dir)
+    dir))
+
+(defn- events-dir
+  "The events directory of the bundle unpacked at `dir`."
+  ^File [dir]
+  (first (filter #(= "events" (.getName ^File %)) (file-seq (io/file dir "tickets")))))
+
+(defn- csig-of
+  "The composite signature sidecar of event `id` in the bundle at `dir`."
+  ^File [dir id]
+  (first (filter #(str/starts-with? (.getName ^File %) (str id ".csig."))
+                 (.listFiles (events-dir dir)))))
+
+(defn- flip!
+  "Flip one bit of the file `f` at byte `i`."
+  [^File f i]
+  (let [b (Files/readAllBytes (.toPath f))]
+    (aset-byte b i (unchecked-byte (bit-xor (aget b i) 1)))
+    (Files/write (.toPath f) b ^"[Ljava.nio.file.OpenOption;" (make-array OpenOption 0))))
+
+(defn- rederive
+  "The re-derivation of the bundle at `dir`, with the reader's `opts`."
+  ([dir] (rederive dir {}))
+  ([dir opts] (bundle/read-bundle dir (Instant/now) bundle/default-limits opts)))
+
+(defn- msgs
+  "The messages of the checks of `r` that pass, fail or note, by `kind`."
+  [r kind]
+  (let [pick (case kind :ok #(true? (:ok? %)) :bad #(false? (:ok? %)) :note :note?)]
+    (mapv :msg (filter pick (:checks r)))))
+
+(defn- verify-sh
+  "The bundle's own verify.sh run in `dir` with `args`."
+  [dir & args]
+  (apply sh/sh (concat ["sh" "./verify.sh"] args [:dir (str dir) :env (h/subprocess-env)])))
+
+(defn- one-of?
+  "Whether some string of `xs` matches `re`."
+  [re xs]
+  (boolean (some #(re-find re %) xs)))
+
+(deftest a_bundle_carries_composite_signatures_and_the_anchor
+  (let [store (store!)
+        dir (unpacked store)]
+    (testing "the manifest declares version 2"
+      (is (= 2 (:version (bundle/manifest dir)))))
+    (testing "the anchor and its witness signature travel"
+      (let [names (set (.list (io/file dir anchor/directory)))]
+        (is (contains? names (anchor/file-name anchored-at)))
+        (is (some #(str/includes? % ".csig.") names))))
+    (testing "every event carries its composite signature"
+      (is (every? #(csig-of dir (str/replace (.getName ^File %) #"\.edn$" ""))
+                  (filter #(str/ends-with? (.getName ^File %) ".edn")
+                          (.listFiles (events-dir dir))))))
+    (testing "re-derivation verifies each as its event's actor"
+      (let [r (rederive dir)]
+        (is (:verified? r) (pr-str (msgs r :bad)))
+        (is (one-of? #"verifies as seb \(composite\)" (msgs r :ok)))
+        (is (one-of? #"verifies as the witness witness" (msgs r :ok)))
+        (is (one-of? #"is unpinned" (msgs r :note)))
+        (is (one-of? #"event\(s\) carry a composite signature by their own actor" (msgs r :note)))
+        (is (not (one-of? #"credits them nothing" (msgs r :note))))))))
+
+(deftest rederive_fails_every_broken_composite_signature
+  (let [store (store!)]
+    (testing "a flipped byte"
+      (let [dir (unpacked store)]
+        (flip! (csig-of dir (:anchored store)) 10)
+        (let [r (rederive dir)]
+          (is (not (:verified? r)))
+          (is (one-of? #"does not verify as its event's actor \(seb\) under the key it names"
+                       (msgs r :bad))))))
+    (testing "a key actors registers for another actor"
+      (let [dir (unpacked store)
+            f (io/file dir "actors")]
+        (spit f (str/replace (slurp f) #"(?m)^seb namespaces" "eve namespaces"))
+        (let [r (rederive dir)]
+          (is (not (:verified? r)))
+          (is (one-of? #"registers for another actor" (msgs r :bad))))))
+    (testing "a key actors does not register"
+      (let [dir (unpacked store)
+            f (io/file dir "actors")]
+        (spit f (str/join "\n" (remove #(str/starts-with? % "seb ") (str/split-lines (slurp f)))))
+        (let [r (rederive dir)]
+          (is (not (:verified? r)))
+          (is (one-of? #"names a key actors does not register" (msgs r :bad))))))))
+
+(deftest the_anchor_covers_what_it_lists_and_only_when_a_witness_signed_it
+  (let [store (store!)
+        stem (anchor/file-stem anchored-at)
+        stripped (fn []
+                   (let [dir (unpacked store)]
+                     (io/delete-file (csig-of dir (:anchored store)))
+                     dir))]
+    (testing "an event without a composite signature is covered by the anchor"
+      (let [r (rederive (stripped))]
+        (is (:verified? r) (pr-str (msgs r :bad)))
+        (is (one-of? #"1 event\(s\) are covered by the migration anchor" (msgs r :note)))))
+    (testing "pinned by its digest"
+      (let [r (rederive (stripped) {:anchor (:digest store)})]
+        (is (:verified? r) (pr-str (msgs r :bad)))
+        (is (one-of? #"the anchor you pinned" (msgs r :ok)))
+        (is (one-of? #"covered by the migration anchor" (msgs r :note)))))
+    (testing "a pin the bundle does not carry fails, and the anchor credits nothing"
+      (let [r (rederive (stripped) {:anchor (str/join (repeat 64 "b"))})]
+        (is (not (:verified? r)))
+        (is (one-of? #"you pinned the anchor" (msgs r :bad)))
+        (is (one-of? #"1 event\(s\) carry no composite signature" (msgs r :note)))))
+    (testing "an anchor signed by an actor key"
+      (let [dir (stripped)]
+        (doseq [^File f (.listFiles (io/file dir anchor/directory))
+                :when (str/includes? (.getName f) ".csig.")]
+          (io/delete-file f))
+        (let [body (anchor/read-anchor stem (Files/readAllBytes
+                                             (.toPath (io/file dir anchor/directory
+                                                               (anchor/file-name anchored-at)))))]
+          (write-anchor! dir (:body body) "seb"))
+        (let [r (rederive dir)]
+          (is (not (:verified? r)))
+          (is (one-of? #"does not grant tik-anchor as a witness key" (msgs r :bad)))
+          (is (one-of? #"credits them nothing" (msgs r :note))))))
+    (testing "a witness key that may also sign events"
+      (let [dir (stripped)
+            f (io/file dir "actors")]
+        (spit f (str/replace (slurp f) "namespaces=\"tik-anchor,tik-witness\""
+                             "namespaces=\"tik-anchor,tik-event,tik-witness\""))
+        (let [r (rederive dir)]
+          (is (not (:verified? r)))
+          (is (one-of? #"does not grant tik-anchor as a witness key" (msgs r :bad))))))
+    (testing "an altered anchor"
+      (let [dir (stripped)
+            f (io/file dir anchor/directory (anchor/file-name anchored-at))]
+        (spit f (str/replace (slurp f) "SHA256:AAAA" "SHA256:AAAB"))
+        (let [r (rederive dir)]
+          (is (not (:verified? r)))
+          (is (one-of? #"does not verify under the key it names" (msgs r :bad))))))
+    (testing "an anchor under another instant's name"
+      (let [dir (stripped)]
+        (doseq [^File f (.listFiles (io/file dir anchor/directory))]
+          (.renameTo f (io/file (.getParentFile f)
+                                (str/replace (.getName f) stem "2026-12-16T10:00:00Z"))))
+        (let [r (rederive dir)]
+          (is (not (:verified? r)))
+          (is (one-of? #"is named 2026-12-16T10:00:00Z but made at" (msgs r :bad))))))))
+
+(deftest a_reader_declines_a_version_it_does_not_know
+  (let [dir (unpacked (store!))]
+    (spit (io/file dir bundle/manifest-name) "{:bundle/format \"tik-evidence-bundle\" :bundle/version 3}\n")
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"declares \"tik-evidence-bundle\" version 3"
+                          (rederive dir)))))
+
+(deftest verify_sh_checks_composite_signatures_with_openssl
+  (let [store (store!)]
+    (if-not @openssl-has-ml-dsa-87?
+      (testing "without ML-DSA-87 in openssl, a composite signature fails"
+        (let [r (verify-sh (unpacked store))]
+          (is (= 1 (:exit r)))
+          (is (re-find #"needs OpenSSL 3\.5 or later \(ML-DSA-87\)" (:out r)) (:out r))))
+      (do
+        (testing "honest bytes pass, and agree with rederive"
+          (let [dir (unpacked store)
+                r (verify-sh dir)]
+            (is (zero? (:exit r)) (:out r))
+            (is (re-find #"verifies as seb \(composite\)" (:out r)))
+            (is (re-find #"verifies as the witness witness" (:out r)))
+            (is (re-find #"is unpinned" (:out r)))))
+        (doseq [[half at] [["ML-DSA-87" (constantly 10)]
+                           ["ECDSA P-384" #(- (.length ^File %) 5)]]]
+          (testing (str "a flipped byte in the " half " half fails")
+            (let [dir (unpacked store)
+                  sig (csig-of dir (:anchored store))]
+              (flip! sig (at sig))
+              (let [r (verify-sh dir)]
+                (is (= 1 (:exit r)))
+                (is (re-find #"does not verify as its event's actor \(seb\)" (:out r)) (:out r))))))
+        (testing "a key registered for another actor fails"
+          (let [dir (unpacked store)
+                f (io/file dir "actors")]
+            (spit f (str/replace (slurp f) #"(?m)^seb namespaces" "eve namespaces"))
+            (let [r (verify-sh dir)]
+              (is (= 1 (:exit r)))
+              (is (re-find #"registers for another actor" (:out r)) (:out r)))))
+        (testing "the anchor covers an event without a composite signature"
+          (let [dir (unpacked store)]
+            (io/delete-file (csig-of dir (:anchored store)))
+            (let [r (verify-sh dir)]
+              (is (zero? (:exit r)) (:out r))
+              (is (re-find #"1 event\(s\) are covered by the migration anchor" (:out r)) (:out r)))
+            (let [r (verify-sh dir "--expect-anchor" (str "sha256-" (:digest store)))]
+              (is (zero? (:exit r)) (:out r))
+              (is (re-find #"the anchor you pinned" (:out r))))
+            (let [r (verify-sh dir "--expect-anchor" (str/join (repeat 64 "b")))]
+              (is (= 1 (:exit r)))
+              (is (re-find #"you pinned the anchor" (:out r)))
+              (is (re-find #"credits them nothing" (:out r))))))
+        (testing "a witness key that may also sign events fails the anchor"
+          (let [dir (unpacked store)
+                f (io/file dir "actors")]
+            (spit f (str/replace (slurp f) "namespaces=\"tik-anchor,tik-witness\""
+                                 "namespaces=\"tik-anchor,tik-event,tik-witness\""))
+            (let [r (verify-sh dir)]
+              (is (= 1 (:exit r)))
+              (is (re-find #"does not grant tik-anchor as a witness key" (:out r)) (:out r)))))
+        (testing "an altered anchor fails"
+          (let [dir (unpacked store)
+                f (io/file dir anchor/directory (anchor/file-name anchored-at))]
+            (spit f (str/replace (slurp f) "SHA256:AAAA" "SHA256:AAAB"))
+            (let [r (verify-sh dir)]
+              (is (= 1 (:exit r)))
+              (is (re-find #"does not verify under the key it names" (:out r)) (:out r)))))))))
+
+(deftest verify_sh_refuses_a_pin_that_is_no_digest
+  (let [dir (unpacked (store!))]
+    (doseq [pin ["abc" (str/join (repeat 64 "G"))]]
+      (let [r (verify-sh dir "--expect-anchor" pin)]
+        (is (= 2 (:exit r)))
+        (is (re-find #"full SHA-256" (:out r)))))))

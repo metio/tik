@@ -402,12 +402,13 @@
   tik bundle <id> [--out file.tgz]              ONE ticket as a portable evidence
                                                 bundle: events, signatures, witness
                                                 marks, pinned ruleset, verify.sh —
-                                                checkable with coreutils + ssh-keygen,
+                                                checkable with coreutils + openssl,
                                                 no tik required
   tik rederive <bundle.tgz|dir|url> [--edn]     the other half: check a bundle and
               [--expect-stage :a,:b]            recompute what its facts imply under
               [--expect-definition sha256-…]    the rules it pinned. verify.sh proves
               [--expect-bindings oidc.edn]      the bytes; this says what they add up
+              [--expect-anchor <sha256>]
                                                 to, at the instant you ask. The
                                                 expectations make it a gate for a
                                                 consumer's CI. Stage and definition
@@ -418,7 +419,9 @@
                                                 which CI subjects may stand behind a
                                                 bound key, by your policy and the
                                                 issuer keys in jwks/ beside it rather
-                                                than the supplier's. --serve does the same over
+                                                than the supplier's. An anchor pin
+                                                credits history only through the
+                                                migration anchor you name. --serve does the same over
                                                 HTTP, per request, including a badge
                                                 that names the derivation rather than
                                                 grading it
@@ -480,7 +483,7 @@
   in the store has earned the stricter reading of its arguments."
   #{"accept" "accept-trust" "actor" "all" "anchor" "apply" "assets" "at" "audience" "batch" "body" "by" "changed"
     "as" "client-id" "command" "config" "credential" "delivery" "derived-from" "dry-run" "edn"
-    "expect-bindings" "expect-definition" "expect-stage" "facts" "force"
+    "expect-anchor" "expect-bindings" "expect-definition" "expect-stage" "facts" "force"
     "format" "from" "github" "help" "hidden" "host" "intro" "issuer" "jwks" "jwks-url"
     "key"
     "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "origin" "out" "params" "parent" "parent-title"

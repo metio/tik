@@ -637,6 +637,72 @@ Decided in this ticket, most secure first:
 
 kajero still serves briko's SSHSIG manifests; a composite format for
 briko, which kajero could share with tik, is left to briko.
+### Ticket 6: the bundle and its verify.sh (2026-12-15)
+
+The evidence bundle is `tik-evidence-bundle` version 2 (ADR 0025). It
+carries every `.csig.` sidecar of its events, the `.csig.` sidecars of the
+bindings and delegations under `identity/`, and the store's `anchors/`
+directory whole. `tik rederive` and `verify.sh` check each `.csig.`
+sidecar as `tik verify` does: the key its name names is registered once in
+`actors`, for the event's own actor, with `tik-event`, and both halves
+verify. A key `actors` does not register still counts through a trusted
+delegation that names it, and a delegation is trusted through a composite
+signature by its actor as well as an SSHSIG one, except where
+`delegation.edn` requires a touch. A reader declines a bundle that
+declares a version it does not know.
+
+`verify.sh` verifies with OpenSSL 3.5 or later as point 11 says: it builds
+`M'` with `openssl dgst -sha512 -binary`, wraps each half of the key in its
+SubjectPublicKeyInfo with `printf`, verifies the ML-DSA-87 half with
+`openssl pkeyutl -verify -rawin -pkeyopt hexcontext-string:<label>` and the
+P-384 half with `openssl dgst -sha384 -verify` against a PEM key, and fails
+a signature when the host's OpenSSL lists no ML-DSA-87. It reads composite
+`actors` lines by the rules of `tik.composite-key`: exact namespaces from
+the closed set, canonical base64 of 2689 bytes with an uncompressed P-384
+point, and no key named on two lines.
+
+The migration anchor is defined here, in `tik.migration-anchor`, so that
+ticket 7 writes what both verifiers read. `anchors/<instant>.edn` is the
+canonical EDN of `{:anchor/actors :anchor/at :anchor/events
+:anchor/format 1}`, named by its own `:anchor/at`; `:anchor/events` maps
+every event id to `{:verdict :verified :actor :key}`, `{:verdict
+:unsigned}` or `{:verdict :failed}`. A witness key signs the file's bytes
+under `tik-anchor` as `anchors/<instant>.csig.<fingerprint>`.
+
+Decided in this ticket, most secure first:
+
+- An anchor signature counts only from a witness key: one `actors` grants
+  `tik-anchor` and nothing outside `tik-anchor` and `tik-witness`, as
+  point 9 defines it, so a key that also signs events cannot anchor.
+- An anchor's verdicts count only once its witness signatures all verify,
+  and at least one travels. A reader that pins an anchor
+  (`--expect-anchor`, on `verify.sh` and `tik rederive`) fails the bundle
+  unless that anchor travels and verifies, and no other anchor covers an
+  event; without a pin, every verifying anchor covers and both verifiers
+  say that it is unpinned.
+- An event that neither a composite signature nor an anchor covers is a
+  note naming how many there are, not a failure: its bytes still are what
+  they claim, and what it contributes to a derivation is ticket 10's to
+  decide. A composite signature that travels and fails is a failure, as an
+  SSHSIG one is.
+- One map keyed by event id lists every ticket's events, since an event
+  id commits to its ticket; both verifiers find an event's verdict
+  without parsing per-ticket structure, and the canonical bytes put the
+  whole anchor on one line so `verify.sh` reads a verdict with one `grep`.
+  A verdict's actor is a principal and its key a token of base64 and
+  `:._-`, so neither ever needs escaping. The sorted line format of
+  research question q29 (kajero a9437be1) was not adopted: the anchor stays
+  the `anchors/<instant>.edn` point 8 names, and how derivation reads it
+  fast is ticket 10's.
+- SSHSIG `.sig.` sidecars are still checked beside the composite ones,
+  together with ADR 0036's `.pqsig.`, `.pqwitness.` and `signatures.edn`;
+  ticket 11 removes them. Definitions, witness marks and bindings stay on
+  SSHSIG until ticket 5.
+
+On the Mac mini, whose `openssl` is LibreSSL 3.3.6, `verify.sh`'s `M'`
+was checked byte for byte against `briko.composite/message-representative`
+and its P-384 half against signatures briko made, under `sh` and `dash`;
+the ML-DSA-87 half runs where OpenSSL 3.5 does, as in CI.
 
 ### The ECDSA nonce
 

@@ -137,7 +137,11 @@
   `--expect-bindings <oidc.edn>` adds the reader's own binding policy:
   every key the bundle earned through an identity binding must have
   been bound by an issuer and subject that file permits, with a token a
-  key in the `jwks/` beside it signed."
+  key in the `jwks/` beside it signed.
+
+  `--expect-anchor <sha256>` pins the migration anchor (ADR 0055 point
+  9): the bundle fails unless it carries a verifying anchor with that
+  digest, and no other anchor credits an event."
   [{:keys [pos opts]}]
   (if (:serve opts)
     ;; the listener is tik-server's; the tik binary hands this form to it
@@ -149,11 +153,15 @@
                     :stages (when-let [s (:expect-stage opts)]
                               (remove str/blank? (str/split (str s) #",")))}
           policy (some-> (:expect-bindings opts) read-policy)
+          anchor (when-let [a (:expect-anchor opts)]
+                   (try (bundle/parse-expected-anchor a)
+                        (catch clojure.lang.ExceptionInfo e (die (ex-message e)))))
           fetched (when (str/starts-with? src "https://")
                     (try (fetch! src)
                          (catch clojure.lang.ExceptionInfo e
                            (die (ex-message e)))))
-          result (try (bundle/read-bundle (or fetched src) (now))
+          result (try (bundle/read-bundle (or fetched src) (now) bundle/default-limits
+                                          {:anchor anchor})
                       (catch clojure.lang.ExceptionInfo e
                         (die (str "not a readable evidence bundle: "
                                   (ex-message e))))

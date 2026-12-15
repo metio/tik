@@ -257,10 +257,9 @@
 (defn sshsig!
   "Sign every event of ticket `id` in the file store at `root` with the
   OpenSSH key `ssh-key` too, as each event's own actor, through `tik
-  sign`. The bundle's verify.sh and `tik rederive` count only SSHSIG
-  signatures until ADR 0055 ticket 6, so a fixture that asks them about
-  authorship adds these beside the composite ones. Given `actor`, only
-  that actor's events are signed."
+  sign`, for a fixture about the SSHSIG checks that `tik verify`, `tik
+  rederive` and the bundle's verify.sh still run beside the composite
+  ones. Given `actor`, only that actor's events are signed."
   ([root id ssh-key]
    (doseq [a (distinct (keep :event/actor (store/events (fstore/file-store (str root))
                                                         (parse-uuid (str id)))))]
