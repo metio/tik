@@ -21,6 +21,8 @@ import ci_changes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "verify.yml"
+# The jobs a pull request skips; the merge queue runs them before main moves.
+MERGE_QUEUE_ONLY = {"tla", "lean", "process-tests", "evidence", "native-smoke", "native-builds", "image"}
 
 
 def running(paths: list[str]) -> set[str]:
@@ -96,11 +98,19 @@ class Workflow(unittest.TestCase):
                 text,
                 job,
             )
+            prefix = "github.event_name != 'pull_request' && " if job in MERGE_QUEUE_ONLY else ""
             self.assertRegex(
                 text,
-                rf"\n  {re.escape(job)}:\n(?:    .*\n)*?    if: needs\.changes\.outputs\.{re.escape(job)} == 'true'\n",
+                rf"\n  {re.escape(job)}:\n(?:    .*\n)*?    if: {re.escape(prefix)}needs\.changes\.outputs\.{re.escape(job)} == 'true'\n",
                 job,
             )
+
+    def test_pull_requests_run_only_the_clojure_gates_and_lint(self):
+        self.assertEqual(set(ci_changes.JOBS) - MERGE_QUEUE_ONLY, {"clojure", "lint"})
+
+    def test_the_merge_queue_builds_no_macos_binaries(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertRegex(text, r"\n  native-builds:\n(?:    .*\n)*?    with:\n      darwin: false\n")
 
     def test_verify_waits_for_changes(self):
         text = WORKFLOW.read_text(encoding="utf-8")
