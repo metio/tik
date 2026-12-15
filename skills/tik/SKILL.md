@@ -237,6 +237,15 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   binding grants it (rung 2). A binding whose issuer nobody pinned is a note,
   not a failure — it grants nothing, and events are never deleted, so failing
   would trap a store forever. Evidence of forgery does fail.
+- `tik migrate composite [--dry-run] [--edn]` — ADR 0055's migration
+  anchor, `anchors/<instant>.edn`: every event no composite signature by
+  its own actor covers, with its SSHSIG verdict (`:verified` with actor
+  and key fingerprint, `:unsigned`, `:failed`). It first lists every
+  ticket whose stages change once only covered events count;
+  `--dry-run` stops there. Signing takes a witness key in `TIK_KEY`
+  (`actors` grants it `tik-anchor` and nothing beyond `tik-witness`),
+  and the command prints the digest readers pin with `tik verify
+  --expect-anchor <sha256>` or `:anchor` in their `stores.edn` entry.
 - `tik bundle <id> --out ev.tgz` — one ticket as a portable evidence bundle
   (`tik-evidence-bundle` version 2): events, signatures, witness marks, key
   bindings and their issuer keys, the pinned definition, `roles.edn`, the

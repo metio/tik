@@ -25,6 +25,7 @@
             [tik.inspect :as inspect]
             [tik.keys :as key-cmd]
             [tik.linting :as linting]
+            [tik.migrate :as migrate]
             [tik.passkey :as passkey]
             [tik.query :as query]
             [tik.rederive :as rederive]
@@ -313,8 +314,21 @@
                                                 dry-run by default, verify stays PASS,
                                                 only historical --at degrades
   tik verify [<id>] [--changed]                 the verify ladder; no id = whole store
-                                                (--changed: skip unchanged heads —
-                                                drift check, not the full audit)
+             [--expect-anchor <sha256>]         (--changed: skip unchanged heads —
+                                                drift check, not the full audit;
+                                                --expect-anchor, or :anchor in the
+                                                store's entry of stores.edn, pins the
+                                                migration anchor: it must be in the
+                                                store with a verifying witness
+                                                signature, and no other anchor counts)
+  tik migrate composite [--dry-run] [--edn]     ADR 0055: judge every event no composite
+                                                signature covers by its SSHSIG signature
+                                                and write anchors/<instant>.edn with each
+                                                verdict, signed by the witness key TIK_KEY
+                                                names; first lists every ticket whose
+                                                stages change once only covered events
+                                                count (--dry-run: only that) and prints
+                                                the digest readers pin
   tik root [--witness] [--anchor]               ONE hash committing to the entire
                                                 store; --witness countersigns it;
                                                 --anchor adds a third-party timestamp
@@ -627,6 +641,7 @@
       "work"    (workcmd/cmd-work parsed)
       "witness" (audit/cmd-witness parsed)
       "anchor"  (audit/cmd-anchor parsed)
+      "migrate" (migrate/cmd-migrate parsed)
       "agent"   (agent/cmd-agent parsed)
       "process" (admin/cmd-process parsed)
       "review"  (review/cmd-review parsed)

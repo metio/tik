@@ -14,7 +14,9 @@
   store a tik server serves (`:url`), the organisation it belongs to and
   the actor this host acts as in it. For a store on disk, `:key`,
   `:mcp-token-file` and `:board` are read only by `tik-server backend`, which
-  serves the stores its config names from here.
+  serves the stores its config names from here. `:anchor`, the hex SHA-256
+  of the store's migration anchor (ADR 0055 point 9), pins that anchor for
+  `tik verify` as `--expect-anchor` does.
 
   A store named by `:url` is opened through its replica, the same
   directory a URL in TIK_ROOT stands for (tik.replica-store
@@ -45,7 +47,7 @@
   "A store name: it becomes the URL path /s/<name>/ of a backend."
   #"[a-z0-9][a-z0-9._-]{0,62}")
 
-(def ^:private entry-keys #{:root :url :org :actor :key :mcp-token-file :board})
+(def ^:private entry-keys #{:root :url :org :actor :key :mcp-token-file :board :anchor})
 
 (defn path
   "Where this host's registry lies."
@@ -110,7 +112,10 @@
         (conj (str p ": needs :org, the organisation the store belongs to"))
 
         (not (identity/principal? (:actor e)))
-        (conj (str p ": needs :actor, a principal of letters, digits and ._@+-"))))))
+        (conj (str p ": needs :actor, a principal of letters, digits and ._@+-"))
+
+        (and (contains? e :anchor) (not (and (string? (:anchor e)) (re-matches #"[0-9a-f]{64}" (:anchor e)))))
+        (conj (str p ": :anchor must be the migration anchor's SHA-256, 64 lower-case hex characters"))))))
 
 (defn canonical-root
   "The canonical path of a store root as written, with a leading ~ expanded."
