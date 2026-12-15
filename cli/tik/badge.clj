@@ -280,7 +280,7 @@ footer{margin-top:3rem;color:var(--dim);font-size:.9rem;
          "<pre>"
          (when source (str "curl -LO " (esc source) "\n"))
          "mkdir bundle &amp;&amp; tar xzf &lt;bundle&gt;.tgz -C bundle &amp;&amp; cd bundle\n"
-         "./verify.sh          # coreutils + ssh-keygen: are the bytes genuine?\n"
+         "./verify.sh          # coreutils + openssl: are the bytes genuine?\n"
          "tik rederive .       # and what do they add up to, right now?"
          "</pre>"
 
