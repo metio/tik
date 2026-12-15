@@ -238,7 +238,7 @@
         ours (new-ticket! root "written through the server")
         r (export! root)]
     (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
-    (is (= 1 (:taken r)) (pr-str r))
+    (is (= 2 (:taken r)) "the remote's event and its signature")
     (is (.isDirectory (h/events-dir root theirs)))
     (is (.isDirectory (h/events-dir root ours)))
     (is (= (git! root "rev-parse" "HEAD") (git! remote "rev-parse" "main")))
