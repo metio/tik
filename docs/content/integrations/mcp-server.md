@@ -237,7 +237,8 @@ A message is one JSON object of at most 1 MiB in valid UTF-8, read
 strictly: a key named twice, text after the value or invalid UTF-8
 answers a parse error (`-32700`) whose `data.rule` names the rule,
 without quoting the input. Over HTTP a body over the limit answers
-`413`; over stdio a longer line answers `-32700`, is refused without
+`413`, and a request whose bearer token or connection assertion does not
+hold answers `401` before any of its body is read; over stdio a longer line answers `-32700`, is refused without
 being held in memory, and the next line is read as usual. A request
 without `"jsonrpc": "2.0"`, a string method and a string or integer
 `id` answers `-32600`, an unknown method `-32601`, and an unknown tool

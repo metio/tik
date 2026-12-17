@@ -10,9 +10,9 @@
             [briko.json]
             [cheshire.core]
             [cheshire.factory]
-            [org.httpkit.server]
             [tik.cache-row]
             [tik.cli-core :refer [process-exit!]]
+            [tik.http-jetty]
             [tik.self :as self]
             [tik.server :as server]
             [tik.store.sqlite-jdbc]
@@ -25,5 +25,5 @@
   [& args]
   (self/verify-cli-build!)
   (server/run (vec args))
-  ;; httpkit's thread pool (serve) is non-daemon
+  ;; the HTTP front end's threads (serve) are non-daemon
   (if (= "serve" (first args)) (flush) (process-exit! 0)))

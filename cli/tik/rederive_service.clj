@@ -25,6 +25,7 @@
             [tik.badge :as badge]
             [tik.bundle :as bundle]
             [tik.cli-core :refer [die now]]
+            [tik.http-front :as front]
             [tik.rederive :as rederive])
   (:import (java.io File)
            (java.nio.charset StandardCharsets)
@@ -196,8 +197,7 @@
   "rederive [--port N] [--host H]: serve `tik rederive` over HTTP until
   killed, on --host (the loopback unless given) and --port (7788)."
   [{:keys [opts]}]
-  (let [run-server (requiring-resolve 'org.httpkit.server/run-server)
-        port (if-let [p (:port opts)]
+  (let [port (if-let [p (:port opts)]
                (or (parse-long (str p))
                    (die (str "rederive --port must be a number, got " p)))
                7788)
@@ -205,7 +205,9 @@
                (cond (nil? h) default-host
                      (and (string? h) (not (str/blank? h))) h
                      :else (die "rederive --host needs an address, such as 0.0.0.0")))]
-    (run-server handler {:ip host :port port :max-body (* 64 1024 1024)})
+    ;; the service derives bundles for anybody, so every request may send
+    ;; the largest bundle it reads
+    (front/run-server handler {:host host :port port :body-limit front/max-body-bytes})
     (println (str "tik rederive live at http://" (if (str/includes? host ":") (str "[" host "]") host) ":" port
                   "  (stateless; ctrl-c stops)"))
     (println "  POST /rederive          a bundle as the body -> EDN")

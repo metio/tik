@@ -66,6 +66,7 @@
             [clojure.string :as str]
             [tik.cli-core :as core]
             [tik.context :as context]
+            [tik.http-front :as front]
             [tik.mcp-auth :as mcp-auth]
             [tik.self :as self]
             [tik.skills :as skills]
@@ -586,7 +587,10 @@
   deadline passes."
   ([cfg] (http-endpoint cfg nil))
   ([{:keys [ctx origin] :as cfg} overrides]
-   (let [guard (endpoint-guard cfg)
+   (let [admit (endpoint-guard cfg)
+         ;; an admitted request may send a whole message; nothing of a
+         ;; refused one is read past the front end's small limit
+         guard (fn [request] (or (admit request) (front/allow-body! request (inc max-message-bytes))))
          {:keys [sessions inflight] :as opts} (merge (options ctx) {:origin origin} overrides)]
      (http/handler (server opts)
                    (cond-> {:guard guard
