@@ -27,16 +27,22 @@
                                 (:out (sh/sh "openssl" "list" "-signature-algorithms"))))
               (catch Exception _ false))))
 
-(defn- tik!
+(defn- tik-with!
   "tik with `args` in this JVM against the store at `root`, as seb with
-  seb's composite key; throws unless it exits 0."
-  [root & args]
+  the composite key named `signer`; throws unless it exits 0."
+  [signer root & args]
   (let [r (h/with-cli-root root
             #(cli/run-argv (into (mapv str args)
-                                 ["--actor" "seb" "--key" (:file (h/composite-key! "seb"))])))]
+                                 ["--actor" "seb" "--key" (:file (h/composite-key! signer))])))]
     (when-not (zero? (:exit r))
       (throw (ex-info (str "tik " (first args) " failed") r)))
     r))
+
+(defn- tik!
+  "tik with `args` against the store at `root`, as seb with seb's
+  composite key."
+  [root & args]
+  (apply tik-with! "seb" root args))
 
 (def ^:private anchored-at (Instant/parse "2026-12-15T10:00:00Z"))
 
@@ -56,7 +62,8 @@
 
 (defn- store!
   "A store with one support-request ticket, every event signed with seb's
-  composite key, a witness key in `actors`, and a migration anchor that
+  composite key, its definition published with seb's composite publisher
+  key, its head marked by a witness key, and a migration anchor that
   lists the ticket's newest event as verified for seb. Returns {:root :id
   :tgz :anchored :digest}."
   []
@@ -65,12 +72,15 @@
              (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
     (h/grant-composite! root "seb" "seb")
     (spit (io/file root "actors")
-          (str (h/composite-actors-line "witness" "witness" ["tik-anchor" "tik-witness"]) "\n")
+          (str (h/composite-actors-line "witness" "witness" ["tik-anchor" "tik-witness"]) "\n"
+               (h/composite-actors-line "seb" "publisher" ["tik-process"]) "\n")
           :append true)
     (h/signs-no-definitions! root)
+    (tik-with! "publisher" root "process" "sign" "support-request")
     (let [id (str/trim (first (str/split-lines (:out (tik! root "new" "support-request"
                                                            "--title" "composite evidence")))))
           _ (tik! root "set" id "category=:billing" "severity=:low")
+          _ (tik-with! "witness" root "witness" id)
           newest (->> (.listFiles (h/events-dir root id))
                       (filter #(str/ends-with? (.getName ^File %) ".edn"))
                       (map #(str/replace (.getName ^File %) #"\.edn$" ""))
@@ -105,6 +115,18 @@
   ^File [dir id]
   (first (filter #(str/starts-with? (.getName ^File %) (str id ".csig."))
                  (.listFiles (events-dir dir)))))
+
+(defn- mark-of
+  "The witness mark in the bundle at `dir`."
+  ^File [dir]
+  (first (filter #(str/includes? (.getName ^File %) ".cwitness.")
+                 (.listFiles (events-dir dir)))))
+
+(defn- publication-of
+  "The composite publication of the definition in the bundle at `dir`."
+  ^File [dir]
+  (first (filter #(str/includes? (.getName ^File %) ".csig.")
+                 (.listFiles (io/file dir "processes" "by-hash")))))
 
 (defn- flip!
   "Flip one bit of the file `f` at byte `i`."
@@ -143,6 +165,9 @@
       (let [names (set (.list (io/file dir anchor/directory)))]
         (is (contains? names (anchor/file-name anchored-at)))
         (is (some #(str/includes? % ".csig.") names))))
+    (testing "the head's witness mark and the definition's publication travel"
+      (is (mark-of dir))
+      (is (publication-of dir)))
     (testing "every event carries its composite signature"
       (is (every? #(csig-of dir (str/replace (.getName ^File %) #"\.edn$" ""))
                   (filter #(str/ends-with? (.getName ^File %) ".edn")
@@ -152,6 +177,7 @@
         (is (:verified? r) (pr-str (msgs r :bad)))
         (is (one-of? #"verifies as seb \(composite\)" (msgs r :ok)))
         (is (one-of? #"verifies as the witness witness" (msgs r :ok)))
+        (is (one-of? #"witnessed by witness at .* with a composite key" (msgs r :ok)))
         (is (one-of? #"is unpinned" (msgs r :note)))
         (is (one-of? #"event\(s\) carry a composite signature by their own actor" (msgs r :note)))
         (is (not (one-of? #"credits them nothing" (msgs r :note))))))))
@@ -258,6 +284,8 @@
             (is (zero? (:exit r)) (:out r))
             (is (re-find #"verifies as seb \(composite\)" (:out r)))
             (is (re-find #"verifies as the witness witness" (:out r)))
+            (is (re-find #"witnessed by witness at .* with a composite key" (:out r)))
+            (is (re-find #"publishes the definition as seb \(composite\)" (:out r)))
             (is (re-find #"is unpinned" (:out r)))))
         (doseq [[half at] [["ML-DSA-87" (constantly 10)]
                            ["ECDSA P-384" #(- (.length ^File %) 5)]]]
@@ -296,6 +324,27 @@
             (let [r (verify-sh dir)]
               (is (= 1 (:exit r)))
               (is (re-find #"does not grant tik-anchor as a witness key" (:out r)) (:out r)))))
+        (testing "a redated witness mark fails"
+          (let [dir (unpacked store)
+                f (mark-of dir)]
+            (spit f (str/replace (slurp f) #"#inst \"[^\"]*\"" "#inst \"2020-01-01T00:00:00Z\""))
+            (let [r (verify-sh dir)]
+              (is (= 1 (:exit r)))
+              (is (re-find #"cwitness\.[0-9a-f]{64} does not verify under the key it names" (:out r)) (:out r)))))
+        (testing "a mark renamed off its head fails"
+          (let [dir (unpacked store)
+                f (mark-of dir)]
+            (.renameTo f (io/file (.getParentFile f) (str/replace (.getName f) #"^sha256-[0-9a-f]{64}" (str "sha256-" (str/join (repeat 64 "1"))))))
+            (let [r (verify-sh dir)]
+              (is (= 1 (:exit r)))
+              (is (re-find #"is not a witness mark over this head" (:out r)) (:out r)))))
+        (testing "a definition publication that does not verify fails"
+          (let [dir (unpacked store)
+                f (publication-of dir)]
+            (flip! f (- (.length f) 5))
+            (let [r (verify-sh dir)]
+              (is (= 1 (:exit r)))
+              (is (re-find #"by-hash/.*\.csig\.[0-9a-f]{64} does not verify under the key it names" (:out r)) (:out r)))))
         (testing "an altered anchor fails"
           (let [dir (unpacked store)
                 f (io/file dir anchor/directory (anchor/file-name anchored-at))]

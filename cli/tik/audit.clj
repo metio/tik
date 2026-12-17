@@ -939,6 +939,86 @@ for sig in tickets/*/events/*.csig.*; do
   check_csig \"$sig\" \"${sig%%.csig.*}.edn\"
 done
 
+# L3, composite (ADR 0055 point 9): <head>.cwitness.<fpr> is a witness mark,
+# one line of canonical EDN
+#   {:witness/at #inst \"<instant>\" :witness/head \"<head>\" :witness/signature \"<base64>\" :witness/ticket #uuid \"<ticket>\"}
+# whose signature is a composite signature under the context tik-witness over
+# the same line without :witness/signature, by a key actors grants
+# tik-witness and nothing beyond tik-witness and tik-anchor.
+for m in tickets/*/events/*.cwitness.*; do
+  [ -e \"$m\" ] || continue
+  head=$(basename \"${m%%.cwitness.*}\")
+  ticket=$(basename \"$(dirname \"$(dirname \"$m\")\")\")
+  fpr=${m##*.cwitness.}
+  case $fpr in
+    *[!0-9a-f]*|'') echo \"FAIL  $m is not named <head>.cwitness.<fingerprint>\"; fail=1; continue ;;
+  esac
+  if [ ${#fpr} -ne 64 ]; then
+    echo \"FAIL  $m is not named <head>.cwitness.<fingerprint>\"; fail=1; continue
+  fi
+  at=$(sed -n 's/^{:witness\\/at #inst \"\\([0-9]\\{4\\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\\(\\.[0-9]\\{3\\}\\)\\{0,1\\}Z\\)\" :witness\\/head \"[^\"]*\" :witness\\/signature \"[A-Za-z0-9+\\/]\\{1,\\}=\\{0,2\\}\" :witness\\/ticket #uuid \"[^\"]*\"}$/\\1/p' \"$m\")
+  mhead=$(sed -n 's/^{:witness\\/at #inst \"[^\"]*\" :witness\\/head \"\\([^\"]*\\)\" :witness\\/signature .*/\\1/p' \"$m\")
+  mticket=$(sed -n 's/.* :witness\\/ticket #uuid \"\\([^\"]*\\)\"}$/\\1/p' \"$m\")
+  case $at in *.000Z) at= ;; esac
+  if [ -z \"$at\" ] || [ \"$mhead\" != \"$head\" ] || [ \"$mticket\" != \"$ticket\" ] || [ \"$(wc -l < \"$m\" | tr -d ' ')\" != 0 ]; then
+    echo \"FAIL  $m is not a witness mark over this head\"; fail=1; continue
+  fi
+  if ! composite_ready; then
+    echo \"FAIL  $m needs OpenSSL 3.5 or later (ML-DSA-87) to check\"; fail=1; continue
+  fi
+  reg=$(composite_key_for \"$fpr\" \"$vdir/ckeys\")
+  nss=$(printf %s \"$reg\" | cut -d' ' -f3)
+  witness=no
+  case \",$nss,\" in *,tik-witness,*) witness=yes ;; esac
+  for n in $(printf %s \"$nss\" | tr ',' ' '); do
+    case $n in tik-witness|tik-anchor) ;; *) witness=no ;; esac
+  done
+  if [ -z \"$reg\" ]; then
+    echo \"FAIL  $m names a key actors does not register\"; fail=1; continue
+  fi
+  if [ \"$witness\" = no ]; then
+    echo \"FAIL  $m names a key actors does not grant tik-witness as a witness key\"; fail=1; continue
+  fi
+  sed -n 's/^.* :witness\\/signature \"\\([^\"]*\\)\".*$/\\1/p' \"$m\" | base64 -d > \"$vdir/msig\" 2>/dev/null
+  printf '{:witness/at #inst \"%s\" :witness/head \"%s\" :witness/ticket #uuid \"%s\"}' \"$at\" \"$head\" \"$ticket\" > \"$vdir/mbody\"
+  if composite_verify \"$(printf %s \"$reg\" | cut -d' ' -f4)\" tik-witness \"$vdir/mbody\" \"$vdir/msig\"; then
+    echo \"ok    $(printf %s \"$head\" | cut -c1-15)… witnessed by $(printf %s \"$reg\" | cut -d' ' -f2) at $at with a composite key (whole ancestry)\"
+  else
+    echo \"FAIL  $m does not verify under the key it names\"; fail=1
+  fi
+done
+
+# L1, composite definitions (ADR 0055 point 2): <hash>.csig.<fpr> beside a
+# definition is its publication, a composite signature over the definition's
+# bytes under the context tik-process, by a key actors grants tik-process.
+for s in processes/by-hash/*.csig.*; do
+  [ -e \"$s\" ] || continue
+  def=\"${s%%.csig.*}.edn\"
+  fpr=${s##*.csig.}
+  case $fpr in
+    *[!0-9a-f]*|'') echo \"FAIL  $s is not named <hash>.csig.<fingerprint>\"; fail=1; continue ;;
+  esac
+  if [ ${#fpr} -ne 64 ] || [ ! -f \"$def\" ]; then
+    echo \"FAIL  $s is not named <hash>.csig.<fingerprint> beside its definition\"; fail=1; continue
+  fi
+  if ! composite_ready; then
+    echo \"FAIL  $s needs OpenSSL 3.5 or later (ML-DSA-87) to check\"; fail=1; continue
+  fi
+  reg=$(composite_key_for \"$fpr\" \"$vdir/ckeys\")
+  if [ -z \"$reg\" ]; then
+    echo \"FAIL  $s names a key actors does not register\"; fail=1; continue
+  fi
+  case \",$(printf %s \"$reg\" | cut -d' ' -f3),\" in
+    *,tik-process,*) ;;
+    *) echo \"FAIL  $s names a key actors does not grant tik-process\"; fail=1; continue ;;
+  esac
+  if composite_verify \"$(printf %s \"$reg\" | cut -d' ' -f4)\" tik-process \"$def\" \"$s\"; then
+    echo \"ok    $(basename \"$s\") publishes the definition as $(printf %s \"$reg\" | cut -d' ' -f2) (composite)\"
+  else
+    echo \"FAIL  $s does not verify under the key it names\"; fail=1
+  fi
+done
+
 # The migration anchor (ADR 0055 points 8 and 9): anchors/<instant>.edn is
 # one line of canonical EDN,
 #   {:anchor/actors \"<hex>\" :anchor/at #inst \"<instant>\" :anchor/events {...} :anchor/format 1}
@@ -1396,6 +1476,8 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
        "- `*.sig.*` — SSHSIG authorship signatures (`ssh-keygen -Y`).\n"
        "- `*.pqsig.*` — ML-DSA-65 authorship signatures beside them,\n"
        "  checked against `pq-signers` with OpenSSL 3.5 or later.\n"
+       "- `*.cwitness.*` — witness marks over a head by a dedicated\n"
+       "  composite witness key, checked with OpenSSL 3.5 or later.\n"
        "- `*.witness.*` — third-party countersignatures over a head:\n"
        "  one signature timestamps the entire ancestry.\n"
        "- `*.pqwitness.*` — ML-DSA-65 countersignatures that seal an\n"

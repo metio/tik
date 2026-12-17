@@ -637,13 +637,14 @@ Decided in this ticket, most secure first:
 
 kajero still serves briko's SSHSIG manifests; a composite format for
 briko, which kajero could share with tik, is left to briko.
+
 ### Ticket 6: the bundle and its verify.sh (2026-12-15)
 
 The evidence bundle is `tik-evidence-bundle` version 2 (ADR 0025). It
 carries every `.csig.` sidecar of its events, the `.csig.` sidecars of the
 bindings and delegations under `identity/`, and the store's `anchors/`
-directory whole. `tik rederive` and `verify.sh` check each `.csig.`
-sidecar as `tik verify` does: the key its name names is registered once in
+directory whole. `tik rederive` and `verify.sh` check each event's
+`.csig.` sidecar as `tik verify` does: the key its name names is registered once in
 `actors`, for the event's own actor, with `tik-event`, and both halves
 verify. A key `actors` does not register still counts through a trusted
 delegation that names it, and a delegation is trusted through a composite
@@ -694,10 +695,16 @@ Decided in this ticket, most secure first:
   research question q29 (kajero a9437be1) was not adopted: the anchor stays
   the `anchors/<instant>.edn` point 8 names, and how derivation reads it
   fast is ticket 10's.
-- SSHSIG `.sig.` sidecars are still checked beside the composite ones,
+- `verify.sh` also checks ticket 5's composite witness marks
+  (`.cwitness.`) and composite definition publications under
+  `tik-process`, so it agrees with `tik rederive`, which judges marks
+  through `tik.witness-mark`. It reads a mark as the one canonical line
+  `tik.witness-mark` writes, takes the signature out and verifies the
+  line without it, so a mark in any other form fails.
+- SSHSIG `.sig.` sidecars, `.witness.` countersignatures and SSHSIG
+  definition publications are still checked beside the composite ones,
   together with ADR 0036's `.pqsig.`, `.pqwitness.` and `signatures.edn`;
-  ticket 11 removes them. Definitions, witness marks and bindings stay on
-  SSHSIG until ticket 5.
+  ticket 11 removes them.
 
 On the Mac mini, whose `openssl` is LibreSSL 3.3.6, `verify.sh`'s `M'`
 was checked byte for byte against `briko.composite/message-representative`

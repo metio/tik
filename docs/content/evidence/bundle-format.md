@@ -25,12 +25,14 @@ identity/<event-id>.csig.<fpr>      their composite authorship signatures
 identity/<event-id>.sig.<fpr>       their SSHSIG authorship signatures
 identity/keys/<kid>.pem             the issuer keys those bindings rest on
 processes/by-hash/<hash>.edn        the definition the ticket pinned
-processes/by-hash/<hash>.sig.<fpr>  its publication signatures
+processes/by-hash/<hash>.csig.<fpr> its composite publication signatures
+processes/by-hash/<hash>.sig.<fpr>  its SSHSIG publication signatures
 tickets/<uuid>/events/<id>.edn      the append-only log
 tickets/<uuid>/events/<id>.csig.<fpr>     composite authorship signatures
 tickets/<uuid>/events/<id>.sig.<fpr>      SSHSIG authorship signatures
 tickets/<uuid>/events/<id>.pqsig.<fpr>    post-quantum authorship signatures
-tickets/<uuid>/events/<id>.witness.<fpr>  countersignatures over a head
+tickets/<uuid>/events/<id>.cwitness.<fpr> composite witness marks over a head
+tickets/<uuid>/events/<id>.witness.<fpr>  SSHSIG countersignatures over a head
 tickets/<uuid>/events/<id>.pqwitness.<fpr>  ML-DSA-65 countersignatures sealing an ancestry
 tickets/<uuid>/blobs/<hash>         attached artifacts, addressed by content
 verify.sh                           a coreutils implementation of the checks
@@ -59,7 +61,10 @@ context string, and ECDSA on P-384 with SHA-384. The signature is the
 4627-byte ML-DSA-87 signature followed by the DER ECDSA signature, and it
 counts only when both verify. `actors` registers a composite key as
 `<actor> namespaces="<list>" mldsa87-p384 <base64> [comment]`, with every
-namespace named exactly. `<id>.sig.<fingerprint>` covers the
+namespace named exactly. A definition's `<hash>.csig.<fingerprint>` is
+its publication: a composite signature over the definition's bytes under
+`tik-process`, by a key `actors` grants `tik-process`, whose actor is the
+publisher. `<id>.sig.<fingerprint>` covers the
 event's stored bytes under the `tik-event` namespace; `<id>.witness.<fpr>`
 covers a head under `tik-witness`; a definition's `.sig.<fpr>` uses
 `tik-process`. Each verifies with `ssh-keygen -Y verify` against
@@ -143,7 +148,9 @@ it, or run this list yourself.
 2. **Shape.** Exactly one ticket directory.
 3. **Completeness.** Every parent referenced by an event is present, and
    exactly one event has empty `:event/parents`.
-4. **Composite authorship.** Every `.csig.` sidecar verifies *as the
+4. **Composite authorship.** Every `.csig.` sidecar of a definition
+   verifies under `tik-process` by a key `actors` grants it. Every
+   `.csig.` sidecar of an event verifies *as the
    actor its own event names*: `actors` registers the key it names once,
    for that actor, with `tik-event`, and both halves verify. A `.csig.`
    sidecar whose key `actors` does not register still counts when a
@@ -172,8 +179,14 @@ it, or run this list yourself.
      parents;
    - its facts name the path the event asserts;
    - the sidecar verifies against the key the delegation names.
-6. **Countersignature.** Every `.witness.` sidecar verifies as a
-   registered principal under `tik-witness`. Every `.pqwitness.` sidecar
+6. **Countersignature.** Every `.cwitness.` sidecar is a witness mark
+   (ADR 0055 point 9): one line of canonical EDN,
+   `{:witness/at #inst "…" :witness/head "<id>" :witness/signature "<base64>" :witness/ticket #uuid "…"}`,
+   naming the head and the ticket it sits beside, whose signature is a
+   composite signature under `tik-witness` over the same line without
+   `:witness/signature`, by a key `actors` grants `tik-witness` and
+   nothing beyond `tik-witness` and `tik-anchor`. Every `.witness.`
+   sidecar verifies as a registered principal under `tik-witness`. Every `.pqwitness.` sidecar
    is an ML-DSA-65 signature over `tik-witness-v1\0` followed by the
    event's bytes, by a `pq-signers` key allowed `tik-witness`.
 7. **Signature policy.** Where `signatures.edn` travels, it reads as
