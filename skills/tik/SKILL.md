@@ -640,9 +640,13 @@ which admits exactly the actions its actor may take on a ticket right now.
   <deploy key secret spec>}}` beside `:serve` gives a store's git
   history to the backend (ADR 0050 phase 1). A file store exports from its
   own checkout; a store of any backend, SQLite among them, names the git
-  checkout it is exported into as `:checkout`, and each run first writes
-  the store's new files into it in the file store's layout, committing only
-  files the store holds with the same bytes. Every `:every`, and two seconds
+  checkout it is exported into as `:checkout`, and each run first imports
+  through `tik import --verify` every ticket file the checkout's branch
+  holds and the store lacks (what a `git pull` there wrote past the gate;
+  a refusal is logged as `EXPORT refused` and the store's own files are
+  still pushed), then writes the store's new files into it in the file
+  store's layout, committing only files the store holds with the same
+  bytes. Every `:every`, and two seconds
   after a write through that store's MCP, it commits the new event,
   sidecar, blob and archived-definition files as the store's actor, naming
   each ticket and its event count, and pushes without ever forcing. A
