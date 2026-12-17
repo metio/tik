@@ -14,7 +14,8 @@
             [tik.canonical :as canonical]
             [tik.export-plan :as plan]
             [tik.harness :as h]
-            [tik.store-export :as ex])
+            [tik.store-export :as ex]
+            [tik.store.protocol :as store])
   (:import (java.io File)
            (java.nio.file Files)))
 
@@ -530,3 +531,73 @@
       (let [r (export-served! checkout served)]
         (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
         (is (= (git! checkout "rev-parse" "HEAD") (git! remote "rev-parse" "main")))))))
+
+;; ------------------------------------------------------------ files git wrote into a separate checkout
+
+(defn- served-holds?
+  "Whether the served store at `served` holds every event that the
+  checkout's HEAD holds for the ticket `t`."
+  [served checkout t]
+  (let [want (set (keep #(second (re-matches (re-pattern (str "tickets/" t "/events/(sha256-[0-9a-f]{64})\\.edn")) %))
+                        (tree-files checkout "HEAD")))
+        have (get-in (store/inventory (:store (ex/source-of served))) [t :events])]
+    (and (seq want) (= want (set have)))))
+
+(deftest a-pull-in-the-checkout-reaches-the-served-store
+  (let [{:keys [checkout served remote other]} (sqlite-fixture!)
+        theirs (new-ticket! other "written behind the server's back")
+        _ (push-other! other "agent commit")
+        ;; somebody brings the checkout up to date with git, which writes the
+        ;; remote's ticket files into it without the admission gate
+        _ (git! checkout "pull" "--quiet" "--ff-only" "origin" "main")
+        ours (served-ticket! served "written through the server")
+        r (export-served! checkout served)]
+    (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+    (is (served-holds? served checkout theirs)
+        "the served store admitted the ticket git wrote into the checkout")
+    (is (some #(str/starts-with? % (str "tickets/" ours "/")) (tree-files remote "main")))))
+
+(deftest a-remote-event-on-a-ticket-git-pulled-is-taken-in
+  (let [{:keys [checkout served remote other]} (sqlite-fixture!)
+        theirs (new-ticket! other "written behind the server's back")
+        _ (push-other! other "agent commit")
+        _ (git! checkout "pull" "--quiet" "--ff-only" "origin" "main")
+        ;; the remote moves on with an event on that ticket, which the gate
+        ;; judges against the ticket's earlier events
+        _ (tik! other "set" theirs "x=1")
+        _ (push-other! other "a fact on their ticket")
+        tip (git! remote "rev-parse" "main")
+        ours (served-ticket! served "written through the server")
+        r (export-served! checkout served)]
+    (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+    (is (= (git! checkout "rev-parse" "HEAD") (git! remote "rev-parse" "main")))
+    (is (zero? (long (:exit (bgit/git ["-C" (str remote) "merge-base" "--is-ancestor" tip "main"] isolated)))))
+    (is (served-holds? served checkout theirs)
+        "the served store holds both of the remote's events on the ticket")
+    (is (some #(str/starts-with? % (str "tickets/" ours "/")) (tree-files remote "main")))))
+
+(deftest a-remote-file-git-wrote-into-the-worktree-is-taken-in
+  (let [{:keys [checkout served remote other]} (sqlite-fixture!)
+        theirs (new-ticket! other "written behind the server's back")
+        _ (push-other! other "agent commit")
+        ;; git writes the remote's files into the checkout without a commit
+        _ (git! checkout "fetch" "--quiet" "origin" "main")
+        _ (git! checkout "restore" "--source=FETCH_HEAD" "--worktree" "--" (str "tickets/" theirs))
+        ours (served-ticket! served "written through the server")
+        r (export-served! checkout served)]
+    (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+    (is (served-holds? served checkout theirs)
+        "the served store admitted the files the merge joined")
+    (is (some #(str/starts-with? % (str "tickets/" ours "/")) (tree-files remote "main")))))
+
+(deftest a-refusal-of-what-head-holds-is-logged-and-fails-the-run
+  (let [ok (volatile! nil)
+        out (with-out-str
+              (binding [*err* *out*]
+                (vreset! ok (ex/report! "[metio/export]"
+                                        {:outcome :committed :files 1 :events 1 :push :pushed
+                                         :head-taken 2 :head-refused "the gate held one back"}))))]
+    (is (false? @ok))
+    (is (str/includes? out "took in 2 file(s) git wrote into the checkout") out)
+    (is (str/includes? out "EXPORT refused: the gate held one back") out)
+    (is (str/includes? out "pushed") out)))

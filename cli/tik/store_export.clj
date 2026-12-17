@@ -13,10 +13,13 @@
 
   One run, under the lock the checkout's bridges commit under:
 
-  0. Write, for a separate checkout. Every file of the store the
-     checkout lacks is written into it in the file store's layout, with
-     the bytes `tik export` writes (`materialize!`). Nothing the checkout
-     holds is replaced.
+  0. Take in and write, for a separate checkout. Every ticket file HEAD
+     holds that the served store lacks, which git wrote into the
+     checkout past the admission gate (a pull, a reset), is imported
+     through the gate first (`take-in-head!`). Then every file of the
+     store the checkout lacks is written into it in the file store's
+     layout, with the bytes `tik export` writes (`materialize!`). Nothing
+     the checkout holds is replaced.
   1. Commit. The new exportable files of the checkout (`git status`,
      tik.export-plan/new-files), for a separate checkout only those the
      store holds with the same bytes, become one commit, authored by the
@@ -37,9 +40,10 @@
      never a rebase of the store's checkout. The remote's new commits
      must descend from what it held before (a rewritten remote is
      refused loudly) and may only add ticket files the store accepts:
-     the files the store lacks are copied out of the remote's tree into
-     a scratch directory and imported through the admission gate
-     (`tik import --verify`, ADR 0050 part 3) into the served store,
+     the files the store lacks, whether or not the checkout holds them,
+     are copied out of the remote's tree into a scratch directory and
+     imported through the admission gate (`tik import --verify`, ADR
+     0050 part 3) into the served store,
      and written into a separate checkout from there; only once every
      one of them is in the checkout with the remote's bytes does a merge commit
      join the remote's tip, built in a scratch index so the checkout is
@@ -181,6 +185,22 @@
   [source checkout p]
   (let [have (source-bytes source p)]
     (boolean (and have (Arrays/equals ^bytes have (file-bytes (io/file (str checkout) p)))))))
+
+(defn- lacks-fn
+  "Whether the `source` lacks the file under an exportable path, as a
+  predicate that reads the source's inventory once, so judging every
+  path of a large tree costs one listing rather than a read per file."
+  [{:keys [store root]}]
+  (let [inv (store/inventory store)
+        blobs (memoize #(set (store/blob-hashes store %)))]
+    (fn [p]
+      (let [[kind t n] (plan/store-file p)]
+        (case kind
+          :event (not (contains? (get-in inv [t :events]) n))
+          :sidecar (not (contains? (get-in inv [t :sidecars]) n))
+          :blob (not (contains? (blobs t) n))
+          :definition (not (.isFile (definition-file root t)))
+          false)))))
 
 (defn- write-new-definitions!
   "Copy each archived definition and signature of the source root
@@ -332,10 +352,11 @@
     (stop! :refused (str "the remote's " p " does not hash to its name (" have ")"))))
 
 (defn- take-in!
-  "Copy the files the remote added that the store lacks into a scratch
-  directory and import them through the admission gate. Stops with
-  :refused unless every one is admitted."
-  [git import! tip paths]
+  "Copy the files `paths` of the commit `tip` into a scratch directory
+  and import them through the admission gate. Stops with :refused unless
+  every one is admitted, naming them as `what` and the consequence as
+  `outcome`."
+  [git import! tip paths what outcome]
   (call-with-temp-dir
    "tik-export"
    (fn [^File dir]
@@ -347,8 +368,8 @@
      (check-digests! dir paths)
      (let [r (import! dir)]
        (when-not (zero? (long (:exit r)))
-         (stop! :refused (str "the admission gate did not admit everything the remote holds"
-                              " (tik import --verify exited " (:exit r) "); nothing was merged or pushed")))))))
+         (stop! :refused (str "the admission gate did not admit everything " what
+                              " (tik import --verify exited " (:exit r) "); " outcome)))))))
 
 (defn- merge-commit!
   "Join the remote's `tip` to HEAD in a commit whose tree is HEAD's plus
@@ -381,9 +402,11 @@
 (defn- reconcile!
   "Bring the remote's new commits into HEAD after the remote refused a
   push. `refresh!` writes what the import added to the served store into
-  the checkout, when the two are apart. Returns the number of files
-  taken in."
-  [git root cfg {:keys [import! refresh!]}]
+  the checkout, when the two are apart. With a `source`, a file the
+  checkout already holds is imported too when the served store lacks
+  it: git may have written it there, past the admission gate. Returns
+  the number of files taken in."
+  [git root cfg {:keys [import! refresh! source]}]
   (let [known (known-tip git cfg)
         tip (fetch! git cfg)
         head (or (rev git "HEAD") (stop! :failed "HEAD names no commit"))]
@@ -405,9 +428,10 @@
             _ (when (seq differs)
                 (stop! :refused (str "the remote holds other bytes than this store under "
                                      (str/join ", " (take 3 differs)))))
-            missing (filterv #(nil? (have %)) paths)]
+            lacks? (if source (lacks-fn source) (constantly false))
+            missing (filterv #(or (nil? (have %)) (lacks? %)) paths)]
         (when (seq missing)
-          (take-in! git import! tip missing)
+          (take-in! git import! tip missing "the remote holds" "nothing was merged or pushed")
           (when refresh! (refresh!)))
         (let [have (local-blobs git root paths)
               short (remove #(= (have %) (want %)) paths)]
@@ -485,6 +509,36 @@
 
 ;; ------------------------------------------------------------ one run
 
+(defn- head-store-paths
+  "Every exportable path HEAD holds."
+  [git]
+  (into []
+        (filter plan/exportable?)
+        (plan/nul-fields (git! git "ls-tree" ["ls-tree" "-r" "-z" "--name-only" "HEAD"
+                                              "--" "tickets" "processes/by-hash"]))))
+
+(defn- take-in-head!
+  "Import through the admission gate each file HEAD holds that the served
+  `source` lacks. A separate checkout gains such files when git writes
+  them, by a pull or a reset somebody ran in it, and the store never
+  sees them otherwise: later events of the same tickets would then be
+  refused when the remote brings them, and every push after that with
+  them. A refusal here does not stop the run, since these files are the
+  remote's already and the store's own new files still go out. Returns
+  {:head-taken n} with :head-refused, the reason, when the gate held
+  some back."
+  [git import! source]
+  (let [paths (when (rev git "HEAD") (filterv (lacks-fn source) (head-store-paths git)))]
+    (if (empty? paths)
+      {:head-taken 0}
+      (let [r (try (take-in! git import! "HEAD" paths "HEAD holds"
+                             "those files stay out of the served store")
+                   nil
+                   (catch clojure.lang.ExceptionInfo e
+                     (if (::stop (ex-data e)) (ex-message e) (throw e))))]
+        (cond-> {:head-taken (count (remove (lacks-fn source) paths))}
+          r (assoc :head-refused r))))))
+
 (defn- locked-run
   "Everything that runs under the lock."
   [git root cfg {:keys [source] :as intake}]
@@ -494,8 +548,9 @@
       {:outcome :deferred
        :why (str "the checkout is on " (if (ok? b) branch "a detached HEAD")
                  ", not on " (:branch cfg) "; not exporting")}
-      (let [written (if source (materialize! source root) 0)
-            c (assoc (commit-step git root cfg source) :written written)]
+      (let [head (when source (take-in-head! git (:import! intake) source))
+            written (if source (materialize! source root) 0)
+            c (merge (assoc (commit-step git root cfg source) :written written) head)]
         (try
           (cond-> c
             (:push cfg) (merge (push-step git root cfg intake)))
@@ -511,11 +566,12 @@
   function of a directory that imports it through the admission gate
   into the served store and returns {:exit n}) and, when the served
   store is not the checkout itself, :source (`source-of` the served
-  store), whose files are written into the checkout first. Never throws
+  store), whose files are written into the checkout first, after each
+  file HEAD holds and the served store lacks is imported. Never throws
   for a git, lock or admission failure; returns {:outcome
   :committed|:nothing|:deferred|:refused|:failed :written n :files n
   :events n :push :none|:pushed|:refused|:failed|:deferred :taken n
-  :why … :ignored [entries]}."
+  :head-taken n :head-refused … :why … :ignored [entries]}."
   [root cfg {:keys [git lock import! source]}]
   (try
     (let [intake {:import! import!
@@ -536,7 +592,7 @@
   push and anything taken in at :info, a deferral at :notice, a refusal
   or failure at :err, and each changed file the export leaves alone at
   :warning. Returns true when the run neither failed nor refused."
-  [lbl {:keys [outcome files events push taken why ignored]}]
+  [lbl {:keys [outcome files events push taken why ignored head-taken head-refused]}]
   (doseq [{:keys [xy path foreign]} (take 10 ignored)]
     (run/emit! :warning lbl (str (if foreign
                                    "left alone, not a file the served store holds: "
@@ -546,8 +602,12 @@
     (run/emit! :info lbl (str "committed " files " file(s), " events " event(s)")))
   (when (and taken (pos? (long taken)))
     (run/emit! :info lbl (str "took in " taken " file(s) from the remote through the admission gate")))
+  (when (and head-taken (pos? (long head-taken)))
+    (run/emit! :info lbl (str "took in " head-taken " file(s) git wrote into the checkout through the admission gate")))
+  (when head-refused
+    (run/emit! :err lbl (str "EXPORT refused: " head-refused)))
   (when (= :pushed push) (run/emit! :info lbl "pushed"))
-  (let [bad (or (#{:refused :failed} outcome) (#{:refused :failed} push))
+  (let [bad (or (#{:refused :failed} outcome) (#{:refused :failed} push) (when head-refused :refused))
         level (cond bad :err (or (= :deferred outcome) (= :deferred push)) :notice)]
     (when (and level why)
       (run/emit! level lbl (str (when bad "EXPORT ") (name (or bad :deferred)) ": " why)))
