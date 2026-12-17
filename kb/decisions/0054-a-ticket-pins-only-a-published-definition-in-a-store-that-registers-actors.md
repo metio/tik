@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-12-04
 title: every write that pins a process definition refuses one the store has not published, by default whenever the store registers actors, and definitions.edn states the rule explicitly
 supersedes: null
@@ -10,7 +10,8 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-12-04 under ticket c405da89 of the metio store. Each
+Proposed on 2026-12-04 under ticket c405da89 of the metio store and
+accepted by the maintainer on 2026-12-13. Each
 choice names the alternatives and why it was taken, ranked by security
 first, then extensibility and re-use, then simplicity.
 

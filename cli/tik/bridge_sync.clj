@@ -195,7 +195,7 @@
                      (let [ctx (pinned-ctx s ctx (forge/streak-ticket-id ctx (first (:failed st))))
                            {:keys [id events blobs]} (forge/streak-events ctx st)
                            created? (nil? (create-id s id))]
-                       (doseq [[h t] blobs] (forge/write-blob! (root) id h t))
+                       (doseq [[h t] blobs] (forge/write-blob! s id h t))
                        (let [n (append-fresh! s events opts)]
                          (when (pos? n)
                            {:outcome (cond created? :ticket
@@ -515,7 +515,7 @@
   (let [ctx (pinned-ctx s ctx (rm/ticket-id (:host ctx) (:id issue)))
         {:keys [id events blobs]} (rm/issue-events ctx issue)
         created? (nil? (create-id s id))]
-    (doseq [[h t] blobs] (forge/write-blob! (root) id h t))
+    (doseq [[h t] blobs] (forge/write-blob! s id h t))
     (let [n (append-fresh! s events opts)]
       (when (pos? n)
         {:outcome (if created? :ticket :update) :id id :events n}))))
@@ -586,7 +586,7 @@
   (let [ctx (pinned-ctx s ctx (od/ticket-id (:host ctx) (get-in ctx [:profile :model]) (:id record)))
         {:keys [id events blobs]} (od/record-events ctx record messages)
         created? (nil? (create-id s id))]
-    (doseq [[h t] blobs] (forge/write-blob! (root) id h t))
+    (doseq [[h t] blobs] (forge/write-blob! s id h t))
     (let [n (append-fresh! s events opts)]
       (when (pos? n)
         {:outcome (if created? :ticket :update) :id id :events n}))))

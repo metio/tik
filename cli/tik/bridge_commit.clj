@@ -40,7 +40,8 @@
   "[store writes]: a store that passes every call to `s` and conjoins to
   the atom `writes` each write it passes on, as tik.commit-plan/write-path
   reads them: [:event ticket id], [:sidecar ticket name], and [:archive
-  hash] for the definition a ticket/create event pins."
+  hash] for the definition a ticket/create event pins. Blobs pass
+  through unrecorded, since the commit plan has no path for them."
   [s]
   (let [writes (atom [])]
     [(reify store/EventStore
@@ -61,7 +62,13 @@
            (swap! writes conj [:sidecar (str ticket-id) (str name)])
            r))
        (sidecar-names [_ ticket-id] (store/sidecar-names s ticket-id))
-       (read-sidecar [_ ticket-id name] (store/read-sidecar s ticket-id name)))
+       (read-sidecar [_ ticket-id name] (store/read-sidecar s ticket-id name))
+
+       store/BlobStore
+       (put-blob! [_ ticket-id hash bytes] (store/put-blob! s ticket-id hash bytes))
+       (blob-bytes [_ ticket-id hash] (store/blob-bytes s ticket-id hash))
+       (blob-hashes [_ ticket-id] (store/blob-hashes s ticket-id))
+       (delete-blob! [_ ticket-id hash] (store/delete-blob! s ticket-id hash)))
      writes]))
 
 (defn written-paths

@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-12-02
 title: a long-running server keeps each ticket's derived record in memory, keyed on every input of the derivation and valid until the next instant a time guard can change
 supersedes: null
@@ -10,7 +10,7 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-12-02. Not accepted. It is implemented as
+Proposed on 2026-12-02 and accepted by the maintainer on 2026-12-13. It is implemented as
 `tik.derivation-cache` and used by `tik serve` and the multi-store
 backend's store router, under ticket 029b706a of the metio store. Each
 choice names the alternatives and why it was taken, ranked by security

@@ -15,7 +15,7 @@
             [tik.args :refer [actor parse-key parse-value read-edn-file
                               slurp-existing typed-value]]
             [tik.canonical :as canonical]
-            [tik.cli-core :refer [append!* archive-process! blob-dir cache-flush! claimed-at
+            [tik.cli-core :refer [append!* archive-process! cache-flush! claimed-at
                                   die exit! load-process now
                                   registry-ticket-ids
                                   resolve-id root the-store ticket-ctx]]
@@ -595,10 +595,9 @@
   comment and the dedup marker."
   [s id actor at path text opts]
   (let [bytes (.getBytes ^String text "UTF-8")
-        hash (canonical/address-of-bytes bytes)
-        dest (io/file (blob-dir id) hash)]
-    (io/make-parents dest)
-    (spit dest text)
+        hash (canonical/address-of-bytes bytes)]
+    ;; through the store, so a replica names the blob in its outbox
+    (store/put-blob! s id hash bytes)
     (append!* s (event/attach-artifact
                  {:ticket id :actor actor :at at
                   :parents (dag/heads (store/events s id))

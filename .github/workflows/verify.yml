@@ -19,7 +19,10 @@ jobs:
     # Pull requests run the jobs their changed files reach, as
     # dev/ci_changes.py maps them. Every other run, and a pull request whose
     # detection fails, runs every job: an output that is not a plain
-    # success of the detect step reads as 'true'.
+    # success of the detect step reads as 'true'. A pull request runs only
+    # the Clojure gates and lint; the model checks, process tests, evidence,
+    # native builds and the image run in the merge queue, which every change
+    # passes before it reaches main.
     name: Changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -55,12 +58,15 @@ jobs:
     # repos; every gate runs with the toolchain .breto.edn names. Pinned to the
     # release SHA (Renovate bumps it via the version comment).
     name: Clojure
-    uses: metio/ci/.github/workflows/clojure.yml@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+    uses: metio/ci/.github/workflows/clojure.yml@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
     with:
       kondo-paths: src cli test
+      # The whole suite takes about 29 of the test job's 30 minutes in one
+      # job; four shards keep each well inside the limit.
+      test-shards: 4
   tla:
     needs: changes
-    if: needs.changes.outputs.tla == 'true'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.tla == 'true'
     # The TLC models must pass and ChaoticFixpoint must FAIL — the script
     # asserts the documented counterexample is still found. Apalache must
     # prove every inductive invariant and refute every control; the
@@ -71,14 +77,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           registries: github:metio/toolchains
       - run: bash spec/check.sh
       - run: bash spec/check-controls.sh
   lean:
     needs: changes
-    if: needs.changes.outputs.lean == 'true'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.lean == 'true'
     # The Lean model of the derivation function (formal/lean): its proofs
     # build without sorry and rest only on Lean's three standard axioms,
     # leanchecker replays them, and the model agrees with the Clojure kernel
@@ -92,11 +98,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           registries: github:metio/toolchains
           packages: lean4@4.36.0 @graalvm @clojure
-      - uses: metio/ci/clojure-deps@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/clojure-deps@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           prepare: |
             bb prepare
@@ -105,7 +111,7 @@ jobs:
       - run: bash formal/lean/check.sh controls
   process-tests:
     needs: changes
-    if: needs.changes.outputs.process-tests == 'true'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.process-tests == 'true'
     # Scripted process tests: steps in, expected derived stages out,
     # explain printed on failure. The process definitions' own suite.
     runs-on: ubuntu-latest
@@ -114,10 +120,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           registries: github:metio/toolchains
-      - uses: metio/ci/clojure-deps@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/clojure-deps@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           prepare: |
             bb prepare
@@ -127,7 +133,7 @@ jobs:
       - run: bb tik test processes/support-request.tests.edn
   evidence:
     needs: changes
-    if: needs.changes.outputs.evidence == 'true'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.evidence == 'true'
     # The evidence path end to end, on every pull request that touches the
     # code, in the two halves that can actually go wrong independently.
     #
@@ -155,10 +161,10 @@ jobs:
           set -euo pipefail
           tik rederive \
             "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/evidence-${VERSION}.tgz"
-      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           registries: github:metio/toolchains
-      - uses: metio/ci/clojure-deps@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/clojure-deps@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           prepare: |
             bb prepare
@@ -204,7 +210,7 @@ jobs:
           expect-definition: ${{ steps.bundle.outputs.hash }}
   native-smoke:
     needs: changes
-    if: needs.changes.outputs.native-smoke == 'true'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.native-smoke == 'true'
     # The release runs dev/native-smoke.sh against the native binary. Its
     # controls run here on every pull request that touches the code,
     # against this checkout under babashka: the script must pass a working
@@ -217,10 +223,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           registries: github:metio/toolchains
-      - uses: metio/ci/clojure-deps@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/clojure-deps@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           prepare: |
             bb prepare
@@ -228,21 +234,21 @@ jobs:
       - run: sh dev/native-smoke-controls.sh
   native-builds:
     needs: changes
-    if: needs.changes.outputs.native-builds == 'true'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.native-builds == 'true'
     # The release publishes arm64 binaries for macOS and Linux that only
-    # runners of those platforms can build. Pull requests that change what
-    # they are built from build them and run the release's smoke scripts
-    # against them. A pull request builds the Linux binaries alone: the
-    # macOS build takes up to twenty minutes, its authors build and smoke it
-    # on Apple silicon before they push, and the merge queue builds both
-    # before anything reaches main.
+    # runners of those platforms can build. The merge queue builds the
+    # Linux binaries and runs the release's smoke scripts against them. It
+    # builds no macOS binaries: that build takes up to twenty minutes on
+    # runners GitHub often has too few of, its authors build and smoke it on
+    # Apple silicon before they push, and release.yml builds it before it
+    # publishes, so a break that only macOS shows stops the release.
     name: Native binaries
     uses: ./.github/workflows/native.yml # zizmor: ignore[self-repository] runs the copy in this commit
     with:
-      darwin: ${{ github.event_name != 'pull_request' }}
+      darwin: false
   image:
     needs: changes
-    if: needs.changes.outputs.image == 'true'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.image == 'true'
     # The container image around tik: mkfifo builds and passes its tests in
     # the image build, sits on the PATH owned by root, makes owner-only
     # named pipes and refuses a bad mode, and no shell enters the image. The
@@ -268,7 +274,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@4606236fd6c0f96ed935768cdac76498c02f8c4e # 2026.12.7081219
+      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
         with:
           registries: github:metio/toolchains
       - env:

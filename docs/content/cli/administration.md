@@ -302,7 +302,10 @@ tik rederive evidence.tgz
 `bundle` packs one ticket as an [evidence bundle](/evidence/): the events,
 their signatures, the pinned definition and the registry, checkable with
 coreutils. `import` brings someone else's events into this store, merging
-by content address so importing twice is a no-op. `rederive` recomputes
+by content address so importing twice is a no-op. A blob whose bytes do not
+hash to its name stops the import before anything is written.
+In a replica, the imported events, signatures and blobs wait in the outbox
+until the next push submits them. `rederive` recomputes
 what a bundle's facts imply without importing anything.
 
 ## Admission
