@@ -325,8 +325,15 @@ checkout `:checkout` names:
 | `:author` | `{:name … :email …}` of the commits. | the store's `:actor`, at `tik.invalid` |
 | `:lock`, `:lock-timeout` | The lock file in the checkout's git directory the run holds, and how many seconds it waits for it. Name the lock the checkout's other committers take. | `tik-bridge.lock`, `120` |
 
-With a `:checkout`, each run first writes into it every file of the
-store it lacks, in the file store's layout: event files, their
+With a `:checkout`, each run first imports every ticket file the
+checkout's branch holds and the store lacks through the admission gate
+(`tik import --verify`). A `git pull` or `git reset` in the checkout
+writes the remote's files there without the gate, and the store would
+otherwise never hold them; the remote's later events on the same
+tickets would then be refused and stop every push. What the gate
+refuses stays out of the store and is logged as `EXPORT refused`, and
+the run goes on to commit and push the store's own files. The run then
+writes into the checkout every file of the store it lacks, in the file store's layout: event files, their
 signature and witness sidecars, blobs under `tickets/<id>/blobs/` and
 archived definitions under `processes/by-hash/`. Events are written as
 `tik export` writes them, so `tik verify` passes on the checkout and its
@@ -361,7 +368,8 @@ hold:
 - They may only add ticket files. A remote that changes `actors`, a
   definition or a runbook is refused.
 - The files the store lacks are imported through the admission gate
-  (`tik import --verify`) into the served store. Unless every one is
+  (`tik import --verify`) into the served store, with a `:checkout`
+  also those the checkout already holds. Unless every one is
   admitted, nothing is merged or pushed.
 
 Then a merge commit joins the remote's tip, built without switching the
