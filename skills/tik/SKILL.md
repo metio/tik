@@ -185,6 +185,16 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   stages would be gained or REGRESS, and the new blockers, writing nothing
   until `--apply`. (`store migrate` is unrelated — that moves where events
   live.)
+- `tik quarantine <id> [<event>…] --reason R [--apply]` — the maintainer's
+  repair of a ticket the store holds and a replica refuses, such as a second
+  `:ticket/create`. Moves the events, their descendants and signatures into
+  the store's quarantine (kept byte for byte, nothing deleted) after a signed
+  `:quarantine` attestation; needs the actor in the `:maintainer` role of
+  `roles.edn` and a key, and dry-runs until `--apply`. Every write path
+  (local writes, `import`, a replica's pull, the git export) refuses what a
+  replica would, so a store never gains such events; `verify` names the ones
+  an older release left, and a replica isolates such a ticket and keeps
+  syncing the rest.
 - `tik debug <id>` — the fixpoint with its working shown: every sweep, every
   guard verdict. An id alone debugs the definition the ticket **pins**, so it
   agrees with `status`; `tik debug <process> <id>` asks about a different
@@ -644,10 +654,7 @@ which admits exactly the actions its actor may take on a ticket right now.
   answer carries the new id, the context facts the
   ticket inherited and similar open tickets — read those before carrying
   on, in case the ticket already existed. The same checks are on the CLI
-  as `tik new --repo R | --no-repo --published-only`. In a replica,
-  `--repo R` needs no checkout of R: a plain directory name the replica
-  holds no repository for is recorded as `repo=R` as given, without
-  `.tik-facts.edn` markers, while a store on disk refuses it.
+  as `tik new --repo R | --no-repo --published-only`.
 - `tik-server backend [--config pipelines.edn]` — the supervised server that runs
   your **pipelines** as a delegate: continuous ones (`:watch true` — `serve`,
   `bridge imap --watch`) each get a restart-on-exit thread, scheduled ones

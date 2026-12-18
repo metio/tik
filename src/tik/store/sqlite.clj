@@ -71,6 +71,9 @@
 (defn- exec! [db sql & params]
   (apply (jdbc 'tik.store.sqlite-jdbc/exec!) db sql params))
 
+(defn- exec-all! [db stmts]
+  ((jdbc 'tik.store.sqlite-jdbc/exec-all!) db stmts))
+
 (defn- init! [db]
   (exec! db (str "CREATE TABLE IF NOT EXISTS events ("
                  "id TEXT PRIMARY KEY, ticket TEXT NOT NULL, bytes BLOB NOT NULL)"))
@@ -81,7 +84,20 @@
   ;; put idempotent by name.
   (exec! db (str "CREATE TABLE IF NOT EXISTS sidecars ("
                  "name TEXT PRIMARY KEY, ticket TEXT NOT NULL, bytes BLOB NOT NULL)"))
-  (exec! db "CREATE INDEX IF NOT EXISTS sidecars_ticket ON sidecars(ticket)"))
+  (exec! db "CREATE INDEX IF NOT EXISTS sidecars_ticket ON sidecars(ticket)")
+  ;; the quarantine keeps what `quarantine!` moved out of the event set,
+  ;; byte for byte, in tables no read of a ticket consults
+  (exec! db (str "CREATE TABLE IF NOT EXISTS quarantine ("
+                 "id TEXT PRIMARY KEY, ticket TEXT NOT NULL, bytes BLOB NOT NULL)"))
+  (exec! db (str "CREATE TABLE IF NOT EXISTS quarantine_sidecars ("
+                 "name TEXT PRIMARY KEY, ticket TEXT NOT NULL, bytes BLOB NOT NULL)")))
+
+(defn- has-quarantine?
+  "Whether `db` holds the quarantine tables. A database that only a
+  read-only connection has opened since tik learned to quarantine has
+  none, and then holds nothing in quarantine."
+  [db]
+  (boolean (seq (query db "SELECT 1 FROM sqlite_master WHERE type='table' AND name='quarantine'"))))
 
 (defn raw-rows
   "[[id hex-bytes] …] for verification: the stored bytes exactly as they
@@ -154,6 +170,34 @@
   (read-sidecar [_ ticket-id name]
     (query-blob db "SELECT bytes FROM sidecars WHERE ticket=? AND name=?"
                 (safe-id ticket-id) name))
+
+  p/Quarantine
+  (quarantine! [this ticket-id event-ids]
+    (when read-only? (refuse-read-only!))
+    (let [t (safe-id ticket-id)
+          ids (into (sorted-set) (filter #(p/has-event? this t (safe-id %))) event-ids)
+          sidecars (filterv #(contains? ids (p/sidecar-target %)) (p/sidecar-names this t))]
+      (when (seq ids)
+        ;; copy, then remove, in one transaction: a row leaves the event
+        ;; set only together with its copy in the quarantine
+        (exec-all! db (concat
+                       (for [id ids]
+                         ["INSERT OR IGNORE INTO quarantine(id,ticket,bytes) SELECT id,ticket,bytes FROM events WHERE id=? AND ticket=?" id t])
+                       (for [n sidecars]
+                         ["INSERT OR IGNORE INTO quarantine_sidecars(name,ticket,bytes) SELECT name,ticket,bytes FROM sidecars WHERE name=? AND ticket=?" n t])
+                       (for [n sidecars]
+                         ["DELETE FROM sidecars WHERE name=? AND ticket=?" n t])
+                       (for [id ids]
+                         ["DELETE FROM events WHERE id=? AND ticket=?" id t]))))
+      (vec ids)))
+  (quarantined-ids [_ ticket-id]
+    (if (has-quarantine? db)
+      (into #{} (map first) (query db "SELECT id FROM quarantine WHERE ticket=?" (safe-id ticket-id)))
+      #{}))
+  (quarantined-bytes [_ ticket-id event-id]
+    (when (has-quarantine? db)
+      (query-blob db "SELECT bytes FROM quarantine WHERE id=? AND ticket=?"
+                  (safe-id event-id) (safe-id ticket-id))))
 
   p/Inventory
   (inventory [_]

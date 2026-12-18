@@ -83,6 +83,47 @@ fails at its first write. A security key no longer satisfies
 `{:delegation {:require-touch true}}` for `tik review --batch`, so such a
 store trusts no new batch.
 
+## One admission gate for every write
+
+From the first release after 2026.12.17, every path that adds an event to
+a store runs the admission gate's checks of bytes, parents and signatures,
+the checks every replica runs on what it pulls: local writes, which
+`tik-server` pipelines and bridges write through, a plain `tik import`, the
+git export's intake and a replica's pull. A write those checks refuse
+stores nothing and exits 1 (3 for an import), naming the step and reason.
+A script that relied on a plain import storing whatever hashed to its name
+sees refusals where it used to see an import.
+
+A store written by an earlier release may hold events a replica refuses,
+such as the second `:ticket/create` two GitHub bridges with different
+actors wrote for one streak. Find them before or after upgrading:
+
+```sh
+TIK_ROOT=/path/to/store tik verify
+```
+
+`tik verify` names each under "admission", and `tik-server` logs them
+under `[<store>/admission]` when it starts. The maintainer repairs each
+ticket with `tik quarantine <id>`, which needs the maintainer in the
+`:maintainer` role of the store's `roles.edn`:
+
+```clojure
+{:maintainer {:members ["seb"]}}
+```
+
+Change `roles.edn` through the server that serves the store, not through
+the git remote the store is exported to: the export joins a commit to a
+trust file into the branch's history and never writes it into the store.
+Until a ticket is repaired, every replica isolates it and keeps syncing
+the rest, and the first pull after the upgrade advances a cursor that
+used to stop at that ticket.
+
+The git export no longer stops at a commit of the remote that changes a
+file outside `tickets/` and `processes/by-hash/`, and no longer imports
+back what the store let go from its own unpushed commits. A SQLite store
+opened by this release gains the `quarantine` and `quarantine_sidecars`
+tables.
+
 ## 2026.11.30
 
 `tik rederive --serve` binds 127.0.0.1 unless `--host` names another

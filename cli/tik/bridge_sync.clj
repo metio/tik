@@ -50,18 +50,20 @@
         (store/events s id)))
 
 (defn- pinned-ctx
-  "`ctx` with the process the store's ticket `id` was created under, when
-  the store holds that ticket. A bridge rebuilds a ticket's whole event
-  chain on every sync and relies on identical events colliding, so the
-  rebuilt create event has to repeat the existing one byte for byte: one
-  that named a later definition would start a second root."
+  "`ctx` with the process the store's ticket `id` was created under and
+  the id of its create (:create-id), when the store holds that ticket.
+  The create is the ticket's by whichever actor minted it: a bridge
+  signing as another actor mints no create of its own, since a ticket
+  has one root, and parents its events on the one the store holds."
   [s ctx id]
-  (if-let [body (some #(when (= :ticket/create (:event/type %)) (:event/body %))
-                      (store/events s id))]
-    (assoc ctx
-           :process (:ticket/process body)
-           :version (:ticket/process-version body)
-           :process-hash (:ticket/process-hash body))
+  (if-let [create (some #(when (= :ticket/create (:event/type %)) %)
+                        (store/events s id))]
+    (let [body (:event/body create)]
+      (assoc ctx
+             :create-id (:event/id create)
+             :process (:ticket/process body)
+             :version (:ticket/process-version body)
+             :process-hash (:ticket/process-hash body)))
     ctx))
 
 (defn- append-fresh!

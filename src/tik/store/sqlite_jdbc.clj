@@ -72,3 +72,22 @@
          (with-open [ps (.prepareStatement c ^String sql)]
            (bind! ps params)
            (.executeUpdate ps)))))
+
+(defn exec-all!
+  "Run the statements `stmts`, each [sql & params], in one transaction:
+  every one takes effect or none does. Answers the update counts."
+  [db stmts]
+  (run db
+       (fn [^Connection c]
+         (.setAutoCommit c false)
+         (try
+           (let [counts (mapv (fn [[sql & params]]
+                                (with-open [ps (.prepareStatement c ^String sql)]
+                                  (bind! ps params)
+                                  (.executeUpdate ps)))
+                              stmts)]
+             (.commit c)
+             counts)
+           (catch Throwable t
+             (.rollback c)
+             (throw t))))))

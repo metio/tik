@@ -202,13 +202,17 @@
 
 (defn merge-message
   "The message of the commit joining the remote's `tip` after its
-  `paths` were admitted into the store."
-  [remote branch tip paths]
+  `paths` were admitted into the store; `kept-out` are the remote's
+  other changes, joined as the remote has them."
+  [remote branch tip paths & [kept-out]]
   (let [evs (count (filter event-path? paths))
         ts (count (distinct (keep ticket-of paths)))]
     (str "tik export: merge " remote "/" branch " (" (subs tip 0 (min 12 (count tip))) ")\n\n"
          "The remote held " evs " event(s) on " ts " ticket(s) this store lacked; the\n"
-         "admission gate admitted all of them before this commit.\n")))
+         "admission gate admitted all of them before this commit.\n"
+         (when (seq kept-out)
+           (str "\n" (count kept-out) " other change(s) of the remote are joined as the remote\n"
+                "has them and were not written into the store.\n")))))
 
 ;; ------------------------------------------------------------ git output
 
@@ -238,13 +242,25 @@
 
 (defn raw-diff
   "The entries of `git diff --raw -z --no-renames --no-abbrev`: one
-  {:status \"A\" :blob <the new side's object id> :path p} each."
+  {:status \"A\" :mode <the new side's mode> :blob <the new side's object
+  id> :path p} each."
   [s]
   (loop [fs (nul-fields s) out []]
     (if-let [[head path & more] (seq fs)]
-      (let [[_ _ _ dst status] (str/split (str head) #"\s+")]
-        (recur more (conj out {:status status :blob dst :path path})))
+      (let [[_ mode _ dst status] (str/split (str head) #"\s+")]
+        (recur more (conj out {:status status :mode mode :blob dst :path path})))
       out)))
+
+(defn store-path?
+  "Whether `p` lies where a store keeps its ticket files and archived
+  definitions, tickets/ and processes/by-hash/: the paths an export
+  commits, and the only paths whose changes it judges. A change anywhere
+  else in the remote, such as the maintainer's commit to actors or
+  roles.edn, is the remote's business: an export joins it into the
+  branch's history and never writes it into the store."
+  [p]
+  (and (string? p)
+       (or (str/starts-with? p "tickets/") (str/starts-with? p "processes/by-hash/"))))
 
 (defn only-additions-problem
   "Why the diff `entries` is not one an export may take in or push, or

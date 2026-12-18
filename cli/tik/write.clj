@@ -12,7 +12,7 @@
             [tik.canonical :as canonical]
             [tik.cli-core :refer [append!* archive-process! cache-flush! context-facts
                                   die load-process load-ticket now
-                                  open-ticket-rows replica? repo-dir repo-key repo-name? resolve-id stage-delta store-holder
+                                  open-ticket-rows repo-dir resolve-id stage-delta store-holder
                                   the-store ticket-ctx]]
             [tik.dag :as dag]
             [tik.dupe :as dupe]
@@ -29,10 +29,7 @@
   repository R directly below the store holder, and --no-repo as if run
   from the holder itself, so the ticket has no repository - both for a
   caller whose working directory says nothing about the ticket (a shared
-  server). A replica of a remote store (remote.edn) needs no checkout of
-  R: without one, R is recorded as [:repo] the way a fact is, with no
-  .tik-facts.edn markers, since a client of a server holds the store's
-  events and not its repositories. The store's definitions.edn decides which definitions a
+  server). The store's definitions.edn decides which definitions a
   ticket may pin (ADR 0054); --published-only raises that to a
   definition some actor other than the minter has signed."
   [{:keys [pos opts]}]
@@ -43,18 +40,12 @@
                 (die "--repo and --no-repo exclude each other")
 
                 (some? (:repo opts))
-                (let [r (str (:repo opts))]
-                  (or (repo-dir r)
-                      (when (and (replica?) (repo-name? r)) {:given r})
-                      (die (str "no git repository " (pr-str (:repo opts))
-                                " directly below the store holder"
-                                (when (replica?) " - a repository name is one plain directory name")))))
+                (or (repo-dir (str (:repo opts)))
+                    (die (str "no git repository " (pr-str (:repo opts)) " directly below the store holder")))
 
                 (:no-repo opts) (store-holder)
                 :else (io/file "."))
-        ctx (if-let [r (:given start)]
-              [[[:repo] (repo-key r)]]
-              (context-facts start))
+        ctx (context-facts start)
         s (the-store)
         t (now)
         similar (when-let [title (:title opts)]

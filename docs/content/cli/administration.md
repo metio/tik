@@ -402,10 +402,12 @@ by content address so importing twice is a no-op. An import is a write:
 every event it adds must carry a composite signature by its own actor
 that this store's `actors` grants `tik-event`, and every composite
 signature beside it must verify, or nothing is imported. The `actors` file
-a bundle carries is not consulted. A blob whose bytes do not hash to its
-name stops the import before anything is written. In a replica, the
-imported events, signatures and blobs wait in the outbox until the next
-push submits them. `rederive` recomputes
+a bundle carries is not consulted. Every event and sidecar then
+passes the first three checks of [admission](#admission) before it is
+stored; what they refuse is named, stays out, and makes the command exit 3.
+A blob whose bytes do not hash to its name stops the import before anything
+is written. In a replica, the imported events, signatures and blobs wait in
+the outbox until the next push submits them. `rederive` recomputes
 what a bundle's facts imply without importing anything.
 
 ## Admission
@@ -429,6 +431,52 @@ when there is one; `--edn` prints every verdict.
 
 `import --verify` runs the same checks on a bundle or another store's
 directory and stores only what they admit.
+
+The first three checks, bytes, parents and signatures, judge an event and
+its sidecars alone, so every replica of a store runs them the same way on
+what it pulls. Every path that adds an event to a store runs them as well:
+a local write, which a server's pipelines and bridges write through, a
+plain `import`, the git export's intake and a replica's pull. A write they
+refuse stores nothing and names the step, such as a second
+`:ticket/create` of a ticket (`:parents/second-root`). A store therefore
+never holds an event a replica of it refuses. The one exception is a local write's
+own composite signature by a key `actors` does not register: the write is
+stored, `tik verify` fails its signature, and a replica refuses that
+signature until the writer's key is registered with `tik actor add`. A store written by an older
+release may still hold such events: `tik verify` names each one under
+"admission", and `tik-server` logs them under `[<store>/admission]` when it
+starts.
+
+## Quarantine
+
+```sh
+tik verify 12501c51
+tik quarantine 12501c51
+tik quarantine 12501c51 281c5fca --reason "a second root the Mac mini's bridge minted" --apply
+```
+
+`quarantine` repairs a ticket the store holds and a replica refuses. It
+moves the events it is given, every event of the ticket that descends from
+one of them and their signatures out of the store's event set into the
+store's quarantine, where they are kept byte for byte: `quarantine/<id>/`
+beside `tickets/` in a file store, the `quarantine` tables in a SQLite
+store. Nothing is deleted. Without event ids it takes the events a replica
+refuses; of two roots that is the later in `(at, id)` order. A replica keeps
+the root it saw first, so when replicas hold the later root, name the other
+one. Without `--apply` it prints what would move and changes nothing.
+
+With `--apply` it first records the move as a signed attestation on the
+ticket, `{:claim :quarantine :events [...] :reason "..."}` by the actor
+who ran it, so who quarantined which events, when and why reaches every
+replica. It refuses unless that actor is a member of the `:maintainer`
+role of the store's `roles.edn`, a key signs, `--reason` says why in at
+least ten characters, and the ticket afterwards keeps a `:ticket/create`
+and holds nothing a replica refuses. It runs on the store itself, never on
+a replica; for a store a server holds, run it with `TIK_ROOT` naming the
+store's directory on the server. From then on the admission gate refuses
+every quarantined event and its descendants (`:parents/quarantined`), so
+no import, git export or submit brings them back, and replicas that
+isolated the ticket pull it again.
 
 ```sh
 tik prepare set 3184 outcome=shipped --actor bot --format json
@@ -516,6 +564,14 @@ stated digest is not that of its bytes; it never writes an input whose
 bytes do not hash to the digest it is pinned under. A pull is refused as
 a rollback when the server no longer holds an event the replica pulled
 from it.
+
+A ticket of which the server serves an event or sidecar the replica does
+not admit is isolated, and the pull goes on with every other ticket and
+advances its cursor. The replica keeps what passed of that ticket, prints
+a warning naming the ticket and the refusal on every pull, keeps it under
+`:isolated` in `.tik-remote-state.edn`, and asks the server for the ticket
+again on every pull until it passes, which it does once the server's
+maintainer has repaired the ticket with `tik quarantine`.
 
 In a replica, every command reads and derives from the replica's own
 events. Before a command runs, the replica pulls when its last pull is

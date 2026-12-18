@@ -29,7 +29,7 @@
   renderers, or pass/fail audits — so --format does not apply."
   #{"actor" "admit" "adopt" "anchor" "attach" "attest" "author" "board" "bridge" "bundle"
     "clone" "comment" "debug" "dispute" "effects" "export" "gallery" "gc" "import" "init" "key"
-    "lint" "mcp-auth" "migrate" "new" "notify" "outbox" "pack" "prepare" "probe" "process" "recur" "rederive" "retract"
+    "lint" "mcp-auth" "migrate" "new" "notify" "outbox" "pack" "prepare" "probe" "process" "quarantine" "recur" "rederive" "retract"
     "remote" "reprocess" "rollout" "root" "set" "show" "sign" "sim" "skill" "store" "submit"
     "sync" "test" "verify" "version" "witness"})
 

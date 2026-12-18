@@ -70,8 +70,21 @@ side and on several replicas. A ticket id hashes the repository id,
 workflow, branch and first failed run. A ticket is dated by the creation
 time of its first failed run, and each later event by the start time of
 the run attempt it records. GitHub never changes either timestamp, whereas
-it does rewrite `updated_at` on old runs. Two replicas syncing the same
-history therefore write identical events, and a re-poll writes nothing.
+it does rewrite `updated_at` on old runs. Two replicas whose bridges sync
+the same history as the same actor therefore write identical events, and a
+re-poll writes nothing.
+
+The actor is part of every event, so bridges that sign as different
+actors, such as `github` on one machine and `github-mini` on another, write
+different events for the same streak, and a ticket has one
+`:ticket/create`. Before a bridge creates a streak's ticket it looks the
+ticket up by its id: when the store already holds the ticket's create, by
+any actor, the bridge writes its facts on that ticket instead of a second
+create. Two such bridges that poll before either has seen the other's
+ticket still write two creates; every store then refuses the one that
+reaches it second, and that bridge joins the other's ticket on its next
+poll. Run one bridge actor per store, or give every replica's bridge the
+same actor, to keep a store free of refusals.
 Time to `:recovered` runs from the first failed run's creation to the
 start of the green run.
 

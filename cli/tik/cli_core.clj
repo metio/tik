@@ -15,6 +15,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.walk :as walk]
+            [tik.admit :as admit]
             [tik.args :refer [read-edn-file]]
             [tik.build-info :as build-info]
             [tik.canonical :as canonical]
@@ -512,7 +513,35 @@
         (die (str "signatures.edn requires an ml-dsa-65 signature from " (:from policy)
                   " on: set TIK_PQ_KEY"))))))
 
-(declare check-pin-policy!)
+(declare check-pin-policy! registry-events)
+
+(defn admit-write!
+  "Judge the event `event` (its stored bytes `bytes`) with the signature
+  sidecars `sidecars` ({:name :signature}) that a write to the store `s`
+  is about to add, by the admission gate's steps 1 to 3: the steps every
+  replica of the store runs on what it pulls. Throws an ex-info with
+  :reason :admission/refused naming the step when the gate refuses, so
+  nothing is stored that a replica would refuse; a bridge's handler for
+  one item reports it and goes on with the next. The one refusal that
+  does not stop a write is of its own composite signature by a key the
+  store's `actors` does not register: whether a writer's key is
+  registered is the store's trust configuration, which `tik verify`
+  reports, and a writer registers it with `tik actor add`."
+  [s event ^bytes bytes sidecars]
+  (let [t (:event/ticket event)
+        r (admit/admit {:root (root) :store s
+                        :trust (delay (verify/trust (root) s (registry-events s)))
+                        :store-only true :policy-signatures false}
+                       {:events [{:ticket t :id (:event/id event) :bytes bytes}]
+                        :sidecars (mapv (fn [{n :name b :signature}] {:ticket t :name n :bytes b})
+                                        sidecars)})]
+    (when-let [{:keys [step reason detail id name]}
+               (first (remove #(and (:name %) (= :unregistered (:key %))) (admit/refused r)))]
+      (throw (ex-info (str "the admission gate refused " (or id name) " of ticket " t
+                           " at step " step " (" reason "): " detail
+                           "; nothing was written")
+                      {:reason :admission/refused :refusal reason :ticket (str t)
+                       :step step})))))
 
 (defn event-signature
   "The composite signature of `event`, whose stored bytes are `bytes`,
@@ -531,31 +560,37 @@
 
 (defn append!*
   "Sign the event's stored bytes with the composite key (--key or
-  TIK_KEY), then store the signature and the event: authorship travels
-  with the write (ADR 0010, ADR 0055). Everything that can refuse runs
-  first, so a refused write stores nothing: a missing or unusable key, a
-  failed signature, the ML-DSA-65 sidecar of TIK_PQ_KEY that the store
-  would not credit, a write signatures.edn would reject, and one pinning
-  a definition definitions.edn does not admit (ADR 0054). Every
-  signature is made before the event is stored, and a store refuses a
-  sidecar whose event it does not hold, so the event is stored first and
-  its signatures right after it."
+  TIK_KEY), judge the event with its signatures by the admission gate's
+  steps 1 to 3 (`admit-write!`), then store the event and its
+  signatures: authorship travels with the write (ADR 0010, ADR 0055),
+  and a store never holds an event a replica of it refuses. Everything
+  that can refuse runs first, so a refused write stores nothing: a
+  missing or unusable key, a failed signature, the ML-DSA-65 sidecar of
+  TIK_PQ_KEY that the store would not credit, a write signatures.edn
+  would reject, one pinning a definition definitions.edn does not admit
+  (ADR 0054), and one the gate refuses. A store refuses a sidecar whose
+  event it does not hold, so the event is stored first and its
+  signatures right after it. An event the store already holds is left as
+  it is: a composite signature is randomized, so signing it again would
+  only make a second signature under the name the first one holds."
   [s event opts]
   (check-signature-policy! event opts)
   (check-pin-policy! event opts)
-  (let [t (:event/ticket event)
-        bytes (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8")
-        {:keys [name signature]} (event-signature event bytes opts)
-        pq (when-let [k (pq-signing-key opts)]
-             (pq-sidecar k (:event/actor event) (:event/id event) bytes))]
-    ;; a replica's outbox names the signatures before the event, so a
-    ;; push from another process holds the event back until they are stored
-    (doseq [n [name (:name pq)] :when n]
-      (replica/expect-sidecar! s t n))
-    (store/append! s event)
-    (store/put-sidecar! s t name signature)
-    (when pq
-      (store/put-sidecar! s t (:name pq) (:signature pq))))
+  (when-not (store/has-event? s (:event/ticket event) (:event/id event))
+    (let [t (:event/ticket event)
+          bytes (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8")
+          {:keys [name signature]} (event-signature event bytes opts)
+          pq (when-let [k (pq-signing-key opts)]
+               (pq-sidecar k (:event/actor event) (:event/id event) bytes))
+          sidecars (filterv some? [{:name name :signature signature} pq])]
+      (admit-write! s event bytes sidecars)
+      ;; a replica's outbox names the signatures before the event, so a
+      ;; push from another process holds the event back until they are stored
+      (doseq [{n :name} sidecars]
+        (replica/expect-sidecar! s t n))
+      (store/append! s event)
+      (doseq [{n :name b :signature} sidecars]
+        (store/put-sidecar! s t n b))))
   event)
 
 (defn matching-ticket-ids
@@ -658,7 +693,7 @@
   [opts]
   (let [s (the-store)]
     {:root (root) :store s
-     :trust (verify/trust (root) s (registry-events s))
+     :trust (delay (verify/trust (root) s (registry-events s)))
      :actor (:as opts)
      :load-process load-pinned-process
      :role-register role-register
@@ -927,19 +962,13 @@
 
 (declare context-facts*)
 
-(defn repo-name?
-  "Whether `name` is a plain directory name: the only shape a repository
-  named for a new ticket may take, with or without a checkout of it."
-  [name]
-  (boolean (and (string? name) (re-matches #"[A-Za-z0-9][A-Za-z0-9_.-]*" name) (not= ".." name))))
-
 (defn repo-dir
   "The directory of the git repository `name` directly below the store
   holder, or nil when `name` is not a plain directory name or no such
   repository exists - a named repository stands in for the working
   directory, so it must never reach outside the holder."
   ^File [name]
-  (when (repo-name? name)
+  (when (and (string? name) (re-matches #"[A-Za-z0-9][A-Za-z0-9_.-]*" name) (not= ".." name))
     (let [holder (store-holder)
           d (.getCanonicalFile (io/file holder name))]
       (when (and (= holder (.getParentFile d)) (.isDirectory (io/file d ".git")))

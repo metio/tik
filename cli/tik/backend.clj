@@ -35,6 +35,7 @@
             [tik.cli-core :refer [die now root]]
             [tik.context :as context]
             [tik.pipeline-run :as run]
+            [tik.quarantine :as quarantine]
             [tik.self :as self]
             [tik.store-export :as export]
             [tik.store-registry :as registry])
@@ -294,6 +295,10 @@
                     " every " (:every settings) (when-not (:push settings) " (commits only)"))))
     (flush)
     (when (:notify cfg) (start-notifier! (:notify cfg) opened))
+    (doseq [[n {:keys [ctx]}] (sort opened)]
+      (context/with-store ctx
+        (quarantine/report-inadmissible-in-background!
+         #(run/emit! :warning (str "[" n "/admission]") %))))
     (let [env (run-env cfg)]
       (doseq [job exports] (export/start-job! job env))
       (doseq [p watchers] (run/start-watcher! p env))
