@@ -107,3 +107,14 @@
                                      "&#xZZ;" "" "\t" ";;;" "boundary=" "charset=bogus"])
                                    0 12))])]
     (string? (mime/best-text text))))
+
+(deftest boundary_is_matched_literally
+  (testing "a boundary carrying regex syntax and \\E splits the body by its literal text and finishes promptly"
+    (let [boundary "x\\E(a|a)*c\\Q"
+          msg (str "Content-Type: multipart/alternative; boundary=\"" boundary "\"\n\n"
+                   (str/join (repeat 40 "a")) "\n"
+                   "--" boundary "\n"
+                   "Content-Type: text/plain\n\nliteral part\n"
+                   "--" boundary "--\n")
+          result (deref (future (mime/best-text msg)) 5000 ::timeout)]
+      (is (= "literal part" result)))))
