@@ -654,7 +654,10 @@ which admits exactly the actions its actor may take on a ticket right now.
   answer carries the new id, the context facts the
   ticket inherited and similar open tickets — read those before carrying
   on, in case the ticket already existed. The same checks are on the CLI
-  as `tik new --repo R | --no-repo --published-only`.
+  as `tik new --repo R | --no-repo --published-only`. In a replica,
+  `--repo R` needs no checkout of R: a plain directory name the replica
+  holds no repository for is recorded as `repo=R` as given, without
+  `.tik-facts.edn` markers, while a store on disk refuses it.
 - `tik-server backend [--config pipelines.edn]` — the supervised server that runs
   your **pipelines** as a delegate: continuous ones (`:watch true` — `serve`,
   `bridge imap --watch`) each get a restart-on-exit thread, scheduled ones

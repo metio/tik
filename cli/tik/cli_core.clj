@@ -962,13 +962,19 @@
 
 (declare context-facts*)
 
+(defn repo-name?
+  "Whether `name` is a plain directory name: the only shape a repository
+  named for a new ticket may take, with or without a checkout of it."
+  [name]
+  (boolean (and (string? name) (re-matches #"[A-Za-z0-9][A-Za-z0-9_.-]*" name) (not= ".." name))))
+
 (defn repo-dir
   "The directory of the git repository `name` directly below the store
   holder, or nil when `name` is not a plain directory name or no such
   repository exists - a named repository stands in for the working
   directory, so it must never reach outside the holder."
   ^File [name]
-  (when (and (string? name) (re-matches #"[A-Za-z0-9][A-Za-z0-9_.-]*" name) (not= ".." name))
+  (when (repo-name? name)
     (let [holder (store-holder)
           d (.getCanonicalFile (io/file holder name))]
       (when (and (= holder (.getParentFile d)) (.isDirectory (io/file d ".git")))
