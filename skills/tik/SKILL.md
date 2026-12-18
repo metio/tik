@@ -185,6 +185,16 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   stages would be gained or REGRESS, and the new blockers, writing nothing
   until `--apply`. (`store migrate` is unrelated — that moves where events
   live.)
+- `tik quarantine <id> [<event>…] --reason R [--apply]` — the maintainer's
+  repair of a ticket the store holds and a replica refuses, such as a second
+  `:ticket/create`. Moves the events, their descendants and signatures into
+  the store's quarantine (kept byte for byte, nothing deleted) after a signed
+  `:quarantine` attestation; needs the actor in the `:maintainer` role of
+  `roles.edn` and a key, and dry-runs until `--apply`. Every write path
+  (local writes, `import`, a replica's pull, the git export) refuses what a
+  replica would, so a store never gains such events; `verify` names the ones
+  an older release left, and a replica isolates such a ticket and keeps
+  syncing the rest.
 - `tik debug <id>` — the fixpoint with its working shown: every sweep, every
   guard verdict. An id alone debugs the definition the ticket **pins**, so it
   agrees with `status`; `tik debug <process> <id>` asks about a different

@@ -139,7 +139,7 @@
         ;; a write signs with a composite key, which a binding cannot bind
         ;; until ADR 0055 ticket 5: ci writes with a composite key of its
         ;; own, and the bound key adds its SSHSIG signatures beside it
-        _ (h/grant-composite! root "ci")
+        _ (h/grant-composite! root "ci" "ci")
         _ (h/signs-no-definitions! root)
         _ (io/copy (io/file repo "processes" "identity-registry.edn")
                    (io/file root "processes" "identity-registry.edn"))
@@ -164,7 +164,7 @@
         registry (ticket-id (:out (h/run-tik! env "new" "identity-registry"
                                               "--title" "identity registry")))
         ci-key (keygen! root "ci_key")
-        ci-env (assoc env :actor "ci")
+        ci-env (assoc env :actor "ci" :env {"TIK_KEY" (:file (h/composite-key! "ci"))})
         now (.getEpochSecond (Instant/now))
         bind! (fn [token]
                 (let [tf (io/file root "svid.jwt")]

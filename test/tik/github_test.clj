@@ -329,3 +329,34 @@
     (testing "without :until only counts are reported"
       (is (= [{:group "a" :tickets 3} {:group "b" :tickets 1}]
              (stats/group-stats rows {:by [:repo]}))))))
+
+(defn- sync-as! [{:keys [root store]} actor runs]
+  (h/with-cli-root root
+    (fn []
+      (with-redefs [core/now (constantly (Instant/parse "2030-01-01T00:00:00Z"))]
+        (sync/sync-github-workflow! store (getter runs) {} (sync/github-ctx {} {:actor actor} {})
+                                    {:repo "metio/tik" :branch "main" :workflow-id 7
+                                     :since since}
+                                    {})))))
+
+(deftest two_bridges_with_different_actors_share_one_ticket_per_streak
+  (let [history [(run 1 "success") (run 2 "failure") (run 3 "failure") (run 4 "success")
+                 (run 5 "failure")]]
+    (doseq [order [["github" "github-mini"] ["github-mini" "github"]]]
+      (testing (str (first order) " polls first")
+        (let [st (store-with-process!)]
+          (doseq [actor order] (sync-as! st actor history))
+          (let [s (:store st)
+                ids (store/ticket-ids s)]
+            (is (= 2 (count ids)) "one ticket per streak")
+            (doseq [id ids]
+              (is (= 1 (roots s id)) "the second bridge joins the existing create")
+              (is (= #{(first order)}
+                     (set (keep #(when (= :ticket/create (:event/type %)) (:event/actor %))
+                                (store/events s id))))
+                  "the create is the first bridge's")
+              (is (every? #(seq (:event/parents %))
+                          (remove #(= :ticket/create (:event/type %)) (store/events s id))))))
+          (testing "a third poll by either bridge mints nothing"
+            (is (empty? (sync-as! st (first order) history)))
+            (is (empty? (sync-as! st (second order) history)))))))))

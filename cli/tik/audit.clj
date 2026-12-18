@@ -189,27 +189,38 @@
                 (str/join "\n  " refusals))))
     ;; the definitions the tickets pin travel with them
     (import-definitions! root-dir)
-    (doseq [{:keys [event dir]} new-events
-            :let [tid (:event/ticket event)]]
-      (store/append! s event)
-      ;; sidecars ride along or the import lands unsigned: a signature is
-      ;; a separate file over the same bytes (ADR 0007)
-      (doseq [^File sc (event-sidecars event dir)]
-        (store/put-sidecar! s tid (.getName sc)
-                            (java.nio.file.Files/readAllBytes (.toPath sc))))
-      (when (:verbose opts)
-        (println (str "  + " (shash (:event/id event)) "… " (:event/type event)))))
-    (import-blobs! s blobs)
-    (cache-flush!)
-    (println (str "imported " (count new-events) " event(s)"
-                  (let [dup (- (count found) (count new-events))]
-                    (when (pos? dup)
-                      (str "; " dup " already present")))))
-    (doseq [tid (distinct (map #(:event/ticket (:event %)) new-events))]
-      (println (str "  " (sid tid))))
-    (when (seq new-events)
-      (println "run `tik verify` to check signatures and re-derive"))
-    (exit! 0)))
+    ;; the admission gate's steps 1 to 3, which every replica of this
+    ;; store runs on what it pulls: what it refuses is named and stays out.
+    ;; Sidecars ride along or the import lands unsigned: a signature is a
+    ;; separate file over the same bytes (ADR 0007)
+    (let [batch (admit/read-batch root-dir)
+          result (admit/admit (assoc (admission-ctx opts) :store-only true :write? true) batch)
+          admitted (admit/admitted-events batch result)
+          stored (set (map :event/id admitted))
+          imported (filter #(stored (:event/id (:event %))) new-events)
+          refused (admit/refused result)]
+      (doseq [e admitted]
+        (store/append! s e)
+        (when (:verbose opts)
+          (println (str "  + " (shash (:event/id e)) "… " (:event/type e)))))
+      (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars batch result)]
+        (store/put-sidecar! s ticket name bytes))
+      (import-blobs! s blobs)
+      (cache-flush!)
+      (doseq [{:keys [id name step reason detail]} refused]
+        (println (str "  REFUSED " (if id (str (shash id) "…") name)
+                      " step " step " " reason ": " detail)))
+      (println (str "imported " (count imported) " event(s)"
+                    (let [dup (- (count found) (count new-events))]
+                      (when (pos? dup)
+                        (str "; " dup " already present")))
+                    (when (seq refused)
+                      (str "; " (count (filter :id refused)) " refused"))))
+      (doseq [tid (distinct (map #(:event/ticket (:event %)) imported))]
+        (println (str "  " (sid tid))))
+      (when (seq imported)
+        (println "run `tik verify` to check signatures and re-derive"))
+      (exit! (if (seq refused) 3 0)))))
 
 (defn print-admission
   "Print `result` for people: each refusal with its step and reason, then
@@ -292,12 +303,15 @@
   signature (ADR 0055) by its own actor that this store's `actors` grants
   `tik-event`, with every composite signature beside it verifying, before
   anything is appended: an import is a write. The bundle's own `actors`
-  is not consulted, since it would let a bundle vouch for itself. `tik
-  verify` afterwards re-checks signatures and re-derives, and a binding
-  imported alongside makes a foreign signer's events verifiable here (ADR
-  0023). With --verify each event and sidecar goes through the admission
-  gate (`tik admit`) and only what it admits is stored; the refusals are
-  named and the command exits 3."
+  is not consulted, since it would let a bundle vouch for itself. Every
+  event and sidecar then passes the admission gate's steps 1 to 3
+  (bytes, parents, signatures), the steps every replica of the store
+  runs, before it is stored. `tik verify` afterwards re-checks signatures
+  and re-derives, and a binding imported alongside makes a foreign
+  signer's events verifiable here (ADR 0023). --verify adds the steps
+  that judge who submits (`tik admit`): the actor --as names and the
+  store's write policy. Refusals are named, the rest is stored, and the
+  command exits 3."
   [{:keys [pos opts]}]
   (let [src (or (first pos) (die "usage: tik import <bundle.tgz|dir> [--verify] [--as A]"))]
     (with-batch-dir src (fn [d]
@@ -1883,16 +1897,19 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
     (when (pos? f) (exit! 1))))
 
 (defn verify-ticket
-  "The per-ticket ladder (tik.verify); prints it and returns the number of
-  failing checks."
+  "The per-ticket ladder (tik.verify) and the admission check; prints them
+  and returns the number of failing checks."
   [{:keys []} id]
   (let [s (the-store)
-        items (verify/ticket-ladder
-               {:root (root) :store s :db (db-path) :id id
-                :registry-events (registry-events s)
-                :load-process load-pinned-process
-                :role-register role-register
-                :now now})
+        trust (delay (verify/trust (root) s (registry-events s)))
+        ladder (verify/ticket-ladder
+                {:root (root) :store s :db (db-path) :id id
+                 :trust @trust
+                 :load-process load-pinned-process
+                 :role-register role-register
+                 :now now})
+        items (into (vec ladder)
+                    (admit/ladder-items {:root (root) :store s :trust trust} id))
         failures (count (verify/failures items))]
     (doseq [item items] (println (verify/line item)))
     (if (zero? failures)

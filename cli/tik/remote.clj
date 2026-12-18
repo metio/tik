@@ -16,7 +16,9 @@
   admission gate's steps 1 to 3 (tik.admit: bytes, parents, signatures)
   against trust inputs the replica pinned by digest at `tik clone`; a pull
   whose trust inputs differ from the pins stops until `tik remote trust
-  --accept`. The replica only grows: a pull after which the replica holds
+  --accept`. A ticket of which the server serves what the gate refuses
+  is isolated (`pull!`): the pull goes on with every other ticket and
+  the cursor advances. The replica only grows: a pull after which the replica holds
   an event the server does not, other than one it wrote itself and has not
   yet submitted, is refused as a rollback.
 
@@ -348,7 +350,7 @@
   [inner batch]
   (if (and (empty? (:events batch)) (empty? (:sidecars batch)))
     []
-    (let [result (admit/admit (core/admission-ctx {}) batch)]
+    (let [result (admit/admit (assoc (core/admission-ctx {}) :store-only true) batch)]
       (doseq [e (admit/admitted-events batch result)]
         (store/append! inner e))
       (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars batch result)]
@@ -361,8 +363,11 @@
 
 (defn- pull-tickets!
   "Bring the tickets of `rows` (server rows: ticket, heads, sidecars) into
-  the replica. Answers {:events n :sidecars n}; throws on a refusal or
-  a rollback, after storing what passed."
+  the replica. Answers {:events n :sidecars n :isolated {ticket
+  [refusal …]}}: a ticket of which the server served something the
+  replica does not admit keeps what passed and is isolated, and every
+  other ticket is pulled as usual. Throws on a rollback, after storing
+  what passed."
   [c root s inner rows]
   (reduce
    (fn [acc chunk]
@@ -395,22 +400,22 @@
                                (admit-pulled! inner {:events []
                                                      :sidecars (vec (for [a more sc (get a "sidecars")]
                                                                       {:ticket (parse-uuid (get a "ticket"))
-                                                                       :name (get sc "name") :bytes (get sc "bytes")}))}))))]
-         (when (seq refused)
-           (throw (ex-info (str "the server served what this replica does not admit; it was not stored:\n"
-                                (str/join "\n" (for [{:keys [id name step reason detail]} refused]
-                                                 (str "  " (or id name) " step " step " " reason ": " detail))))
-                           {:reason :remote/refused-pull :refused refused})))
-         (doseq [a answers]
+                                                                       :name (get sc "name") :bytes (get sc "bytes")}))}))))
+             ;; a refusal isolates its ticket: what passed of it stays,
+             ;; and its heads are no measure of a rollback
+             isolated (group-by #(str (:ticket %)) refused)]
+         (doseq [a answers
+                 :when (not (contains? isolated (get a "ticket")))]
            (let [t (parse-uuid (get a "ticket"))
                  have (set (local-heads root s t))
                  theirs (set (get a "heads"))]
              (when (seq (remove theirs have))
                (throw (rollback t "it serves heads that leave out events this replica holds")))))
          (-> acc
-             (update :events + (count (:events batch)))
-             (update :sidecars + (count (:sidecars batch)))))))
-   {:events 0 :sidecars 0}
+             (update :events + (- (count (:events batch)) (count (filter :id refused))))
+             (update :sidecars + (- (count (:sidecars batch)) (count (filter :name refused))))
+             (update :isolated merge isolated)))))
+   {:events 0 :sidecars 0 :isolated {}}
    (partition-all want-chunk rows)))
 
 (defn- check-not-dropped!
@@ -424,11 +429,30 @@
             :when (seq (remove (get mine t #{}) (map :event/id (store/events s t))))]
       (throw (rollback t "it no longer lists the ticket")))))
 
+(defn- report-isolated!
+  "Name each isolated ticket and the first refusal that isolates it on
+  stderr."
+  [isolated]
+  (when (seq isolated)
+    (binding [*out* *err*]
+      (doseq [[t {:keys [since refused]}] isolated
+              :let [{:keys [id name step reason detail]} (first refused)]]
+        (println (str "warning: ticket " t " is isolated since " since ": the server served "
+                      (count refused) " entr" (if (= 1 (count refused)) "y" "ies")
+                      " this replica does not admit, e.g. " (or id name) " step " step " "
+                      reason ": " detail
+                      ". Every other ticket keeps syncing; the server's maintainer repairs"
+                      " the ticket (tik quarantine)"))))))
+
 (defn pull!
   "Pull the replica at the current root from its server: the tickets that
   changed since the last pull, or every ticket whose heads differ from
   the ones the last full comparison saw when there is no usable cursor.
-  Answers what it brought in."
+  A ticket of which the server serves something the replica does not
+  admit is isolated: what passed of it is kept, the refusal is reported
+  on stderr and kept in .tik-remote-state.edn under :isolated, the
+  cursor advances, and every later pull asks for the ticket again until
+  it passes. Answers what it brought in, with :isolated."
   [opts transport]
   (let [root (core/root)
         cfg (read-remote root)
@@ -451,15 +475,30 @@
                   (check-not-dropped! root s rows)
                   (filterv #(not= (get known (get % "ticket")) (row-state %)) rows))
                 rows)
-        result (pull-tickets! c root s inner stale)]
+        ;; an isolated ticket is asked for again on every pull until it
+        ;; passes, since the cursor moved past the change that brought it
+        was-isolated (into (sorted-map) (filter (fn [[k v]] (and (string? k) (map? v))))
+                           (:isolated st))
+        wanted (into stale
+                     (for [t (keys was-isolated)
+                           :when (not-any? #(= t (get % "ticket")) stale)]
+                       {"ticket" t}))
+        {:keys [isolated] :as result} (pull-tickets! c root s inner wanted)
+        isolated (into (sorted-map)
+                       (for [[t refusals] isolated]
+                         [t {:since (or (get-in was-isolated [t :since]) (str (Instant/now)))
+                             :refused (mapv #(select-keys % [:id :name :step :reason :detail]) refusals)}]))]
     (core/cache-flush!)
     (if (= :heads mode)
-      (write-edn! (heads-file root) (into {} (map (juxt #(get % "ticket") row-state)) rows))
+      (write-edn! (heads-file root) (into {} (map (juxt #(get % "ticket") row-state))
+                                          (remove #(contains? isolated (get % "ticket")) rows)))
       (forget-heads! root (map #(get % "ticket") rows)))
-    (write-state! root {:cursor (get msg "cursor")
-                        :definitions defs
-                        :pulled-at (System/currentTimeMillis)})
-    (assoc result :tickets (count stale) :mode mode)))
+    (write-state! root (cond-> {:cursor (get msg "cursor")
+                                :definitions defs
+                                :pulled-at (System/currentTimeMillis)}
+                         (seq isolated) (assoc :isolated isolated)))
+    (report-isolated! isolated)
+    (assoc result :tickets (count stale) :mode mode :isolated isolated)))
 
 ;; ------------------------------------------------------------ push
 
@@ -802,7 +841,9 @@
                     (:present pushed) " already present, " (:refused pushed) " refused; "
                     (:blobs pushed) " blob(s) uploaded"))
       (println (str "pulled: " (:events pulled) " event(s), " (:sidecars pulled) " sidecar(s) in "
-                    (:tickets pulled) " ticket(s)")))
+                    (:tickets pulled) " ticket(s)"
+                    (when (seq (:isolated pulled))
+                      (str "; " (count (:isolated pulled)) " ticket(s) isolated, see the warnings above")))))
     (when (pos? (long (:refused pushed)))
       (binding [*out* *err*] (println "tik: refused entries moved to .tik-refused/; tik outbox names why"))
       (core/exit! 3))))

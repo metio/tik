@@ -367,15 +367,28 @@ hold:
 - They must descend from what the backend pushed last. A rewritten remote
   is refused, and stays refused until a person decides which history is the
   store's.
-- They may only add ticket files. A remote that changes `actors`, a
-  definition or a runbook is refused.
+- Below `tickets/` and `processes/by-hash/` they may only add files. A
+  remote that changes or removes an event file is refused.
+- Every other change, such as a commit to `actors`, `roles.edn`, a named
+  definition or a runbook, joins the merge as the remote has it and is
+  never written into the served store. Trust inputs change through the
+  server, never through git; the branch keeps the maintainer's commit, and
+  the export goes on.
+- A file of an event the store holds in its quarantine joins the merge the
+  same way and stays out of the store.
 - The files the store lacks are imported through the admission gate
   (`tik import --verify`) into the served store, with a `:checkout`
   also those the checkout already holds. Unless every one is
   admitted, nothing is merged or pushed.
 
 Then a merge commit joins the remote's tip, built without switching the
-checkout, and the push is tried again. A push that fails for any other
+checkout, and the push is tried again. Before each run commits, a file
+the export committed itself and has not pushed yet, and that the served
+store no longer holds because its maintainer quarantined or removed it,
+leaves those commits: the branch moves back to what the remote last held,
+the file leaves the index, and the rest is committed anew. Commits the
+remote received are never rewritten, and a file the export committed
+itself is never imported back into the store. A push that fails for any other
 reason, such as an unreachable remote, leaves the store's files as they
 are and the commit waits for the next run. A refused or failed run is
 logged as `EXPORT refused` or `EXPORT failed` under `[<store>/export]`.

@@ -2,9 +2,15 @@
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.admit
   "The admission gate of ADR 0050 part 3: what a store checks before it
-  stores an event somebody else signed. The CLI runs it on its outbox
-  before submitting, the server before storing, and `tik import --verify`
-  on a bundle, so one implementation decides what enters a store.
+  stores an event. Every path that adds an event to a store runs it: a
+  local write (tik.cli-core/append!*, which the server's pipelines and
+  bridges write through as well), the server's sync API before storing a
+  submit, `tik import` of a bundle, which the git export takes the
+  remote's files in through, and a replica's pull. One implementation
+  thus decides what enters a store, and a store never holds an event a
+  replica of it refuses: steps 1 to 3 judge the event and its sidecars
+  alone and run in every replica, while steps 4 and 5 judge the
+  connection that submits it and run only where somebody submits.
 
   Each event of a batch is judged on its own, in this order, and refused
   on the first failure:
@@ -14,8 +20,9 @@
                   id they were submitted under, read as a schema-valid
                   event, and name the ticket they were submitted for;
     2. parents    every parent is in the store or admitted earlier in the
-                  batch, a non-root event has parents, and a ticket has
-                  one root (ADR 0004);
+                  batch, a non-root event has parents, a ticket has
+                  one root (ADR 0004), and neither the event nor a
+                  parent is in the store's quarantine;
     3. signatures a composite signature (ADR 0055) verifies as the
                   event's actor when the batch is a write, and so does
                   every signature the store's policy (signatures.edn,
@@ -36,7 +43,9 @@
   every actor is open, which is what a local store has always been.
 
   Admission judges and never writes: `admit` returns verdicts, and the
-  caller stores what was admitted."
+  caller stores what was admitted. `inadmissible` judges what a store
+  already holds the way a replica that holds none of it would, for
+  `tik verify`, the server's start and `tik quarantine`."
   (:require [clojure.java.io :as io]
             [clojure.set :as set]
             [clojure.string :as str]
@@ -224,10 +233,15 @@
 (defn- judge-parents
   "Step 2 for event `e` against the ticket's known events: nil or a
   refusal."
-  [e {:keys [ids create?]} refused]
+  [e {:keys [ids create? quarantined]} refused]
   (let [parents (:event/parents e)
         root? (= :ticket/create (:event/type e))]
     (cond
+      (contains? quarantined (:event/id e))
+      (refusal 2 :parents/quarantined "the store holds this event in its quarantine")
+      (some quarantined parents)
+      (refusal 2 :parents/quarantined
+               (str "parent " (first (filter quarantined (sort parents))) " is in the store's quarantine"))
       (and root? (seq parents))
       (refusal 2 :parents/on-root "a :ticket/create is the root and has no parents")
       (and (not root?) (empty? parents))
@@ -259,14 +273,15 @@
         unverified #(refusal 3 :sidecar/unverified %)]
     (case kind
       "csig"
-      (let [{:keys [verdict reason]} (verify/composite-verdict trust e ev-bytes name sig)]
+      (let [{:keys [verdict reason]} (verify/composite-verdict (force trust) e ev-bytes name sig)]
         (if (= :failed verdict)
-          (unverified (str "does not verify as " (:event/actor e) ": the composite signature "
-                           (event-signature/verdict-text reason "is unreadable")))
+          (cond-> (unverified (str "does not verify as " (:event/actor e) ": the composite signature "
+                                   (event-signature/verdict-text reason "is unreadable")))
+            (= :unknown-key reason) (assoc :key :unregistered))
           {:algorithm :composite}))
 
       "sig"
-      (let [{:keys [verdict]} (verify/signature-verdict trust e ev-bytes sig)]
+      (let [{:keys [verdict]} (verify/signature-verdict (force trust) e ev-bytes sig)]
         (cond
           (not (#{:verified :delegated} verdict))
           (unverified (str "does not verify as " (:event/actor e)))
@@ -277,7 +292,7 @@
 
       "cwitness"
       (let [{:keys [verdict witness]}
-            (witness-mark/judge (or (:composite trust) {})
+            (witness-mark/judge (or (:composite (force trust)) {})
                                 {:name name :target (:event/id e)
                                  :expect {:witness/ticket (:event/ticket e)
                                           :witness/head (:event/id e)}
@@ -299,14 +314,14 @@
           :else {:witness who}))
 
       "pqsig"
-      (if (and (map? pq) (pqsig/check-event pq {:actor (:event/actor e) :fpr fpr :signature sig
+      (if (and (sequential? pq) (pqsig/check-event pq {:actor (:event/actor e) :fpr fpr :signature sig
                                                 :event-bytes ev-bytes
                                                 :namespace sign/namespace-event}))
         {:algorithm :ml-dsa-65}
         (unverified (str "does not verify as " (:event/actor e) " under pq-signers")))
 
       "pqwitness"
-      (if-let [who (and (map? pq) (pqsig/check-witness pq {:fpr fpr :signature sig
+      (if-let [who (and (sequential? pq) (pqsig/check-witness pq {:fpr fpr :signature sig
                                                            :event-bytes ev-bytes}))]
         {:witness who}
         (unverified "no key pq-signers allows to witness countersigned these bytes")))))
@@ -333,7 +348,8 @@
     :root          the store root (actors, pq-signers, signatures.edn and
                    write-policy.edn are read from it)
     :store         the EventStore the batch would enter
-    :trust         `tik.verify/trust` of that store
+    :trust         `tik.verify/trust` of that store, or a delay of it, which
+                   is forced only when a signature sidecar is judged
     :actor         the actor the connection proved, or nil when nobody
                    connected (a local import), which skips step 4
     :write?        true when the batch is a write into the store (a
@@ -341,10 +357,18 @@
                    step 3 admits only with a composite signature by the
                    event's actor (ADR 0055 point 3); a replica pulling
                    what its server already holds writes nothing new
+    :store-only    true for a write that no connection submits, such as a
+                   local write or a replica's pull: steps 1 to 3 alone,
+                   the steps every replica of the store runs
+    :policy-signatures
+                   false for a local write, whose signatures.edn
+                   requirements the writer checks itself and whose
+                   classical signature `tik sign` adds after it; checked
+                   otherwise
     :load-process  state -> the definition a ticket derives under
     :role-register thunk -> the store's role register, or nil
     :now           thunk -> the gate's Instant"
-  [{:keys [root store actor write?] :as ctx} {:keys [events sidecars]}]
+  [{:keys [root store actor write? store-only policy-signatures] :as ctx} {:keys [events sidecars]}]
   (let [sig-policy (verify/store-policy root)
         write-policy (read-write-policy root)
         ctx (assoc ctx :pq (pq-registry root))
@@ -355,7 +379,8 @@
                              k {:ids (into #{} (map :event/id) evs)
                                 :events evs
                                 :create? (boolean (some #(= :ticket/create (:event/type %)) evs))
-                                :sidecars (set (store/sidecar-names store tid))}]
+                                :sidecars (set (store/sidecar-names store tid))
+                                :quarantined (set (store/quarantined-ids (store/backing-store store) tid))}]
                          (swap! known assoc tid k)
                          k)))
         ;; step 1, and present, before anything is ordered
@@ -367,6 +392,29 @@
                                  {:event e})
                                r)))
                          events)
+        ;; an identity binding is signed by the key it grants, so its
+        ;; signature verifies only with the binding counted: the batch's
+        ;; registry events whose bytes pass join the trust base, as they
+        ;; do in `tik verify` once stored, and a binding counts only when
+        ;; its token verifies
+        registry-tickets (into #{}
+                               (comp (keep :event)
+                                     (filter verify/identity-registry-create?)
+                                     (map :event/ticket))
+                               first-pass)
+        batch-registry (into []
+                             (comp (keep :event)
+                                   (filter #(or (contains? registry-tickets (:event/ticket %))
+                                                (some verify/identity-registry-create?
+                                                      (:events (known-of (:event/ticket %)))))))
+                             first-pass)
+        ctx (cond-> ctx
+              (seq batch-registry)
+              (assoc :trust (delay (let [t (force (:trust ctx))]
+                                     (verify/trust root store
+                                                   (into (vec (:registry-events t))
+                                                         (remove (comp (set (map :event/id (:registry-events t))) :event/id))
+                                                         batch-registry))))))
         batch-sidecars (group-by (fn [{:keys [name]}]
                                    (second (re-matches sidecar-name (str name))))
                                  sidecars)
@@ -399,8 +447,9 @@
                                                     (re-find #"\.(csig|sig|pqsig)\." (str name)))
                                            (:algorithm (judge-sidecar ctx e ev-bytes name bytes)))))
                                  mine)
-                policy-missing (set/difference (sigpolicy/required sig-policy (:event/at e))
-                                               algorithms)
+                policy-missing (when-not (false? policy-signatures)
+                                 (set/difference (sigpolicy/required sig-policy (:event/at e))
+                                                 algorithms))
                 class (actor-class write-policy (:event/actor e))]
             (cond
               (sigpolicy/malformed sig-policy)
@@ -416,6 +465,8 @@
               (and actor (not= actor (:event/actor e)))
               (refusal 4 :actor/not-authenticated
                        (str "the event is by " (:event/actor e) ", the connection proved " actor))
+              store-only
+              {:verdict :admitted}
               (write-policy-malformed write-policy)
               (refusal 5 :policy/malformed (write-policy-malformed write-policy))
               (or (= :open class)
@@ -556,3 +607,72 @@
                 (when (= :admitted (:verdict verdict))
                   (assoc entry :ticket (:ticket verdict)))))
         (map vector (:sidecars batch) (:sidecars result))))
+
+;; ------------------------------------------------------------ what a store holds
+
+(defn ticket-batch
+  "Every event and sidecar the store `s` holds for ticket `t`, with their
+  stored bytes, as a batch `admit` judges."
+  [s t]
+  {:events (vec (for [e (store/events s t)
+                      :let [id (:event/id e)]]
+                  {:ticket t :id id :bytes (store/event-bytes s t id)}))
+   :sidecars (vec (for [n (sort (store/sidecar-names s t))]
+                    {:ticket t :name n :bytes (store/read-sidecar s t n)}))})
+
+(def ^:private nothing
+  "A store that holds nothing and takes nothing: what a replica holds of
+  a ticket before its first pull."
+  (reify store/EventStore
+    (append! [_ _] (throw (ex-info "the empty view takes no writes" {:reason :store/read-only})))
+    (events [_ _] [])
+    (ticket-ids [_] [])
+    (has-event? [_ _ _] false)
+    (event-bytes [_ _ _] nil)
+    (put-sidecar! [_ _ _ _] (throw (ex-info "the empty view takes no writes" {:reason :store/read-only})))
+    (sidecar-names [_ _] [])
+    (read-sidecar [_ _ _] nil)))
+
+(defn judge-alone
+  "`admit` over `batch` as a replica that holds nothing of its tickets
+  judges it: steps 1 to 3, against an empty store."
+  [ctx batch]
+  (admit (assoc ctx :store nothing :store-only true :actor nil :write? nil)
+         batch))
+
+(defn inadmissible
+  "The refusals a replica holding nothing would give the store's own log
+  of each ticket in `tickets`: steps 1 to 3 over every event and sidecar
+  the store of `ctx` holds for it, parents first in (at, id) order, as
+  `refused` answers them ({:ticket :id :step :reason :detail}, or :name
+  for a sidecar). Empty when the store holds only what every replica
+  admits. Of two roots of one ticket the later in (at, id) order is the
+  one refused, with every event that descends from it. A composite
+  signature by a key the store's `actors` does not register is left out:
+  registering it is the repair, not a quarantine, and the verify ladder's
+  signature rung names it."
+  [{:keys [store] :as ctx} tickets]
+  (into []
+        (comp (mapcat (fn [t] (refused (judge-alone ctx (ticket-batch store t)))))
+              (remove #(and (:name %) (= :unregistered (:key %)))))
+        tickets))
+
+(defn ladder-items
+  "The verify-ladder items of the admission check for ticket `id`: whether
+  the store of `ctx` holds of it only what a replica holding none of it
+  admits (steps 1 to 3). A store that holds more was written past the
+  gate, and every replica refuses those events while the store serves
+  them. `ctx` is that of `inadmissible`."
+  [ctx id]
+  (let [found (inadmissible ctx [id])
+        short #(subs % 0 (min 19 (count %)))]
+    (into [{:kind :section :level :admission :text "admission (steps 1 to 3, what every replica admits)"}]
+          (if (empty? found)
+            [{:kind :check :level :admission :ok? true :check :admission
+              :text "every event and sidecar is admissible"}]
+            (for [{eid :id :keys [name step reason detail]} found]
+              (cond-> {:kind :check :level :admission :ok? false :check :admission
+                       :text (str (if eid (str (short eid) "…") name)
+                                  " is held, and a replica refuses it: step " step " " reason ": "
+                                  detail " (the maintainer repairs it: tik quarantine " id ")")}
+                eid (assoc :event eid)))))))

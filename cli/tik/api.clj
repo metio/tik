@@ -55,6 +55,7 @@
   (:refer-clojure :exclude [derive])
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [tik.admit :as admit]
             [tik.canonical :as canonical]
             [tik.dag :as dag]
             [tik.process :as process]
@@ -548,6 +549,7 @@
                 :load-process #(:process (load-definition h %))
                 :role-register #(role-register h)
                 :now (constantly t)})
+        items (into (vec items) (admit/ladder-items {:root (::root h) :store s :trust trust} id))
         state (red/ticket-state (store/events s id))
         pin (:process-hash state)
         items (into items

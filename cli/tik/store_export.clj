@@ -13,21 +13,28 @@
 
   One run, under the lock the checkout's bridges commit under:
 
-  0. Take in and write, for a separate checkout. Every ticket file HEAD
+  0. Let go what the store let go. A file the export's own unpushed
+     commits hold and the served store no longer holds, because its
+     maintainer quarantined or removed it, leaves those commits: the
+     branch moves back to what the remote last held, the file leaves
+     the index, and step 2 commits the rest anew (`retract-step!`).
+     Commits the remote received are never rewritten.
+  1. Take in and write, for a separate checkout. Every ticket file HEAD
      holds that the served store lacks, which git wrote into the
      checkout past the admission gate (a pull, a reset), is imported
-     through the gate first (`take-in-head!`). Then every file of the
-     store the checkout lacks is written into it in the file store's
-     layout, with the bytes `tik export` writes (`materialize!`). Nothing
-     the checkout holds is replaced.
-  1. Commit. The new exportable files of the checkout (`git status`,
+     through the gate first (`take-in-head!`); a file the export
+     committed itself or one the store holds in its quarantine is not.
+     Then every file of the store the checkout lacks is written into it
+     in the file store's layout, with the bytes `tik export` writes
+     (`materialize!`). Nothing the checkout holds is replaced.
+  2. Commit. The new exportable files of the checkout (`git status`,
      tik.export-plan/new-files), for a separate checkout only those the
      store holds with the same bytes, become one commit, authored by the
      store's actor, with a message naming each ticket and its event
      count. Nothing else is staged, and somebody else's staged change
      stays staged and out of the commit (`git commit --only`). Nothing
      new, no commit.
-  2. Push, plainly: never --force or --force-with-lease. Before pushing,
+  3. Push, plainly: never --force or --force-with-lease. Before pushing,
      everything HEAD adds to what the remote last held must add
      exportable files, so the job never pushes a change outside the
      store's ticket files, whoever committed it. What the remote last
@@ -36,18 +43,23 @@
      in the checkout changes nothing the export decides by. A remote
      without the branch held nothing: the first push creates it, and
      everything HEAD holds must then be exportable files.
-  3. A push the remote refuses because it moved is answered by a fetch,
+  4. A push the remote refuses because it moved is answered by a fetch,
      never a rebase of the store's checkout. The remote's new commits
      must descend from what it held before (a rewritten remote is
-     refused loudly) and may only add ticket files the store accepts:
-     the files the store lacks, whether or not the checkout holds them,
-     are copied out of the remote's tree into a scratch directory and
-     imported through the admission gate (`tik import --verify`, ADR
-     0050 part 3) into the served store,
-     and written into a separate checkout from there; only once every
-     one of them is in the checkout with the remote's bytes does a merge commit
-     join the remote's tip, built in a scratch index so the checkout is
-     never switched. Then the push is tried again.
+     refused loudly), and below tickets/ and processes/by-hash/ they
+     may only add files the store accepts: the files the store lacks,
+     whether or not the checkout holds them, are copied out of the
+     remote's tree into a scratch directory and imported through the
+     admission gate (`tik import --verify`, ADR 0050 part 3) into the
+     served store, and written into a separate checkout from there. A
+     change anywhere else, such as the maintainer's commit to actors or
+     roles.edn, and a file of an event the store holds in its
+     quarantine join the merge as the remote has them and are never
+     written into the store: trust inputs change through the server,
+     never through git. Only once every admitted file is in the
+     checkout with the remote's bytes does a merge commit join the
+     remote's tip, built in a scratch index so the checkout is never
+     switched. Then the push is tried again.
 
   A push that fails for any other reason leaves the store's files and
   its commits as they are; the next run pushes them."
@@ -186,9 +198,10 @@
   (let [have (source-bytes source p)]
     (boolean (and have (Arrays/equals ^bytes have (file-bytes (io/file (str checkout) p)))))))
 
-(defn- lacks-fn
-  "Whether the `source` lacks the file under an exportable path, as a
-  predicate that reads the source's inventory once, so judging every
+(defn- absent-fn
+  "Whether the `source` lacks the file under an exportable path, a
+  sidecar whose event it lacks included, as a predicate that reads the
+  source's inventory once, so judging every
   path of a large tree costs one listing rather than a read per file."
   [{:keys [store root]}]
   (let [inv (store/inventory store)
@@ -197,10 +210,39 @@
       (let [[kind t n] (plan/store-file p)]
         (case kind
           :event (not (contains? (get-in inv [t :events]) n))
-          :sidecar (not (contains? (get-in inv [t :sidecars]) n))
+          :sidecar (or (not (contains? (get-in inv [t :sidecars]) n))
+                       (not (contains? (get-in inv [t :events]) (store/sidecar-target n))))
           :blob (not (contains? (blobs t) n))
           :definition (not (.isFile (definition-file root t)))
           false)))))
+
+(defn- held-back-fn
+  "Whether the exportable path names an event the `source` holds in its
+  quarantine, or a sidecar of one: a file the store let go on purpose,
+  which the export never takes back."
+  [{:keys [store]}]
+  (let [held (memoize #(set (store/quarantined-ids store %)))]
+    (fn [p]
+      (let [[kind t n] (plan/store-file p)]
+        (case kind
+          :event (contains? (held t) n)
+          :sidecar (contains? (held t) (store/sidecar-target n))
+          false)))))
+
+(defn- lacks-fn
+  "Whether the `source` lacks the file under an exportable path and would
+  take it in: absent from its event set, blobs or definitions, and not
+  held in its quarantine."
+  [source]
+  (let [absent? (absent-fn source)
+        held? (held-back-fn source)]
+    (fn [p] (and (absent? p) (not (held? p))))))
+
+(defn- served
+  "The served store as a source: `source` for a separate checkout, else
+  the file store whose root is the checkout `root`."
+  [root source]
+  (or source {:root (str root) :store (fstore/file-store (str root))}))
 
 (defn- write-new-definitions!
   "Copy each archived definition and signature of the source root
@@ -371,31 +413,45 @@
          (stop! :refused (str "the admission gate did not admit everything " what
                               " (tik import --verify exited " (:exit r) "); " outcome)))))))
 
+(defn- set-entries!
+  "Make the index `env` names (the checkout's own when nil) hold each of
+  the diff entries `kept-out` as the remote's side of the diff has it:
+  removed for a deletion, else the remote's blob and mode. Nothing is
+  written into the worktree."
+  [git kept-out env]
+  (doseq [{:keys [status mode blob path]} kept-out]
+    (if (= "D" status)
+      (git! git "update-index" ["update-index" "--force-remove" "--" path] env)
+      (git! git "update-index" ["update-index" "--add" "--cacheinfo" (str mode "," blob "," path)] env))))
+
 (defn- merge-commit!
   "Join the remote's `tip` to HEAD in a commit whose tree is HEAD's plus
-  the remote's `paths`, built in a scratch index from the checkout's
-  files, then stage those files in the checkout's own index too. The
-  checkout is never switched, so no file of the store is written by
-  git."
-  [git cfg head tip paths]
+  the remote's `paths`, taken from the checkout's files, and its
+  `kept-out` changes as the remote has them, built in a scratch index;
+  then stage the same in the checkout's own index. The checkout is never
+  switched, so git writes no file of the store: a kept-out change, such
+  as the maintainer's commit to actors, joins the branch's history and
+  stays out of the store."
+  [git cfg head tip paths kept-out]
   (let [idx (File/createTempFile "tik-export" ".index")
-        env {"GIT_INDEX_FILE" (str idx)}]
+        env {"GIT_INDEX_FILE" (str idx)}
+        add! (fn [env]
+               (when (seq paths)
+                 (with-pathspec-file
+                   paths
+                   #(git! git "add" ["add" (str "--pathspec-from-file=" %) "--pathspec-file-nul"] env)))
+               (set-entries! git kept-out env))]
     (try
       (.delete idx)
       (git! git "read-tree" ["read-tree" head] env)
-      (let [tree (with-pathspec-file
-                   paths
-                   (fn [pf]
-                     (git! git "add" ["add" (str "--pathspec-from-file=" pf) "--pathspec-file-nul"] env)
-                     (git! git "write-tree" ["write-tree"] env)))
+      (add! env)
+      (let [tree (git! git "write-tree" ["write-tree"] env)
             c (git! git "commit-tree"
                     (into (identity-config cfg)
                           ["commit-tree" tree "-p" head "-p" tip
-                           "-m" (plan/merge-message (:remote cfg) (:branch cfg) tip paths)]))]
+                           "-m" (plan/merge-message (:remote cfg) (:branch cfg) tip paths kept-out)]))]
         (git! git "update-ref" ["update-ref" (str "refs/heads/" (:branch cfg)) c head])
-        (with-pathspec-file
-          paths
-          #(git! git "add" ["add" (str "--pathspec-from-file=" %) "--pathspec-file-nul"]))
+        (add! nil)
         c)
       (finally (.delete idx)))))
 
@@ -404,8 +460,10 @@
   push. `refresh!` writes what the import added to the served store into
   the checkout, when the two are apart. With a `source`, a file the
   checkout already holds is imported too when the served store lacks
-  it: git may have written it there, past the admission gate. Returns
-  the number of files taken in."
+  it: git may have written it there, past the admission gate. The
+  remote's changes outside the store's paths, and its files of events
+  the store quarantined, join the merge as the remote has them and
+  never reach the store. Returns the number of files taken in."
   [git root cfg {:keys [import! refresh! source]}]
   (let [known (known-tip git cfg)
         tip (fetch! git cfg)
@@ -417,10 +475,17 @@
     (if (ancestor? git tip head)
       0
       (let [base (git! git "merge-base" ["merge-base" head tip])
-            entries (diff-entries git base tip)
+            {entries true outside false} (group-by #(plan/store-path? (:path %))
+                                                   (diff-entries git base tip))
             _ (when-let [p (plan/only-additions-problem entries)]
                 (stop! :refused (str "the remote's new commits hold " p
                                      "; the export takes in only new ticket files. Nothing was merged or pushed")))
+            ;; what the store let go on purpose joins the history as the
+            ;; remote has it and stays out of the store, like a change
+            ;; outside the store's paths
+            {held-back true entries false} (group-by #(boolean ((held-back-fn (served root source)) (:path %)))
+                                                     entries)
+            kept-out (into (vec outside) held-back)
             paths (mapv :path entries)
             want (into {} (map (juxt :path :blob)) entries)
             have (local-blobs git root paths)
@@ -438,7 +503,7 @@
           (when (seq short)
             (stop! :refused (str "after the import the store still lacks the remote's "
                                  (str/join ", " (take 3 short)) "; nothing was merged or pushed"))))
-        (merge-commit! git cfg head tip paths)
+        (merge-commit! git cfg head tip paths kept-out)
         (count missing)))))
 
 (defn- head-files
@@ -517,6 +582,48 @@
         (plan/nul-fields (git! git "ls-tree" ["ls-tree" "-r" "-z" "--name-only" "HEAD"
                                               "--" "tickets" "processes/by-hash"]))))
 
+(defn- own-unpushed-paths
+  "The exportable paths that commits of HEAD add which neither the
+  export's record of the remote nor the remote-tracking ref reaches,
+  merges left out: the files this checkout committed itself and has not
+  pushed. Git never wrote them past the admission gate; they came from
+  the served store."
+  [git cfg]
+  (let [nots (filterv some? [(rev git (pushed-ref cfg)) (rev git (tracking-ref cfg))])]
+    (if (rev git "HEAD")
+      (into #{} (filter plan/exportable?)
+            (plan/nul-fields
+             (git! git "log" (-> ["log" "--no-merges" "--diff-filter=A" "--name-only" "-z" "--format=" "HEAD"]
+                                 (into (when (seq nots) (cons "--not" nots)))
+                                 (into ["--" "tickets" "processes/by-hash"])))))
+      #{})))
+
+(defn- retract-step!
+  "Take out of the export's own unpushed commits every file the served
+  store no longer holds, so a file the store let go, whether moved into
+  its quarantine or removed by its maintainer, is neither taken back nor
+  pushed. The branch moves back to what the remote last held without
+  touching the index, the files the store let go leave the index (and a
+  separate checkout's worktree), and the commit step commits what stays
+  anew. Only commits the remote never received are rewritten. Returns
+  the number of files taken out."
+  [git root cfg source]
+  (let [known (known-tip git cfg)
+        head (rev git "HEAD")]
+    (if-not (and known head (not= known head) (ancestor? git known head))
+      0
+      (let [gone (vec (sort (filter (absent-fn (served root source)) (own-unpushed-paths git cfg))))]
+        (if (empty? gone)
+          0
+          (do (git! git "update-ref" ["update-ref" (str "refs/heads/" (:branch cfg)) known head])
+              (with-pathspec-file
+                gone
+                #(git! git "rm" ["rm" "--cached" "--quiet" "--ignore-unmatch"
+                                 (str "--pathspec-from-file=" %) "--pathspec-file-nul"]))
+              (when source
+                (doseq [p gone] (io/delete-file (io/file (str root) p) true)))
+              (count gone)))))))
+
 (defn- take-in-head!
   "Import through the admission gate each file HEAD holds that the served
   `source` lacks. A separate checkout gains such files when git writes
@@ -524,11 +631,15 @@
   sees them otherwise: later events of the same tickets would then be
   refused when the remote brings them, and every push after that with
   them. A refusal here does not stop the run, since these files are the
-  remote's already and the store's own new files still go out. Returns
-  {:head-taken n} with :head-refused, the reason, when the gate held
-  some back."
-  [git import! source]
-  (let [paths (when (rev git "HEAD") (filterv (lacks-fn source) (head-store-paths git)))]
+  remote's already and the store's own new files still go out. A file the
+  export committed itself came from the store and is never taken back,
+  nor is one the store holds in its quarantine. Returns {:head-taken n}
+  with :head-refused, the reason, when the gate held some back."
+  [git cfg import! source]
+  (let [own (own-unpushed-paths git cfg)
+        lacks? (lacks-fn source)
+        paths (when (rev git "HEAD")
+                (filterv #(and (not (own %)) (lacks? %)) (head-store-paths git)))]
     (if (empty? paths)
       {:head-taken 0}
       (let [r (try (take-in! git import! "HEAD" paths "HEAD holds"
@@ -548,9 +659,10 @@
       {:outcome :deferred
        :why (str "the checkout is on " (if (ok? b) branch "a detached HEAD")
                  ", not on " (:branch cfg) "; not exporting")}
-      (let [head (when source (take-in-head! git (:import! intake) source))
+      (let [retracted (retract-step! git root cfg source)
+            head (when source (take-in-head! git cfg (:import! intake) source))
             written (if source (materialize! source root) 0)
-            c (merge (assoc (commit-step git root cfg source) :written written) head)]
+            c (merge (assoc (commit-step git root cfg source) :written written :retracted retracted) head)]
         (try
           (cond-> c
             (:push cfg) (merge (push-step git root cfg intake)))
@@ -569,8 +681,8 @@
   store), whose files are written into the checkout first, after each
   file HEAD holds and the served store lacks is imported. Never throws
   for a git, lock or admission failure; returns {:outcome
-  :committed|:nothing|:deferred|:refused|:failed :written n :files n
-  :events n :push :none|:pushed|:refused|:failed|:deferred :taken n
+  :committed|:nothing|:deferred|:refused|:failed :written n :retracted n
+  :files n :events n :push :none|:pushed|:refused|:failed|:deferred :taken n
   :head-taken n :head-refused … :why … :ignored [entries]}."
   [root cfg {:keys [git lock import! source]}]
   (try
@@ -592,7 +704,7 @@
   push and anything taken in at :info, a deferral at :notice, a refusal
   or failure at :err, and each changed file the export leaves alone at
   :warning. Returns true when the run neither failed nor refused."
-  [lbl {:keys [outcome files events push taken why ignored head-taken head-refused]}]
+  [lbl {:keys [outcome files events push taken why ignored head-taken head-refused retracted]}]
   (doseq [{:keys [xy path foreign]} (take 10 ignored)]
     (run/emit! :warning lbl (str (if foreign
                                    "left alone, not a file the served store holds: "
@@ -600,6 +712,8 @@
                                  xy " " path)))
   (when (= :committed outcome)
     (run/emit! :info lbl (str "committed " files " file(s), " events " event(s)")))
+  (when (and retracted (pos? (long retracted)))
+    (run/emit! :info lbl (str "took " retracted " file(s) the served store no longer holds out of unpushed commits")))
   (when (and taken (pos? (long taken)))
     (run/emit! :info lbl (str "took in " taken " file(s) from the remote through the admission gate")))
   (when (and head-taken (pos? (long head-taken)))

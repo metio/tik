@@ -294,9 +294,12 @@
   verification of them needs the detached files). Appends after
   packing land loose and merge on read. Idempotent: already-packed
   events are carried over, loose newcomers join the new pack. `opts`
-  takes :ops, the briko.fs FileOps the files are written through."
+  takes :ops, the briko.fs FileOps the files are written through, and
+  :exclude, a set of event ids the new pack leaves out; when that leaves
+  no event, the pack and its index are removed. Only `quarantine-files!`
+  excludes, after it has kept a copy of each excluded event."
   ([root ticket-id] (pack! root ticket-id nil))
-  ([root ticket-id {:keys [ops]}]
+  ([root ticket-id {:keys [ops exclude]}]
    (let [dir (ticket-dir root ticket-id)
          packed (read-packed-events dir)
          loose-files (when (.isDirectory dir)
@@ -306,9 +309,14 @@
                                (.listFiles dir)))
          loose (mapv read-event loose-files)
          events (sort-by :event/id
-                         (vals (into {}
-                                     (map (juxt :event/id identity))
-                                     (concat packed loose))))]
+                         (remove #(contains? exclude (:event/id %))
+                                 (vals (into {}
+                                             (map (juxt :event/id identity))
+                                             (concat packed loose)))))]
+     (when (and (empty? events) (seq exclude))
+       (doseq [^File f loose-files] (.delete f))
+       (doseq [^File f (pack-files dir)] (.delete f))
+       (.delete (pack-index-file dir)))
      (when (seq events)
        (let [chunks (mapv #(.getBytes ^String
                             (canonical/emit (dissoc % :event/id))
@@ -364,6 +372,59 @@
         (if (refused? e :briko.fs/exists)
           false
           (throw e))))))
+
+(defn quarantine-dir
+  "Where the file store at `root` keeps the quarantined events of ticket
+  `ticket-id`: quarantine/<id>/, outside tickets/, so no listing of the
+  store's tickets and no export of its ticket files reads it."
+  ^File [root ticket-id]
+  (io/file root "quarantine" (check-ticket-id! ticket-id)))
+
+(declare sidecar-file-name? file-names)
+
+(defn- quarantine-files!
+  "p/quarantine! for the file store at `root`. Each event and each of its
+  sidecars is first created in the quarantine with the store's bytes and
+  checked there, and only then leaves the ticket's directory: a packed
+  event by a new pack without it, a loose one and every sidecar by
+  deletion. A run cut short leaves copies in both places, and the next
+  run finishes the move."
+  [root ops ticket-id event-ids read-bytes]
+  (let [dir (ticket-dir root ticket-id)
+        packed (set (map :id (:entries (read-pack-index dir))))
+        held (into packed (keep #(when (str/ends-with? % ".edn") (subs % 0 (- (count %) 4))))
+                   (file-names dir))
+        ids (into (sorted-set) (filter held) event-ids)
+        qdir (quarantine-dir root ticket-id)
+        sidecars (filter #(and (sidecar-file-name? %) (contains? ids (p/sidecar-target %)))
+                         (file-names dir))]
+    (when (seq ids)
+      (.mkdirs qdir)
+      (doseq [id ids
+              :let [f (io/file qdir (str id ".edn"))]]
+        (when-not (holds-event? f id)
+          (write-atomically! f (read-bytes id) ops))
+        (when-not (holds-event? f id)
+          (throw (ex-info "the quarantine's copy does not hash to its id; nothing left the store"
+                          {:reason :quarantine/copy-failed :ticket (str ticket-id) :id id}))))
+      (doseq [n sidecars
+              :let [b (file-bytes (io/file dir n))
+                    f (io/file qdir n)]]
+        (when-not (java.util.Arrays/equals ^bytes b ^bytes (file-bytes f))
+          (write-atomically! f b ops)))
+      (when (seq (filter packed ids))
+        (pack! root ticket-id {:ops ops :exclude ids}))
+      (doseq [id ids] (.delete (io/file dir (str id ".edn"))))
+      (doseq [n sidecars] (.delete (io/file dir n))))
+    (vec ids)))
+
+(defn- quarantined-files
+  "The ids of the events the file store at `root` holds in the quarantine
+  of ticket `ticket-id`."
+  [root ticket-id]
+  (into #{} (keep #(when (str/ends-with? % ".edn")
+                     (let [id (subs % 0 (- (count %) 4))] (when (p/address? id) id))))
+        (file-names (quarantine-dir root ticket-id))))
 
 (defn- ticket-dir?
   "Whether `f`, an entry of the tickets directory, is a directory. The one
@@ -508,6 +569,16 @@
     (filterv sidecar-file-name? (file-names (ticket-dir root ticket-id))))
   (read-sidecar [_ ticket-id name]
     (file-bytes (io/file (ticket-dir root ticket-id) name)))
+
+  p/Quarantine
+  (quarantine! [this ticket-id event-ids]
+    (check-ticket-id! ticket-id)
+    (quarantine-files! root ops ticket-id event-ids #(p/event-bytes this ticket-id %)))
+  (quarantined-ids [_ ticket-id]
+    (quarantined-files root ticket-id))
+  (quarantined-bytes [_ ticket-id event-id]
+    (p/check-address! event-id)
+    (file-bytes (io/file (quarantine-dir root ticket-id) (str event-id ".edn"))))
 
   p/Inventory
   (inventory [_]

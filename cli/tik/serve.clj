@@ -19,6 +19,7 @@
             [tik.http-front :as front]
             [tik.inspect :as inspect]
             [tik.limits :as limits]
+            [tik.quarantine :as quarantine]
             [tik.query :as query])
   (:import (java.io ByteArrayInputStream ByteArrayOutputStream)
            (java.util.zip GZIPOutputStream)))
@@ -312,6 +313,8 @@
                                   :address-guard (limits/address-guard {})})]
     (front/run-server handler {:host host :port port})
     (when board? (dc/warm-in-background!))
+    (quarantine/report-inadmissible-in-background!
+     #(binding [*out* *err*] (println (str "tik serve: warning: " %))))
     (println (str "tik serves on http://" host ":" port ": "
                   (clojure.string/join ", " (cond-> []
                                     board? (conj "the board (read-only)")

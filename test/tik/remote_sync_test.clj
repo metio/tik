@@ -878,3 +878,44 @@
     (is (str/includes? (:err res) "does not hash to its name"))
     (is (empty? (get (blob-set (:root a)) t)))
     (is (empty? (replica/pending (:root a))))))
+
+;; ------------------------------------------------------------ an inadmissible ticket
+
+(deftest a-ticket-the-replica-does-not-admit-is-isolated-and-the-rest-keeps-syncing
+  (let [srv (server)
+        a (clone! (replica srv "alice"))
+        [t1 t2] (:tickets srv)
+        s (:store srv)
+        create-of (fn [t] (first (filter #(= :ticket/create (:event/type %)) (store/events s t))))
+        second-root (event/create-ticket {:ticket t1 :actor "bob" :at (Instant/parse "2026-12-05T00:00:00Z")
+                                          :title "a second root" :process :track})
+        child (event/assert-fact {:ticket t1 :actor "bob" :at (Instant/parse "2026-12-05T00:01:00Z")
+                                  :parents #{(:event/id second-root)} :path [:note] :value "on it"})
+        good-1 (event/assert-fact {:ticket t1 :actor "bob" :at (Instant/parse "2026-12-05T00:02:00Z")
+                                   :parents #{(:event/id (create-of t1))} :path [:note] :value "kept"})
+        good-2 (event/assert-fact {:ticket t2 :actor "bob" :at (Instant/parse "2026-12-05T00:03:00Z")
+                                   :parents #{(:event/id (create-of t2))} :path [:note] :value "synced"})
+        state #(read-string (slurp (io/file (:root a) ".tik-remote-state.edn")))]
+    ;; what a server path that skipped admission stored
+    (doseq [e [second-root child good-1 good-2]] (store/append! s e))
+    (let [res (run a "sync")]
+      (is (zero? (:exit res)) (:err res))
+      (is (str/includes? (:err res) (str "ticket " t1 " is isolated")) (:err res))
+      (is (contains? (get (event-ids (:root a)) t2) (:event/id good-2)) "every other ticket syncs")
+      (is (contains? (get (event-ids (:root a)) t1) (:event/id good-1)) "what passed of the ticket is kept")
+      (is (not-any? (get (event-ids (:root a)) t1) [(:event/id second-root) (:event/id child)]))
+      (is (= #{(str t1)} (set (keys (:isolated (state))))))
+      (is (= #{:parents/second-root :parents/refused}
+             (set (map :reason (get-in (state) [:isolated (str t1) :refused])))))
+      (is (some? (:cursor (state))) "the cursor advances"))
+    (testing "the next pull asks for the ticket again and still isolates it"
+      (let [res (run a "sync")]
+        (is (zero? (:exit res)))
+        (is (str/includes? (:err res) "is isolated"))))
+    (testing "once the server's maintainer quarantined the second root, the ticket syncs again"
+      (store/quarantine! s t1 [(:event/id second-root) (:event/id child)])
+      (let [res (run a "sync")]
+        (is (zero? (:exit res)) (:err res))
+        (is (not (str/includes? (:err res) "isolated")))
+        (is (nil? (:isolated (state))))
+        (is (= (event-ids (:root srv)) (event-ids (:root a))))))))

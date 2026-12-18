@@ -93,6 +93,28 @@
   #?(:clj Object :cljs default)
   (backing-store [store] store))
 
+(defprotocol Quarantine
+  (quarantine! [store ticket-id event-ids]
+    "Move the events `event-ids` of ticket `ticket-id` and their sidecars
+    out of the store's event set into its quarantine, where they are kept
+    with their exact bytes: nothing is deleted, and a read of the ticket
+    no longer returns them. Answers the ids moved. An id the ticket does
+    not hold is left out.")
+  (quarantined-ids [store ticket-id]
+    "The ids of the events of ticket `ticket-id` the store holds in
+    quarantine.")
+  (quarantined-bytes [store ticket-id event-id]
+    "The exact bytes of a quarantined event, or nil."))
+
+;; A store without a quarantine holds nothing in one; quarantine! on it
+;; refuses, so a caller never believes it moved what stays in the set.
+(extend-protocol Quarantine
+  #?(:clj Object :cljs default)
+  (quarantine! [_ _ _]
+    (throw (ex-info "this store keeps no quarantine" {:reason :store/no-quarantine})))
+  (quarantined-ids [_ _] #{})
+  (quarantined-bytes [_ _ _] nil))
+
 (defprotocol DefinitionStore
   (put-definition! [store hash bytes]
     "Archive the canonical bytes of the process definition whose content

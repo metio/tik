@@ -7,15 +7,28 @@
   a green run up to the next green run. tik.github and tik.gitlab turn
   their forge's runs into the run shape below; everything else is shared.
 
-  Every event is a pure function of the forge's run history (ADR 0021).
-  The ticket id hashes (host, repository id, workflow, branch, first
-  failed run id); each event's :at is a timestamp the forge never
-  rewrites; every event after the create names the create as its only
-  parent. Two replicas polling the same repository therefore mint
-  byte-identical events, and the union keeps one. The streak's first run
-  is a property of the history, never of what this replica has already
-  stored, so a streak whose start lies beyond the fetched history is
-  skipped rather than guessed.
+  Every event is a pure function of the forge's run history and the
+  bridge's actor (ADR 0021). The ticket id hashes (host, repository id,
+  workflow, branch, first failed run id); each event's :at is a
+  timestamp the forge never rewrites; every event after the create names
+  the create as its only parent. Two replicas whose bridges sign as the
+  same actor therefore mint byte-identical events, and the union keeps
+  one.
+
+  The actor is part of every event's bytes, so two bridges signing as
+  different actors mint different creates for one streak, and a ticket
+  has one root (ADR 0004). A bridge therefore looks up the ticket by the
+  id the history determines before it mints a create: when the store
+  holds a :ticket/create of that id, by whichever actor, the bridge
+  mints no create of its own and parents its facts on the one it found
+  (`streak-events` with :create-id). Bridges with different actors that
+  poll before either has seen the other's create still mint two roots;
+  the admission gate then keeps whichever arrives second out of every
+  store, and its bridge joins the other on its next poll.
+
+  The streak's first run is a property of the history, never of what
+  this replica has already stored, so a streak whose start lies beyond
+  the fetched history is skipped rather than guessed.
 
   A run is
     {:id :number :attempt :conclusion :workflow-id :workflow :branch
@@ -152,18 +165,21 @@
   host, the repository coordinates (with :repo-key, the store-wide [:repo]
   value shared with tickets made inside a checkout), the bridge actor, the
   pinned process, and a `clamp` function applied to every :at
-  (cli-core/claimed-at in production)."
-  [{:keys [host repo repo-key branch actor process version process-hash clamp]
+  (cli-core/claimed-at in production). With :create-id, the id of the
+  ticket's :ticket/create the store already holds, no create is minted
+  and every fact names that one as its parent."
+  [{:keys [host repo repo-key branch actor process version process-hash clamp create-id]
     :as ctx}
    {:keys [failed green]}]
   (let [start (first failed)
         id (streak-ticket-id ctx start)
         at0 (clamp (created-at start))
-        create (event/create-ticket
-                {:ticket id :actor actor :at at0
-                 :title (str repo ": " (:workflow start) " failing on " branch)
-                 :process process :version version :process-hash process-hash})
-        cid (:event/id create)
+        create (when-not create-id
+                 (event/create-ticket
+                  {:ticket id :actor actor :at at0
+                   :title (str repo ": " (:workflow start) " failing on " branch)
+                   :process process :version version :process-hash process-hash}))
+        cid (or create-id (:event/id create))
         fact (fn [path value]
                (event/assert-fact {:ticket id :actor actor :at at0 :parents #{cid}
                                    :path path :value value}))
@@ -175,14 +191,14 @@
     {:id id
      :create-id cid
      :blobs blobs
-     :events (cond-> [create
-                      (fact [:forge :host] host)
-                      (fact [:forge :repo] repo)
-                      (fact [:forge :owner] (str/join "/" (butlast (str/split repo #"/"))))
-                      (fact [:forge :workflow] (:workflow start))
-                      (fact [:forge :branch] branch)
-                      (fact [:forge :first-run] (:url start))
-                      (fact [:forge :head-sha] (:head-sha start))]
+     :events (cond-> (into (if create [create] [])
+                           [(fact [:forge :host] host)
+                            (fact [:forge :repo] repo)
+                            (fact [:forge :owner] (str/join "/" (butlast (str/split repo #"/"))))
+                            (fact [:forge :workflow] (:workflow start))
+                            (fact [:forge :branch] branch)
+                            (fact [:forge :first-run] (:url start))
+                            (fact [:forge :head-sha] (:head-sha start))])
                repo-key (conj (fact [:repo] repo-key))
                true (into (map attach) failed)
                green (conj (green-event ctx id cid green)))}))

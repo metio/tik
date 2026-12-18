@@ -192,17 +192,40 @@
     (is (= 2 (count (str/split (git! root "rev-list" "--parents" "-1" "HEAD") #" ")))
         "HEAD is the batch's own commit, not a merge")))
 
-(deftest a-remote-changing-anything-but-ticket-files-is-refused
+(deftest a-remote-trust-file-commit-is-merged-and-never-reaches-the-store
   (let [{:keys [root remote other]} (fixture!)
         _ (spit (io/file other "actors") "mallory ssh-ed25519 AAAA\n")
+        _ (spit (io/file other "roles.edn") "{:maintainer {:members [\"mallory\"]}}\n")
+        _ (spit (io/file other "README.md") "step 5: register the actor\n")
         _ (push-other! other "a trust change")
+        tip (git! remote "rev-parse" "main")
+        ours (new-ticket! root "ours")
+        r (export! root)]
+    (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+    (testing "the store's own files stay as the store has them"
+      (is (not (str/includes? (slurp (io/file root "actors")) "mallory")))
+      (is (not (.exists (io/file root "roles.edn"))))
+      (is (= "a store\n" (slurp (io/file root "README.md")))))
+    (testing "the remote keeps its trust change and gains the store's ticket"
+      (is (zero? (long (:exit (bgit/git ["-C" (str remote) "merge-base" "--is-ancestor" tip "main"] isolated)))))
+      (is (= "mallory ssh-ed25519 AAAA" (git! remote "show" "main:actors")))
+      (is (some #(str/starts-with? % (str "tickets/" ours "/")) (tree-files remote "main"))))
+    (testing "the next run has nothing to do and is not refused"
+      (let [r (export! root)]
+        (is (= [:nothing :none] [(:outcome r) (:push r)]) (pr-str r))))))
+
+(deftest a-remote-changing-a-ticket-file-is-refused
+  (let [{:keys [root remote other]} (fixture!)
+        ^File ev (first (filter #(str/ends-with? (.getName ^File %) ".edn")
+                                (file-seq (io/file other "tickets"))))
+        _ (.delete ev)
+        _ (push-other! other "a deleted event")
         tip (git! remote "rev-parse" "main")
         _ (new-ticket! root "ours")
         r (export! root)]
     (is (= :refused (:push r)) (pr-str r))
-    (is (str/includes? (:why r) "M actors") (:why r))
-    (is (= tip (git! remote "rev-parse" "main")))
-    (is (not (str/includes? (slurp (io/file root "actors")) "mallory")))))
+    (is (str/includes? (:why r) "D tickets/") (:why r))
+    (is (= tip (git! remote "rev-parse" "main")))))
 
 (deftest a-rewritten-remote-is-refused-loudly
   (let [{:keys [root remote other]} (fixture!)
@@ -603,3 +626,50 @@
     (is (str/includes? out "took in 2 file(s) git wrote into the checkout") out)
     (is (str/includes? out "EXPORT refused: the gate held one back") out)
     (is (str/includes? out "pushed") out)))
+
+;; ------------------------------------------------------------ what the store let go
+
+(defn- fact-of
+  "The id of the [:x] fact event the served store holds for ticket `t`."
+  [served t]
+  (some #(when (= [:x] (get-in % [:event/body :fact/path])) (:event/id %))
+        (store/events (:store (ex/source-of served)) (parse-uuid t))))
+
+(deftest an-event-removed-from-the-store-is-not-taken-back-from-the-exports-own-commit
+  (let [{:keys [checkout served remote]} (sqlite-fixture!)
+        ours (served-ticket! served "written through the server")
+        _ (served! served "set" ours "x=1" "--actor" "seb")
+        id (fact-of served ours)
+        ;; the export commits it, and its push fails
+        r1 (ex/run-once! checkout (assoc cfg :push false) (served-env checkout served))
+        _ (is (= :committed (:outcome r1)) (pr-str r1))
+        _ (is (some #(str/ends-with? % (str id ".edn")) (tree-files checkout "HEAD")))
+        ;; the maintainer removes the event and its signatures from the
+        ;; served store
+        exec! (requiring-resolve 'tik.store.sqlite-jdbc/exec!)
+        db (str (io/file served "tik.db"))
+        _ (exec! db "DELETE FROM sidecars WHERE name LIKE ?" (str id ".%"))
+        _ (exec! db "DELETE FROM events WHERE id=?" id)
+        r (export-served! checkout served)]
+    (is (= :pushed (:push r)) (pr-str r))
+    (is (nil? (:head-refused r)) (pr-str r))
+    (is (= 2 (:retracted r)) (pr-str r)) ;; the event and its signature
+    (is (nil? (fact-of served ours)) "the export did not take the event back")
+    (is (not-any? #(str/ends-with? % (str id ".edn")) (tree-files checkout "HEAD")))
+    (is (not-any? #(str/includes? % id) (str/split-lines (git! remote "log" "--all" "--name-only" "--format=")))
+        "no commit the remote holds ever carried it")
+    (is (some #(str/starts-with? % (str "tickets/" ours "/")) (tree-files remote "main"))
+        "the rest of the ticket went out")))
+
+(deftest a-quarantined-event-is-not-taken-back-from-what-was-pushed
+  (let [{:keys [checkout served]} (sqlite-fixture!)
+        ours (served-ticket! served "written through the server")
+        _ (served! served "set" ours "x=1" "--actor" "seb")
+        id (fact-of served ours)
+        r1 (export-served! checkout served)
+        _ (is (= :pushed (:push r1)) (pr-str r1))
+        _ (store/quarantine! ((requiring-resolve 'tik.store.sqlite/sqlite-store) (str (io/file served "tik.db"))) (parse-uuid ours) [id])
+        r (export-served! checkout served)]
+    (is (not (#{:refused :failed} (:push r))) (pr-str r))
+    (is (nil? (:head-refused r)) (pr-str r))
+    (is (nil? (fact-of served ours)) "the quarantine keeps it out")))

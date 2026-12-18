@@ -68,7 +68,11 @@
        (put-blob! [_ ticket-id hash bytes] (store/put-blob! s ticket-id hash bytes))
        (blob-bytes [_ ticket-id hash] (store/blob-bytes s ticket-id hash))
        (blob-hashes [_ ticket-id] (store/blob-hashes s ticket-id))
-       (delete-blob! [_ ticket-id hash] (store/delete-blob! s ticket-id hash)))
+       (delete-blob! [_ ticket-id hash] (store/delete-blob! s ticket-id hash))
+
+       store/Backing
+       ;; the admission gate reads the quarantine of the store underneath
+       (backing-store [_] (store/backing-store s)))
      writes]))
 
 (defn written-paths

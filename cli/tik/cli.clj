@@ -27,6 +27,7 @@
             [tik.linting :as linting]
             [tik.migrate :as migrate]
             [tik.passkey :as passkey]
+            [tik.quarantine :as quarantine]
             [tik.query :as query]
             [tik.rederive :as rederive]
             [tik.remote :as remote]
@@ -402,12 +403,19 @@
                                                 inverse of export, and how a release
                                                 that CI could not push reaches the store
                                                 that cares. Union by content address, so
-                                                importing twice is a no-op; every event's
-                                                bytes are checked against its own name
-                                                before it is believed. --verify sends
-                                                every event and sidecar through the
-                                                admission gate and stores only what it
-                                                admits; --as A names the actor
+                                                importing twice is a no-op; every event
+                                                and sidecar passes the admission gate's
+                                                steps 1 to 3 (bytes, parents,
+                                                signatures) before it is stored.
+                                                --verify adds the actor --as A names
+                                                and write-policy.edn
+  tik quarantine <id> [<event>…] --reason R     the maintainer's repair of a ticket the
+                [--apply]                       store holds and a replica refuses: moves
+                                                the named events, their descendants and
+                                                their signatures into the store's
+                                                quarantine after a signed record; by
+                                                default the events a replica refuses.
+                                                Dry-runs unless --apply
   tik admit <bundle.tgz|dir> [--as A] [--edn]   judge a batch by the admission gate a
                                                 server runs before storing (ADR 0050):
                                                 bytes, parents, signatures, actor and
@@ -647,6 +655,7 @@
       "review"  (review/cmd-review parsed)
       "sign"    (admin/cmd-sign parsed)
       "reprocess" (admin/cmd-reprocess parsed)
+      "quarantine" (quarantine/cmd-quarantine parsed)
       "export"  (audit/cmd-export parsed)
       "version" (build-info/cmd-version parsed)
       "sim"     (design/cmd-sim parsed)
