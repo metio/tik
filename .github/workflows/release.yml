@@ -179,8 +179,9 @@ jobs:
             SCAN=:findings
           fi
 
-          ssh-keygen -q -t ed25519 -N "" -C "ci@${GITHUB_RUN_ID}" \
-            -f "${RUNNER_TEMP}/ci_key"
+          # every write signs with a composite key (ADR 0055); the workload
+          # binding below is what lets the store's readers verify it
+          tik key generate "${RUNNER_TEMP}/ci_key" > "${RUNNER_TEMP}/ci_key.pub"
           export TIK_ACTOR=ci TIK_KEY="${RUNNER_TEMP}/ci_key"
           trap 'rm -f "${RUNNER_TEMP}/ci_key" "${RUNNER_TEMP}/ci_key.pub"' EXIT
 
