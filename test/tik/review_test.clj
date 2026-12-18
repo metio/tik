@@ -349,7 +349,11 @@
                       "review" "review.verdict=approved" "--yes" "--batch"
                       "--registry" registry "--key" key)]
     (is (= 1 (:exit r)))
-    (is (re-find #"could not make the throwaway key" (:err r)) (:err r))
+    ;; Under babashka the openssl backend verifies the composite
+    ;; publication of the definition through the same missing temporary
+    ;; directory, so the run stops there, before the key is made.
+    (is (re-find #"could not make the throwaway key|no temporary directory can be created" (:err r))
+        (:err r))
     (is (= before (count (store/events (fstore/file-store (str root)) (java.util.UUID/fromString registry))))
         "no delegation was written")
     (doseq [id ids]
