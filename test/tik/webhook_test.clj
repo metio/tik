@@ -10,7 +10,9 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [tik.cli :as cli]
-            [tik.harness :as h]))
+            [tik.cli-core :as cli-core]
+            [tik.harness :as h])
+  (:import (java.time Duration Instant)))
 
 (def ^:private hook
   "A webhook URL whose path is its secret, as Slack's and Discord's are."
@@ -80,3 +82,29 @@
     (is (zero? (:exit r)) (str (:out r) (:err r)))
     (is (= moved (:url second-hop)))
     (is (nil? (get-in second-hop [:headers "Authorization"])) "credentials stay with their origin")))
+
+(deftest a-stage-reached-by-time-alone-is-delivered
+  ;; support-request escalates 48 h after creation while no category is
+  ;; set, with no event of its own to mark the moment
+  (System/setProperty "user.name" "tester")
+  (let [root (h/temp-dir! "tik-webhook-elapsed")
+        _ (io/copy (io/file "processes" "support-request.edn")
+                   (io/file (doto (io/file root "processes") (.mkdirs))
+                            "support-request.edn"))
+        id (re-find #"[0-9a-f]{8}-[0-9a-f-]{27}"
+                    (:out (run root nil "new" "support-request" "--title" "printer on fire")))
+        stages-sent (fn [transport]
+                      (set (for [call (fake/calls transport)]
+                             (get (json/parse-string (String. ^bytes (:body call) "UTF-8"))
+                                  "stage"))))
+        now (fn [] (Instant/now))
+        early (fake/transport [[[:post hook] {:status 204}]])
+        _ (is (zero? (:exit (effects! root early [{:type :webhook :url hook}]))))
+        late (fake/transport [[[:post hook] {:status 204}]])
+        r (with-redefs [cli-core/now #(.plus ^Instant (now) (Duration/ofHours 49))]
+            (effects! root late [{:type :webhook :url hook}]))]
+    (is (some? id))
+    (is (= #{":received"} (stages-sent early)) "not yet escalated at creation")
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (= #{":escalated"} (stages-sent late))
+        "49 h later the escalation is sent, once, and :received is not sent again")))

@@ -238,7 +238,17 @@
         fired (atom 0)
         failed (atom 0)]
     (doseq [{:keys [id events state process roles]} (all-ticket-ctx s)
-            :let [timeline (:timeline (stage/evolve process events roles (now)))
+            :let [t (now)
+                  folded (stage/evolve process events roles t)
+                  ;; the timeline holds one entry per event, each derived
+                  ;; at that event's own :at; a stage reached because time
+                  ;; alone passed since the last event (:elapsed-since)
+                  ;; appears in none of them, so the frontier at `t` joins
+                  ;; as one final entry
+                  timeline (conj (:timeline folded)
+                                 {:reached (stage/reached-set
+                                            process (:state folded) t roles
+                                            (:sticky-ever folded))})
                   transitions
                   (distinct
                    (for [[prev entry] (map vector (cons nil timeline) timeline)
