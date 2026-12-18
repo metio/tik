@@ -285,7 +285,9 @@ the registry does not hold, or an entry with `:url`, refuses the backend.
   and `:serve :trusted-proxies ["127.0.0.1"]` names the reverse proxies
   whose `X-Forwarded-For` names that source. A store's own `:limits`
   bound its actors and blobs: `:actor/requests` and `:actor/bytes` (each
-  `{:per-minute n :burst m}`), `:submit/events` and `:store/blob-bytes`.
+  `{:per-minute n :burst m}`), `:submit/events`, `:store/blob-bytes`,
+  `:changes/wait-seconds` (the longest a `v1/changes` request may wait)
+  and `:actor/waits` (the waiting requests one actor may hold).
   A limit left out keeps its default; the defaults and the answers are in
   [Remote stores](../cli/administration.md#remote-stores).
 - `TIK_ROOT`, `TIK_STORE`, `TIK_KEY`, `TIK_PQ_KEY` and `TIK_ACTOR` must

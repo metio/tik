@@ -8,8 +8,12 @@
     GET  v1/heads                 per ticket, its sorted head ids and the
                                   number of its sidecars, and a cursor
     GET  v1/changes?since=<c>     the tickets whose heads or sidecars
-                                  changed after cursor c; 410 when the
-                                  cursor is unknown
+         [&wait=<seconds>]        changed after cursor c; 410 when the
+                                  cursor is unknown. With wait, a request
+                                  that finds no change holds until one
+                                  arrives or the wait (at most
+                                  :changes/wait-seconds) ends, and then
+                                  answers the same way
     POST v1/want                  per ticket and the heads a client holds,
                                   the events that are not among their
                                   ancestors, their sidecars, any sidecar
@@ -40,7 +44,16 @@
   number that grows each time it sees a ticket's event and sidecar
   listing change. It is disposable (ADR 0013): a restarted server has a
   new epoch, answers an old cursor 410, and the client compares heads
-  instead. Nothing here takes part in deciding what a store holds."
+  instead. Nothing here takes part in deciding what a store holds.
+
+  A waiting request sleeps on its store's signal, which every submit that
+  stored something fires, and looks at the store again at least every
+  `recheck-ms`, so a change that reached the store by another path (a git
+  pull, a CLI beside the server) is seen within that time. On Jetty the
+  handler runs on a virtual thread, so a waiting request holds no
+  platform thread; the signal is a promise, whose deref parks a virtual
+  thread instead of pinning its carrier. Each actor may hold
+  :actor/waits waiting requests at once."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.admit :as admit]
@@ -144,6 +157,30 @@
 
 (defn- cursor-of [{:keys [epoch seq]}] (str epoch "." seq))
 
+;; ------------------------------------------------------------ waiting
+
+(def recheck-ms
+  "The longest a waiting v1/changes request sleeps before it looks at the
+  store again without being woken."
+  5000)
+
+(def ^:private signals
+  "Per store root, the promise its waiting requests sleep on; firing
+  delivers it and puts a fresh one in its place."
+  (atom {}))
+
+(defn- signal [r]
+  (get (swap! signals (fn [m] (if (contains? m r) m (assoc m r (promise))))) r))
+
+(defn changed!
+  "Wake every request waiting for a change of the store at root `r`
+  (the current store's root by default)."
+  ([] (changed! (str (root))))
+  ([r]
+   (let [[old] (swap-vals! signals assoc r (promise))]
+     (some-> (get old r) (deliver true))
+     nil)))
+
 (defn- parse-cursor
   "[epoch seq] of the cursor text `c`, or nil."
   [c]
@@ -199,18 +236,52 @@
                  "definitions" (definitions-digest (definition-files))
                  "tickets" (mapv (fn [[t e]] (row t e)) (sort-by (comp str key) (:tickets idx)))})))
 
-(defn- changes [s request]
-  (let [since (some->> (:query-string request) (re-find #"(?:^|&)since=([^&]*)") second)
-        [epoch n] (parse-cursor since)
+(defn- query-param [request k]
+  (some->> (:query-string request) (re-find (re-pattern (str "(?:^|&)" k "=([^&]*)"))) second))
+
+(defn- known? [idx epoch n]
+  (and epoch (= epoch (:epoch idx)) (<= (long n) (long (:seq idx)))))
+
+(defn- changed-after [idx n]
+  (vec (for [[t e] (sort-by (comp str key) (:tickets idx))
+             :when (> (long (:seq e)) (long n))]
+         (row t e))))
+
+(defn- await-change
+  "The index once a ticket changed after sequence `n`, or once `ms` passed.
+  The signal is taken before the index is read, so a submit that lands
+  between the read and the sleep still wakes it."
+  [s n ms]
+  (let [r (str (root))
+        deadline (+ (System/nanoTime) (* (long ms) 1000000))]
+    (loop []
+      (let [sig (signal r)
+            idx (refresh! s)
+            left (quot (- deadline (System/nanoTime)) 1000000)]
+        (if (or (seq (changed-after idx n)) (<= left 0))
+          idx
+          (do (deref sig (min left (long recheck-ms)) nil)
+              (recur)))))))
+
+(defn- changes [s request actor l]
+  (let [[epoch n] (parse-cursor (query-param request "since"))
+        wait (query-param request "wait")
+        secs (when wait (when (re-matches #"[0-9]{1,9}" wait) (parse-long wait)))
         idx (refresh! s)]
-    (if (and epoch (= epoch (:epoch idx)) (<= (long n) (long (:seq idx))))
-      (answer 200 {"cursor" (cursor-of idx)
-                   "trust" (wire/trust-digest (trust-inputs s))
-                   "definitions" (definitions-digest (definition-files))
-                   "tickets" (vec (for [[t e] (sort-by (comp str key) (:tickets idx))
-                                        :when (> (long (:seq e)) (long n))]
-                                    (row t e)))})
-      (refusal 410 "sync/cursor-unknown" "compare heads instead"))))
+    (cond
+      (not (known? idx epoch n)) (refusal 410 "sync/cursor-unknown" "compare heads instead")
+      (and wait (nil? secs)) (refusal 400 "sync/malformed" "wait takes whole seconds")
+      :else
+      (let [secs (min (long (or secs 0)) (long (:changes/wait-seconds (limits/limits l))))
+            reply (fn [idx] (answer 200 {"cursor" (cursor-of idx)
+                                         "trust" (wire/trust-digest (trust-inputs s))
+                                         "definitions" (definitions-digest (definition-files))
+                                         "tickets" (changed-after idx n)}))]
+        (if (or (zero? secs) (seq (changed-after idx n)))
+          (reply idx)
+          (or (limits/acquire-wait! l actor)
+              (try (reply (await-change s n (* secs 1000)))
+                   (finally (limits/release-wait! l actor)))))))))
 
 (defn- ancestors-of
   "Every id reachable from `ids` through the parents in `by-id`,
@@ -320,11 +391,15 @@
 
       :else
       (let [result (admit/admit (assoc (core/admission-ctx {:as actor}) :write? true) b)]
-        (doseq [e (admit/admitted-events b result)]
-          (store/append! s e))
-        (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars b result)]
-          (store/put-sidecar! s ticket name bytes))
-        (cache-flush!)
+        (let [evs (admit/admitted-events b result)
+              scs (admit/admitted-sidecars b result)]
+          (doseq [e evs]
+            (store/append! s e))
+          (doseq [{:keys [ticket name bytes]} scs]
+            (store/put-sidecar! s ticket name bytes))
+          (cache-flush!)
+          (when (or (seq evs) (seq scs))
+            (changed!)))
         (answer 200 {"events" (mapv verdict-row (:events result))
                      "sidecars" (mapv verdict-row (:sidecars result))})))))
 
@@ -366,7 +441,7 @@
   (let [path (subs uri (count "/v1/"))]
     (cond
       (and (= :get request-method) (= path "heads")) (heads s)
-      (and (= :get request-method) (= path "changes")) (changes s request)
+      (and (= :get request-method) (= path "changes")) (changes s request actor l)
       (and (= :get request-method) (= path "trust")) (trust s)
       (and (= :get request-method) (= path "definitions"))
       (let [defs (definition-files)]

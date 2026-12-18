@@ -555,7 +555,8 @@ bucket cannot pay for now is answered 429 with `Retry-After` in seconds;
 a body larger than the actor's whole byte burst, a submit with too many
 entries and a blob over the quota are answered 413. The message names
 the limit (`limit/address-requests`, `limit/actor-requests`,
-`limit/actor-bytes`, `limit/submit-events`, `limit/blob-quota`), and the
+`limit/actor-bytes`, `limit/submit-events`, `limit/blob-quota`,
+`limit/actor-waits`), and the
 server logs every refusal with the limit, the address, actor or store, and
 how often that limit refused so far.
 
@@ -566,6 +567,23 @@ how often that limit refused so far.
 | `:actor/bytes` | 64 MiB a minute, 128 MiB at once |
 | `:submit/events` | 2000 |
 | `:store/blob-bytes` | 1 GiB |
+| `:changes/wait-seconds` | 60 |
+| `:actor/waits` | 4 |
+
+A client that watches a store asks `GET v1/changes?since=<cursor>&wait=<seconds>`
+instead of polling. When no ticket changed after the cursor, the server
+holds the request until a write it admits stores an event or a sidecar,
+or until the wait ends, and then answers as without `wait`: the tickets
+that changed, or none, with the current cursor. A change that reaches the
+store some other way, such as a git pull into its directory, is noticed
+within five seconds. A wait longer than `:changes/wait-seconds` is cut to
+it, a wait that is no whole number of seconds is answered 400, and an
+unknown cursor is answered 410 at once. Each actor may hold
+`:actor/waits` waiting requests at once; one more is answered 429 with
+`Retry-After: 1`. Under Jetty a waiting request holds no thread of the
+server's pool, since every handler runs on a virtual thread; under
+babashka's http-kit, meant for development only, it holds a worker
+thread.
 
 The CLI submits at most 1500 events and sidecars at once, so a store
 whose `:submit/events` is lower refuses a large push from a replica.
