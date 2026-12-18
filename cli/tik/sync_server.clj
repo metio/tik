@@ -26,6 +26,22 @@
     GET  v1/blob/<ticket>/<hash>  one blob
     PUT  v1/blob/<ticket>/<hash>  one blob, checked against its hash
 
+  The derived reads of ADR 0062 section 3 answer what the CLI's lenses
+  print with --edn, run on the server against the store it serves:
+
+    GET  v1/status/<id>           tik status <id> --edn
+    GET  v1/explain/<id>          tik explain <id> --edn
+    GET  v1/log/<id>              tik log <id> --edn
+    GET  v1/tickets?where=&all=   tik ls --edn [--where s] [--all]
+    GET  v1/next?all=             tik next --edn --actor <the proven actor>
+
+  Each answers {\"edn\" text \"receipts\" [...] \"trust\" digest}: the
+  lens's EDN text exactly as the CLI prints it, and per ticket the
+  answer covers its sorted head ids and the hash of its pinned
+  definition, beside the digest of the trust inputs. A receipt names
+  what an answer was derived from, so a doubting reader can fetch those
+  heads and derive them itself; it is never stored and never an input.
+
   Every request carries the signed connection assertion of ADR 0038
   (tik.mcp-auth) for the server's origin, verified against the actors of
   the store the path names; a request without one is answered 401. The
@@ -41,7 +57,8 @@
   listing change. It is disposable (ADR 0013): a restarted server has a
   new epoch, answers an old cursor 410, and the client compares heads
   instead. Nothing here takes part in deciding what a store holds."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.admit :as admit]
             [tik.canonical :as canonical]
@@ -49,12 +66,15 @@
             [tik.dag :as dag]
             [tik.derivation-cache :as dc]
             [tik.http-front :as front]
+            [tik.inspect :as inspect]
             [tik.limits :as limits]
             [tik.mcp-auth :as auth]
+            [tik.query :as query]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire]
             [tik.verify :as verify])
   (:import (java.io ByteArrayInputStream InputStream)
+           (java.net URLDecoder)
            (java.time Instant)
            (java.util UUID)
            (tik.store.file FileStore)))
@@ -362,8 +382,67 @@
                          (refusal 400 (:reason (ex-data e)) (ex-message e)))))
               (refusal 413 "sync/too-large")))))
 
+;; ------------------------------------------------------------ derived reads
+
+(defn- query-param
+  "The decoded value of parameter `k` in `request`'s query string, or nil."
+  [request k]
+  (some->> (:query-string request)
+           (re-find (re-pattern (str "(?:^|&)" k "=([^&]*)")))
+           second
+           (#(try (URLDecoder/decode ^String % "UTF-8") (catch Exception _ nil)))))
+
+(defn- receipts
+  "What the answer was derived from, per ticket of `ids`: its sorted
+  heads and the hash of its pinned definition, from the request's warm
+  records. A description of the answer, never an input to one."
+  [s ids]
+  (let [by-id (into {} (map (juxt :id identity)) (:rows (dc/warm-records s (core/now))))]
+    (vec (for [id (sort-by str ids)
+               :let [{:keys [heads process-hash]} (by-id id)]]
+           {"ticket" (str id)
+            "heads" (vec (sort (map str heads)))
+            "definition" (some-> process-hash str)}))))
+
+(defn- derived
+  "The answer to a derived read: the EDN text the CLI prints for the
+  lens `lens` run with `argv`, the receipts of the tickets `ids-of` names
+  in the lens's data, and the digest of the trust inputs. A lens that
+  ends through exit is answered 400 with what it printed on stderr."
+  [s lens argv ids-of]
+  (let [err (java.io.StringWriter.)
+        text (try (binding [*err* err] (with-out-str (lens argv)))
+                  (catch clojure.lang.ExceptionInfo e
+                    (if (= :tik/exit (:reason (ex-data e))) ::exited (throw e))))]
+    (if (= ::exited text)
+      (refusal 400 "read/refused" (str/trim (str err)))
+      (answer 200 {"edn" text
+                   "receipts" (receipts s (ids-of (edn/read-string {:default (fn [_ v] v)} text)))
+                   "trust" (wire/trust-digest (trust-inputs s))}))))
+
+(defn- one-ticket [s lens prefix extra-opts]
+  (if-let [id (core/resolve-id-soft s prefix)]
+    (derived s lens {:pos [(str id)] :opts (merge {:edn true} extra-opts)} (constantly [id]))
+    (refusal 404 "read/no-ticket" (str "no unique ticket matching '" prefix "'"))))
+
+(defn- derived-read
+  "The derived read `path` names for `actor`, or nil when it names none."
+  [s actor path request]
+  (let [[_ lens prefix] (re-matches #"(status|explain|log)/([0-9a-f-]{1,36})" path)]
+    (cond
+      lens (one-ticket s ({"status" inspect/cmd-status "explain" inspect/cmd-explain "log" inspect/cmd-log} lens)
+                       prefix {})
+      (= path "tickets")
+      (derived s query/cmd-ls {:opts (cond-> {:edn true :all (= "true" (query-param request "all"))}
+                                       (query-param request "where") (assoc :where (query-param request "where")))}
+               #(keep :id %))
+      (= path "next")
+      (derived s inspect/cmd-next {:opts {:edn true :actor actor :all (= "true" (query-param request "all"))}}
+               (fn [_] (map :id (remove :error (:rows (dc/warm-records s (core/now))))))))))
+
 (defn- route [s actor l {:keys [request-method uri] :as request}]
   (let [path (subs uri (count "/v1/"))]
+    (or (when (= :get request-method) (derived-read s actor path request))
     (cond
       (and (= :get request-method) (= path "heads")) (heads s)
       (and (= :get request-method) (= path "changes")) (changes s request)
@@ -386,7 +465,7 @@
                   (= path "want") (want s msg)
                   :else (submit s actor msg l))))))
 
-      :else (refusal 404 "sync/not-found"))))
+      :else (refusal 404 "sync/not-found")))))
 
 ;; ------------------------------------------------------------ authentication
 
