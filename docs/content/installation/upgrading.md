@@ -43,6 +43,46 @@ grep -rn 'tik \(serve\|mcp\|backend\|notify\)' ~/.config/systemd/user ~/.local/s
 `tik-server webhook github` hands every delivery whose signature holds to
 `tik bridge github --delivery FILE`, which needs the same `github.edn`.
 
+## Composite keys for every write
+
+Every write signs its event with a composite key (ML-DSA-87 and ECDSA
+P-384), and a write without one is refused, as is a write whose `TIK_KEY`
+or `--key` names an OpenSSH key. Before upgrading, give every actor that
+writes a composite key and register it for `tik-event`:
+
+```sh
+tik key generate ~/.config/tik/key > key.pub
+tik actor add alice key.pub --namespaces tik-event
+```
+
+Then point `TIK_KEY` at the new key. Keep the OpenSSH key for `tik
+process sign`, `tik witness` and `tik sign`, which take it from `--key`.
+A multi-store backend refuses to start a store whose `:key` is not a
+composite key that store's `actors` grants its actor with `tik-event`.
+
+`tik import` refuses a bundle unless every event it adds carries a
+composite signature by its own actor that the importing store's `actors`
+grants `tik-event`. Events written before the upgrade carry no such
+signature, so a bundle holding them no longer imports; import any such
+bundle before upgrading.
+
+Connection assertions, which `tik mcp-auth` prints and every replica
+sends to its server, are signed with the composite key in `TIK_KEY` and
+verified against the composite keys a store's `actors` grants
+`tik-event`; an OpenSSH key, or a key an identity binding grants, no
+longer authenticates a client of `/mcp` or of the sync API. An agent
+writing through `tik prepare` and `tik submit` signs the prepared bytes
+with `tik key sign` instead of `ssh-keygen -Y sign`, and a server that
+writes with a composite `TIK_KEY` serves its skill manifests unsigned.
+A replica still pulls events written before the upgrade, but its server
+stores only writes that carry a composite signature.
+
+A key bound through `tik bridge workload` or `tik bridge oidc` cannot
+sign writes, so a CI job that records evidence with a per-run OpenSSH key
+fails at its first write. A security key no longer satisfies
+`{:delegation {:require-touch true}}` for `tik review --batch`, so such a
+store trusts no new batch.
+
 ## 2026.11.30
 
 `tik rederive --serve` binds 127.0.0.1 unless `--host` names another

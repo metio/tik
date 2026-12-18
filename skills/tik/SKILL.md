@@ -25,17 +25,27 @@ registry `~/.config/tik/stores.edn`, whose entry also supplies the actor
 first use, and its `:key` signs there),
 else the nearest ancestor with such a marker, else the current directory.
 `tik store which` names the registered store a command here acts on and
-exits 1 when there is none. Signing
-needs `TIK_KEY` (a path to an ed25519 private key) and `TIK_ACTOR` (your
-actor name, registered in the store's `actors` file: letters, digits and
-`._@+-` only). Confirm with `tik ls`. Post-quantum composite keys
-(ML-DSA-87 + ECDSA P-384, ADR 0055) come from `tik key generate <file>`,
-which writes one owner-only PEM key and prints its `mldsa87-p384` public
-line; register it with `tik actor add <name> <key.pub> --namespaces
-tik-event,…` (namespaces listed exactly, no `tik-*`) and check a
-hand-edited registry with `tik actor check`. Writes do not sign with a
-composite key yet, and `tik key public` refuses an OpenSSH key, P-384
-included.
+exits 1 when there is none. Every write needs `TIK_KEY` (or `--key`): a
+composite key (ML-DSA-87 + ECDSA P-384, ADR 0055) from `tik key generate
+<file>`, which writes one owner-only PEM key and prints its `mldsa87-p384`
+public line. Register it with `tik actor add <name> <key.pub> --namespaces
+tik-event` (namespaces listed exactly, no `tik-*`) and check a hand-edited
+registry with `tik actor check`. `TIK_ACTOR` is your actor name (letters,
+digits and `._@+-` only). A write without a key, with an OpenSSH key, with
+a key file others may read or whose signature fails is refused before
+anything is stored; each event gets one `<id>.csig.<fingerprint>` sidecar
+that `tik verify` credits only when `actors` grants that key `tik-event`
+for the event's own actor. `tik import` refuses a bundle unless every new
+event carries such a signature against the importing store's own
+`actors`. `tik process sign` (context `tik-process`, sidecar
+`<hash>.csig.<fpr>`), `tik witness` and `tik root --witness` (`tik-witness`,
+`<head>.cwitness.<fpr>`) and skill manifests (`tik-skill-manifest`) sign
+with the composite key too; a witness mark counts only for a key `actors`
+grants `tik-witness` and nothing beyond `tik-witness` and `tik-anchor`.
+`tik sign` adds your composite signature to your own events, or an SSHSIG
+one when given an OpenSSH key, and `tik key public` refuses an OpenSSH
+key, P-384 included. Confirm with
+`tik ls`.
 
 A store's **backend** is derived from its own shape, never a global
 setting: a `tickets/` tree is the file/git store (sha256sum-auditable, the
@@ -200,7 +210,10 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   by a key `actors` grants them. That attestation must be valid for at most
   five minutes, scope the exact `[ticket head]` pairs and the allowed fact
   paths, and, with `{:delegation {:require-touch true}}` in `oidc.edn`,
-  come from a touched security key. A `:delegation` map with any other
+  also carry a touched security key's SSHSIG beside the composite
+  signature (`tik review --batch --touch-key K` or `TIK_TOUCH_KEY`, an
+  `sk-` key `actors` registers for the reviewer; the touch never counts
+  alone). A `:delegation` map with any other
   key, or without `:require-touch`, is malformed and credits no delegation.
   `verify` names a delegation that credits nothing, with the reason.
   A post-quantum sidecar (`<id>.pqsig.<fpr>`, ML-DSA-65, ADR 0036) is
@@ -224,10 +237,24 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   binding grants it (rung 2). A binding whose issuer nobody pinned is a note,
   not a failure — it grants nothing, and events are never deleted, so failing
   would trap a store forever. Evidence of forgery does fail.
+- `tik migrate composite [--dry-run] [--edn]` — ADR 0055's migration
+  anchor, `anchors/<instant>.edn`: every event no composite signature by
+  its own actor covers, with its SSHSIG verdict (`:verified` with actor
+  and key fingerprint, `:unsigned`, `:failed`). It first lists every
+  ticket whose stages change once only covered events count;
+  `--dry-run` stops there. Signing takes a witness key in `TIK_KEY`
+  (`actors` grants it `tik-anchor` and nothing beyond `tik-witness`),
+  and the command prints the digest readers pin with `tik verify
+  --expect-anchor <sha256>` or `:anchor` in their `stores.edn` entry.
 - `tik bundle <id> --out ev.tgz` — one ticket as a portable evidence bundle
-  (`tik-evidence-bundle` version 1): events, signatures, witness marks, key
-  bindings and their issuer keys, the pinned definition, `roles.edn`, and a
-  `verify.sh` that checks the lot with coreutils + `ssh-keygen`. Post-quantum
+  (`tik-evidence-bundle` version 2): events, signatures, witness marks, key
+  bindings and their issuer keys, the pinned definition, `roles.edn`, the
+  store's migration anchor under `anchors/`, and a `verify.sh` that checks
+  the lot with coreutils and OpenSSL 3.5 or later (`ssh-keygen` for SSHSIG
+  sidecars). Composite `.csig.` signatures (ADR 0055) must verify as their
+  event's actor through `actors`; `verify.sh` fails one it cannot check.
+  `verify.sh --expect-anchor <sha256>` and `rederive --expect-anchor` pin
+  the anchor, so only it covers events without a composite signature. Post-quantum
   sidecars travel with `pq-signers`; `verify.sh` checks them with OpenSSL 3.5
   or later and fails, rather than passes, where OpenSSL has no ML-DSA. A
   verdict from `tik review --batch` travels with the delegation that covers
@@ -241,6 +268,8 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   make it a gate for a consumer's CI — and belong together, because a bundle
   brings the rules that judged it, so a stage means something only once the
   reader pins WHICH definition (hence the full hash, no prefixes).
+  `--expect-anchor <sha256>` pins the migration anchor (fails unless that
+  anchor travels and a witness key signed it).
   `--expect-bindings <oidc.edn>` applies the reader's own `:bindings`
   policy: every key earned through an identity binding must come from an
   issuer and subject that file permits for the actor, with a token signed
@@ -440,10 +469,16 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   already issues, and binds the two, so no long-lived key is stored anywhere:
 
   ```sh
-  ssh-keygen -t ed25519 -N "" -f ./ci_key
-  tik bridge workload --github --registry <id> --public-key ./ci_key.pub --actor ci
-  TIK_KEY=./ci_key tik set <ticket> commit=$GITHUB_SHA --actor ci
+  tik key generate ./ci_key
+  export TIK_KEY=./ci_key
+  tik bridge workload --github --registry <id> --actor ci
+  tik set <ticket> commit=$GITHUB_SHA --actor ci
   ```
+
+  The binding binds the composite public key of `TIK_KEY` (or of the key
+  file or public key line `--public-key` names), and inside the token's
+  window `tik verify` credits that key's `tik-event` signatures to the
+  bound actor. A key bound to two actors speaks for neither.
 
   A SPIFFE JWT-SVID binds the same way (`--token-file`): it may omit `iss`,
   and its trust domain (`spiffe://example.org`) is then the issuer, pinned
@@ -503,7 +538,7 @@ which admits exactly the actions its actor may take on a ticket right now.
 - `tik-server mcp` — the same board / explain / actions / mint / gated assert+attest
   surface spoken over stdio as an MCP server, for an LLM client. Tool payloads are JSON
   (the verbs route through `--format json`). `TIK_ACTOR` is the agent's
-  identity; with `TIK_KEY` set each accepted call is signed. It runs from the
+  identity, and `TIK_KEY` the composite key that signs each accepted call; a write without it is refused. It runs from the
   shipped binary (`tik-server mcp`) — the enforcement is the derivation, so it holds
   whatever the client sends. A message over 1 MiB, or one naming a key
   twice, answers a JSON-RPC parse error (-32700) whose `data.rule` names
@@ -552,16 +587,17 @@ which admits exactly the actions its actor may take on a ticket right now.
   it rather than shelling out: every call is signed as the server's actor.
 - `tik-server serve --mcp-origin URL` also accepts a signed connection assertion
   instead of the token: `tik mcp-auth --origin URL` (your own `TIK_ACTOR`
-  and `TIK_KEY`) prints `{"Authorization": "tik-mcp-auth …"}`, valid for
+  and composite `TIK_KEY`, granted `tik-event` in `actors`) prints `{"Authorization": "tik-mcp-auth …"}`, valid for
   at most 15 minutes, which is what a `headersHelper` returns. `tik_next`
   (your inbox), `tik_explain` and `tik_actions` then answer for the actor
   the assertion proves, never for one named in an argument, and the
   writing tools run only when that actor is the server's own. Write as
   yourself through such a server with `tik_prepare` (the event's bytes as
-  `event-base64`), `ssh-keygen -Y sign -n tik-event -f <key or key.pub>` over
-  the decoded bytes, and `tik_submit` with both in base64; the server
-  stores the event only when the signature verifies as the connection's
-  actor and the frontier still admits it. A `401`
+  `event-base64`), `tik key sign <file> --key <your composite key>` over
+  the decoded bytes (it prints the signature in base64), and `tik_submit`
+  with both; the server stores the event only when the composite
+  signature verifies as the connection's actor and the frontier still
+  admits it. A `401`
   names why the assertion was refused (`expired`, `wrong-origin`,
   `unverified`, …); sign a fresh one.
 - A store served over HTTP is worked through a replica: `tik clone <url>
@@ -591,7 +627,10 @@ which admits exactly the actions its actor may take on a ticket right now.
 - Both servers also serve this skill over MCP (the Skills extension,
   `skill://tik/SKILL.md`), so a client that registers one lists it as
   `<server>:tik`, the copy matching that server's version. Its manifest
-  is signed with `TIK_KEY`; `tik skill verify <mcp-url> --token-file F`
+  is signed with the composite key in `TIK_KEY` under
+  `tik-skill-manifest` (format `skill-manifest-composite-v1`), and carries
+  an unsigned marker with the reason when there is no composite key;
+  `tik skill verify <mcp-url> --token-file F`
   checks the signature against the store's `actors` and every file
   against the manifest, and exits 1 for anything unsigned or changed.
 - `tik_new` mints a ticket over MCP: `{"process": "change", "title": "…",

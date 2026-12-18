@@ -165,17 +165,18 @@
   (let [root (h/temp-dir! "tik-actor")
         cfg (registry! {:alpha {:root (str root) :org "o" :actor "alice"}})
         elsewhere (h/temp-dir! "tik-cwd")
-        made (tik cfg elsewhere {} "--store" "alpha" "new" "track" "--title" "by the registry" "--no-repo")
+        signed {"TIK_KEY" (h/test-key)}
+        made (tik cfg elsewhere signed "--store" "alpha" "new" "track" "--title" "by the registry" "--no-repo")
         id (re-find #"[0-9a-f]{8}-[0-9a-f-]{27}" (:out made))]
     (is (zero? (:exit made)) (:err made))
     (is (.isDirectory (io/file root "tickets")) "the ticket lands in the named root, not the cwd")
     (is (not (.exists (io/file elsewhere "tickets"))))
     (testing "the entry's actor signs when nothing else names one"
-      (is (zero? (:exit (tik cfg elsewhere {} "--store" "alpha" "set" id "x=1"))))
+      (is (zero? (:exit (tik cfg elsewhere signed "--store" "alpha" "set" id "x=1"))))
       (is (re-find #"\[:x\] = 1 \(by alice\)" (:out (tik cfg elsewhere {} "--store" "alpha" "status" id)))))
     (testing "TIK_ACTOR and --actor still beat it"
-      (tik cfg elsewhere {"TIK_ACTOR" "bob"} "--store" "alpha" "set" id "y=1")
-      (tik cfg elsewhere {} "--store" "alpha" "set" id "z=1" "--actor" "carol")
+      (tik cfg elsewhere (assoc signed "TIK_ACTOR" "bob") "--store" "alpha" "set" id "y=1")
+      (tik cfg elsewhere signed "--store" "alpha" "set" id "z=1" "--actor" "carol")
       (let [out (:out (tik cfg elsewhere {} "--store" "alpha" "status" id))]
         (is (re-find #"\[:y\] = 1 \(by bob\)" out) out)
         (is (re-find #"\[:z\] = 1 \(by carol\)" out) out)))))
@@ -194,8 +195,7 @@
       (refused (tik cfg cwd {"TIK_STORE" "nope"} "ls") #"no store named nope"))
     (testing "a remote store whose server cannot be reached leaves no replica behind"
       (let [state (h/temp-dir! "tik-state")
-            k (io/file (h/temp-dir! "tik-key") "id")
-            _ (h/keygen! k)
+            k (h/test-key)
             down (registry! {:down {:url "http://127.0.0.1:1/s/metio" :org "o" :actor "seb" :key (str k)}})]
         (refused (tik down cwd {"XDG_STATE_HOME" (str state)} "--store" "down" "ls")
                  #"cannot reach http://127.0.0.1:1/s/metio")

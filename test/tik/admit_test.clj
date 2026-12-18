@@ -11,7 +11,9 @@
             [clojure.test :refer [deftest is testing]]
             [tik.admit :as admit]
             [tik.canonical :as canonical]
+            [tik.composite-key :as ck]
             [tik.event :as event]
+            [tik.event-signature :as es]
             [tik.harness :as h]
             [tik.sign :as sign]
             [tik.store.protocol :as store]
@@ -28,24 +30,31 @@
 (defn- at [s] (Instant/parse s))
 
 (defn- fixture
-  "A file store whose `actors` registers seb and claude, each with a key."
+  "A file store whose `actors` registers seb and claude, each with a
+  composite key granted tik-event and an OpenSSH key, the one
+  signatures.edn and a witness countersignature still name."
   []
   (let [{:keys [root store]} (h/temp-store!)
         keys (into {} (for [a ["seb" "claude"]
                             :let [k (io/file root (str a "-key"))
-                                  pub (h/keygen! k)]]
-                        [a {:key k :pub pub}]))]
+                                  pub (h/keygen! k)
+                                  ck (h/composite-key! (str "admit-" a))]]
+                        [a {:key k :pub pub :ckey (:file ck)
+                            :cfpr (ck/fingerprint (:public-key ck))}]))]
     (spit (io/file root "actors")
           (str/join (for [[a {:keys [pub]}] keys]
-                      (str (sign/allowed-signers-line a pub) "\n"))))
+                      (str (sign/allowed-signers-line a pub) "\n"
+                           (h/composite-actors-line a (str "admit-" a)) "\n"))))
     {:root root :store store :keys keys}))
 
 (defn- ctx
-  "The admission context over fixture `fx`, with `more` merged in."
+  "The admission context of a write over fixture `fx`, with `more`
+  merged in."
   [{:keys [root store]} & {:as more}]
   (merge {:root (str root) :store store
           :trust (verify/trust (str root) store [])
           :actor nil
+          :write? true
           :load-process (constantly track)
           :role-register (constantly nil)
           :now (constantly (at "2026-12-02T00:00:00Z"))}
@@ -59,9 +68,24 @@
   [e]
   {:ticket (:event/ticket e) :id (:event/id e) :bytes (bytes-of e)})
 
+(defn- csig
+  "A batch sidecar: `actor`'s composite signature over `e`, named for
+  `named-as`'s composite key (the actor's own unless given)."
+  ([fx actor e] (csig fx actor e actor))
+  ([{:keys [keys]} actor e named-as]
+   {:ticket (:event/ticket e)
+    :name (es/sidecar-name (:event/id e) (get-in keys [named-as :cfpr]))
+    :bytes (:signature (es/signed (get-in keys [actor :ckey]) (:event/id e) (bytes-of e)))}))
+
+(defn- signed
+  "The batch of `events`, each with its own actor's composite signature."
+  [fx & events]
+  {:events (mapv entry events)
+   :sidecars (mapv #(csig fx (:event/actor %) %) events)})
+
 (defn- sig
-  "A batch sidecar: `actor`'s signature over `e`, named for `named-as`'s
-  key (the actor's own unless given)."
+  "A batch sidecar: `actor`'s SSHSIG signature over `e`, named for
+  `named-as`'s key (the actor's own unless given)."
   ([fx actor e] (sig fx actor e actor))
   ([{:keys [keys]} actor e named-as]
    {:ticket (:event/ticket e)
@@ -93,8 +117,7 @@
   (let [fx (fixture)
         c (create "seb")
         a (assert* "seb" c [:outcome] "shipped")
-        r (admit/admit (ctx fx) {:events [(entry c) (entry a)]
-                                 :sidecars [(sig fx "seb" c) (sig fx "seb" a)]})]
+        r (admit/admit (ctx fx) (signed fx c a))]
     (is (= [[:admitted nil] [:admitted nil]] (verdicts r)))
     (is (= [[:admitted nil] [:admitted nil]] (sidecar-verdicts r)))
     (is (empty? (admit/refused r)))
@@ -106,15 +129,15 @@
         c (create "seb")
         a (assert* "seb" c [:outcome] "shipped")
         b (assert* "seb" a [:outcome] "shipped again" "2026-12-01T02:00:00Z")
-        forward (admit/admit (ctx fx) {:events (mapv entry [c a b])})
-        backward (admit/admit (ctx fx) {:events (mapv entry [b a c])})]
+        forward (admit/admit (ctx fx) (signed fx c a b))
+        backward (admit/admit (ctx fx) (signed fx b a c))]
     (is (= (verdicts forward) (reverse (verdicts backward))))
     (is (every? #(= :admitted (:verdict %)) (:events backward)))))
 
 (deftest an-event-the-store-holds-is-present
   (let [fx (fixture)
         c (create "seb")
-        s (sig fx "seb" c)]
+        s (csig fx "seb" c)]
     (store/append! (:store fx) c)
     (store/put-sidecar! (:store fx) tid (:name s) (:bytes s))
     (let [r (admit/admit (ctx fx) {:events [(entry c)] :sidecars [s]})]
@@ -128,8 +151,8 @@
            :name (str (:event/id c) ".witness." (sign/fingerprint (get-in fx [:keys "claude" :pub])))
            :bytes (sign/sign-bytes (get-in fx [:keys "claude" :key]) (bytes-of c)
                                    sign/namespace-witness)}
-        r (admit/admit (ctx fx) {:events [(entry c)] :sidecars [w]})]
-    (is (= [[:admitted nil]] (sidecar-verdicts r)))))
+        r (admit/admit (ctx fx) (update (signed fx c) :sidecars conj w))]
+    (is (= [[:admitted nil] [:admitted nil]] (sidecar-verdicts r)))))
 
 ;; ------------------------------------------------------------ step 1: bytes
 
@@ -174,9 +197,10 @@
     (is (= 2 (:step (first (:events r)))))))
 
 (deftest step-2-refuses-a-non-root-without-parents
-  (let [c (create "seb")
+  (let [fx (fixture)
+        c (create "seb")
         orphan (remint (assert* "seb" c [:outcome] "shipped") :event/parents #{})
-        r (admit/admit (ctx (fixture)) {:events [(entry c) (entry orphan)]})]
+        r (admit/admit (ctx fx) (signed fx c orphan))]
     (is (= [[:admitted nil] [:refused :parents/none]] (verdicts r)))))
 
 (deftest step-2-refuses-a-second-root
@@ -185,11 +209,11 @@
         again (remint c :event/body {:ticket/title "twice" :ticket/process :track})]
     (store/append! (:store fx) c)
     (is (= [[:refused :parents/second-root]]
-           (verdicts (admit/admit (ctx fx) {:events [(entry again)]}))))
+           (verdicts (admit/admit (ctx fx) (signed fx again)))))
     (testing "within one batch as well"
       (let [fx (fixture)]
         (is (= #{[:admitted nil] [:refused :parents/second-root]}
-               (set (verdicts (admit/admit (ctx fx) {:events [(entry c) (entry again)]})))))))))
+               (set (verdicts (admit/admit (ctx fx) (signed fx c again))))))))))
 
 (deftest step-2-refuses-a-parent-nobody-supplies
   (let [c (create "seb")
@@ -198,10 +222,11 @@
     (is (= [[:refused :parents/missing]] (verdicts r)))))
 
 (deftest step-2-refuses-the-descendants-of-a-refused-event
-  (let [c (create "seb")
+  (let [fx (fixture)
+        c (create "seb")
         a (assert* "claude" c [:outcome] "shipped")
         b (assert* "seb" a [:outcome] "shipped again" "2026-12-01T02:00:00Z")
-        r (admit/admit (ctx (fixture) :actor "seb") {:events (mapv entry [c a b])})]
+        r (admit/admit (ctx fx :actor "seb") (signed fx c a b))]
     (is (= [[:admitted nil] [:refused :actor/not-authenticated] [:refused :parents/refused]]
            (verdicts r)))))
 
@@ -215,64 +240,91 @@
         _ (spit (io/file (:root fx) "signatures.edn") requires-signatures)
         c (create "seb")
         a (assert* "seb" c [:outcome] "shipped")
-        r (admit/admit (ctx fx) {:events [(entry c) (entry a)]
-                                 :sidecars [(sig fx "seb" c)]})]
+        r (admit/admit (ctx fx) (update (signed fx c a) :sidecars conj (sig fx "seb" c)))]
     (is (= [[:admitted nil] [:refused :signature/missing]] (verdicts r)))
     (is (= 3 (:step (second (:events r)))))
     (testing "a signature by another actor is no signature by this one"
-      (let [r (admit/admit (ctx fx) {:events [(entry c)] :sidecars [(sig fx "claude" c)]})]
+      (let [r (admit/admit (ctx fx) (update (signed fx c) :sidecars conj (sig fx "claude" c)))]
         (is (= [[:refused :signature/missing]] (verdicts r)))
-        (is (= [[:refused :sidecar/no-event]] (sidecar-verdicts r)))))))
+        (is (= [[:refused :sidecar/no-event] [:refused :sidecar/no-event]] (sidecar-verdicts r)))))))
 
-(deftest step-3-without-a-policy-requires-no-signature
-  (let [r (admit/admit (ctx (fixture)) {:events [(entry (create "seb"))]})]
+(deftest step-3-requires-a-composite-signature-by-the-events-actor
+  (let [fx (fixture)
+        c (create "seb")]
+    (testing "none at all"
+      (let [r (admit/admit (ctx fx) {:events [(entry c)]})]
+        (is (= [[:refused :signature/missing]] (verdicts r)))
+        (is (= 3 (:step (first (:events r)))))))
+    (testing "an SSHSIG signature alone"
+      (is (= [[:refused :signature/missing]]
+             (verdicts (admit/admit (ctx fx) {:events [(entry c)] :sidecars [(sig fx "seb" c)]})))))
+    (testing "another actor's composite signature"
+      (is (= [[:refused :signature/missing]]
+             (verdicts (admit/admit (ctx fx) {:events [(entry c)] :sidecars [(csig fx "claude" c)]})))))))
+
+(deftest step-3-requires-no-composite-signature-of-what-a-pull-reads
+  (let [fx (fixture)
+        c (create "seb")]
+    (is (= [[:admitted nil]]
+           (verdicts (admit/admit (ctx fx :write? false) {:events [(entry c)]})))
+        "a replica pulls the events its server holds, signed before ADR 0055 or not")))
+
+(deftest step-3-without-a-policy-requires-only-the-composite-signature
+  (let [fx (fixture)
+        r (admit/admit (ctx fx) (signed fx (create "seb")))]
     (is (= [[:admitted nil]] (verdicts r)))))
 
 (deftest step-3-refuses-every-event-under-a-malformed-policy
   (let [fx (fixture)
         _ (spit (io/file (:root fx) "signatures.edn") "{:require #{:md5}}")
         c (create "seb")
-        r (admit/admit (ctx fx) {:events [(entry c)] :sidecars [(sig fx "seb" c)]})]
+        r (admit/admit (ctx fx) (signed fx c))]
     (is (= [[:refused :signature/policy-malformed]] (verdicts r)))))
 
 (deftest step-3-refuses-a-sidecar-that-does-not-verify-as-the-events-actor
   (let [fx (fixture)
         c (create "seb")
-        r (admit/admit (ctx fx) {:events [(entry c)] :sidecars [(sig fx "claude" c)]})]
+        r (admit/admit (ctx fx) (update (signed fx c) :sidecars conj
+                                        (csig fx "claude" c) (sig fx "claude" c)))]
     (is (= [[:admitted nil]] (verdicts r)))
-    (is (= [[:refused :sidecar/unverified]] (sidecar-verdicts r)))))
+    (is (= [[:admitted nil] [:refused :sidecar/unverified] [:refused :sidecar/unverified]]
+           (sidecar-verdicts r)))))
 
 (deftest step-3-refuses-a-sidecar-named-for-another-key
   (let [fx (fixture)
         c (create "seb")
-        r (admit/admit (ctx fx) {:events [(entry c)] :sidecars [(sig fx "seb" c "claude")]})]
-    (is (= [[:refused :sidecar/unverified]] (sidecar-verdicts r)))
-    (is (str/includes? (:detail (first (:sidecars r))) "fingerprint"))))
+        r (admit/admit (ctx fx) (update (signed fx c) :sidecars conj
+                                        (csig fx "seb" c "claude") (sig fx "seb" c "claude")))]
+    (is (= [[:admitted nil] [:refused :sidecar/unverified] [:refused :sidecar/unverified]]
+           (sidecar-verdicts r)))
+    (is (str/includes? (:detail (second (:sidecars r))) "another actor"))
+    (is (str/includes? (:detail (nth (:sidecars r) 2)) "fingerprint"))))
 
 (deftest step-3-refuses-a-sidecar-with-a-malformed-name
-  (let [r (admit/admit (ctx (fixture)) {:events [(entry (create "seb"))]
-                                        :sidecars [{:ticket tid :name "notes.txt"
-                                                    :bytes (.getBytes "x" "UTF-8")}]})]
-    (is (= [[:refused :sidecar/malformed-name]] (sidecar-verdicts r)))))
+  (let [fx (fixture)
+        r (admit/admit (ctx fx) (update (signed fx (create "seb")) :sidecars conj
+                                        {:ticket tid :name "notes.txt"
+                                         :bytes (.getBytes "x" "UTF-8")}))]
+    (is (= [[:admitted nil] [:refused :sidecar/malformed-name]] (sidecar-verdicts r)))))
 
 (deftest step-3-refuses-a-sidecar-without-bytes
   (let [fx (fixture)
         c (create "seb")
-        r (admit/admit (ctx fx) {:events [(entry c)]
-                                 :sidecars [(assoc (sig fx "seb" c) :bytes nil)]})]
-    (is (= [[:refused :sidecar/unreadable]] (sidecar-verdicts r)))))
+        r (admit/admit (ctx fx) (update (signed fx c) :sidecars conj
+                                        (assoc (sig fx "seb" c) :bytes nil)))]
+    (is (= [[:admitted nil] [:refused :sidecar/unreadable]] (sidecar-verdicts r)))))
 
 (deftest step-3-refuses-a-sidecar-whose-event-is-not-admitted
   (let [fx (fixture)
         c (create "seb")
         a (assert* "seb" c [:outcome] "shipped")
-        r (admit/admit (ctx fx) {:events [(entry c)] :sidecars [(sig fx "seb" a)]})]
-    (is (= [[:refused :sidecar/no-event]] (sidecar-verdicts r)))))
+        r (admit/admit (ctx fx) (update (signed fx c) :sidecars conj (csig fx "seb" a)))]
+    (is (= [[:admitted nil] [:refused :sidecar/no-event]] (sidecar-verdicts r)))))
 
 (deftest step-3-never-replaces-a-stored-sidecar
   (let [fx (fixture)
         c (create "seb")
-        s (sig fx "seb" c)]
+        s (csig fx "seb" c)]
     (store/append! (:store fx) c)
     (store/put-sidecar! (:store fx) tid (:name s) (:bytes s))
     (let [r (admit/admit (ctx fx) {:events [(entry c)]
@@ -282,7 +334,7 @@
 (deftest step-3-refuses-a-sidecar-the-batch-carries-twice
   (let [fx (fixture)
         c (create "seb")
-        s (sig fx "seb" c)
+        s (csig fx "seb" c)
         r (admit/admit (ctx fx) {:events [(entry c)] :sidecars [s s]})]
     (is (= [[:admitted nil] [:refused :sidecar/duplicate]] (sidecar-verdicts r)))))
 
@@ -291,12 +343,12 @@
 (deftest step-4-refuses-an-event-by-another-actor-than-the-connections
   (let [fx (fixture)
         c (create "seb")
-        r (admit/admit (ctx fx :actor "claude") {:events [(entry c)] :sidecars [(sig fx "seb" c)]})]
+        r (admit/admit (ctx fx :actor "claude") (signed fx c))]
     (is (= [[:refused :actor/not-authenticated]] (verdicts r)))
     (is (= 4 (:step (first (:events r)))))
     (testing "and admits the connection's own"
       (is (= [[:admitted nil]]
-             (verdicts (admit/admit (ctx fx :actor "seb") {:events [(entry c)]})))))))
+             (verdicts (admit/admit (ctx fx :actor "seb") (signed fx c))))))))
 
 ;; ------------------------------------------------------------ step 5: write policy
 
@@ -308,14 +360,14 @@
         c (create "seb")
         offered (assert* "claude" c [:outcome] "shipped")
         unoffered (assert* "claude" c [:severity] "high")
-        r (admit/admit (ctx fx) {:events (mapv entry [c offered unoffered])})]
+        r (admit/admit (ctx fx) (signed fx c offered unoffered))]
     (is (= [[:admitted nil] [:admitted nil] [:refused :policy/not-admitted]] (verdicts r)))
     (is (= 5 (:step (nth (:events r) 2))))))
 
 (deftest step-5-refuses-a-gated-actor-what-the-gated-surface-never-offers
   (let [fx (fixture)
         _ (policy! fx "{:actors {\"seb\" :open}}")
-        r (admit/admit (ctx fx) {:events [(entry (create "claude"))]})]
+        r (admit/admit (ctx fx) (signed fx (create "claude")))]
     (is (= [[:refused :policy/not-admitted]] (verdicts r))
         "an actor the policy does not name is gated, and the frontier never offers a create")))
 
@@ -326,7 +378,7 @@
         pr (assert* "claude" c [:pr :url] "https://example.org/pull/1")
         other (assert* "claude" c [:severity] "high")
         offered (assert* "claude" c [:outcome] "shipped")
-        r (admit/admit (ctx fx) {:events (mapv entry [c pr other offered])})]
+        r (admit/admit (ctx fx) (signed fx c pr other offered))]
     (is (= [[:admitted nil] [:admitted nil] [:refused :policy/not-admitted] [:admitted nil]]
            (verdicts r))
         "outside its patterns a pipeline actor is gated, and the frontier still admits")))
@@ -334,7 +386,7 @@
 (deftest step-5-refuses-every-event-under-a-malformed-policy
   (let [fx (fixture)
         _ (policy! fx "{:actors {\"seb\" :admin}}")
-        r (admit/admit (ctx fx) {:events [(entry (create "seb"))]})]
+        r (admit/admit (ctx fx) (signed fx (create "seb")))]
     (is (= [[:refused :policy/malformed]] (verdicts r)))))
 
 (deftest a-write-policy-reads-only-its-own-shape
@@ -352,16 +404,23 @@
 
 ;; ------------------------------------------------------------ the CLI
 
-(defn- store! [prefix]
+(defn- store!
+  "A store whose actors grant the run's composite test key to fuzz,
+  the actor every write of these tests signs as, so admission can verify
+  them. A key registered for two actors speaks for neither."
+  [prefix]
   (let [root (h/temp-dir! prefix)]
     (h/run-tik! {:root (str root)} "init")
+    (spit (io/file root "actors")
+          (str (h/composite-actors-line "fuzz") "\n"))
+    (h/signs-no-definitions! root)
     (io/copy (io/file repo "processes/support-request.edn")
              (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
     root))
 
 (deftest import-verify-stores-what-admission-admits-and-names-the-rest
   (let [src (store! "tik-admit-src")
-        env {:root (str src) :actor "seb"}
+        env {:root (str src) :actor "fuzz"}
         id (h/new-ticket! (h/tik-runner (str src)) "support-request" "--title" "a report")
         _ (h/tik! env "set" id "category=:billing")
         _ (h/tik! env "set" id "severity=:high")
@@ -372,7 +431,7 @@
         root-file (first (filter #(str/includes? (slurp %) ":ticket/create") files))
         _ (spit root-file (str (slurp root-file) " "))
         dest (store! "tik-admit-dest")
-        denv {:root (str dest) :actor "seb"}]
+        denv {:root (str dest) :actor "fuzz"}]
     (testing "tik admit judges, names the refusals, exits 3 and writes nothing"
       (let [r (h/run-tik! denv "admit" (str work))]
         (is (= 3 (:exit r)) (str (:err r) (:out r)))

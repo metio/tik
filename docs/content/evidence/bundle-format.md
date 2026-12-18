@@ -1,10 +1,10 @@
 ---
 title: Bundle format
-description: tik-evidence-bundle version 1 — the on-disk contract, the checks a reader runs, and the rules that govern change.
+description: tik-evidence-bundle version 2 — the on-disk contract, the checks a reader runs, and the rules that govern change.
 tags: [evidence, bundle, format, specification, verification]
 ---
 
-`tik-evidence-bundle`, version 1. A gzipped tar holding one ticket and
+`tik-evidence-bundle`, version 2. A gzipped tar holding one ticket and
 everything its derivation needs.
 
 ```sh
@@ -13,20 +13,26 @@ tik bundle <id> --out evidence.tgz
 
 ```text
 bundle.edn                          the format name and version
-actors                              the allowed-signers registry
+actors                              the signer registry: composite keys and allowed-signers lines
+anchors/<instant>.edn               the migration anchor, where the store has one
+anchors/<instant>.csig.<fpr>        its witness signatures
 pq-signers                          the ML-DSA-65 key registry, where the store keeps one
 signatures.edn                      the signature policy, where the store sets one
 roles.edn                           role membership, where the store keeps a register
 delegation.edn                      the store's delegation policy, where it sets one
 identity/<event-id>.edn             key bindings and delegations, as signed registry events
-identity/<event-id>.sig.<fpr>       their authorship signatures
+identity/<event-id>.csig.<fpr>      their composite authorship signatures
+identity/<event-id>.sig.<fpr>       their SSHSIG authorship signatures
 identity/keys/<kid>.pem             the issuer keys those bindings rest on
 processes/by-hash/<hash>.edn        the definition the ticket pinned
-processes/by-hash/<hash>.sig.<fpr>  its publication signatures
+processes/by-hash/<hash>.csig.<fpr> its composite publication signatures
+processes/by-hash/<hash>.sig.<fpr>  its SSHSIG publication signatures
 tickets/<uuid>/events/<id>.edn      the append-only log
-tickets/<uuid>/events/<id>.sig.<fpr>      authorship signatures
+tickets/<uuid>/events/<id>.csig.<fpr>     composite authorship signatures
+tickets/<uuid>/events/<id>.sig.<fpr>      SSHSIG authorship signatures
 tickets/<uuid>/events/<id>.pqsig.<fpr>    post-quantum authorship signatures
-tickets/<uuid>/events/<id>.witness.<fpr>  countersignatures over a head
+tickets/<uuid>/events/<id>.cwitness.<fpr> composite witness marks over a head
+tickets/<uuid>/events/<id>.witness.<fpr>  SSHSIG countersignatures over a head
 tickets/<uuid>/events/<id>.pqwitness.<fpr>  ML-DSA-65 countersignatures sealing an ancestry
 tickets/<uuid>/blobs/<hash>         attached artifacts, addressed by content
 verify.sh                           a coreutils implementation of the checks
@@ -44,7 +50,21 @@ the archive.
 canonical serialization *without* its `:event/id`, because the filename
 is the id. Re-emitting a parsed event reproduces the file byte for byte.
 
-**Signatures are detached siblings.** `<id>.sig.<fingerprint>` covers the
+**Signatures are detached siblings.** `<id>.csig.<fingerprint>` is a
+composite signature (ADR 0055): RFC 10073 `id-MLDSA87-ECDSA-P384-SHA512`
+over the event's stored bytes under the context string `tik-event`, by the
+composite key whose raw 2689 bytes hash (SHA-256, hex) to `<fingerprint>`.
+Both halves sign the message representative
+`M' = "CompositeAlgorithmSignatures2025" ‖ "COMPSIG-MLDSA87-ECDSA-P384-SHA512" ‖ len(ctx) ‖ ctx ‖ SHA-512(M)`:
+ML-DSA-87 with the label `COMPSIG-MLDSA87-ECDSA-P384-SHA512` as its FIPS 204
+context string, and ECDSA on P-384 with SHA-384. The signature is the
+4627-byte ML-DSA-87 signature followed by the DER ECDSA signature, and it
+counts only when both verify. `actors` registers a composite key as
+`<actor> namespaces="<list>" mldsa87-p384 <base64> [comment]`, with every
+namespace named exactly. A definition's `<hash>.csig.<fingerprint>` is
+its publication: a composite signature over the definition's bytes under
+`tik-process`, by a key `actors` grants `tik-process`, whose actor is the
+publisher. `<id>.sig.<fingerprint>` covers the
 event's stored bytes under the `tik-event` namespace; `<id>.witness.<fpr>`
 covers a head under `tik-witness`; a definition's `.sig.<fpr>` uses
 `tik-process`. Each verifies with `ssh-keygen -Y verify` against
@@ -52,6 +72,27 @@ covers a head under `tik-witness`; a definition's `.sig.<fpr>` uses
 the bytes `tik-event-v1`, a NUL byte, then the event's stored bytes, by
 the `pq-signers` key whose DER SubjectPublicKeyInfo hashes (SHA-256, hex)
 to `<fpr>`.
+
+**The migration anchor travels whole.** A store that moved to composite
+signatures keeps one signed anchor listing the verdict each earlier
+event's classical signature earned at migration time (ADR 0055 point 8).
+`anchors/<instant>.edn` is the canonical EDN, on one line, of
+
+```clojure
+{:anchor/actors "<hex SHA-256 of the actors file it used>"
+ :anchor/at #inst "<instant>"
+ :anchor/events {"sha256-…" {:actor "seb" :key "SHA256:…" :verdict :verified}
+                 "sha256-…" {:verdict :unsigned}
+                 "sha256-…" {:verdict :failed}}
+ :anchor/format 1}
+```
+
+named by its own `:anchor/at`. It lists the events of every ticket, so the
+bundle carries it unchanged and a reader pins it by the SHA-256 of its
+bytes. `anchors/<instant>.csig.<fpr>` is a composite signature over those
+bytes under the context string `tik-anchor`, by a witness key: one `actors`
+grants `tik-anchor` and no namespace other than `tik-anchor` and
+`tik-witness`.
 
 **Exactly one ticket directory, with exactly one root event.** Every
 parent an event names is present in the same directory, so the Merkle DAG
@@ -90,12 +131,13 @@ without proving it.
 **`bundle.edn` declares the packaging version and nothing else.** The
 ticket, the head, the definition and the stage are derivable from the
 files, so the manifest names none of them and nothing in it is trusted.
-A bundle without a manifest is version 1.
+A bundle without a manifest is version 1. A reader declines a bundle
+that declares a version it does not know.
 
 ## The checks
 
 These are what the format promises. `verify.sh` implements them with
-coreutils, `ssh-keygen` and — for key bindings — `openssl`;
+coreutils, OpenSSL 3.5 or later and — for SSHSIG signatures — `ssh-keygen`;
 [`tik rederive`](/evidence/re-deriving/) implements them in process. The
 script travels inside the archive it checks, so read it before you run
 it, or run this list yourself.
@@ -106,7 +148,19 @@ it, or run this list yourself.
 2. **Shape.** Exactly one ticket directory.
 3. **Completeness.** Every parent referenced by an event is present, and
    exactly one event has empty `:event/parents`.
-4. **Authorship.** Every `.sig.` sidecar verifies *as the actor its own
+4. **Composite authorship.** Every `.csig.` sidecar of a definition
+   verifies under `tik-process` by a key `actors` grants it. Every
+   `.csig.` sidecar of an event verifies *as the
+   actor its own event names*: `actors` registers the key it names once,
+   for that actor, with `tik-event`, and both halves verify. A `.csig.`
+   sidecar whose key `actors` does not register still counts when a
+   delegation in `identity/` covers it under the conditions of check 5
+   and names that composite key; the delegation itself may then be
+   trusted through a composite signature by its actor in place of an
+   SSHSIG one, except where `delegation.edn` requires a touch.
+   `verify.sh` fails a composite signature it cannot check because the
+   host's OpenSSL is older than 3.5.
+5. **SSHSIG authorship.** Every `.sig.` sidecar verifies *as the actor its own
    event names* — binding `-I` to `:event/actor` rather than accepting
    whoever happened to sign, so a registered actor cannot sign another's
    authorship.
@@ -125,25 +179,45 @@ it, or run this list yourself.
      parents;
    - its facts name the path the event asserts;
    - the sidecar verifies against the key the delegation names.
-5. **Countersignature.** Every `.witness.` sidecar verifies as a
-   registered principal under `tik-witness`. Every `.pqwitness.` sidecar
+6. **Countersignature.** Every `.cwitness.` sidecar is a witness mark
+   (ADR 0055 point 9): one line of canonical EDN,
+   `{:witness/at #inst "…" :witness/head "<id>" :witness/signature "<base64>" :witness/ticket #uuid "…"}`,
+   naming the head and the ticket it sits beside, whose signature is a
+   composite signature under `tik-witness` over the same line without
+   `:witness/signature`, by a key `actors` grants `tik-witness` and
+   nothing beyond `tik-witness` and `tik-anchor`. Every `.witness.`
+   sidecar verifies as a registered principal under `tik-witness`. Every `.pqwitness.` sidecar
    is an ML-DSA-65 signature over `tik-witness-v1\0` followed by the
    event's bytes, by a `pq-signers` key allowed `tik-witness`.
-6. **Signature policy.** Where `signatures.edn` travels, it reads as
+7. **Signature policy.** Where `signatures.edn` travels, it reads as
    `{:require #{:ssh-ed25519 …} :from <instant>}` over the algorithms
    `:ssh-ed25519` and `:ml-dsa-65`, or the bundle fails. Every event
    carries a verifying `ssh-ed25519` signature by its actor; from `:from`
    on, also one for every other required algorithm; and where
    `:ml-dsa-65` is required, every event claimed before `:from` is a
    `.pqwitness.` event or one of its ancestors.
-7. **Key bindings.** For each binding in `identity/`: the issuer signed
+8. **Key bindings.** For each binding in `identity/`: the issuer signed
    the id-token, using the key at `identity/keys/<kid>.pem`; the token's
    `sub` and `iss` equal the binding's; the token was live at the
    binding's `:event/at`; the token names the key it binds, as a `nonce`
    or an `aud` suffix equal to `tik-key-<sha256 of the key>` (ADR 0035);
    and the key it binds appears in `actors`.
 
-Check 7 is checkable offline because the issuer's key travels in the
+9. **Migration anchor.** Every `anchors/<instant>.edn` reads as the
+   canonical form above, its name is its own `:anchor/at`, at least one
+   witness signature travels with it, and every one that does verifies.
+   A reader may pin the anchor's digest (`verify.sh --expect-anchor
+   <sha256>`, `tik rederive --expect-anchor <sha256>`): the bundle then
+   fails unless that anchor travels and verifies, and no other anchor
+   covers an event.
+10. **Coverage.** An event is covered when a composite signature by its
+   own actor verifies (check 4), or a covering anchor lists it
+   `:verified` for that actor. Without a pin every anchor that verifies
+   covers; with one, only the pinned anchor. Both verifiers report how
+   many events are covered each way, and how many are not, which ADR 0055
+   credits with nothing.
+
+Check 8 is checkable offline because the issuer's key travels in the
 archive, and it says exactly this much: *whoever built this bundle holds
 a token that this key signed, for this subject and this bound key, at
 that moment.*
@@ -152,7 +226,7 @@ recognizing an `actors` line is — a subject like
 `repo:metio/tik:ref:refs/heads/main` is worth what the reader knows about
 that repository and that IdP.
 
-An unsigned event is authenticity unclaimed rather than a failure, and a
+An uncovered event is a note rather than a failure, and a
 binding whose issuer key is absent grants nothing and is reported as
 such. Everything else in the list is a failure.
 
@@ -161,8 +235,10 @@ Deriving the ticket's stages needs the definition as well, which is where
 
 ## Compatibility
 
-Version 1 is the layout above. The rules below are what a reader written
-against it may rely on.
+Version 2 is the layout above. It adds composite signatures, composite
+keys in `actors` and the migration anchor to version 1, which a version-1
+reader would pass over and so credit nothing to. The rules below are what
+a reader written against a version may rely on.
 
 **A reader ignores what it does not recognize.** Unknown files,
 directories and manifest keys are passed over. That is what makes the
@@ -188,8 +264,8 @@ additions in the next paragraph safe.
 - changing the canonical serialization, which changes every event id and
   is versioned separately by `tik.canonical/format-version`;
 - carrying more than one ticket;
-- anything else that makes a conforming version-1 reader compute a
-  different answer or fail.
+- anything else that makes a conforming reader of the previous version
+  compute a different answer or fail.
 
 A reader holding a bundle whose major version it does not know declines
 it and says so.
@@ -207,13 +283,22 @@ sha256sum tickets/*/events/*.edn | while read sum f; do
   [ "sha256-$sum" = "$(basename "$f" .edn)" ] || echo "MISMATCH $f"
 done
 
-# 2. authorship, as the actor each event names
+# 2. SSHSIG authorship, as the actor each event names
 for sig in tickets/*/events/*.sig.*; do
   ev="${sig%%.sig.*}.edn"
   actor=$(sed -n 's/^{:event\/actor "\([^"]*\)".*/\1/p' "$ev")
   ssh-keygen -Y verify -f actors -I "$actor" -n tik-event -s "$sig" < "$ev"
 done
 ```
+
+A composite signature takes a few more steps, all with OpenSSL 3.5 or
+later; `composite_verify` in `verify.sh` is one implementation. Decode the
+key from its `actors` line, split it after 2592 bytes and the signature
+after 4627, build `M'` with `openssl dgst -sha512 -binary`, then verify the
+ML-DSA-87 half with `openssl pkeyutl -verify -rawin -pkeyopt
+hexcontext-string:<hex of the label>` and the P-384 half with `openssl dgst
+-sha384 -verify`, each against its half of the key wrapped in a
+SubjectPublicKeyInfo.
 
 Canonical bytes sort map keys, so `:event/actor` always leads an event
 file — which is why one `sed` finds it.

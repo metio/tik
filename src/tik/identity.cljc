@@ -80,6 +80,20 @@
         (when-let [[_ type blob] (re-matches #"(\S+) ([A-Za-z0-9+/]+={0,2})(?: [^\x00-\x1f\x7f]*)?" s)]
           (and (contains? key-types type) (seq blob))))))
 
+(defn composite-key-line?
+  "Whether `s` has the shape of one composite public key line,
+  `mldsa87-p384 <base64>` (ADR 0055), on one line without control
+  characters. Whether the base64 holds a key is for the verifier, which
+  decodes it."
+  [s]
+  (boolean (and (string? s) (re-matches #"mldsa87-p384 [A-Za-z0-9+/]+={0,2}" s))))
+
+(defn binding-key-line?
+  "Whether `s` is a key a binding may bind: one OpenSSH public key, or one
+  composite public key (ADR 0055 point 2)."
+  [s]
+  (or (public-key-line? s) (composite-key-line? s)))
+
 (defn principal?
   "Whether `s` may stand as the principal of an allowed-signers line. The
   field is a comma-separated list of patterns there, so `*`, `?`, `,` and
@@ -90,9 +104,9 @@
 
 (defn- usable?
   "A binding missing any of the three fields a trust decision needs, or
-  whose actor or key could not stand in an allowed-signers line as one
-  principal and one key, is not a weak claim, it is not a claim: there is
-  nothing to check.
+  whose actor or key could not stand in an `actors` line as one principal
+  and one key, is not a weak claim, it is not a claim: there is nothing
+  to check.
 
   The `map?` guard is load-bearing rather than defensive noise. These
   functions are public and take whatever a caller hands them, and map
@@ -103,7 +117,7 @@
   (and (shape/plain-map? b)
        (let [{:keys [actor public-key id-token]} b]
          (and (principal? actor)
-              (public-key-line? public-key)
+              (binding-key-line? public-key)
               (string? id-token) (seq id-token)))))
 
 (defn verified

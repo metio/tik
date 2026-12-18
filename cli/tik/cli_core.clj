@@ -18,12 +18,13 @@
             [tik.args :refer [read-edn-file]]
             [tik.build-info :as build-info]
             [tik.canonical :as canonical]
-            [tik.composite-key :as composite-key]
             [tik.context :as context]
             [tik.store.sqlite :as sqlite]
             [tik.templates :as templates]
             [tik.dag :as dag]
+            [tik.event-signature :as event-signature]
             [tik.link :as link]
+            [tik.object-signature :as object-signature]
             [tik.guard :as guard]
             [tik.next :as next-lens]
             [tik.process :as process]
@@ -453,11 +454,14 @@
   (verify/sidecar-names-for s ticket-id target-id kind))
 
 (defn signed-event-ids
-  "The set of event ids in a ticket that carry ≥1 authorship signature —
-  computed once from the sidecar names, so an unsigned check is O(events)."
+  "The set of event ids in a ticket that carry ≥1 authorship signature, a
+  composite `.csig.` or an SSHSIG `.sig.` sidecar, computed once from the
+  sidecar names, so an unsigned check is O(events)."
   [s ticket-id]
-  (into #{} (keep #(when-let [i (str/index-of % ".sig.")] (subs % 0 i)))
-        (store/sidecar-names s ticket-id)))
+  (let [names (store/sidecar-names s ticket-id)]
+    (into (event-signature/event-ids names)
+          (keep #(when-let [i (str/index-of % ".sig.")] (subs % 0 i)))
+          names)))
 
 (defn pq-signing-key
   "The ML-DSA-65 key file TIK_PQ_KEY names (ADR 0036 point 5). `opts` is
@@ -510,36 +514,46 @@
 
 (declare check-pin-policy!)
 
+(defn event-signature
+  "The composite signature of `event`, whose stored bytes are `bytes`,
+  made with the key --key or TIK_KEY names (ADR 0055 point 3):
+  {:name :signature …}. Dies, before anything is stored, when no key is
+  named, when the file holds no composite key (an OpenSSH key included)
+  or others may read it, and when signing fails."
+  [event ^bytes bytes opts]
+  (let [k (or (signing-key opts)
+              (die (str "no signing key: every event is signed with a composite key;"
+                        " make one with `tik key generate <file>` and name it with"
+                        " TIK_KEY or --key - nothing was written")))]
+    (try (event-signature/signed k (:event/id event) bytes)
+         (catch clojure.lang.ExceptionInfo e
+           (die (str (ex-message e) " - nothing was written"))))))
+
 (defn append!*
-  "Append, then sign the stored bytes when a key is configured (--key or
-  TIK_KEY): authorship travels with the write (ADR 0010). With TIK_PQ_KEY
-  the ML-DSA-65 sidecar is made first, so a key the store would not
-  credit refuses the write instead of leaving an unverifiable one, and a
-  write signatures.edn would reject is refused the same way, as is one
-  pinning a definition definitions.edn does not admit (ADR 0054)."
+  "Sign the event's stored bytes with the composite key (--key or
+  TIK_KEY), then store the signature and the event: authorship travels
+  with the write (ADR 0010, ADR 0055). Everything that can refuse runs
+  first, so a refused write stores nothing: a missing or unusable key, a
+  failed signature, the ML-DSA-65 sidecar of TIK_PQ_KEY that the store
+  would not credit, a write signatures.edn would reject, and one pinning
+  a definition definitions.edn does not admit (ADR 0054). Every
+  signature is made before the event is stored, and a store refuses a
+  sidecar whose event it does not hold, so the event is stored first and
+  its signatures right after it."
   [s event opts]
   (check-signature-policy! event opts)
   (check-pin-policy! event opts)
-  (when-let [k (signing-key opts)]
-    ;; SSHSIG signs after the event is stored, so a key ssh-keygen cannot
-    ;; read would leave an unsigned event behind
-    (when (composite-key/composite-key-file? k)
-      (die (str k " is a composite key, and writes do not sign with one yet;"
-                " point TIK_KEY or --key at your OpenSSH key - nothing was written"))))
   (let [t (:event/ticket event)
-        id (:event/id event)
         bytes (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8")
+        {:keys [name signature]} (event-signature event bytes opts)
         pq (when-let [k (pq-signing-key opts)]
-             (pq-sidecar k (:event/actor event) id bytes))
-        key (signing-key opts)
-        sig (when key (signature-name key id "sig"))]
+             (pq-sidecar k (:event/actor event) (:event/id event) bytes))]
     ;; a replica's outbox names the signatures before the event, so a
     ;; push from another process holds the event back until they are stored
-    (doseq [n [sig (:name pq)] :when n]
+    (doseq [n [name (:name pq)] :when n]
       (replica/expect-sidecar! s t n))
     (store/append! s event)
-    (when key
-      (store/put-sidecar! s t sig (sign/sign-bytes key bytes sign/namespace-event)))
+    (store/put-sidecar! s t name signature)
     (when pq
       (store/put-sidecar! s t (:name pq) (:signature pq))))
   event)
@@ -927,17 +941,40 @@
 
 (defn definition-publishers
   "The registered actors whose tik-process signature over the archived
-  definition `hash` verifies; empty when it is unarchived or unsigned."
+  definition `hash` verifies (tik.verify/definition-signatures); empty
+  when it is unarchived or unsigned."
   [hash]
   (let [f (by-hash-file hash)
         signers (io/file (root) "actors")]
     (if (and (.isFile f) (.isFile signers))
       (into (sorted-set)
-            (for [sig (sign/sidecars (.getParentFile f) hash)
-                  who (sign/find-principals signers f sig sign/namespace-process)
-                  :when (sign/verify signers f sig who sign/namespace-process)]
-              who))
+            (keep :publisher)
+            (verify/definition-signatures (.getParentFile f) hash signers))
       (sorted-set))))
+
+(defn publish-definition!
+  "Sign the archived definition `hash` with the composite key in the key
+  file `key` under `tik-process` (ADR 0055) and write the signature beside
+  it as <hash>.csig.<fingerprint>. A key that already published the
+  definition leaves its signature as it is. Returns the sidecar File.
+  Dies, before anything is written, when the key does not sign."
+  ^File [key hash]
+  (let [f (by-hash-file hash)
+        {:keys [signature fingerprint]}
+        (try (object-signature/sign key object-signature/process-context
+                                    (java.nio.file.Files/readAllBytes (.toPath f)))
+             (catch clojure.lang.ExceptionInfo e
+               (die (str "cannot publish " hash ": " (ex-message e)
+                         " - nothing was written"))))
+        target (io/file (.getParentFile f)
+                        (object-signature/sidecar-name hash event-signature/kind fingerprint))]
+    (when-not (.exists target)
+      (let [tmp (io/file (.getParentFile f) (str "." (.getName target) ".tmp"))]
+        (io/copy ^bytes signature tmp)
+        (java.nio.file.Files/move (.toPath tmp) (.toPath target)
+                                  (into-array java.nio.file.CopyOption
+                                              [java.nio.file.StandardCopyOption/ATOMIC_MOVE]))))
+    target))
 
 (defn pin-policy
   "The store's definitions.edn, parsed (ADR 0054), or nil."

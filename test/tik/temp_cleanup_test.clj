@@ -70,6 +70,8 @@
   (let [root (h/temp-dir! "tik-cleanup-store")
         env {:root (str root) :dir root :actor "seb" :tmpdir tmp}]
     (h/tik! env "init")
+    (h/grant-composite! root "seb")
+    (h/signs-no-definitions! root)
     (let [proc (io/file root "processes" "support-request.edn")]
       (io/make-parents proc)
       (io/copy (io/file repo "processes/support-request.edn") proc))

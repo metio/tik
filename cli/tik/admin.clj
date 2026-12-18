@@ -12,13 +12,14 @@
             [clojure.string :as str]
             [tik.args :refer [actor read-edn-file slurp-existing]]
             [tik.canonical :as canonical]
-            [tik.cli-core :refer [append!* archive-process! by-hash-file die load-process
+            [tik.cli-core :refer [append!* archive-process! die load-process publish-definition!
                                   now pin-refusal pq-sidecar registers-actors? pq-signing-key put-signature! resolve-id role-register roles-file
                                   root signing-key stage-delta the-store
                                   ticket-ctx]]
             [tik.composite-key :as ck]
             [tik.dag :as dag]
             [tik.event :as event]
+            [tik.event-signature :as event-signature]
             [tik.explain :as explain]
             [tik.identity :as identity]
             [tik.lint :as lint]
@@ -89,8 +90,9 @@
 (defn cmd-process
   "process sign <name> [--key K]: publish the current definition —
   archive it content-addressed and sign the archived canonical bytes
-  (namespace tik-process, ADR 0015). The hash stays the identity; the
-  signature is the authority."
+  with the composite key under the context tik-process (ADR 0015,
+  ADR 0055). The hash stays the identity; the signature is the
+  authority."
   [{:keys [pos opts]}]
   (let [[sub proc-name] pos]
     (when-not (and (= "sign" sub) proc-name)
@@ -98,8 +100,7 @@
     (let [key (or (signing-key opts) (die "no key: pass --key or set TIK_KEY"))
           proc (load-process proc-name)
           hash (archive-process! proc)
-          f (by-hash-file hash)
-          sig (sign/sign! key f hash sign/namespace-process)]
+          sig (publish-definition! key hash)]
       (println "published" proc-name "@" hash)
       (println "signature" (.getName ^File sig)))))
 
@@ -268,6 +269,9 @@
   "Sign this actor's OWN events that this key has not signed yet. A
   signature is an authorship claim (ADR 0010), so signing another
   actor's events would assert something false — those are skipped.
+  A composite key (ADR 0055) adds `.csig.` sidecars under tik-event; an
+  OpenSSH key adds SSHSIG `.sig.` sidecars, which is how an event written
+  without a signature gains the classical one a migration anchor credits.
   TIK_PQ_KEY adds the ML-DSA-65 sidecars (ADR 0036) the same way, which
   is how events written before a store took up post-quantum signatures
   gain them."
@@ -281,7 +285,23 @@
         me (actor opts)
         names (set (store/sidecar-names s id))
         mine (filter #(= me (:event/actor %)) (store/events s id))]
-    (when key
+    (when (and key (ck/composite-key-file? key))
+      (let [fpr (try (ck/fingerprint (ck/public-key-of key))
+                     (catch clojure.lang.ExceptionInfo ex (die (ex-message ex))))
+            unsigned (remove #(contains? names (event-signature/sidecar-name (:event/id %) fpr))
+                             mine)]
+        (doseq [e unsigned
+                :let [eid (:event/id e)
+                      {:keys [name signature]}
+                      (try (event-signature/signed key eid (store/event-bytes s id eid))
+                           (catch clojure.lang.ExceptionInfo ex
+                             (die (str "cannot sign " (shash eid) "…: " (ex-message ex)))))]]
+          (store/put-sidecar! s id name signature))
+        (println "signed" (count unsigned) "event(s) as" me
+                 (str "(" (count mine) " authored, composite key)"))))
+    ;; an OpenSSH key signs classically: the last classical signature a
+    ;; store receives before its migration anchor (ADR 0055 point 8)
+    (when (and key (not (ck/composite-key-file? key)))
       (let [fpr (sign/fingerprint (sign/pubkey key))
             unsigned (remove #(contains? names (str (:event/id %) ".sig." fpr))
                              mine)]

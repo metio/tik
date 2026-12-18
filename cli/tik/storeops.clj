@@ -26,7 +26,7 @@
             [tik.query :as query]
             [tik.reduce :as red]
             [tik.render :refer [shash sid tint]]
-            [tik.sign :as sign]
+            [tik.verify :as verify]
             [tik.stage :as stage]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
@@ -992,8 +992,8 @@
                       " warning + current-"))
         (println "rules fallback for tickets that once used them.")
         (if (:apply opts)
-          (let [sigs (mapcat #(sign/sidecars dir (str/replace (.getName ^File %)
-                                                              #"\.edn$" ""))
+          (let [sigs (mapcat #(verify/definition-signature-files
+                               dir (str/replace (.getName ^File %) #"\.edn$" ""))
                              orphans)]
             (doseq [^File f (concat orphans sigs)] (io/delete-file f))
             (println (str "removed " (count orphans) " definition(s)"

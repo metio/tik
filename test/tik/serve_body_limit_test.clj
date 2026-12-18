@@ -15,7 +15,6 @@
             [tik.http-front :as front]
             [tik.mcp-auth :as auth]
             [tik.serve :as serve]
-            [tik.sign :as sign]
             [tik.store.protocol :as store]
             [tik.sync-server :as sync-server])
   (:import (java.net HttpURLConnection InetAddress ServerSocket URI)
@@ -40,11 +39,10 @@
   "A file store whose actors grant alice's key, holding one ticket."
   []
   (let [{:keys [root store]} (h/temp-store!)
-        key-file (io/file root "alice_ed25519")
+        key-file (:file (h/composite-key! "body-limit-alice"))
         ticket (random-uuid)]
-    (h/keygen! key-file)
     (spit (io/file root "actors")
-          (str (sign/allowed-signers-line "alice" (sign/pubkey (str key-file))) "\n"))
+          (str (h/composite-actors-line "alice" "body-limit-alice") "\n"))
     (h/signs-no-definitions! root)
     (h/seed-ticket! store {:ticket ticket :at (Instant/parse "2026-12-01T00:00:00Z") :title "blob holder"})
     {:root (str root) :store store :key (str key-file) :ticket ticket}))

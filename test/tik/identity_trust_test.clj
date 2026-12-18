@@ -7,10 +7,14 @@
   the whole risk of reading identity off a log a stranger can append to."
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
+            [tik.canonical :as canonical]
+            [tik.composite-key :as ck]
             [tik.event :as event]
+            [tik.event-signature :as es]
             [tik.harness :as h]
             [tik.identity :as identity]
-            [tik.identity-trust :as trust])
+            [tik.identity-trust :as trust]
+            [tik.verify :as verify])
   (:import (java.security KeyPairGenerator Signature)
            (java.security.interfaces RSAPublicKey)
            (java.time Instant)
@@ -442,3 +446,36 @@
   (is (not= (trust/key-commitment "ssh-ed25519 AAAAC3Kci")
             (trust/key-commitment "ssh-ed25519 AAAAC3Kother")))
   (is (re-matches #"tik-key-[0-9a-f]{64}" (trust/key-commitment "ssh-ed25519 AAAAC3Kci"))))
+
+;; --- composite keys (ADR 0055 point 2) ----------------------------------
+
+(deftest a-binding-binds-a-composite-key-and-credits-its-event-signatures
+  (let [root (store-with-pin! {})
+        {:keys [file public-key line]} (h/composite-key! "bound-ci")
+        claims (claims-json {:aud (str "tik#" (trust/key-commitment line))})
+        evs (registry-events {:token (jwt claims) :key line})
+        fpr (ck/fingerprint public-key)
+        view (trust/composite-view root evs)
+        event (event/assert-fact {:ticket tid :actor "ci" :at live-at
+                                  :parents #{(:event/id (first evs))}
+                                  :path [:note] :value "bound"})
+        ev-bytes (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8")
+        {:keys [name signature]} (es/signed file (:event/id event) ev-bytes)
+        verdict (fn [e]
+                  (verify/composite-verdict {:composite {} :composite-bound-at view :delegations []}
+                                            e ev-bytes name signature))]
+    (is (= :trusted (status root evs)) "the token commits to the composite key line")
+    (is (= #{fpr} (set (keys (view live-at)))))
+    (is (= {:actor "ci" :namespaces #{"tik-event"}} (select-keys (get (view live-at) fpr) [:actor :namespaces])))
+    (is (empty? (view (Instant/ofEpochSecond 1790000000))) "after the token's window the key grants nothing")
+    (is (not (re-find #"mldsa87-p384" (or ((trust/signer-view root evs) live-at) "")))
+        "a composite key never enters the SSHSIG signer view")
+    (is (= {:verdict :verified :bound true} (verdict event)))
+    (testing "the bound key speaks only for the actor it is bound to"
+      (is (= :failed (:verdict (verdict (assoc event :event/actor "seb"))))))
+    (testing "a key actors registers is judged by its line alone"
+      (is (= :failed (:verdict (verify/composite-verdict
+                                {:composite {fpr {:actor "seb" :namespaces #{"tik-event"}
+                                                  :public-key public-key :fingerprint fpr}}
+                                 :composite-bound-at view :delegations []}
+                                event ev-bytes name signature)))))))

@@ -11,17 +11,16 @@
   the ticket's heads now. It prints the canonical stored bytes (ADR 0007)
   and their id, and writes nothing.
 
-  The client signs those bytes with `ssh-keygen -Y sign -n tik-event`,
-  with a private key file or with a public key file whose private half
-  `ssh-agent` holds.
+  The client signs those bytes with its composite key, `tik key sign`
+  (ADR 0055), so the server never needs it.
 
   `tik submit` takes the bytes and the detached signature, recomputes the
   id from the bytes and judges them by the admission gate (tik.admit) for
   the actor the connection proved: canonical bytes, parents present, a
-  signature that verifies as the event's actor, that actor equal to the
-  connection's, and the store's write policy, which for a gated actor is
-  the frontier at the moment of the submit. Only then are the event and
-  its sidecars stored.
+  composite signature that verifies as the event's actor, that actor
+  equal to the connection's, and the store's write policy, which for a
+  gated actor is the frontier at the moment of the submit. Only then are
+  the event and its sidecars stored.
 
   Two clients that prepare against the same heads both submit and leave
   two heads, which union like any concurrent writes; contention between
@@ -35,10 +34,11 @@
             [tik.audit :as audit]
             [tik.canonical :as canonical]
             [tik.cli-core :as core :refer [cache-flush! die exit! resolve-id root the-store]]
+            [tik.event-signature :as event-signature]
             [tik.pqsig :as pqsig]
             [tik.render :refer [emit-data]]
-            [tik.sign :as sign]
-            [tik.store.protocol :as store])
+            [tik.store.protocol :as store]
+            [tik.verify :as verify])
   (:import (java.util Base64)))
 
 (defn- b64 ^String [^bytes b]
@@ -61,9 +61,7 @@
   (.getBytes ^String (canonical/emit (dissoc event :event/id)) "UTF-8"))
 
 (def ^:private sign-hint
-  (str "printf %s <event-base64> | base64 -d > event && "
-       "ssh-keygen -Y sign -n " sign/namespace-event " -f <key or key.pub> event"
-       " && base64 < event.sig"))
+  "printf %s <event-base64> | base64 -d > event && tik key sign event --key <composite key>")
 
 (defn prepared
   "What `tik prepare` answers for the gated `event` taking `action`."
@@ -75,7 +73,7 @@
      :id (:event/id event)
      :event (String. bs "UTF-8")
      :event-base64 (b64 bs)
-     :namespace sign/namespace-event
+     :context event-signature/context
      :sign sign-hint}))
 
 (defn cmd-prepare
@@ -113,25 +111,41 @@
       (die (str "the ML-DSA-65 signature verifies for no key pq-signers grants "
                 (or actor "the event's actor") " - nothing was stored")))))
 
+(defn- composite-fingerprint
+  "The fingerprint of the composite key `registry` (tik.event-signature/
+  registry) grants the event's actor with `tik-event` under which `sig`
+  verifies over `bs`, or nil. A composite signature does not name its
+  key, so the sidecar is named by the registered key that made it."
+  [registry ^bytes bs ^bytes sig]
+  (let [actor (:event/actor (try (canonical/parse (String. bs "UTF-8"))
+                                 (catch Exception _ nil)))]
+    (some (fn [[fpr reg]]
+            (when (and actor (= actor (:actor reg))
+                       (contains? (:namespaces reg) event-signature/context)
+                       (event-signature/verify-with-key (:public-key reg) bs sig))
+              fpr))
+          registry)))
+
 (defn batch
   "The admission batch of one submitted event: its bytes under the id
   they hash to, for ticket `tid`, and its sidecars named by the keys that
-  made them. Dies when the signature is not an SSHSIG signature, since
-  there is no key to name it by."
+  made them. Dies when no composite key the store's `actors` grants the
+  event's actor made the signature, since there is no key to name it by."
   [tid ^bytes bs ^bytes sig ^bytes pq]
   (let [id (canonical/address-of-bytes bs)
-        fpr (or (sign/signature-fingerprint sig)
-                (die "the signature is not an SSHSIG signature (ssh-keygen -Y sign) - nothing was stored"))]
+        fpr (or (composite-fingerprint (verify/composite-registry (root)) bs sig)
+                (die (str "the signature is no composite signature by a key actors grants the"
+                          " event's actor tik-event (tik key sign) - nothing was stored")))]
     {:events [{:ticket tid :id id :bytes bs}]
-     :sidecars (cond-> [{:ticket tid :name (str id ".sig." fpr) :bytes sig}]
+     :sidecars (cond-> [{:ticket tid :name (event-signature/sidecar-name id fpr) :bytes sig}]
                  pq (conj {:ticket tid :name (pq-sidecar-name bs pq id) :bytes pq}))}))
 
 (defn cmd-submit
   "submit <id> <event-base64> <signature-base64> [<pq-signature-base64>]
   [--as A]: store a client-signed event once the admission gate admits
   it. --as names the actor the connection proved, which the event must
-  be by; the signature must verify as that actor whatever signatures.edn
-  says, so a submit never stores an unsigned event. Prints every verdict
+  be by; the composite signature must verify as that actor, so a submit
+  never stores an unsigned event. Prints every verdict
   and exits 3 when anything was refused."
   [{:keys [pos opts]}]
   (let [[ticket ev sig pq & more] pos
@@ -143,7 +157,7 @@
         sig (or (unb64 sig) (die "the signature is not base64 - nothing was stored"))
         pq (when pq (or (unb64 pq) (die "the ML-DSA-65 signature is not base64 - nothing was stored")))
         b (batch tid bs sig pq)
-        result (admit/admit (assoc (core/admission-ctx opts) :require-signatures #{:ssh-ed25519}) b)]
+        result (admit/admit (assoc (core/admission-ctx opts) :write? true) b)]
     (doseq [e (admit/admitted-events b result)]
       (store/append! s e))
     (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars b result)]

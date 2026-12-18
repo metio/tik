@@ -90,16 +90,29 @@
   (h/with-cli-root root #(cli/run-argv (mapv str argv))))
 
 (defn- key!
-  "A fresh ed25519 key in dir: its name, private key file and public key."
+  "This run's composite test key named `name`: its name and key file.
+  `dir` is where an OpenSSH key once lived; composite test keys are
+  shared per run (tik.harness/composite-key!)."
+  [_dir name]
+  {:name name :key (:file (h/composite-key! name))})
+
+(defn- ssh-key!
+  "A fresh ed25519 key in dir, for `actor add`: its name and private key
+  file, its public key beside it as <file>.pub."
   [dir name]
   (let [k (io/file dir name)]
-    {:name name :key k :pub (h/keygen! k {:comment name})}))
+    (h/keygen! k {:comment name})
+    {:name name :key k}))
+
+(defn- actors-line
+  "The actors line granting the key `k` tik-event and tik-process."
+  [{:keys [name]}]
+  (str (h/composite-actors-line name name ["tik-event" "tik-process"]) "\n"))
 
 (defn- actors!
   "The actors file of root, registering each key."
   [root & ks]
-  (spit (io/file root "actors")
-        (str/join (for [{:keys [name pub]} ks] (str name " namespaces=\"tik-*\" " pub "\n")))))
+  (spit (io/file root "actors") (str/join (map actors-line ks))))
 
 (defn- policy!
   "definitions.edn of root."
@@ -138,7 +151,7 @@
   (testing "one registered line among comments is enough"
     (let [{:keys [holder root]} (store!)
           seb (key! holder "seb")]
-      (spit (io/file root "actors") (str "# the maintainer\n\nseb namespaces=\"tik-*\" " (:pub seb) "\n"))
+      (spit (io/file root "actors") (str "# the maintainer\n\n" (actors-line seb)))
       (is (= 1 (:exit (run root "new" "track" "--title" "x" "--no-repo" "--actor" "seb")))))))
 
 (deftest a-store-with-actors-refuses-an-unpublished-definition
@@ -326,8 +339,8 @@
 
 (deftest actor-add-says-what-the-first-actors-file-changes
   (let [{:keys [holder root]} (store!)
-        seb (key! holder "seb")
-        ana (key! holder "ana")
+        seb (ssh-key! holder "seb")
+        ana (ssh-key! holder "ana")
         pub (fn [{:keys [key]}] (str key ".pub"))]
     (let [r (run root "actor" "add" "seb" (pub seb))]
       (is (zero? (:exit r)) (:err r))
@@ -335,13 +348,13 @@
     (let [r (run root "actor" "add" "ana" (pub ana))]
       (is (not (str/includes? (:err r) "published definitions")) "only the first actor changes it")))
   (let [{:keys [holder root]} (store!)
-        seb (key! holder "seb")]
+        seb (ssh-key! holder "seb")]
     (spit (io/file root "actors") "# registered below\n")
     (is (str/includes? (:err (run root "actor" "add" "seb" (str (:key seb) ".pub")))
                        "tickets pin only published definitions")
         "a file of comments registered nobody, so the first actor still changes it"))
   (let [{:keys [holder root]} (store!)
-        seb (key! holder "seb")]
+        seb (ssh-key! holder "seb")]
     (policy! root "{:pin :any}")
     (is (not (str/includes? (:err (run root "actor" "add" "seb" (str (:key seb) ".pub")))
                             "published definitions"))

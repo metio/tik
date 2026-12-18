@@ -51,8 +51,11 @@
             [briko.template :as template]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [tik.actor-proof :as actor-proof]
             [tik.args :as args]
+            [tik.composite-key :as ck]
             [tik.context :as context]
+            [tik.event-signature :as event-signature]
             [tik.export-plan :as export-plan]
             [tik.identity :as identity]
             [tik.limits :as limits]
@@ -62,8 +65,8 @@
             [tik.pipeline-run :as run]
             [tik.schedule :as schedule]
             [tik.select :as select]
-            [briko.secret :as secret]
             [tik.sign :as sign]
+            [briko.secret :as secret]
             [tik.store-registry :as registry])
   (:import (java.io File)))
 
@@ -464,21 +467,33 @@
            (.isFile (io/file r "tik.db")))))
 
 (defn- fingerprint-of
-  "The fingerprint of the public key of the private key at key-path, or nil when it cannot be read."
+  "The fingerprint of the composite public key of the composite key at
+  key-path, or nil when it holds none or cannot be read."
+  [key-path]
+  (try (ck/fingerprint (ck/public-key-of key-path))
+       (catch Exception _ nil)))
+
+(defn- ssh-fingerprint-of
+  "The fingerprint of the OpenSSH public key of the private key at
+  key-path, or nil when it holds none or cannot be read. Git reaches an
+  export's remote over ssh, so its deploy key is an OpenSSH key."
   [key-path]
   (try (sign/fingerprint (sign/pubkey key-path))
        (catch Exception _ nil)))
 
 (defn signs-as?
-  "Does `key-path` produce a signature the actors file at `root` credits
-  to `actor`? A challenge is signed in the event namespace and verified
-  exactly as an event would be, so a store whose key its own registry
-  does not grant to its actor never starts."
+  "Does `key-path` hold a composite key that the actors file at `root`
+  lets prove `actor` (tik.actor-proof)? The key signs a challenge under
+  `tik-actor-proof`, verified under the registered public key, so a store
+  whose key its own registry does not grant to its actor never starts,
+  and the proof is no event signature."
   [root key-path actor]
   (try
     (let [challenge (.getBytes (str "tik backend: " actor " signs for " root) "UTF-8")
-          sig (sign/sign-bytes key-path challenge sign/namespace-event)]
-      (boolean (sign/verify-bytes (io/file root "actors") challenge sig actor sign/namespace-event)))
+          sig (actor-proof/sign key-path challenge)
+          registry (event-signature/registry (slurp (io/file root "actors")))
+          fpr (ck/fingerprint (ck/public-key-of key-path))]
+      (= fpr (actor-proof/prover registry actor challenge sig)))
     (catch Exception _ false)))
 
 (defn- token-of
@@ -517,7 +532,7 @@
                    (conj (str p ": " r " has no actors file, so nothing it signs could be credited"))
                    key-problem (conj key-problem)
                    (and (not key-problem) (nil? fpr))
-                   (conj (str p ": its :key is not an OpenSSH private key"))
+                   (conj (str p ": its :key is not a composite key; make one with `tik key generate <file>`"))
                    (and fpr (.isFile (io/file r "actors")) (not (signs-as? r key-path actor)))
                    (conj (str p ": its key is not granted to " actor " in " (io/file r "actors")))
                    (:problem tok) (conj (:problem tok)))]
@@ -753,7 +768,7 @@
                                     (and top (not= top target))
                                     (conj (str p ": " target " is not the top of its git checkout (" top ")"))
                                     (map? key-path) (conj (:problem key-path))
-                                    (and (string? key-path) (nil? (fingerprint-of key-path)))
+                                    (and (string? key-path) (nil? (ssh-fingerprint-of key-path)))
                                     (conj (str p ": its :key is not an OpenSSH private key")))]]
                (if (seq problems)
                  {:problems problems}

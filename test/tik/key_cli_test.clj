@@ -78,7 +78,7 @@
         (is (= 1 (:exit r)))
         (is (str/includes? (:err r) "a composite public key, not its private key") (:err r))))
     (testing "no key at all"
-      (let [r (run d "key" "public")]
+      (let [r (h/run-tik! {:root d :dir d :env {"TIK_KEY" ""}} "key" "public")]
         (is (= 1 (:exit r)))
         (is (str/includes? (:err r) "TIK_KEY"))))))
 
@@ -186,7 +186,7 @@
           (is (str/includes? (:err gen) "ML-DSA-87 backend openssl failed") (:err gen))
           (is (not (.exists k)) "no key file is left behind")))))
 
-(deftest a-write-refuses-a-composite-key-before-storing-anything
+(deftest a-generated-key-signs-writes-in-both-runtimes
   (let [d (h/temp-dir! "store")
         k (io/file (h/temp-dir! "keys") "key")]
     (is (zero? (:exit (run (.getParentFile k) "key" "generate" k))))
@@ -194,6 +194,9 @@
              (io/file (doto (io/file d "processes") (.mkdirs)) "track.edn"))
     (doseq [r [(h/run-tik! {:root d :env {"TIK_KEY" (str k)}} "new" "track" "--title" "a ticket")
                (h/with-cli-root d #(cli/run-argv ["new" "track" "--title" "a ticket" "--key" (str k)]))]]
-      (is (= 1 (:exit r)))
-      (is (str/includes? (:err r) "is a composite key, and writes do not sign with one yet") (:err r))
-      (is (empty? (some-> (io/file d "tickets") .list seq)) "no event was stored"))))
+      (is (zero? (:exit r)) (:err r)))
+    (let [names (for [^java.io.File t (.listFiles (io/file d "tickets"))
+                      ^java.io.File f (.listFiles (io/file t "events"))]
+                  (.getName f))]
+      (is (= 2 (count (filter #(str/ends-with? % ".edn") names))))
+      (is (= 2 (count (filter #(str/includes? % ".csig.") names))) (pr-str names)))))

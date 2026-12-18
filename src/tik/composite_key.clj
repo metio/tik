@@ -323,7 +323,7 @@
           (refuse! :composite-key/unreadable (ex-message e) {:file (str path)} e)
           :else (throw e))))))
 
-(defn- backend-refusal
+(defn backend-refusal
   "Run f, turning a failed ML-DSA backend (an openssl without ML-DSA-87
   under babashka, for one) into :composite-key/backend."
   [f]

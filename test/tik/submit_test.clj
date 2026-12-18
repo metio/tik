@@ -15,7 +15,9 @@
             [tik.cli :as cli]
             [tik.context :as context]
             [tik.dag :as dag]
+            [tik.composite-key :as ck]
             [tik.event :as event]
+            [tik.event-signature :as es]
             [tik.harness :as h]
             [tik.mcp :as mcp]
             [tik.mcp-auth :as auth]
@@ -28,17 +30,18 @@
 
 (defn- fixture
   "A file store holding one :track ticket, whose actors file grants
-  alice's and srv's keys; eve's key lies beside it, granted to nobody."
+  alice's and srv's composite keys tik-event; eve's key lies beside it,
+  granted to nobody."
   []
   (let [{:keys [root store]} (h/temp-store!)
-        keyf (fn [n] (let [f (io/file root (str n "_ed25519"))] (h/keygen! f) f))
+        keyf (fn [n] (:file (h/composite-key! (str "submit-" n))))
         alice (keyf "alice")
         srv (keyf "srv")
         eve (keyf "eve")
         id (random-uuid)]
     (spit (io/file root "actors")
-          (str (sign/allowed-signers-line "alice" (sign/pubkey alice)) "\n"
-               (sign/allowed-signers-line "srv" (sign/pubkey srv)) "\n"))
+          (str (h/composite-actors-line "alice" "submit-alice") "\n"
+               (h/composite-actors-line "srv" "submit-srv") "\n"))
     (h/seed-ticket! store {:ticket id :at (Instant/parse "2026-12-01T00:00:00Z") :title "submitted"})
     {:root root :store store :id id :alice alice :srv srv :eve eve}))
 
@@ -61,10 +64,18 @@
     (is (zero? exit) err)
     (json/parse-string out)))
 
+(defn- sign-bytes
+  "The composite event signature of `bs` by the key file `key`."
+  ^bytes [key ^bytes bs]
+  (:signature (es/signed key (canonical/address-of-bytes bs) bs)))
+
 (defn- signature
-  "The base64 of `key`'s event signature over the prepared bytes."
+  "The base64 of `key`'s composite event signature over the prepared
+  bytes."
   [key prepared]
-  (b64 (sign/sign-bytes key (unb64 (get prepared "event-base64")))))
+  (b64 (sign-bytes key (unb64 (get prepared "event-base64")))))
+
+(defn- fpr [key] (ck/fingerprint (ck/public-key-of key)))
 
 (defn- ids [fx] (set (map :event/id (store/events (:store fx) (:id fx)))))
 
@@ -79,7 +90,7 @@
     (is (= before (ids fx)) "nothing was written")
     (is (= (get p "id") (canonical/address-of-bytes bs)) "the id is the hash of the bytes")
     (is (= (get p "event") (String. bs "UTF-8")))
-    (is (= "tik-event" (get p "namespace")))
+    (is (= "tik-event" (get p "context")))
     (is (= {:event/type :fact/assert :event/actor "alice" :event/ticket (:id fx)
             :event/parents (dag/heads (store/events (:store fx) (:id fx)))}
            (select-keys e [:event/type :event/actor :event/ticket :event/parents])))
@@ -108,7 +119,7 @@
     (is (= ["admitted"] (map #(get % "verdict") (get r "events"))))
     (is (= ["admitted"] (map #(get % "verdict") (get r "sidecars"))))
     (is (contains? (ids fx) (get p "id")))
-    (is (= [(str (get p "id") ".sig." (sign/fingerprint (sign/pubkey (:alice fx))))]
+    (is (= [(es/sidecar-name (get p "id") (fpr (:alice fx)))]
            (filter #(str/starts-with? % (get p "id")) (store/sidecar-names (:store fx) (:id fx)))))
     (testing "the stage derives from it: the ticket is done"
       (is (str/includes? (:out (run fx "status" (:id fx))) "stage:   done")))
@@ -129,13 +140,13 @@
             [["the connection proved somebody else"
               [ev (signature (:alice fx) p) "--as" "srv"] 3 "actor/not-authenticated"]
              ["a key the actors file does not grant the event's actor"
-              [ev (signature (:eve fx) p) "--as" "alice"] 3 "signature/missing"]
-             ["another actor's key, even without signatures.edn"
-              [ev (signature (:srv fx) p) "--as" "alice"] 3 "signature/missing"]
+              [ev (signature (:eve fx) p) "--as" "alice"] 1 "no composite signature"]
+             ["another actor's key"
+              [ev (signature (:srv fx) p) "--as" "alice"] 1 "no composite signature"]
              ["bytes other than the ones signed"
-              [tampered (signature (:alice fx) p) "--as" "alice"] 3 "signature/missing"]
-             ["a signature that is no SSHSIG signature"
-              [ev (b64 (.getBytes "not a signature" "UTF-8")) "--as" "alice"] 1 "not an SSHSIG signature"]
+              [tampered (signature (:alice fx) p) "--as" "alice"] 1 "no composite signature"]
+             ["a signature that is no composite signature"
+              [ev (b64 (.getBytes "not a signature" "UTF-8")) "--as" "alice"] 1 "no composite signature"]
              ["an event that is not base64"
               ["%%%" (signature (:alice fx) p) "--as" "alice"] 1 "not base64"]]]
       (testing why
@@ -159,9 +170,10 @@
 ;; ------------------------------------------------------------ public-key signing
 
 (deftest a-public-key-file-names-its-key-without-ssh-keygen
-  (let [fx (fixture)
-        pub (io/file (str (:alice fx) ".pub"))]
-    (is (= (sign/pubkey (:alice fx)) (sign/pubkey pub)))
+  (let [k (io/file (h/temp-dir! "tik-submit-ssh") "alice_ed25519")
+        _ (h/keygen! k)
+        pub (io/file (str k ".pub"))]
+    (is (= (sign/pubkey k) (sign/pubkey pub)))
     (with-redefs [ssh-sign/pubkey (fn [& _] (throw (ex-info "ssh-keygen ran" {})))]
       (is (str/starts-with? (sign/pubkey pub) "ssh-ed25519 AAAA")))))
 
@@ -232,8 +244,24 @@
                               :parents (dag/heads (store/events (:store fx) (:id fx)))
                               :path [:outcome] :value "shipped it"})
         bs (.getBytes ^String (canonical/emit (dissoc e :event/id)) "UTF-8")
-        {:keys [exit out]} (run fx "submit" (:id fx) (b64 bs) (b64 (sign/sign-bytes (:alice fx) bs))
+        {:keys [exit out]} (run fx "submit" (:id fx) (b64 bs) (b64 (sign-bytes (:alice fx) bs))
                                 "--as" "alice" "--format" "json")]
     (testing "a client holding a replica may compose the bytes itself"
       (is (zero? exit) out)
       (is (contains? (ids fx) (:event/id e))))))
+
+(deftest tik-key-sign-makes-the-signature-a-submit-takes
+  (let [fx (fixture)
+        p (prepare fx "alice")
+        ev (io/file (h/temp-dir! "tik-key-sign") "event")
+        _ (io/copy (unb64 (get p "event-base64")) ev)
+        {:keys [exit out err]} (cli/run-argv ["key" "sign" (str ev) "--key" (str (:alice fx))])]
+    (is (zero? exit) err)
+    (is (str/includes? err (str "fingerprint " (fpr (:alice fx)))))
+    (let [{:keys [exit err]} (run fx "submit" (:id fx) (get p "event-base64") (str/trim out)
+                                  "--as" "alice" "--format" "json")]
+      (is (zero? exit) err)
+      (is (contains? (ids fx) (get p "id"))))
+    (testing "a key file that holds no key, or no event file, is refused"
+      (is (= 1 (:exit (cli/run-argv ["key" "sign" (str ev) "--key" (str ev)]))))
+      (is (= 1 (:exit (cli/run-argv ["key" "sign" "--key" (str (:alice fx))])))))))

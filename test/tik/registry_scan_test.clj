@@ -70,15 +70,14 @@
   :registry :unusual :kept :revoked}."
   [n]
   (let [root (h/temp-dir! "tik-registry-scan")
-        key (io/file root "alice_key")
+        key (:file (h/composite-key! "alice"))
         st {:root root :key key}]
     (.mkdirs (io/file root "tickets"))
     (io/make-parents (io/file root "processes" "x"))
     (io/copy (io/file (System/getProperty "user.dir") "processes" "identity-registry.edn")
              (io/file root "processes" "identity-registry.edn"))
     (spit (io/file root "processes" "task.edn") (pr-str task-process))
-    (spit (io/file root "actors")
-          (str "alice namespaces=\"tik-*\" " (h/keygen! key {:comment "alice"}) "\n"))
+    (h/grant-composite! root "alice" "alice")
     (h/signs-no-definitions! root)
     (let [tasks (vec (for [i (range n)]
                        (let [id (first-line (tik! st "new" "task" "--title" (str "task " i)))]

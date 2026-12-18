@@ -418,10 +418,12 @@
 (defn- sidecar-file-name?
   "Whether the file name `n` in an events directory names a sidecar."
   [n]
-  (or (str/includes? n ".sig.")
+  (or (str/includes? n ".csig.")
+      (str/includes? n ".sig.")
       (str/includes? n ".pqsig.")
       (str/includes? n ".witness.")
-      (str/includes? n ".pqwitness.")))
+      (str/includes? n ".pqwitness.")
+      (str/includes? n ".cwitness.")))
 
 (defn- held-events
   "The ids of the events the events directory `dir` holds, loose or
@@ -487,7 +489,7 @@
                  (pack-slice dir)))))
   (put-sidecar! [this ticket-id name bytes]
     ;; a sidecar lives beside the event it endorses, so sha256sum(<id>.edn)
-    ;; stays auditable with the .sig./.pqsig./.witness./.pqwitness. file
+    ;; stays auditable with the .csig./.sig./.pqsig./.witness./.pqwitness./.cwitness. file
     ;; alongside. Of two writers racing on one name exactly one creates
     ;; the file (create-once!), and the other compares what it finds.
     (p/check-sidecar! this ticket-id name)

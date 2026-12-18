@@ -29,24 +29,26 @@
   ^bytes [kp] (.getEncoded (.getPublic ^java.security.KeyPair kp)))
 
 (defn- bundled
-  "A one-ticket store whose events carry SSHSIG and ML-DSA-65 sidecars,
-  bundled and unpacked: {:root :id :dest}."
+  "A one-ticket store whose events carry composite, SSHSIG and ML-DSA-65
+  sidecars, bundled and unpacked: {:root :id :dest}."
   []
   (let [root (h/temp-dir! "tik-pqsig-bundle")
         key (io/file root "id_test")
         _ (h/keygen! key {:comment "k"})
-        env {"TIK_KEY" (str key)}
+        env {"TIK_KEY" (:file (h/composite-key! "seb"))}
         run (fn [& args] (:out (apply h/tik! {:root root :actor "seb" :env env} args)))
         _ (io/copy (io/file repo "processes/support-request.edn")
                    (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
         _ (run "actor" "add" "seb" (str key ".pub"))
+        _ (spit (io/file root "actors") (str (h/composite-actors-line "seb" "seb") "\n") :append true)
         _ (h/signs-no-definitions! root)
         kp (keypair)
         _ (spit (io/file root "pq-signers")
                 (str "seb namespaces=\"tik-*\" ml-dsa-65 "
                      (.encodeToString (Base64/getEncoder) (der kp)) "\n"))
         id (str/trim (run "new" "support-request" "--title" "pq bundle"))
-        _ (run "set" id "summary=\"two\"")]
+        _ (run "set" id "summary=\"two\"")
+        _ (run "sign" id "--key" (str key))]
     (doseq [^java.io.File f (.listFiles (h/events-dir root id))
             :when (re-find #"^sha256-[0-9a-f]{64}\.edn$" (.getName f))
             :let [b (java.nio.file.Files/readAllBytes (.toPath f))

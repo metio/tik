@@ -30,11 +30,13 @@
             [tik.delegation :as delegation]
             [tik.delegation-trust :as delegation-trust]
             [tik.event :as event]
+            [tik.event-signature :as event-signature]
             [tik.explain :as explain]
             [tik.guard :as guard]
             [tik.identity-trust :as identity-trust]
             [tik.jwks :as jwks]
             [tik.lint :as lint]
+            [tik.migration-anchor :as anchor]
             [tik.process :as process]
             [tik.pqsig :as pqsig]
             [tik.sigpolicy :as sigpolicy]
@@ -42,7 +44,8 @@
             [tik.sign :as sign]
             [tik.stage :as stage]
             [tik.store.file :as fstore]
-            [tik.store.protocol :as store])
+            [tik.store.protocol :as store]
+            [tik.witness-mark :as witness-mark])
   (:import (java.io File)
            (java.time Instant)))
 
@@ -53,8 +56,16 @@
 (def format-version
   "The on-disk contract's version. Bumped only when a conforming reader
   written against the previous version would compute a different answer
-  or fail — see docs/content/evidence/bundle-format.md."
-  1)
+  or fail — see docs/content/evidence/bundle-format.md. Version 2 carries
+  composite signatures and the migration anchor of ADR 0055, which a
+  version-1 reader would pass over and so credit nothing to."
+  2)
+
+(def readable-versions
+  "The format versions this reader knows. A bundle that declares another
+  is declined rather than read by the rules of a version it does not
+  follow."
+  #{1 2})
 
 (def manifest-name "bundle.edn")
 
@@ -190,7 +201,7 @@
     (when-not (.isDirectory tickets)
       (refuse! "no tickets/ directory — an evidence bundle carries one"))
     (when-not (= 1 (count tdirs))
-      (refuse! (str "a version-1 bundle carries exactly one ticket, found "
+      (refuse! (str "a bundle carries exactly one ticket, found "
                     (count tdirs))))
     (let [^File tdir (first tdirs)]
       {:dir dir
@@ -202,6 +213,7 @@
        :signature-policy (io/file dir "signatures.edn")
        :delegation-policy (io/file dir "delegation.edn")
        :roles (io/file dir "roles.edn")
+       :anchors-dir (io/file dir anchor/directory)
        :identity-dir (io/file dir "identity")
        :definitions-dir (io/file dir "processes" "by-hash")})))
 
@@ -235,20 +247,28 @@
   it, against the curated actors lines and the travelling policy."
   [{:keys [identity-dir] :as layout*}]
   (let [signers (rung-1-text layout*)
+        composite (when signers (event-signature/registry signers))
         policy (delegation-policy layout*)]
     (vec (for [^File f (files-under identity-dir edn?)
                :let [e (try (fstore/read-event f) (catch Exception _ nil))]
                :when e
                d (delegation/delegations [e])
                :let [bytes (java.nio.file.Files/readAllBytes (.toPath f))
-                     sigs (mapv #(java.nio.file.Files/readAllBytes (.toPath ^File %))
+                     sidecars (fn [kind]
                                 (files-under identity-dir
                                              (fn [^File g]
                                                (and (.isFile g)
                                                     (str/starts-with? (.getName g)
-                                                                      (str (:event/id e) ".sig."))))))]]
-           (merge d (delegation-trust/judge d {:bytes bytes :sigs sigs
-                                               :signers signers :policy policy}))))))
+                                                                      (str (:event/id e) "." kind "."))))))
+                     sigs (mapv #(java.nio.file.Files/readAllBytes (.toPath ^File %))
+                                (sidecars "sig"))
+                     csigs (mapv (fn [^File g]
+                                   {:name (.getName g)
+                                    :signature (java.nio.file.Files/readAllBytes (.toPath g))})
+                                 (sidecars event-signature/kind))]]
+           (merge d (delegation-trust/judge d {:bytes bytes :sigs sigs :composite-sigs csigs
+                                               :signers signers :composite composite
+                                               :policy policy}))))))
 
 (defn- ok
   "A passing check reporting `msg`."
@@ -326,51 +346,45 @@
                       (str/starts-with? (.getName f) (str id "." kind "."))))))
 
 (defn authorship-checks
-  "L1: each detached signature verifies AS THE EVENT'S OWN `:event/actor`,
-  never merely as some registered principal — otherwise a registered
-  actor forges another's authorship and the audit still passes."
+  "L1, SSHSIG: each `.sig.` sidecar verifies AS THE EVENT'S OWN
+  `:event/actor`, never merely as some registered principal — otherwise a
+  registered actor forges another's authorship and the audit still
+  passes. Which events end up covered is `coverage-checks`' to say."
   [{:keys [events-dir actors] :as layout*} events]
   (cond
     (not (.isFile ^File actors))
     [(note "no actors registry travels with this bundle — authorship is unclaimed")]
     :else
-    (let [unsigned (atom 0)
-          delegations (delay (judged-delegations layout*))
-          checks (vec (for [e (red/ordered events)
-                            :let [id (:event/id e)
-                                  sigs (sidecar-files events-dir id "sig")]
-                            :when (or (seq sigs) (do (swap! unsigned inc) false))
-                            ^File sig sigs
-                            :let [bytes (java.nio.file.Files/readAllBytes
-                                         (.toPath (io/file events-dir (str id ".edn"))))
-                                  sb (java.nio.file.Files/readAllBytes (.toPath sig))
-                                  actor (:event/actor e)]]
+    (let [delegations (delay (judged-delegations layout*))]
+      (vec (for [e (red/ordered events)
+                 :let [id (:event/id e)]
+                 ^File sig (sidecar-files events-dir id "sig")
+                 :let [bytes (java.nio.file.Files/readAllBytes
+                              (.toPath (io/file events-dir (str id ".edn"))))
+                       sb (java.nio.file.Files/readAllBytes (.toPath sig))
+                       actor (:event/actor e)]]
                         ;; an event names its own author, and the signature
                         ;; must verify AS THAT ACTOR — an event whose actor
                         ;; is missing or is not a name has nothing to bind
                         ;; a signature to, which is a failure and not an
                         ;; error to raise on
-                        (if-not (string? actor)
-                          (bad (str (.getName sig) " covers an event with no"
-                                    " :event/actor to bind it to"))
+             (if-not (string? actor)
+               (bad (str (.getName sig) " covers an event with no"
+                         " :event/actor to bind it to"))
                           ;; nil is "could not judge" — an unsupported key type
                           ;; with no ssh-keygen to fall back to — and being
                           ;; unable to check is a note, never a failure
-                          (case (try (sign/verify-bytes actors bytes sb actor)
-                                     (catch Exception _ false))
-                            true (ok (str (.getName sig) " verifies as " actor))
-                            false (if-let [d (delegation-trust/credit @delegations e bytes sb)]
-                                    (ok (str (.getName sig) " verifies as " actor
-                                             " (delegated by " (subs (str (:event d)) 0 (min 19 (count (str (:event d))))) "…)"))
-                                    (bad (str (.getName sig) " does not verify as"
-                                              " its event's actor (" actor ")")))
-                            (note (str (.getName sig) " is a key type this"
-                                       " build cannot check, and no ssh-keygen"
-                                       " is here to ask"))))))]
-      (cond-> checks
-        (pos? @unsigned)
-        (conj (note (str @unsigned " event(s) unsigned — authenticity"
-                         " unclaimed, not failed")))))))
+               (case (try (sign/verify-bytes actors bytes sb actor)
+                          (catch Exception _ false))
+                 true (ok (str (.getName sig) " verifies as " actor))
+                 false (if-let [d (delegation-trust/credit @delegations e bytes sb)]
+                         (ok (str (.getName sig) " verifies as " actor
+                                  " (delegated by " (subs (str (:event d)) 0 (min 19 (count (str (:event d))))) "…)"))
+                         (bad (str (.getName sig) " does not verify as"
+                                   " its event's actor (" actor ")")))
+                 (note (str (.getName sig) " is a key type this"
+                            " build cannot check, and no ssh-keygen"
+                            " is here to ask")))))))))
 
 (defn pq-checks
   "L1, post-quantum half (ADR 0036): every `.pqsig.` sidecar verifies as
@@ -446,6 +460,173 @@
                                           :namespace sign/namespace-event}))
            (sidecar-files events-dir (:event/id e) "pqsig")))))
 
+;; ------------------------------------------- composite signatures, ADR 0055
+
+(defn- composite-registry
+  "The composite keys the bundle's `actors` registers, by fingerprint;
+  none without the file."
+  [{:keys [actors]}]
+  (if (.isFile ^File actors)
+    (event-signature/registry (slurp actors))
+    {}))
+
+(defn composite-verdicts
+  "Every `.csig.` sidecar of `events`, judged as `tik verify` judges it:
+  [{:event :file :verdict :delegation}]. A sidecar whose key `actors` does
+  not register is credited through a trusted delegation that covers its
+  event and names that key, with the verdict :delegated, and keeps
+  :unknown-key otherwise."
+  [{:keys [events-dir] :as layout*} events]
+  (let [registry (composite-registry layout*)
+        delegations (delay (judged-delegations layout*))]
+    (vec (for [e (red/ordered events)
+               ^File f (sidecar-files events-dir (:event/id e) event-signature/kind)
+               :let [bytes (event-bytes events-dir (:event/id e))
+                     sig (java.nio.file.Files/readAllBytes (.toPath f))
+                     {:keys [verdict]} (event-signature/judge
+                                        registry
+                                        {:actor (:event/actor e) :event-id (:event/id e)
+                                         :event-bytes bytes :name (.getName f) :signature sig})
+                     d (when (= :unknown-key verdict)
+                         (delegation-trust/credit-composite @delegations e bytes sig))]]
+           {:event e :file f :verdict (if d :delegated verdict) :delegation d}))))
+
+(defn composite-checks
+  "L1, composite (ADR 0055 point 2): every `.csig.` sidecar verifies as
+  its own event's actor, through a key `actors` grants `tik-event` or
+  through a delegation in `identity/`. A composite signature that travels
+  and fails is a failure, whoever it names."
+  [verdicts]
+  (vec (for [{:keys [event ^File file verdict delegation]} verdicts
+             :let [actor (:event/actor event)]]
+         (case verdict
+           :verified (ok (str (.getName file) " verifies as " actor " (composite)"))
+           :delegated (ok (str (.getName file) " verifies as " actor " (composite, delegated by "
+                               (subs (str (:event delegation)) 0 (min 19 (count (str (:event delegation)))))
+                               "…)"))
+           (bad (str (.getName file) " "
+                     (case verdict
+                       :other-actor (str "names a key actors registers for another actor,"
+                                         " not its event's actor (" actor ")")
+                       :bad-signature (str "does not verify as its event's actor (" actor
+                                           ") under the key it names")
+                       (event-signature/verdict-text verdict))))))))
+
+(defn parse-expected-anchor
+  "The anchor digest a reader pins, as 64 lowercase hex characters, from
+  that or `sha256-` followed by it. A prefix is refused for the reason
+  `parse-expected-definition` gives."
+  [s]
+  (let [hex (str/replace (str/trim (str s))
+                         (re-pattern (str "^" canonical/address-prefix)) "")]
+    (when-not (re-matches #"[0-9a-f]{64}" hex)
+      (refuse! (str "--expect-anchor takes the full SHA-256 of the anchor file"
+                    " (64 hex characters, optionally after sha256-), not " (pr-str s))))
+    hex))
+
+(defn anchor-report
+  "Every migration anchor under `anchors/`, judged:
+  [{:stem :digest :body :error :judged :ok?}]. An anchor is ok when it
+  reads as a valid body under its own name, at least one witness
+  signature travels with it, and every one that does verifies."
+  [{:keys [anchors-dir] :as layout*}]
+  (let [registry (composite-registry layout*)]
+    (vec (for [^File f (files-under anchors-dir edn?)
+               :let [stem (str/replace (.getName f) #"\.edn$" "")
+                     bytes (java.nio.file.Files/readAllBytes (.toPath f))
+                     {:keys [body error]} (anchor/read-anchor stem bytes)
+                     judged (vec (for [^File g (files-under anchors-dir
+                                                            (fn [^File g]
+                                                              (and (.isFile g)
+                                                                   (str/starts-with?
+                                                                    (.getName g)
+                                                                    (str stem "." event-signature/kind ".")))))]
+                                   (assoc (anchor/judge registry
+                                                        {:stem stem :anchor-bytes bytes
+                                                         :name (.getName g)
+                                                         :signature (java.nio.file.Files/readAllBytes (.toPath g))})
+                                          :name (.getName g))))]]
+           {:stem stem
+            :digest (anchor/digest bytes)
+            :body body
+            :error error
+            :judged judged
+            :ok? (boolean (and body (seq judged) (every? #(= :verified (:verdict %)) judged)))}))))
+
+(defn crediting-anchors
+  "The anchors of `report` that may credit events: every one that is ok,
+  or only the one whose digest is `pin` when the reader pinned one."
+  [report pin]
+  (filterv #(and (:ok? %) (or (nil? pin) (= pin (:digest %)))) report))
+
+(defn anchor-checks
+  "The migration anchors (ADR 0055 points 8 and 9): each reads as a valid
+  anchor under its own name and carries witness signatures that verify,
+  by keys `actors` grants `tik-anchor` and nothing beyond `tik-witness`.
+  With `pin`, the anchor with that digest must be among them, and no
+  other anchor credits anything. `place` is :bundle (the default) or
+  :store, which the messages name."
+  ([report pin] (anchor-checks report pin :bundle))
+  ([report pin place]
+  (let [stem-text #(str anchor/directory "/" (:stem %) ".edn")
+        bundle? (not= :store place)]
+    (vec
+     (concat
+      (for [{:keys [error judged body] :as a} report
+            c (cond
+                error [(bad (str (stem-text a) " " error))]
+                (empty? judged) [(bad (str (stem-text a) " carries no witness signature"))]
+                :else (for [{:keys [name verdict actor]} judged]
+                        (if (= :verified verdict)
+                          (ok (str name " verifies as the witness " actor
+                                   " (anchor of " (count (:anchor/events body)) " event(s))"))
+                          (bad (str name " " (anchor/verdict-text verdict))))))]
+        c)
+      (cond
+        pin
+        (concat
+         [(if (some #(and (:ok? %) (= pin (:digest %))) report)
+            (ok (str "the anchor you pinned (" (subs pin 0 16) "…) "
+                     (if bundle? "travels" "is in the store") " and verifies"))
+            (bad (str "you pinned the anchor " pin ", and no anchor in this "
+                      (if bundle? "bundle" "store") " with that digest verifies")))]
+         (for [a report
+               :when (and (:ok? a) (not= pin (:digest a)))]
+           (note (str (stem-text a) " is not the anchor you pinned and credits nothing"))))
+
+        (some :ok? report)
+        (for [a report :when (:ok? a)]
+          (note (if bundle?
+                  (str (stem-text a) " is unpinned (" (:digest a) "): its witness key is"
+                       " one this bundle's actors names, so pin the digest you trust")
+                  (str (stem-text a) " is unpinned (" (:digest a) "): pin the digest you"
+                       " trust with --expect-anchor or :anchor in stores.edn"))))
+
+        :else []))))))
+
+(defn coverage-checks
+  "What ADR 0055 point 6 credits, as notes: how many events a composite
+  signature by their own actor covers, how many the crediting anchors
+  list as verified, and how many neither does, which contribute nothing."
+  [events verdicts anchors]
+  (let [covered (into #{} (comp (filter #(#{:verified :delegated} (:verdict %)))
+                                (map (comp :event/id :event)))
+                      verdicts)
+        anchored (into #{} (comp (remove #(covered (:event/id %)))
+                                 (filter (fn [e] (some #(anchor/credits? (:body %) (:event/id e)
+                                                                         (:event/actor e))
+                                                       anchors)))
+                                 (map :event/id))
+                       events)
+        neither (- (count events) (count covered) (count anchored))]
+    (cond-> []
+      (seq covered) (conj (note (str (count covered) " event(s) carry a composite signature"
+                                     " by their own actor")))
+      (seq anchored) (conj (note (str (count anchored) " event(s) are covered by the"
+                                      " migration anchor")))
+      (pos? neither) (conj (note (str neither " event(s) carry no composite signature and no"
+                                      " anchor lists them verified — ADR 0055 credits them nothing"))))))
+
 (defn pq-witness-checks
   "L3, post-quantum half (ADR 0036 point 7): every `.pqwitness.` sidecar
   verifies through a pq-signers key allowed to witness."
@@ -493,26 +674,45 @@
         [(ok (str "every event meets signatures.edn (" (count events) " checked)"))]))))
 
 (defn witness-checks
-  "L3: countersignatures over a head. One signature timestamps the whole
-  ancestry that head commits to."
-  [{:keys [events-dir actors]} events]
+  "L3: witness marks and countersignatures over a head. One mark
+  timestamps the whole ancestry that head commits to. A composite mark
+  (`.cwitness.`, ADR 0055 point 9) counts under a dedicated witness key
+  the bundle's `actors` registers; an SSHSIG countersignature
+  (`.witness.`) under a principal it registers for tik-witness."
+  [{:keys [events-dir ^File actors]} events]
   (let [heads (dag/heads events)
+        ticket (some :event/ticket events)
+        registry (if (.isFile actors) (event-signature/registry (slurp actors)) {})
+        marks (for [h heads, ^File sc (sidecar-files events-dir h witness-mark/kind)]
+                [h sc])
         pairs (for [h heads, ^File sc (sidecar-files events-dir h "witness")]
                 [h sc])]
-    (if (empty? pairs)
+    (if (and (empty? marks) (empty? pairs))
       [(note "no countersigned heads")]
-      (vec (for [[h ^File sc] pairs
-                 :let [ev (io/file events-dir (str h ".edn"))
-                       bytes (java.nio.file.Files/readAllBytes (.toPath ev))
-                       sb (java.nio.file.Files/readAllBytes (.toPath sc))
-                       who (first (sign/find-principals-bytes
-                                   actors bytes sb sign/namespace-witness))]]
-             (if (and who (sign/verify-bytes actors bytes sb who
-                                             sign/namespace-witness))
-               (ok (str (subs h 0 15) "… witnessed by " who
-                        " (whole ancestry)"))
-               (bad (str (subs h 0 15) "… carries a countersignature that"
-                         " does not verify"))))))))
+      (into
+       (vec (for [[h ^File sc] marks
+                  :let [{:keys [verdict witness at]}
+                        (witness-mark/judge registry
+                                            {:name (.getName sc) :target h
+                                             :expect {:witness/ticket ticket :witness/head h}
+                                             :mark-bytes (java.nio.file.Files/readAllBytes (.toPath sc))})]]
+              (if (= :verified verdict)
+                (ok (str (subs h 0 15) "… witnessed by " witness " at " at
+                         " with a composite key (whole ancestry)"))
+                (bad (str (subs h 0 15) "… carries a witness mark that "
+                          (witness-mark/verdict-text verdict))))))
+       (for [[h ^File sc] pairs
+             :let [ev (io/file events-dir (str h ".edn"))
+                   bytes (java.nio.file.Files/readAllBytes (.toPath ev))
+                   sb (java.nio.file.Files/readAllBytes (.toPath sc))
+                   who (first (sign/find-principals-bytes
+                               actors bytes sb sign/namespace-witness))]]
+         (if (and who (sign/verify-bytes actors bytes sb who
+                                         sign/namespace-witness))
+           (ok (str (subs h 0 15) "… witnessed by " who
+                    " (whole ancestry)"))
+           (bad (str (subs h 0 15) "… carries a countersignature that"
+                     " does not verify"))))))))
 
 ;; ------------------------------------------------------------ rung 2
 
@@ -704,16 +904,23 @@
 
 (defn checks
   "Every check the format promises, in ladder order. `:ok? false`
-  anywhere means the bundle failed."
-  [layout* events]
-  (vec (concat (integrity-checks layout*)
-               (dag-checks events)
-               (authorship-checks layout* events)
-               (pq-checks layout* events)
-               (policy-checks layout* events)
-               (binding-checks layout*)
-               (witness-checks layout* events)
-               (pq-witness-checks layout* events))))
+  anywhere means the bundle failed. `opts` may carry the :anchor digest
+  the reader pins (`parse-expected-anchor`)."
+  ([layout* events] (checks layout* events {}))
+  ([layout* events {:keys [anchor]}]
+   (let [verdicts (composite-verdicts layout* events)
+         report (anchor-report layout*)]
+     (vec (concat (integrity-checks layout*)
+                  (dag-checks events)
+                  (composite-checks verdicts)
+                  (anchor-checks report anchor)
+                  (authorship-checks layout* events)
+                  (pq-checks layout* events)
+                  (policy-checks layout* events)
+                  (binding-checks layout*)
+                  (witness-checks layout* events)
+                  (pq-witness-checks layout* events)
+                  (coverage-checks events verdicts (crediting-anchors report anchor)))))))
 
 ;; --------------------------------------------------- what a consumer expects
 
@@ -821,36 +1028,46 @@
   freshness window (`:attested-within`, `:elapsed-since`) is satisfied by
   today's evidence and unsatisfied by the same evidence next month, which
   is the property that makes this worth re-deriving rather than
-  recording. Whoever renders the result names the instant."
-  [dir now]
-  (let [layout* (layout dir)
-        s (fstore/file-store (str dir))
-        id (parse-uuid (:ticket layout*))
-        _ (when-not id (refuse! (str "the ticket directory is not a uuid: "
-                                     (:ticket layout*))))
-        events (store/events s id)
-        _ (when (empty? events) (refuse! "the bundle carries no events"))
-        state (red/ticket-state events)
-        proc (definition layout* state)
-        roles (process/resolve-roles (:process/roles proc {})
-                                     (role-register layout*))
-        reached (stage/effective-reached proc events now roles)
-        cs (checks layout* events)]
-    {:format (manifest dir)
-     :ticket id
-     :title (:title state)
-     :process (:process state)
-     :process-hash (:process-hash state)
-     :derived-at now
-     :events (count events)
-     :head (vec (sort (dag/heads events)))
-     :reached (into (sorted-set) (map str) reached)
-     :current (into (sorted-set) (map str) (stage/current-stages proc reached))
-     :stages (stage-report proc events reached roles now)
-     :missing (explain/explain proc events now roles reached)
-     :signers (signers layout*)
-     :verified? (every? #(or (:ok? %) (:note? %)) cs)
-     :checks cs}))
+  recording. Whoever renders the result names the instant.
+
+  `opts` may carry the :anchor digest the reader pins
+  (`parse-expected-anchor`); then only that migration anchor credits
+  events, and the bundle fails unless it carries it."
+  ([dir now] (re-derive dir now {}))
+  ([dir now opts]
+   (let [m (manifest dir)
+         _ (when-not (and (= format-name (:format m)) (contains? readable-versions (:version m)))
+             (refuse! (str "this reader knows " format-name " versions "
+                           (str/join ", " (sort readable-versions)) ", and the bundle declares "
+                           (pr-str (:format m)) " version " (pr-str (:version m)))))
+         layout* (layout dir)
+         s (fstore/file-store (str dir))
+         id (parse-uuid (:ticket layout*))
+         _ (when-not id (refuse! (str "the ticket directory is not a uuid: "
+                                      (:ticket layout*))))
+         events (store/events s id)
+         _ (when (empty? events) (refuse! "the bundle carries no events"))
+         state (red/ticket-state events)
+         proc (definition layout* state)
+         roles (process/resolve-roles (:process/roles proc {})
+                                      (role-register layout*))
+         reached (stage/effective-reached proc events now roles)
+         cs (checks layout* events opts)]
+     {:format m
+      :ticket id
+      :title (:title state)
+      :process (:process state)
+      :process-hash (:process-hash state)
+      :derived-at now
+      :events (count events)
+      :head (vec (sort (dag/heads events)))
+      :reached (into (sorted-set) (map str) reached)
+      :current (into (sorted-set) (map str) (stage/current-stages proc reached))
+      :stages (stage-report proc events reached roles now)
+      :missing (explain/explain proc events now roles reached)
+      :signers (signers layout*)
+      :verified? (every? #(or (:ok? %) (:note? %)) cs)
+      :checks cs})))
 
 (defn read-bundle
   "`re-derive` over a .tgz or a directory, with the archive's content
@@ -858,7 +1075,8 @@
   point porcelain needs."
   ([src] (read-bundle src (Instant/now) default-limits))
   ([src now] (read-bundle src now default-limits))
-  ([src now limits]
+  ([src now limits] (read-bundle src now limits {}))
+  ([src now limits opts]
    (let [{:keys [dir tmp]} (open! src limits)]
-     (try (assoc (re-derive dir now) :digest (digest (io/file src)))
+     (try (assoc (re-derive dir now opts) :digest (digest (io/file src)))
           (finally (delete-tree! tmp))))))

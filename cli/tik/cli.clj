@@ -25,6 +25,7 @@
             [tik.inspect :as inspect]
             [tik.keys :as key-cmd]
             [tik.linting :as linting]
+            [tik.migrate :as migrate]
             [tik.passkey :as passkey]
             [tik.query :as query]
             [tik.rederive :as rederive]
@@ -313,8 +314,21 @@
                                                 dry-run by default, verify stays PASS,
                                                 only historical --at degrades
   tik verify [<id>] [--changed]                 the verify ladder; no id = whole store
-                                                (--changed: skip unchanged heads —
-                                                drift check, not the full audit)
+             [--expect-anchor <sha256>]         (--changed: skip unchanged heads —
+                                                drift check, not the full audit;
+                                                --expect-anchor, or :anchor in the
+                                                store's entry of stores.edn, pins the
+                                                migration anchor: it must be in the
+                                                store with a verifying witness
+                                                signature, and no other anchor counts)
+  tik migrate composite [--dry-run] [--edn]     ADR 0055: judge every event no composite
+                                                signature covers by its SSHSIG signature
+                                                and write anchors/<instant>.edn with each
+                                                verdict, signed by the witness key TIK_KEY
+                                                names; first lists every ticket whose
+                                                stages change once only covered events
+                                                count (--dry-run: only that) and prints
+                                                the digest readers pin
   tik root [--witness] [--anchor]               ONE hash committing to the entire
                                                 store; --witness countersigns it;
                                                 --anchor adds a third-party timestamp
@@ -326,6 +340,10 @@
                                                 recorded facts plus the k=v you pass;
                                                 a pin <process>@<hash> or <id>@<heads>
                                                 names one item only while it is unchanged
+         [--batch [--touch-key K]]              --batch delegates the facts to a throwaway
+                                                key; --touch-key (or TIK_TOUCH_KEY) names
+                                                the security key that adds the touch a
+                                                store with :require-touch asks for
   tik agent actions|set|attest <id> --actor A   the GATED agent surface: only what the
                                                 frontier admits for the role; everything
                                                 else is refused with the derived reason
@@ -366,6 +384,8 @@
                                                 print its public key line
   tik key public [<file>]                       the public key line of a composite key
                                                 (default --key or TIK_KEY)
+  tik key sign <event-file> [--key K]           the composite signature of a prepared
+                                                event's bytes, in base64, for tik submit
   tik sign <id> [--key K]                       sign your events (or set TIK_KEY to
                                                 sign every write as it happens)
   tik reprocess <id> <new.edn> [--reason R]     migrate ONE ticket onto a newer version
@@ -396,12 +416,13 @@
   tik bundle <id> [--out file.tgz]              ONE ticket as a portable evidence
                                                 bundle: events, signatures, witness
                                                 marks, pinned ruleset, verify.sh —
-                                                checkable with coreutils + ssh-keygen,
+                                                checkable with coreutils + openssl,
                                                 no tik required
   tik rederive <bundle.tgz|dir|url> [--edn]     the other half: check a bundle and
               [--expect-stage :a,:b]            recompute what its facts imply under
               [--expect-definition sha256-…]    the rules it pinned. verify.sh proves
               [--expect-bindings oidc.edn]      the bytes; this says what they add up
+              [--expect-anchor <sha256>]
                                                 to, at the instant you ask. The
                                                 expectations make it a gate for a
                                                 consumer's CI. Stage and definition
@@ -412,7 +433,9 @@
                                                 which CI subjects may stand behind a
                                                 bound key, by your policy and the
                                                 issuer keys in jwks/ beside it rather
-                                                than the supplier's. --serve does the same over
+                                                than the supplier's. An anchor pin
+                                                credits history only through the
+                                                migration anchor you name. --serve does the same over
                                                 HTTP, per request, including a badge
                                                 that names the derivation rather than
                                                 grading it
@@ -474,13 +497,13 @@
   in the store has earned the stricter reading of its arguments."
   #{"accept" "accept-trust" "actor" "all" "anchor" "apply" "assets" "at" "audience" "batch" "body" "by" "changed"
     "as" "client-id" "command" "config" "credential" "delivery" "derived-from" "dry-run" "edn"
-    "expect-bindings" "expect-definition" "expect-stage" "facts" "force"
+    "expect-anchor" "expect-bindings" "expect-definition" "expect-stage" "facts" "force"
     "format" "from" "github" "help" "hidden" "host" "intro" "issuer" "jwks" "jwks-url"
     "key"
     "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "origin" "out" "params" "parent" "parent-title"
     "password" "password-command" "password-file" "period" "population" "port" "pricing" "public-key" "published-only"
     "reason" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
-    "threshold" "title"
+    "threshold" "title" "touch-key"
     "to" "token-env" "token-file" "ttl" "until" "user" "verbose" "verify" "watch" "webhook" "where"
     "withdraw"
     "witness" "yes"})
@@ -618,6 +641,7 @@
       "work"    (workcmd/cmd-work parsed)
       "witness" (audit/cmd-witness parsed)
       "anchor"  (audit/cmd-anchor parsed)
+      "migrate" (migrate/cmd-migrate parsed)
       "agent"   (agent/cmd-agent parsed)
       "process" (admin/cmd-process parsed)
       "review"  (review/cmd-review parsed)

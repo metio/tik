@@ -15,23 +15,28 @@
             [tik.bundle :as bundle]
             [tik.canonical :as canonical]
             [tik.cli-core :refer [admission-ctx blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket
-                                  cache-flush! now pq-signing-key put-signature! registry-events
+                                  cache-flush! now pq-signing-key registry-events
                                   registry-tickets resolve-id
                                   role-register root root-dir-roots
                                   with-registry-events
                                   signing-key sidecar-names-for store-root-doc
                                   the-store]]
+            [tik.composite-key :as composite-key]
             [tik.dag :as dag]
             [tik.delegation :as delegation]
             [tik.delegation-trust :as delegation-trust]
+            [tik.event-signature :as event-signature]
             [tik.identity-trust :as identity-trust]
             [tik.jwks :as jwks]
+            [tik.migration-anchor :as anchor]
             [tik.pqsig :as pqsig]
             [tik.render :refer [emit-data shash sid tint]]
             [tik.sign :as sign]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
-            [tik.verify :as verify])
+            [tik.store-registry :as store-registry]
+            [tik.verify :as verify]
+            [tik.witness-mark :as witness-mark])
   (:import (java.io File)))
 
 (declare verify-ticket cmd-verify-store verify-one check-identity-bindings)
@@ -81,10 +86,12 @@
             :when (not= want have)]
       (die (str "the bundle's definition " (.getName d) " does not hash to its name"
                 " (" have ") — nothing imported")))
-    ;; with each definition, its publication signatures <hash>.sig.*
+    ;; with each definition, its publication signatures <hash>.csig.* and
+    ;; <hash>.sig.*
     (doseq [^File d defs
-            :let [sig-prefix (str (subs (.getName d) 0 (- (count (.getName d)) 4)) ".sig.")]
-            ^File f (cons d (filter #(str/starts-with? (.getName ^File %) sig-prefix)
+            :let [stem (subs (.getName d) 0 (- (count (.getName d)) 4))]
+            ^File f (cons d (filter #(or (str/starts-with? (.getName ^File %) (str stem ".csig."))
+                                         (str/starts-with? (.getName ^File %) (str stem ".sig.")))
                                     (or (.listFiles (.getParentFile d)) [])))
             :let [dest (io/file (root) "processes" "by-hash" (.getName f))]
             :when (not (.exists dest))]
@@ -122,6 +129,46 @@
   (doseq [{:keys [ticket hash bytes]} blobs]
     (store/put-blob! s ticket hash bytes)))
 
+(defn- event-sidecars
+  "The sidecar files beside the event `event` in the bundle directory
+  `dir`: every file whose name starts with the event id and a dot, other
+  than the event itself."
+  [event ^File dir]
+  (filterv (fn [^File sc]
+             (and (.isFile sc)
+                  (str/starts-with? (.getName sc) (str (:event/id event) "."))
+                  (not (str/ends-with? (.getName sc) ".edn"))))
+           (or (.listFiles dir) [])))
+
+(defn composite-refusals
+  "Why `new-events` ({:event :file :dir}) stay out of this store, as
+  messages. An import is a write, so every event it adds must carry a
+  composite signature by its own actor (ADR 0055), and every `.csig.`
+  sidecar beside it must verify through the composite keys `registry`
+  holds (tik.event-signature/registry of this store's `actors`). The keys
+  a bundle carries are never consulted, so a bundle cannot vouch for
+  itself. Empty when every event is covered."
+  [registry new-events]
+  (vec (mapcat
+        (fn [{:keys [event ^File file dir]}]
+          (let [csigs (filterv #(event-signature/sidecar? (.getName ^File %))
+                               (event-sidecars event dir))
+                who (str (shash (:event/id event)) "… by " (:event/actor event) ": ")]
+            (if (empty? csigs)
+              [(str who "carries no composite signature")]
+              (let [bytes (java.nio.file.Files/readAllBytes (.toPath file))]
+                (for [^File sc csigs
+                      :let [{:keys [verdict]}
+                            (event-signature/judge registry
+                                                   {:actor (:event/actor event)
+                                                    :event-id (:event/id event)
+                                                    :event-bytes bytes
+                                                    :name (.getName sc)
+                                                    :signature (java.nio.file.Files/readAllBytes (.toPath sc))})]
+                      :when (not= :verified verdict)]
+                  (str who (.getName sc) " " (event-signature/verdict-text verdict)))))))
+        new-events)))
+
 (defn- import-dir!
   "The import of the bundle `src`, unpacked at `root-dir`."
   [src ^File root-dir opts]
@@ -133,6 +180,13 @@
         blobs (bundle-blobs root-dir)]
     (when (empty? found)
       (die (str "no events found under " src)))
+    ;; a composite signature is checked on the way in, against this
+    ;; store's actors, before anything is written (ADR 0055)
+    (when-let [refusals (seq (composite-refusals (or (verify/composite-registry (root)) {})
+                                                 new-events))]
+      (die (str "refusing to import " src ": every event needs a composite signature by its"
+                " actor that this store's actors grants tik-event - nothing imported\n  "
+                (str/join "\n  " refusals))))
     ;; the definitions the tickets pin travel with them
     (import-definitions! root-dir)
     (doseq [{:keys [event dir]} new-events
@@ -140,11 +194,7 @@
       (store/append! s event)
       ;; sidecars ride along or the import lands unsigned: a signature is
       ;; a separate file over the same bytes (ADR 0007)
-      (doseq [^File sc (.listFiles ^File dir)
-              :when (and (.isFile sc)
-                         (str/starts-with? (.getName sc)
-                                           (str (:event/id event) "."))
-                         (not (str/ends-with? (.getName sc) ".edn")))]
+      (doseq [^File sc (event-sidecars event dir)]
         (store/put-sidecar! s tid (.getName sc)
                             (java.nio.file.Files/readAllBytes (.toPath sc))))
       (when (:verbose opts)
@@ -191,7 +241,7 @@
     ;; the gate derives the frontier of gated actors, which needs the
     ;; definitions the tickets pin
     (import-definitions! root-dir)
-    (let [result (admit/admit (admission-ctx opts) batch)]
+    (let [result (admit/admit (assoc (admission-ctx opts) :write? true) batch)]
       (doseq [e (admit/admitted-events batch result)]
         (store/append! s e)
         (when (:verbose opts)
@@ -238,12 +288,16 @@
   derives whatever now follows.
 
   Verification happens on the way IN. Every event's bytes must hash to
-  its own name before it is appended; `tik verify` afterwards re-checks
-  signatures and re-derives, and a binding imported alongside makes a
-  foreign signer's events verifiable here (ADR 0023). With --verify each
-  event and sidecar goes through the admission gate (`tik admit`) and
-  only what it admits is stored; the refusals are named and the command
-  exits 3."
+  its own name, and every event the import adds must carry a composite
+  signature (ADR 0055) by its own actor that this store's `actors` grants
+  `tik-event`, with every composite signature beside it verifying, before
+  anything is appended: an import is a write. The bundle's own `actors`
+  is not consulted, since it would let a bundle vouch for itself. `tik
+  verify` afterwards re-checks signatures and re-derives, and a binding
+  imported alongside makes a foreign signer's events verifiable here (ADR
+  0023). With --verify each event and sidecar goes through the admission
+  gate (`tik admit`) and only what it admits is stored; the refusals are
+  named and the command exits 3."
   [{:keys [pos opts]}]
   (let [src (or (first pos) (die "usage: tik import <bundle.tgz|dir> [--verify] [--as A]"))]
     (with-batch-dir src (fn [d]
@@ -265,7 +319,7 @@
         (let [batch (admit/read-batch d)]
           (when (empty? (:events batch))
             (die (str "no events found under " src)))
-          (let [result (admit/admit (admission-ctx opts) batch)]
+          (let [result (admit/admit (assoc (admission-ctx opts) :write? true) batch)]
             (when-not (emit-data opts result)
               (print-admission result "admissible"))
             (exit! (if (seq (admit/refused result)) 3 0))))))))
@@ -304,21 +358,26 @@
     (println "exported" n "event(s)," sc "sidecar(s) to" target)))
 
 (defn cmd-witness
-  "witness <id> [--key K]: countersign every current head — a detached
-  <head>.witness.<fpr> sidecar over the head event's stored bytes. One
-  signature timestamps the entire ancestry the head commits to
-  (ADR 0004); observation, not authorship, hence its own namespace."
+  "witness <id> [--key K]: countersign every current head with the
+  dedicated composite witness key (ADR 0055 point 9) - a detached
+  <head>.cwitness.<fpr> mark whose signed body names the ticket, the head
+  and the instant. One mark timestamps the entire ancestry the head
+  commits to (ADR 0004); observation, not authorship, hence its own
+  context string tik-witness."
   [{:keys [pos opts]}]
   (let [s (the-store)
         id (resolve-id s (first pos))
         key (or (signing-key opts) (die "no key: pass --key or set TIK_KEY"))
-        fpr (sign/fingerprint (sign/pubkey key))
-        heads (dag/heads (store/events s id))]
+        heads (dag/heads (store/events s id))
+        at (now)
+        have (set (store/sidecar-names s id))]
     (doseq [head heads
-            :let [name (str head ".witness." fpr)]]
-      (when-not (some #{name} (store/sidecar-names s id))
-        (put-signature! s key id head "witness" sign/namespace-witness
-                        (store/event-bytes s id head)))
+            :let [{:keys [name bytes]}
+                  (try (witness-mark/sign key head (witness-mark/head-body id head at))
+                       (catch clojure.lang.ExceptionInfo e
+                         (die (str "cannot witness " (shash head) "…: " (ex-message e)))))]]
+      (when-not (contains? have name)
+        (store/put-sidecar! s id name bytes))
       (println "witnessed" (shash head) "…"))
     (println (count heads) "head(s) countersigned — each timestamps its"
              "entire ancestry")))
@@ -372,17 +431,16 @@
     (when (:witness opts)
       (let [key (or (signing-key opts) (die "no key: pass --key or set TIK_KEY"))
             dir (io/file (root-dir-roots))
-            f (io/file dir (str root ".edn"))]
-        (io/make-parents f)
-        (spit f bytes)
-        (let [produced (sign/sign! key f (str root ".witness-tmp")
-                                   sign/namespace-witness)
-              target (io/file dir (str root ".witness."
-                                       (sign/fingerprint (sign/pubkey key))))]
-          (.renameTo ^File produced target)
-          ;; the doc regenerates; only the endorsement is worth keeping
-          (io/delete-file f)
-          (println "witnessed" (shash root) "… ->" (.getName target)))))
+            {:keys [name bytes]}
+            (try (witness-mark/sign key root (witness-mark/root-body root (now)))
+                 (catch clojure.lang.ExceptionInfo e
+                   (die (str "cannot witness the root: " (ex-message e)))))
+            target (io/file dir name)]
+        ;; the root document regenerates; only the mark is worth keeping,
+        ;; and its body names the root it observed
+        (io/make-parents target)
+        (when-not (.exists target) (io/copy ^bytes bytes target))
+        (println "witnessed" (shash root) "… ->" (.getName target))))
     (when (:anchor opts)
       ;; DELIBERATELY light integration: anchoring shells out to the
       ;; external `ots` tool if — and only if — the operator installed
@@ -413,50 +471,71 @@
         (io/delete-file f)))))
 
 (defn verify-roots
-  "Every kept root countersignature must verify against the FRESHLY
-  re-derived root document — if the store changed since witnessing,
-  the root it attests simply is not this store's current root (which
-  is fine; roots are moments), but the signature must still verify
-  against its own root's regenerated bytes when the root matches."
+  "Every kept root mark must name the root it sits beside, and verify
+  under a dedicated witness key `actors` registers. A mark over the
+  store's current root is checked; one over an earlier root is a note,
+  since roots are moments and the store has grown since. An SSHSIG root
+  countersignature (`<root>.witness.<fpr>`) is checked the same way
+  against the regenerated root document."
   [s check]
-  (let [dir (root-dir-roots)
-        signers (io/file (root) "actors")]
+  (let [dir (root-dir-roots)]
     (when (.isDirectory dir)
       (println "roots")
-      (let [current-doc (store-root-doc s)
-            current-bytes (canonical/emit current-doc)
-            current-root (canonical/address-of-text current-bytes)]
-        (doseq [^File sc (.listFiles dir)
-                :when (str/includes? (.getName sc) ".witness.")
-                :let [attested-root (first (str/split (.getName sc)
-                                                      #"\.witness\."))]]
-          (if (= attested-root current-root)
-            (let [tmp (io/file dir (str attested-root ".edn"))]
-              (spit tmp current-bytes)
-              (let [who (and (.exists signers)
-                             (first (sign/find-principals
-                                     signers tmp sc
-                                     sign/namespace-witness)))]
-                (check (boolean (and who (sign/verify signers tmp sc who
-                                                      sign/namespace-witness)))
-                       (str (shash attested-root)
-                            "… CURRENT root witnessed by " (or who "<unregistered>"))))
-              (io/delete-file tmp))
-            (println (str "  note  " (shash attested-root)
-                          "… witnessed root is historical (store has"
-                          " grown since)"))))))))
+      (let [current-root (canonical/address-of-text (canonical/emit (store-root-doc s)))
+            registry (or (verify/composite-registry (root)) {})]
+        (doseq [^File sc (sort (.listFiles dir))
+                :let [n (.getName sc)]]
+          (cond
+            (witness-mark/mark-name? n)
+            (let [attested (first (str/split n #"\.cwitness\."))
+                  {:keys [verdict witness]}
+                  (witness-mark/judge registry {:name n :target attested
+                                                :expect {:witness/root attested}
+                                                :mark-bytes (java.nio.file.Files/readAllBytes (.toPath sc))})]
+              (if (= attested current-root)
+                (check (= :verified verdict)
+                       (str (shash attested) "… CURRENT root witnessed by "
+                            (or witness (str "nobody: the mark "
+                                             (witness-mark/verdict-text verdict)))))
+                (println (str "  note  " (shash attested)
+                              "… witnessed root is historical (store has"
+                              " grown since)"))))
+
+            ;; SSHSIG countersignatures stay readable until every store
+            ;; has migrated (ADR 0055 point 8)
+            (str/includes? n ".witness.")
+            (let [attested (first (str/split n #"\.witness\."))
+                  signers (io/file (root) "actors")]
+              (if (= attested current-root)
+                (let [tmp (io/file dir (str attested ".edn"))]
+                  (spit tmp (canonical/emit (store-root-doc s)))
+                  (let [who (and (.exists signers)
+                                 (first (sign/find-principals signers tmp sc sign/namespace-witness)))]
+                    (check (boolean (and who (sign/verify signers tmp sc who sign/namespace-witness)))
+                           (str (shash attested) "… CURRENT root witnessed by "
+                                (or who "<unregistered>"))))
+                  (io/delete-file tmp))
+                (println (str "  note  " (shash attested)
+                              "… witnessed root is historical (store has"
+                              " grown since)"))))))))))
 
 (def bundle-verify-sh
-  "POSIX shell + coreutils + ssh-keygen, plus openssl when the bundle
-  carries identity bindings — no tik required. The bundle is evidence
+  "POSIX shell + coreutils + OpenSSL 3.5 or later, which checks composite
+  signatures (ADR 0055), the migration anchor and identity bindings, plus
+  ssh-keygen for SSHSIG signatures — no tik required. The bundle is evidence
   precisely because the recipient needs nothing of ours to check it,
   and that is why a rung-2 key is re-earned here from the issuer's own
   signature rather than taken from a list we wrote."
   "#!/bin/sh
-# Verifies this tik evidence bundle. Requires coreutils and ssh-keygen
-# (OpenSSH 8.2+), plus openssl if the bundle carries identity bindings,
-# and OpenSSL 3.5 or later if it carries post-quantum signatures.
-# Run from anywhere: ./verify.sh
+# Verifies this tik evidence bundle. Requires coreutils and OpenSSL 3.5 or
+# later, which checks composite signatures (ML-DSA-87 with ECDSA P-384,
+# RFC 10073), the migration anchor and identity bindings, plus ssh-keygen
+# (OpenSSH 8.2+) if the bundle carries SSHSIG signatures.
+# Run from anywhere: ./verify.sh [--expect-anchor <sha256>]
+#
+# --expect-anchor pins the migration anchor by the SHA-256 of its file:
+# the bundle fails unless it carries that anchor with a verifying witness
+# signature, and no other anchor covers an event.
 #
 # This script is a COPY of the checks the format publishes, shipped for
 # convenience. The checks are what the bundle promises; the script is one
@@ -464,6 +543,25 @@
 # checks. Read it before running it, or run the published checklist
 # yourself — https://tik.projects.metio.wtf/evidence/bundle-format/
 set -u
+usage='usage: ./verify.sh [--expect-anchor <sha256>]'
+expect_anchor=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --expect-anchor)
+      [ $# -ge 2 ] || { echo \"$usage\"; exit 2; }
+      expect_anchor=$2; shift 2 ;;
+    --expect-anchor=*) expect_anchor=${1#--expect-anchor=}; shift ;;
+    *) echo \"$usage\"; exit 2 ;;
+  esac
+done
+expect_anchor=${expect_anchor#sha256-}
+case $expect_anchor in
+  *[!0-9a-f]*)
+    echo '--expect-anchor takes the full SHA-256 of the anchor file (64 hex characters)'; exit 2 ;;
+esac
+if [ -n \"$expect_anchor\" ] && [ ${#expect_anchor} -ne 64 ]; then
+  echo '--expect-anchor takes the full SHA-256 of the anchor file (64 hex characters)'; exit 2
+fi
 cd \"$(dirname \"$0\")\"
 fail=0
 
@@ -471,14 +569,18 @@ fail=0
 # from its files; the manifest declares only which contract they follow.
 if [ -f bundle.edn ]; then
   echo \"note  $(cat bundle.edn)\"
+  case $(sed -n 's/.*:bundle\\/version \\([0-9]*\\).*/\\1/p' bundle.edn) in
+    1|2) ;;
+    *) echo 'FAIL  bundle.edn declares a version this script does not know (1 or 2)'; fail=1 ;;
+  esac
 else
   echo 'note  no bundle.edn — reading this as tik-evidence-bundle version 1'
 fi
-tickets=$(find tickets -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+tickets=$(find tickets -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
 if [ \"$tickets\" = 1 ]; then
-  echo 'ok    exactly one ticket, as version 1 requires'
+  echo 'ok    exactly one ticket, as the format requires'
 else
-  echo \"FAIL  a version-1 bundle carries exactly one ticket, found $tickets\"
+  echo \"FAIL  a bundle carries exactly one ticket, found $tickets\"
   fail=1
 fi
 
@@ -564,12 +666,110 @@ epoch_ms() { # $1 an RFC 3339 instant: seconds, at most three fraction digits, Z
       days = 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + d - 719469
       printf \"%d\\n\", ((days * 86400 + hh * 3600 + mi * 60 + ss) - off) * 1000 + frac }'
 }
-delegated() { # $1 sidecar, $2 event .edn, $3 actor
+# Composite signatures (ADR 0055): RFC 10073 id-MLDSA87-ECDSA-P384-SHA512.
+# A composite public key is the 2592-byte ML-DSA-87 key followed by the
+# 97-byte uncompressed P-384 point; a signature is the 4627-byte ML-DSA-87
+# signature followed by a DER ECDSA signature. Both halves sign
+#   M' = \"CompositeAlgorithmSignatures2025\" || label || len(ctx) || ctx || SHA-512(M)
+# where the label is COMPSIG-MLDSA87-ECDSA-P384-SHA512 and ctx the
+# object's context string (tik-event, tik-anchor). ML-DSA-87 signs M' with
+# the label as its FIPS 204 context string, ECDSA signs M' with SHA-384, and
+# the signature counts only when both verify. Only OpenSSL 3.5 or later
+# has ML-DSA-87, and a signature nobody here can check fails.
+composite_tool=
+composite_ready() {
+  if [ -z \"$composite_tool\" ]; then
+    if openssl list -signature-algorithms 2>/dev/null | grep -qi 'ml-dsa-87'; then
+      composite_tool=yes
+    else
+      composite_tool=no
+    fi
+  fi
+  [ \"$composite_tool\" = yes ]
+}
+composite_verify() { # $1 base64 composite public key, $2 context string, $3 message file, $4 signature file
+  cv=$(mktemp -d)
+  cv_ok=1
+  printf %s \"$1\" | base64 -d > \"$cv/pk\" 2>/dev/null
+  cv_pk=$(wc -c < \"$cv/pk\" | tr -d ' ')
+  cv_sig=$(wc -c < \"$4\" | tr -d ' ')
+  if [ \"$cv_pk\" = 2689 ] && [ \"$cv_sig\" -ge 4635 ] && [ \"$cv_sig\" -le 4731 ] \\
+     && [ \"$(tail -c 97 \"$cv/pk\" | head -c 1 | od -An -tx1 | tr -d ' ')\" = 04 ]; then
+    { printf 'CompositeAlgorithmSignatures2025COMPSIG-MLDSA87-ECDSA-P384-SHA512'
+      printf \"\\\\$(printf %03o \"${#2}\")\"
+      printf %s \"$2\"
+      openssl dgst -sha512 -binary < \"$3\"; } > \"$cv/m\"
+    # SubjectPublicKeyInfo headers: id-ml-dsa-87 with a 2592-byte key, and
+    # id-ecPublicKey on secp384r1 with a 97-byte point
+    { printf '\\060\\202\\012\\062\\060\\013\\006\\011\\140\\206\\110\\001\\145\\003\\004\\003\\023\\003\\202\\012\\041\\000'
+      head -c 2592 \"$cv/pk\"; } > \"$cv/mldsa.der\"
+    { printf '\\060\\166\\060\\020\\006\\007\\052\\206\\110\\316\\075\\002\\001\\006\\005\\053\\201\\004\\000\\042\\003\\142\\000'
+      tail -c 97 \"$cv/pk\"; } > \"$cv/ec.der\"
+    { echo '-----BEGIN PUBLIC KEY-----'
+      base64 < \"$cv/ec.der\" | tr -d '\\n' | fold -w 64; echo
+      echo '-----END PUBLIC KEY-----'; } > \"$cv/ec.pem\"
+    head -c 4627 \"$4\" > \"$cv/mldsa.sig\"
+    tail -c +4628 \"$4\" > \"$cv/ec.sig\"
+    if openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey \"$cv/mldsa.der\" \\
+         -in \"$cv/m\" -sigfile \"$cv/mldsa.sig\" \\
+         -pkeyopt hexcontext-string:434f4d505349472d4d4c44534138372d45434453412d503338342d534841353132 \\
+         >/dev/null 2>&1 \\
+       && openssl dgst -sha384 -verify \"$cv/ec.pem\" -signature \"$cv/ec.sig\" \"$cv/m\" >/dev/null 2>&1; then
+      cv_ok=0
+    fi
+  fi
+  rm -rf \"$cv\"
+  return $cv_ok
+}
+# The composite keys an actors file registers, one line each:
+#   <fingerprint> <actor> <namespaces> <base64 key>
+# A line counts only as `<actor> namespaces=\"<list>\" mldsa87-p384 <base64>
+# [comment]`: no control character, an actor of letters, digits and ._@+-,
+# namespaces listed exactly, once each, from the closed set, and the key
+# the canonical base64 of 2689 bytes whose P-384 half is uncompressed. A
+# key named on more than one line grants nothing on any of them. The
+# fingerprint is the hex SHA-256 of the raw key.
+composite_keys() { # $1 an actors file
+  ck=$(mktemp -d)
+  : > \"$ck/all\"
+  if [ -f \"$1\" ]; then
+    LC_ALL=C grep -v '[[:cntrl:]]' \"$1\" | while read -r ck_who ck_opts ck_alg ck_key ck_rest; do
+      [ \"$ck_alg\" = mldsa87-p384 ] || continue
+      case $ck_who in ''|'#'*|*[!A-Za-z0-9._@+-]*) continue ;; esac
+      case $ck_opts in 'namespaces=\"'*'\"') ;; *) continue ;; esac
+      ck_nss=${ck_opts#namespaces=\\\"}; ck_nss=${ck_nss%\\\"}
+      case $ck_nss in ''|,*|*,|*,,*|*[!a-z,-]*) continue ;; esac
+      ck_seen=,
+      ck_good=yes
+      for ck_n in $(printf %s \"$ck_nss\" | tr ',' ' '); do
+        case $ck_n in
+          tik-event|tik-process|tik-witness|tik-anchor|tik-skill-manifest|tik-evidence-bundle|tik-actor-proof) ;;
+          *) ck_good=no ;;
+        esac
+        case $ck_seen in *\",$ck_n,\"*) ck_good=no ;; esac
+        ck_seen=\"$ck_seen$ck_n,\"
+      done
+      [ \"$ck_good\" = yes ] || continue
+      printf %s \"$ck_key\" | base64 -d > \"$ck/k\" 2>/dev/null || continue
+      [ \"$(wc -c < \"$ck/k\" | tr -d ' ')\" = 2689 ] || continue
+      [ \"$(base64 < \"$ck/k\" | tr -d '\\n')\" = \"$ck_key\" ] || continue
+      [ \"$(tail -c 97 \"$ck/k\" | head -c 1 | od -An -tx1 | tr -d ' ')\" = 04 ] || continue
+      printf '%s %s %s %s\\n' \"$(sha256sum \"$ck/k\" | cut -d' ' -f1)\" \"$ck_who\" \"$ck_nss\" \"$ck_key\"
+    done > \"$ck/all\"
+  fi
+  awk 'NR == FNR { n[$1]++; next } n[$1] == 1' \"$ck/all\" \"$ck/all\"
+  rm -rf \"$ck\"
+}
+composite_key_for() { # $1 a fingerprint, $2 the output of composite_keys: its line, if any
+  awk -v f=\"$1\" '$1 == f { print; exit }' \"$2\"
+}
+delegated() { # $1 sidecar, $2 event .edn, $3 actor, $4 ssh or composite: the kind of $1
   dlg=
   [ -d identity ] || return 1
   dt=$(mktemp -d)
   sed -n 's/.*:identity\\/public-key \"\\([^\"]*\\)\".*/\\1/p' identity/*.edn 2>/dev/null > \"$dt/earned\"
   grep -v -F -f \"$dt/earned\" actors > \"$dt/rung1\" 2>/dev/null
+  composite_keys \"$dt/rung1\" > \"$dt/ckeys\"
   etype=$(sed -n 's/.*:event\\/type \\(:[^ }]*\\)}$/\\1/p' \"$2\")
   eat=$(epoch_ms \"$(sed -n 's/.*:event\\/at #inst \"\\([^\"]*\\)\".*/\\1/p' \"$2\")\")
   etk=$(sed -n 's/.*:event\\/ticket #uuid \"\\([^\"]*\\)\".*/\\1/p' \"$2\")
@@ -599,6 +799,20 @@ delegated() { # $1 sidecar, $2 event .edn, $3 actor
       fi
       signed=yes; break
     done
+    # a composite signature by the delegator trusts it too, unless a touch
+    # is required, which only a security key's SSHSIG can show
+    if [ \"$signed\" = no ] && [ \"$touch_needed\" = no ] && composite_ready; then
+      for ds in \"${d%.edn}\".csig.*; do
+        [ -e \"$ds\" ] || continue
+        dk=$(composite_key_for \"${ds##*.csig.}\" \"$dt/ckeys\")
+        [ -n \"$dk\" ] || continue
+        [ \"$(printf %s \"$dk\" | cut -d' ' -f2)\" = \"$3\" ] || continue
+        case \",$(printf %s \"$dk\" | cut -d' ' -f3),\" in *,tik-event,*) ;; *) continue ;; esac
+        if composite_verify \"$(printf %s \"$dk\" | cut -d' ' -f4)\" tik-event \"$d\" \"$ds\"; then
+          signed=yes; break
+        fi
+      done
+    fi
     [ \"$signed\" = yes ] || continue
     dat=$(epoch_ms \"$(sed -n 's/.*:event\\/at #inst \"\\([^\"]*\\)\".*/\\1/p' \"$d\")\")
     dna=$(epoch_ms \"$(sed -n 's/.*:delegation\\/not-after #inst \"\\([^\"]*\\)\".*/\\1/p' \"$d\")\")
@@ -614,9 +828,16 @@ delegated() { # $1 sidecar, $2 event .edn, $3 actor
     case \" $facts \" in *\"$epath\"*) ;; *) continue ;; esac
     [ -n \"$epath\" ] || continue
     pub=$(sed -n 's/.*:delegation\\/public-key \"\\([^\"]*\\)\".*/\\1/p' \"$d\")
-    printf '%s namespaces=\"tik-event\" %s\\n' \"$3\" \"$pub\" > \"$dt/throwaway\"
-    if ssh-keygen -Y verify -f \"$dt/throwaway\" -I \"$3\" -n tik-event -s \"$1\" < \"$2\" >/dev/null 2>&1; then
-      dlg=$(basename \"$d\" .edn); rm -rf \"$dt\"; return 0
+    if [ \"$4\" = composite ]; then
+      case $pub in \"mldsa87-p384 \"*) ;; *) continue ;; esac
+      if composite_verify \"${pub#mldsa87-p384 }\" tik-event \"$2\" \"$1\"; then
+        dlg=$(basename \"$d\" .edn); rm -rf \"$dt\"; return 0
+      fi
+    else
+      printf '%s namespaces=\"tik-event\" %s\\n' \"$3\" \"$pub\" > \"$dt/throwaway\"
+      if ssh-keygen -Y verify -f \"$dt/throwaway\" -I \"$3\" -n tik-event -s \"$1\" < \"$2\" >/dev/null 2>&1; then
+        dlg=$(basename \"$d\" .edn); rm -rf \"$dt\"; return 0
+      fi
     fi
   done
   rm -rf \"$dt\"; return 1
@@ -638,7 +859,7 @@ check_event_sig() { # $1 sidecar, $2 event .edn
   # the verification DECISION binds to the claimed actor below, never to
   # whoever happened to sign — that is the whole point.
   if ! ssh-keygen -Y find-principals -f actors -n tik-event -s \"$1\" < \"$2\" >/dev/null 2>&1; then
-    if delegated \"$1\" \"$2\" \"$actor\"; then
+    if delegated \"$1\" \"$2\" \"$actor\" ssh; then
       echo \"ok    $(basename \"$1\") verifies as $actor (delegated by $(printf %s \"$dlg\" | cut -c1-19)…)\"
       basename \"$2\" .edn >> \"$vdir/classical\"
     else
@@ -667,6 +888,213 @@ for sig in processes/by-hash/*.sig.*; do
   [ -e \"$sig\" ] || continue
   check_sig \"$sig\" \"${sig%%.sig.*}.edn\" tik-process
 done
+
+# L1, composite (ADR 0055): <id>.csig.<fpr> is a composite signature over
+# the event's stored bytes under the context tik-event, by the key whose
+# raw bytes hash to <fpr>. It must verify as the event's own actor, through
+# a key actors grants tik-event or through a delegation in identity/.
+composite_keys actors > \"$vdir/ckeys\"
+: > \"$vdir/composite\"
+check_csig() { # $1 sidecar, $2 event .edn
+  actor=$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$2\")
+  fpr=${1##*.csig.}
+  case $fpr in
+    *[!0-9a-f]*|'') echo \"FAIL  $1 is not named <event-id>.csig.<fingerprint>\"; fail=1; return ;;
+  esac
+  if [ ${#fpr} -ne 64 ]; then
+    echo \"FAIL  $1 is not named <event-id>.csig.<fingerprint>\"; fail=1; return
+  fi
+  if [ -z \"$actor\" ]; then
+    echo \"FAIL  $2 has no :event/actor to bind its signature to\"; fail=1; return
+  fi
+  if ! composite_ready; then
+    echo \"FAIL  $1 needs OpenSSL 3.5 or later (ML-DSA-87) to check\"; fail=1; return
+  fi
+  reg=$(composite_key_for \"$fpr\" \"$vdir/ckeys\")
+  if [ -z \"$reg\" ]; then
+    if delegated \"$1\" \"$2\" \"$actor\" composite; then
+      echo \"ok    $(basename \"$1\") verifies as $actor (composite, delegated by $(printf %s \"$dlg\" | cut -c1-19)…)\"
+      basename \"$2\" .edn >> \"$vdir/composite\"
+    else
+      echo \"FAIL  $1 names a key actors does not register\"; fail=1
+    fi
+    return
+  fi
+  if [ \"$(printf %s \"$reg\" | cut -d' ' -f2)\" != \"$actor\" ]; then
+    echo \"FAIL  $1 names a key actors registers for another actor, not its event's actor ($actor)\"; fail=1
+    return
+  fi
+  case \",$(printf %s \"$reg\" | cut -d' ' -f3),\" in
+    *,tik-event,*) ;;
+    *) echo \"FAIL  $1 names a key actors does not grant tik-event\"; fail=1; return ;;
+  esac
+  if composite_verify \"$(printf %s \"$reg\" | cut -d' ' -f4)\" tik-event \"$2\" \"$1\"; then
+    echo \"ok    $(basename \"$1\") verifies as $actor (composite)\"
+    basename \"$2\" .edn >> \"$vdir/composite\"
+  else
+    echo \"FAIL  $1 does not verify as its event's actor ($actor) under the key it names\"; fail=1
+  fi
+}
+for sig in tickets/*/events/*.csig.*; do
+  [ -e \"$sig\" ] || continue
+  check_csig \"$sig\" \"${sig%%.csig.*}.edn\"
+done
+
+# L3, composite (ADR 0055 point 9): <head>.cwitness.<fpr> is a witness mark,
+# one line of canonical EDN
+#   {:witness/at #inst \"<instant>\" :witness/head \"<head>\" :witness/signature \"<base64>\" :witness/ticket #uuid \"<ticket>\"}
+# whose signature is a composite signature under the context tik-witness over
+# the same line without :witness/signature, by a key actors grants
+# tik-witness and nothing beyond tik-witness and tik-anchor.
+for m in tickets/*/events/*.cwitness.*; do
+  [ -e \"$m\" ] || continue
+  head=$(basename \"${m%%.cwitness.*}\")
+  ticket=$(basename \"$(dirname \"$(dirname \"$m\")\")\")
+  fpr=${m##*.cwitness.}
+  case $fpr in
+    *[!0-9a-f]*|'') echo \"FAIL  $m is not named <head>.cwitness.<fingerprint>\"; fail=1; continue ;;
+  esac
+  if [ ${#fpr} -ne 64 ]; then
+    echo \"FAIL  $m is not named <head>.cwitness.<fingerprint>\"; fail=1; continue
+  fi
+  at=$(sed -n 's/^{:witness\\/at #inst \"\\([0-9]\\{4\\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\\(\\.[0-9]\\{3\\}\\)\\{0,1\\}Z\\)\" :witness\\/head \"[^\"]*\" :witness\\/signature \"[A-Za-z0-9+\\/]\\{1,\\}=\\{0,2\\}\" :witness\\/ticket #uuid \"[^\"]*\"}$/\\1/p' \"$m\")
+  mhead=$(sed -n 's/^{:witness\\/at #inst \"[^\"]*\" :witness\\/head \"\\([^\"]*\\)\" :witness\\/signature .*/\\1/p' \"$m\")
+  mticket=$(sed -n 's/.* :witness\\/ticket #uuid \"\\([^\"]*\\)\"}$/\\1/p' \"$m\")
+  case $at in *.000Z) at= ;; esac
+  if [ -z \"$at\" ] || [ \"$mhead\" != \"$head\" ] || [ \"$mticket\" != \"$ticket\" ] || [ \"$(wc -l < \"$m\" | tr -d ' ')\" != 0 ]; then
+    echo \"FAIL  $m is not a witness mark over this head\"; fail=1; continue
+  fi
+  if ! composite_ready; then
+    echo \"FAIL  $m needs OpenSSL 3.5 or later (ML-DSA-87) to check\"; fail=1; continue
+  fi
+  reg=$(composite_key_for \"$fpr\" \"$vdir/ckeys\")
+  nss=$(printf %s \"$reg\" | cut -d' ' -f3)
+  witness=no
+  case \",$nss,\" in *,tik-witness,*) witness=yes ;; esac
+  for n in $(printf %s \"$nss\" | tr ',' ' '); do
+    case $n in tik-witness|tik-anchor) ;; *) witness=no ;; esac
+  done
+  if [ -z \"$reg\" ]; then
+    echo \"FAIL  $m names a key actors does not register\"; fail=1; continue
+  fi
+  if [ \"$witness\" = no ]; then
+    echo \"FAIL  $m names a key actors does not grant tik-witness as a witness key\"; fail=1; continue
+  fi
+  sed -n 's/^.* :witness\\/signature \"\\([^\"]*\\)\".*$/\\1/p' \"$m\" | base64 -d > \"$vdir/msig\" 2>/dev/null
+  printf '{:witness/at #inst \"%s\" :witness/head \"%s\" :witness/ticket #uuid \"%s\"}' \"$at\" \"$head\" \"$ticket\" > \"$vdir/mbody\"
+  if composite_verify \"$(printf %s \"$reg\" | cut -d' ' -f4)\" tik-witness \"$vdir/mbody\" \"$vdir/msig\"; then
+    echo \"ok    $(printf %s \"$head\" | cut -c1-15)… witnessed by $(printf %s \"$reg\" | cut -d' ' -f2) at $at with a composite key (whole ancestry)\"
+  else
+    echo \"FAIL  $m does not verify under the key it names\"; fail=1
+  fi
+done
+
+# L1, composite definitions (ADR 0055 point 2): <hash>.csig.<fpr> beside a
+# definition is its publication, a composite signature over the definition's
+# bytes under the context tik-process, by a key actors grants tik-process.
+for s in processes/by-hash/*.csig.*; do
+  [ -e \"$s\" ] || continue
+  def=\"${s%%.csig.*}.edn\"
+  fpr=${s##*.csig.}
+  case $fpr in
+    *[!0-9a-f]*|'') echo \"FAIL  $s is not named <hash>.csig.<fingerprint>\"; fail=1; continue ;;
+  esac
+  if [ ${#fpr} -ne 64 ] || [ ! -f \"$def\" ]; then
+    echo \"FAIL  $s is not named <hash>.csig.<fingerprint> beside its definition\"; fail=1; continue
+  fi
+  if ! composite_ready; then
+    echo \"FAIL  $s needs OpenSSL 3.5 or later (ML-DSA-87) to check\"; fail=1; continue
+  fi
+  reg=$(composite_key_for \"$fpr\" \"$vdir/ckeys\")
+  if [ -z \"$reg\" ]; then
+    echo \"FAIL  $s names a key actors does not register\"; fail=1; continue
+  fi
+  case \",$(printf %s \"$reg\" | cut -d' ' -f3),\" in
+    *,tik-process,*) ;;
+    *) echo \"FAIL  $s names a key actors does not grant tik-process\"; fail=1; continue ;;
+  esac
+  if composite_verify \"$(printf %s \"$reg\" | cut -d' ' -f4)\" tik-process \"$def\" \"$s\"; then
+    echo \"ok    $(basename \"$s\") publishes the definition as $(printf %s \"$reg\" | cut -d' ' -f2) (composite)\"
+  else
+    echo \"FAIL  $s does not verify under the key it names\"; fail=1
+  fi
+done
+
+# The migration anchor (ADR 0055 points 8 and 9): anchors/<instant>.edn is
+# one line of canonical EDN,
+#   {:anchor/actors \"<hex>\" :anchor/at #inst \"<instant>\" :anchor/events {...} :anchor/format 1}
+# whose :anchor/events maps each event id to {:actor \"<actor>\" :key \"<key>\"
+# :verdict :verified}, {:verdict :unsigned} or {:verdict :failed}. A witness
+# key signs it under the context tik-anchor as anchors/<instant>.csig.<fpr>:
+# a key actors grants tik-anchor and nothing beyond tik-anchor and
+# tik-witness. An anchor that verifies covers each event it lists
+# :verified for that event's own actor.
+: > \"$vdir/anchors_ok\"
+pinned=no
+for a in anchors/*.edn; do
+  [ -e \"$a\" ] || continue
+  stem=$(basename \"$a\" .edn)
+  digest=$(sha256sum \"$a\" | cut -d' ' -f1)
+  at=$(sed -n 's/^{:anchor\\/actors \"[0-9a-f]\\{64\\}\" :anchor\\/at #inst \"\\([^\"]*\\)\" :anchor\\/events {.*} :anchor\\/format 1}$/\\1/p' \"$a\")
+  entries=$(sed -n 's/^{:anchor\\/actors \"[0-9a-f]\\{64\\}\" :anchor\\/at #inst \"[^\"]*\" :anchor\\/events {\\(.*\\)} :anchor\\/format 1}$/\\1/p' \"$a\" \\
+    | sed -e 's/\"sha256-[0-9a-f]\\{64\\}\" {:actor \"[A-Za-z0-9._@+-]\\{1,\\}\" :key \"[A-Za-z0-9+\\/=:._-]\\{1,\\}\" :verdict :verified}//g' \\
+          -e 's/\"sha256-[0-9a-f]\\{64\\}\" {:verdict :unsigned}//g' \\
+          -e 's/\"sha256-[0-9a-f]\\{64\\}\" {:verdict :failed}//g' \\
+    | tr -d ' ')
+  if [ -z \"$at\" ] || [ -n \"$entries\" ] || [ \"$(wc -l < \"$a\" | tr -d ' ')\" != 0 ]; then
+    echo \"FAIL  $a is not a migration anchor of format 1\"; fail=1; continue
+  fi
+  if [ \"$at\" != \"$stem\" ]; then
+    echo \"FAIL  $a is named $stem but made at $at\"; fail=1; continue
+  fi
+  if ! composite_ready; then
+    echo \"FAIL  $a needs OpenSSL 3.5 or later (ML-DSA-87) to check\"; fail=1; continue
+  fi
+  signed=0
+  good=yes
+  for s in \"anchors/$stem\".csig.*; do
+    [ -e \"$s\" ] || continue
+    signed=$((signed + 1))
+    sfpr=${s##*.csig.}
+    sreg=$(composite_key_for \"$sfpr\" \"$vdir/ckeys\")
+    snss=$(printf %s \"$sreg\" | cut -d' ' -f3)
+    # namespaces from composite_keys hold only a-z, - and commas
+    witness=no
+    case \",$snss,\" in *,tik-anchor,*) witness=yes ;; esac
+    for n in $(printf %s \"$snss\" | tr ',' ' '); do
+      case $n in tik-anchor|tik-witness) ;; *) witness=no ;; esac
+    done
+    if [ -z \"$sreg\" ]; then
+      echo \"FAIL  $s names a key actors does not register\"; fail=1; good=no
+    elif [ \"$witness\" = no ]; then
+      echo \"FAIL  $s names a key actors does not grant tik-anchor as a witness key\"; fail=1; good=no
+    elif composite_verify \"$(printf %s \"$sreg\" | cut -d' ' -f4)\" tik-anchor \"$a\" \"$s\"; then
+      echo \"ok    $(basename \"$s\") verifies as the witness $(printf %s \"$sreg\" | cut -d' ' -f2)\"
+    else
+      echo \"FAIL  $s does not verify under the key it names\"; fail=1; good=no
+    fi
+  done
+  if [ \"$signed\" = 0 ]; then
+    echo \"FAIL  $a carries no witness signature\"; fail=1; continue
+  fi
+  [ \"$good\" = yes ] || continue
+  if [ -z \"$expect_anchor\" ]; then
+    echo \"note  $a is unpinned ($digest): its witness key is one this bundle's actors names, so pin the digest you trust\"
+    echo \"$a\" >> \"$vdir/anchors_ok\"
+  elif [ \"$digest\" = \"$expect_anchor\" ]; then
+    pinned=yes
+    echo \"$a\" >> \"$vdir/anchors_ok\"
+  else
+    echo \"note  $a is not the anchor you pinned and credits nothing\"
+  fi
+done
+if [ -n \"$expect_anchor\" ]; then
+  if [ \"$pinned\" = yes ]; then
+    echo \"ok    the anchor you pinned ($(printf %s \"$expect_anchor\" | cut -c1-16)…) travels and verifies\"
+  else
+    echo \"FAIL  you pinned the anchor $expect_anchor, and no anchor in this bundle with that digest verifies\"; fail=1
+  fi
+fi
 
 # L1, post-quantum half (ADR 0036): <id>.pqsig.<fpr> is the raw FIPS 204
 # ML-DSA-65 signature over the bytes tik-event-v1, a NUL, then the event,
@@ -995,6 +1423,35 @@ if [ -f signatures.edn ]; then
     [ \"$policy_failed\" = 0 ] && echo \"ok    every event meets signatures.edn\"
   fi
 fi
+
+# Coverage (ADR 0055 point 6): an event counts when a composite signature
+# by its own actor covers it, or a crediting anchor lists it as verified
+# for that actor. Every other event contributes nothing; that is a note
+# rather than a failure, since its bytes are still what they claim to be.
+covered=0; anchored=0; neither=0
+for f in tickets/*/events/*.edn; do
+  [ -e \"$f\" ] || continue
+  id=$(basename \"$f\" .edn)
+  actor=$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$f\")
+  if grep -qxF \"$id\" \"$vdir/composite\"; then
+    covered=$((covered + 1)); continue
+  fi
+  credited=no
+  while read -r a; do
+    entry=$(grep -o \"\\\"$id\\\" {[^}]*}\" \"$a\" | head -n 1)
+    case $entry in
+      \"\\\"$id\\\" {:actor \\\"$actor\\\" :key \\\"\"*\"\\\" :verdict :verified}\") credited=yes; break ;;
+    esac
+  done < \"$vdir/anchors_ok\"
+  if [ -n \"$actor\" ] && [ \"$credited\" = yes ]; then
+    anchored=$((anchored + 1))
+  else
+    neither=$((neither + 1))
+  fi
+done
+[ \"$covered\" = 0 ] || echo \"note  $covered event(s) carry a composite signature by their own actor\"
+[ \"$anchored\" = 0 ] || echo \"note  $anchored event(s) are covered by the migration anchor\"
+[ \"$neither\" = 0 ] || echo \"note  $neither event(s) carry no composite signature and no anchor lists them verified — ADR 0055 credits them nothing\"
 rm -rf \"$vdir\"
 
 if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1; fi
@@ -1015,9 +1472,13 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
        "- `tickets/…/events/*.edn` — the append-only log. Each file's\n"
        "  NAME is the sha256 of its BYTES, and parents inside each event\n"
        "  chain them into a Merkle DAG: one head commits to all history.\n"
-       "- `*.sig.*` — detached authorship signatures (`ssh-keygen -Y`).\n"
+       "- `*.csig.*` — composite authorship signatures (RFC 10073\n"
+       "  ML-DSA-87 with ECDSA P-384), checked with OpenSSL 3.5 or later.\n"
+       "- `*.sig.*` — SSHSIG authorship signatures (`ssh-keygen -Y`).\n"
        "- `*.pqsig.*` — ML-DSA-65 authorship signatures beside them,\n"
        "  checked against `pq-signers` with OpenSSL 3.5 or later.\n"
+       "- `*.cwitness.*` — witness marks over a head by a dedicated\n"
+       "  composite witness key, checked with OpenSSL 3.5 or later.\n"
        "- `*.witness.*` — third-party countersignatures over a head:\n"
        "  one signature timestamps the entire ancestry.\n"
        "- `*.pqwitness.*` — ML-DSA-65 countersignatures that seal an\n"
@@ -1036,14 +1497,17 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
        "  `tik review --batch` throwaway key signed, and `delegation.edn`\n"
        "  the store's policy for them (whether a security-key touch is\n"
        "  required), when the store sets one.\n"
+       "- `anchors/` — the migration anchor: the verdict each event's\n"
+       "  classical signature earned when the store moved to composite\n"
+       "  signatures, signed by a witness key. Pin it by its SHA-256.\n"
        "- `roles.edn` — who was in which role when this was bundled,\n"
        "  where the store keeps a register. Absent means the definition's\n"
        "  own declared members stand.\n"
        "- `bundle.edn` — the packaging version, and nothing else.\n\n"
        "## Verify\n\n"
-       "```sh\n./verify.sh\n```\n\n"
-       "coreutils + ssh-keygen (openssl too, when this bundle\n"
-       "carries identity bindings).\n\n"
+       "```sh\n./verify.sh [--expect-anchor <sha256>]\n```\n\n"
+       "coreutils and OpenSSL 3.5 or later, plus ssh-keygen when this\n"
+       "bundle carries SSHSIG signatures.\n\n"
        "## Re-derive\n\n"
        "Checking the bytes says these facts are genuine. Re-deriving says\n"
        "what they add up to — which stages the pinned rules grant, and\n"
@@ -1096,9 +1560,18 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
           ;; two bindings for one key (a re-run, a rotation back) are one
           ;; signers line: ssh-keygen would not mind, but a duplicate
           ;; reads as two grants where there is one
+          ;; a bound composite key travels as a composite line granted
+          ;; tik-event, which is all a binding grants (ADR 0055 point 2);
+          ;; one `actors` already registers stays as that line has it
+          registered (set (map :fingerprint (:keys (composite-key/read-actors base))))
           lines (distinct
-                 (map #(sign/allowed-signers-line (:actor %) (:public-key %))
-                      granting))]
+                 (keep #(let [pk (composite-key/parse-public-key-line (:public-key %))]
+                          (cond
+                            (nil? pk) (sign/allowed-signers-line (:actor %) (:public-key %))
+                            (contains? registered (composite-key/fingerprint pk)) nil
+                            :else (str (:actor %) " namespaces=\"" event-signature/context "\" "
+                                       (composite-key/public-key-line pk))))
+                       granting))]
       (spit (io/file bdir "actors")
             (str base (when (and (seq base) (seq lines)) "\n")
                  (str/join "\n" lines) (when (seq lines) "\n")))
@@ -1127,7 +1600,8 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
                   :when rid]
             (io/copy (store/event-bytes s rid ev)
                      (io/file idir (str ev ".edn")))
-            (doseq [nm (sidecar-names-for s rid ev "sig")]
+            (doseq [nm (concat (sidecar-names-for s rid ev "sig")
+                               (sidecar-names-for s rid ev event-signature/kind))]
               (io/copy (store/read-sidecar s rid nm) (io/file idir nm))))
           ;; and the issuer keys, as PEM, so openssl alone can check the
           ;; tokens those bindings carry. The first key under a kid is
@@ -1160,7 +1634,8 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
         (let [idir (doto (io/file bdir "identity") (.mkdirs))]
           (doseq [{:keys [ticket event]} covering]
             (io/copy (store/event-bytes s ticket event) (io/file idir (str event ".edn")))
-            (doseq [nm (sidecar-names-for s ticket event "sig")]
+            (doseq [nm (concat (sidecar-names-for s ticket event "sig")
+                               (sidecar-names-for s ticket event event-signature/kind))]
               (io/copy (store/read-sidecar s ticket nm) (io/file idir nm))))
           (spit (io/file bdir "delegation.edn")
                 (pr-str {:require-touch (true? (:require-touch pol))})))))
@@ -1174,6 +1649,15 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
     ;; re-derive under different membership than the store it came from,
     ;; which is precisely the drift evidence exists to rule out.
     (copy! (io/file (root) "roles.edn") (io/file bdir "roles.edn"))
+    ;; the migration anchors travel whole with their witness signatures
+    ;; (ADR 0055 point 8): an anchor lists the events of every ticket, and
+    ;; a reader pins it by the digest of exactly these bytes
+    (doseq [^File f (sort-by #(.getName ^File %)
+                             (or (.listFiles (io/file (root) anchor/directory)) []))
+            :when (and (.isFile f)
+                       (or (str/ends-with? (.getName f) ".edn")
+                           (str/includes? (.getName f) (str "." event-signature/kind "."))))]
+      (copy! f (io/file bdir anchor/directory (.getName f))))
     (spit (io/file bdir bundle/manifest-name) (bundle/manifest-edn))
     (spit (io/file bdir "verify.sh") bundle-verify-sh)
     (.setExecutable (io/file bdir "verify.sh") true)
@@ -1186,12 +1670,12 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
       (when-not (zero? (long (:exit r))) (die (str "tar failed: " (:err r)))))
     (println (str "wrote " out))
     (println (str "verify anywhere with: tar xzf, then ./verify.sh"
-                  " (coreutils + ssh-keygen; openssl for bindings)"))))
+                  " (coreutils + OpenSSL 3.5; ssh-keygen for SSHSIG)"))))
 
 (defn cmd-bundle
   "The evidence bundle (PLAN §10): one ticket as a portable artifact a
-  third party verifies with coreutils + ssh-keygen (and openssl, for a
-  bundle carrying identity bindings) — no tik, no trust in us. This is H5's deliverable and the thing H8 sells."
+  third party verifies with coreutils and OpenSSL 3.5 or later (and
+  ssh-keygen, for SSHSIG signatures) — no tik, no trust in us. This is H5's deliverable and the thing H8 sells."
   [{:keys [pos opts runner]}]
   (let [ticket (or (first pos) (die "usage: tik bundle <id> [--out file.tgz]"))
         s (the-store)
@@ -1200,6 +1684,37 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
         out (io/file (or (:out opts) (str "tik-bundle-" (sid id) ".tgz")))]
     (with-registry-events s
       (fn [] (call-with-temp-dir "tik-bundle" #(write-bundle! s id state phash out runner %))))))
+
+(defn expected-anchor
+  "The migration anchor digest this reader pins (ADR 0055 point 9):
+  --expect-anchor, else :anchor in the entry of the host's stores.edn that
+  names this store; nil when neither does. A pin that is not a full
+  SHA-256 is refused, never ignored."
+  [opts]
+  (try
+    (if-some [a (:expect-anchor opts)]
+      (bundle/parse-expected-anchor a)
+      (some-> (store-registry/entry-for-root (store-registry/read-registry) (root))
+              :anchor
+              bundle/parse-expected-anchor))
+    (catch clojure.lang.ExceptionInfo e (die (ex-message e)))))
+
+(defn verify-anchors
+  "Audit anchors/: every migration anchor reads as a valid anchor under
+  its own name and carries witness signatures that all verify. With
+  `pin`, the anchor of that digest must be among them, and every other
+  one is named as crediting nothing. Prints each result; `check`
+  receives the passing and failing ones."
+  [pin check]
+  (let [report (bundle/anchor-report {:anchors-dir (io/file (root) anchor/directory)
+                                      :actors (io/file (root) "actors")})]
+    (when (or pin (seq report))
+      (println "migration anchors")
+      (doseq [{:keys [ok? note? msg]} (bundle/anchor-checks report pin :store)]
+        (cond
+          note? (println (str "  note  " msg))
+          ok? (do (println (str "  ok    " msg)) (check true msg))
+          :else (check false msg))))))
 
 (defn verify-definitions
   "Audit processes/by-hash/: every archived definition's bytes hash to
@@ -1277,6 +1792,7 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
                            (tint "32" "ok")
                            (str (count (store/events s id)) " event(s)")))))))
       (verify-definitions check)
+      (verify-anchors (expected-anchor (:opts parsed)) check)
       (verify-roots s check)
       (check-identity-bindings s check)
       (when (pos? @skipped)
@@ -1359,6 +1875,11 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
      (fn [ok? msg]
        (println (str (if ok? "  ok    " "  FAIL  ") msg))
        (when-not ok? (exit! 1))))
+    (verify-anchors (expected-anchor (:opts parsed))
+                    (fn [ok? msg]
+                      (when-not ok?
+                        (println (str "  FAIL  " msg))
+                        (exit! 1))))
     (when (pos? f) (exit! 1))))
 
 (defn verify-ticket

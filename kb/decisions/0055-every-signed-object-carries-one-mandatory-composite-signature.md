@@ -471,6 +471,287 @@ A write refuses it before storing anything: SSHSIG signs after the event
 is stored, and `ssh-keygen` cannot read a composite key, so without that
 check the write would leave an unsigned event behind.
 
+### Ticket 4: every write signs its event (2026-12-05)
+
+Every write signs the event's stored bytes with the composite key in
+`--key` or `TIK_KEY` under `tik-event` (`tik.event-signature`) and stores
+the signature as `<event-id>.csig.<fingerprint>`. No SSHSIG `.sig.`
+sidecar is written for an event any more. A write without a key, with a
+file that holds no composite key (an OpenSSH key of any type included),
+with a key file others may read, or whose signature fails is refused
+before anything is stored. The signature is made first and checked
+against the key's own public key, then the event is stored and its
+sidecar right after it, since a store refuses a sidecar whose event it
+does not hold; a replica names the sidecar in its outbox before the
+event, so no push submits the event without its signature.
+
+`tik verify`, `tik.api`, delegations and passkey bindings judge a `.csig.`
+sidecar against the composite keys of `actors`: the key the name names
+must be registered once, for the event's own actor, with `tik-event`, and
+the signature must verify under it. Each broken rule has its own verdict
+(`:unknown-key`, `:other-actor`, `:not-granted`, `:bad-signature`,
+`:bad-name`). `tik import` checks every event it adds the same way, against
+the importing store's `actors` only, and imports nothing when one event
+carries no composite signature or one composite signature fails. A multi-store
+backend starts a store only when its key is a composite key that the
+store's `actors` grants to its actor with `tik-event`; it proves holding
+the key by signing a challenge under `tik-actor-proof`, so the proof can
+never pass as an event signature.
+
+The same actor proof authenticates connections (`tik.actor-proof`): the
+assertion of `tik mcp-auth`, which a client of `/mcp` and every replica
+of the sync API sends, is signed with the composite key in `TIK_KEY`
+under `tik-actor-proof`, and a server accepts it when a key its `actors`
+registers for the claimed actor with `tik-event` verifies it. An OpenSSH
+key, and a key an identity binding grants, no longer authenticate a
+connection. The admission gate judges `.csig.` sidecars like `tik
+verify` and, for a write (a submit, a push to the sync API, `tik import
+--verify` and `tik admit`), refuses an event without a composite
+signature by its actor. A replica's pull runs the gate as no write, so
+it still takes the events its server holds from before this ticket.
+`tik prepare` tells the agent to sign with `tik key sign`, which prints
+the composite signature of an event file in base64, and `tik submit`
+names the sidecar by the key `actors` grants the event's actor under
+which the signature verifies, since a composite signature does not name
+its key.
+
+`tik review --batch` makes its throwaway key as a composite key in a
+private directory removed when the batch ends or the process exits, and
+the delegation names `mldsa87-p384 <base64>`. A delegation is trusted
+through a composite signature by the delegator as well as through an
+SSHSIG one; `{:delegation {:require-touch true}}` still needs a security
+key's SSHSIG over the delegation, which a composite key cannot give, so
+until ticket 5 adds the touch signature beside the composite such a store
+trusts no new batch.
+
+Decided in this ticket, most secure first:
+
+- A write does not ask whether `actors` registers its key. A write by an
+  unregistered key stores an event no verifier credits, which costs the
+  writer and grants nobody anything, while a registration check would
+  need the delegation logic at write time and would refuse the first
+  write of a store whose `actors` does not exist yet.
+- The signature is made before anything is stored, and the event is
+  stored before its sidecar, since a store refuses a sidecar whose event
+  it does not hold. A crash between the two leaves an event without its
+  signature, which no verifier credits; a replica's outbox names the
+  sidecar before the event, so no push submits such an event.
+- A connection proof needs the key granted `tik-event` rather than a
+  grant of `tik-actor-proof`: the key that may sign an actor's events
+  is the key that may speak for the actor, and a second grant per key
+  would let an `actors` file grant one without the other. The context
+  string still keeps a proof from ever passing as an event signature.
+- A replica's pull does not require a composite signature, because the
+  stores it pulls from hold events written before this ticket; ticket
+  10 decides what derivation credits, and the pull is no write.
+- An import refuses an event without a composite signature, since it is
+  a write, and an event signed by a key outside the importing store's
+  `actors`, since a bundle's own `actors` would let it vouch for itself.
+  Events covered only by a delegation are refused for now, because the
+  delegation's trust is judged against the importing store.
+
+What still makes SSHSIG signatures with an OpenSSH key until ticket 5:
+definition publication (`tik process sign`, `tik review` for unsigned
+definitions), witness marks, skill manifests, `tik sign`, and the key an
+identity binding binds (`bridge oidc`, `bridge workload`). A server whose
+`TIK_KEY` is composite serves its skill manifests unsigned until then. The release workflow records the release with a
+workload-bound OpenSSH key, so it cannot record a release once this
+ticket ships until ticket 5 lets a binding bind a composite key. The
+bundle's `verify.sh` and `tik rederive` count only SSHSIG signatures
+until ticket 6. Derivation still reads no signature (ticket 10).
+
+### Ticket 5: the other signed objects (2026-12-15)
+
+Every object tik signs besides an event now signs with the composite key
+under its own context string, through `tik.object-signature`, which
+signs, checks the signature against the key's own public key before
+returning it, and judges a signature against the composite keys of
+`actors` (`:verified`, `:unknown-key`, `:not-granted`,
+`:not-a-witness`, `:bad-signature` or `:bad-name`).
+
+- **Definitions.** `tik process sign` and `tik review` for an unsigned
+  definition sign the `processes/by-hash/` file under `tik-process` and
+  write `<hash>.csig.<fingerprint>`. A definition counts as published by
+  an actor when `actors` grants that actor the key under `tik-process`;
+  minting, pin policies, `tik adopt` and `tik verify` judge publications
+  through one function, and `tik gc` keeps both signature forms.
+- **Witness marks.** `tik witness` and `tik root --witness` write
+  `<head>.cwitness.<fingerprint>` and `roots/<root>.cwitness.<fingerprint>`.
+  A mark's bytes are the canonical EDN of its body,
+  `{:witness/ticket … :witness/head … :witness/at …}` or
+  `{:witness/root … :witness/at …}`, with the base64 signature under
+  `:witness/signature`; the signature covers the body without it. A
+  reader accepts only that canonical form and only a body naming the
+  head or root the sidecar sits beside. A key counts as a witness only
+  when `actors` grants it `tik-witness` and nothing outside `tik-witness`
+  and `tik-anchor`, so a key that signs events cannot witness them.
+  `tik verify`, `tik admit`, the admission gate and bundles check marks
+  this way.
+- **Skill manifests.** A server whose `TIK_KEY` is composite signs its
+  manifests under `tik-skill-manifest` in the format
+  `skill-manifest-composite-v1`, whose marker names the actor and the
+  key's fingerprint; the signature covers the manifest bytes of briko's
+  `skill-manifest-v1`. `tik skill verify` accepts it when `actors` grants
+  that key to that actor under `tik-skill-manifest`.
+- **Identity bindings.** `bridge oidc` and `bridge workload` bind a
+  composite public key line, by default the one of the key in
+  `TIK_KEY`, and the token commits to that line. Inside the token's
+  window `tik verify` credits the bound key's `tik-event` signatures to
+  the bound actor when `actors` does not register the key itself. A key
+  bound to two actors grants nothing.
+- **Delegation touch.** In a store with
+  `{:delegation {:require-touch true}}`, `tik review --batch` needs
+  `--touch-key` or `TIK_TOUCH_KEY` naming an `sk-` OpenSSH key that
+  `actors` registers for the delegator. Before anything is stored it makes
+  the security key's SSHSIG over the delegation's bytes under
+  `tik-event` and checks that it is a security key's signature; the
+  signature is stored as a `.sig.` sidecar beside the delegation's
+  composite one. The delegation's trust is judged as ticket 4 left it:
+  the composite signature is required, and the touch is required beside
+  it.
+- **`tik sign`.** With a composite key it adds the actor's composite
+  signature to each of the actor's events that lacks one. With an
+  OpenSSH key it still writes an SSHSIG `.sig.` sidecar: that is the
+  last classical signature of point 8, for events the migration anchor
+  should list as verified.
+- **Actor proofs** were done in ticket 4 (`tik.actor-proof`, under
+  `tik-actor-proof`).
+
+Decided in this ticket, most secure first:
+
+- Every object writes the composite signature only, and the verifiers
+  still read the SSHSIG forms (`.sig.` definition signatures, `.witness.`
+  marks, briko's `skill-manifest-v1`) until ticket 11 removes them, so
+  stores that have not migrated keep verifying. A key that cannot sign
+  the composite publishes, witnesses and signs nothing.
+- A witness key must not hold `tik-event` or `tik-process`, rather than
+  only needing `tik-witness`: point 9 asks for dedicated keys, and the
+  subset rule makes the dedication checkable from `actors` alone.
+- The witness instant is inside the signed body rather than a sidecar's
+  mtime or name, so a mark cannot be redated without the key.
+- The touch is made before anything is stored, so a batch whose touch
+  key fails or is not a security key writes no delegation at all.
+- The variable `TIK_TOUCH_KEY` is read from the environment and not
+  through a store context, since a review never runs inside a multi-store
+  backend.
+
+kajero still serves briko's SSHSIG manifests; a composite format for
+briko, which kajero could share with tik, is left to briko.
+
+### Ticket 6: the bundle and its verify.sh (2026-12-15)
+
+The evidence bundle is `tik-evidence-bundle` version 2 (ADR 0025). It
+carries every `.csig.` sidecar of its events, the `.csig.` sidecars of the
+bindings and delegations under `identity/`, and the store's `anchors/`
+directory whole. `tik rederive` and `verify.sh` check each event's
+`.csig.` sidecar as `tik verify` does: the key its name names is registered once in
+`actors`, for the event's own actor, with `tik-event`, and both halves
+verify. A key `actors` does not register still counts through a trusted
+delegation that names it, and a delegation is trusted through a composite
+signature by its actor as well as an SSHSIG one, except where
+`delegation.edn` requires a touch. A reader declines a bundle that
+declares a version it does not know.
+
+`verify.sh` verifies with OpenSSL 3.5 or later as point 11 says: it builds
+`M'` with `openssl dgst -sha512 -binary`, wraps each half of the key in its
+SubjectPublicKeyInfo with `printf`, verifies the ML-DSA-87 half with
+`openssl pkeyutl -verify -rawin -pkeyopt hexcontext-string:<label>` and the
+P-384 half with `openssl dgst -sha384 -verify` against a PEM key, and fails
+a signature when the host's OpenSSL lists no ML-DSA-87. It reads composite
+`actors` lines by the rules of `tik.composite-key`: exact namespaces from
+the closed set, canonical base64 of 2689 bytes with an uncompressed P-384
+point, and no key named on two lines.
+
+The migration anchor is defined here, in `tik.migration-anchor`, so that
+ticket 7 writes what both verifiers read. `anchors/<instant>.edn` is the
+canonical EDN of `{:anchor/actors :anchor/at :anchor/events
+:anchor/format 1}`, named by its own `:anchor/at`; `:anchor/events` maps
+every event id to `{:verdict :verified :actor :key}`, `{:verdict
+:unsigned}` or `{:verdict :failed}`. A witness key signs the file's bytes
+under `tik-anchor` as `anchors/<instant>.csig.<fingerprint>`.
+
+Decided in this ticket, most secure first:
+
+- An anchor signature counts only from a witness key: one `actors` grants
+  `tik-anchor` and nothing outside `tik-anchor` and `tik-witness`, as
+  point 9 defines it, so a key that also signs events cannot anchor.
+- An anchor's verdicts count only once its witness signatures all verify,
+  and at least one travels. A reader that pins an anchor
+  (`--expect-anchor`, on `verify.sh` and `tik rederive`) fails the bundle
+  unless that anchor travels and verifies, and no other anchor covers an
+  event; without a pin, every verifying anchor covers and both verifiers
+  say that it is unpinned.
+- An event that neither a composite signature nor an anchor covers is a
+  note naming how many there are, not a failure: its bytes still are what
+  they claim, and what it contributes to a derivation is ticket 10's to
+  decide. A composite signature that travels and fails is a failure, as an
+  SSHSIG one is.
+- One map keyed by event id lists every ticket's events, since an event
+  id commits to its ticket; both verifiers find an event's verdict
+  without parsing per-ticket structure, and the canonical bytes put the
+  whole anchor on one line so `verify.sh` reads a verdict with one `grep`.
+  A verdict's actor is a principal and its key a token of base64 and
+  `:._-`, so neither ever needs escaping. The sorted line format of
+  research question q29 (kajero a9437be1) was not adopted: the anchor stays
+  the `anchors/<instant>.edn` point 8 names, and how derivation reads it
+  fast is ticket 10's.
+- `verify.sh` also checks ticket 5's composite witness marks
+  (`.cwitness.`) and composite definition publications under
+  `tik-process`, so it agrees with `tik rederive`, which judges marks
+  through `tik.witness-mark`. It reads a mark as the one canonical line
+  `tik.witness-mark` writes, takes the signature out and verifies the
+  line without it, so a mark in any other form fails.
+- SSHSIG `.sig.` sidecars, `.witness.` countersignatures and SSHSIG
+  definition publications are still checked beside the composite ones,
+  together with ADR 0036's `.pqsig.`, `.pqwitness.` and `signatures.edn`;
+  ticket 11 removes them.
+
+On the Mac mini, whose `openssl` is LibreSSL 3.3.6, `verify.sh`'s `M'`
+was checked byte for byte against `briko.composite/message-representative`
+and its P-384 half against signatures briko made, under `sh` and `dash`;
+the ML-DSA-87 half runs where OpenSSL 3.5 does, as in CI.
+
+### Ticket 7: `tik migrate composite` (2026-12-15)
+
+`tik migrate composite` writes the anchor `tik.migration-anchor` defines.
+It reads `actors` once, hashes it into `:anchor/actors`, and judges every
+event of every ticket. An event a `.csig.` sidecar covers as its own actor,
+directly or through a trusted delegation, as `tik verify` judges it, stays
+out of the anchor. Every other event gets the verdict of its `.sig.`
+sidecars under the signer view `tik verify` uses (rung 1, live identity
+bindings, trusted delegations): `:verified` with the event's actor and the
+OpenSSH fingerprint (`SHA256:<base64>`) of the key in the signature that
+verified, `:unsigned` without a sidecar, and `:failed` when sidecars exist
+and none verifies.
+
+Before it signs, the command derives every ticket twice at the same
+instant, over every event and over the events point 6 would credit (those a
+composite signature covers, and those the anchor lists `:verified` for the
+actor the event names), and lists each ticket whose reached stages differ,
+with the stages lost and gained and how many of its events go uncredited.
+A ticket whose create event is uncredited reaches nothing. `--dry-run`
+stops after the list, and `--edn` prints it as data.
+
+Decided in this ticket, most secure first:
+
+- The witness key is checked before anything is judged: `TIK_KEY` must be
+  a composite key `actors` registers as a witness key, so an actor key is
+  refused before the store is read. The signature is checked against
+  `actors` the way every verifier checks it before anything is written.
+- The signature is written before the anchor, and neither replaces an
+  existing file: an interrupted run leaves a signature no anchor matches,
+  which credits nothing, never an anchor without its signature.
+- A replica is refused. The anchor is a store file beside `actors`, not an
+  event, and nothing carries a replica's root files to its server.
+- Readers pin the digest with `tik verify --expect-anchor <sha256>` or with
+  `:anchor` in the store's entry of the host's `stores.edn`. A pin fails
+  `verify` unless an anchor of that digest is in the store and all its
+  witness signatures verify, and every other anchor is named as crediting
+  nothing; without a pin every anchor is checked and named unpinned.
+- The derivation filter itself stays with ticket 10: the dry run computes
+  what that filter would credit, and `tik verify` still credits every event
+  as before.
+
 ### The ECDSA nonce
 
 The P-384 half keeps the JDK's ECDSA, which draws each nonce from a
