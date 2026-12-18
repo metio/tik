@@ -11,7 +11,8 @@
             [clojure.test :refer [deftest is testing]]
             [tik.args]
             [tik.cli :as cli]
-            [tik.harness :as h]))
+            [tik.harness :as h]
+            [tik.remote :as remote]))
 
 (defn- holder!
   "A store at <tmp>/holder/.tik with a git repository alpha (carrying a
@@ -66,6 +67,43 @@
         (is (= 1 (:exit r)) bad)
         (is (str/includes? (:err r) "no git repository") bad)))
     (is (str/includes? (:out (run root "ls")) "no tickets yet") "a refused mint writes nothing")))
+
+(defn- replica!
+  "The store of holder! made a replica of a remote store, its exchange
+  with the server stubbed out."
+  []
+  (let [{:keys [root] :as h} (holder!)]
+    (spit (io/file root "remote.edn") "{}")
+    h))
+
+(defn- run-replica
+  "One CLI run against the replica root, pulling and submitting nothing."
+  [root & argv]
+  (with-redefs [remote/before-command! (fn [& _])
+                remote/after-command! (fn [& _])]
+    (apply run root argv)))
+
+(deftest a-replica-records-a-repository-it-holds-no-checkout-of
+  (let [{:keys [root]} (replica!)]
+    (testing "a name without a checkout is recorded as given, without markers"
+      (let [r (run-replica root "new" "track" "--title" "in dotfiles" "--repo" "dotfiles" "--format" "json")
+            data (json/parse-string (:out r) true)]
+        (is (zero? (:exit r)) (:err r))
+        (is (= {:repo "dotfiles"} (:facts data)))
+        (is (str/includes? (:out (run-replica root "status" (:id data))) "[:repo] = :dotfiles"))))
+    (testing "a plain directory that is no repository is a name like any other"
+      (let [r (run-replica root "new" "track" "--title" "in beta" "--repo" "beta" "--format" "json")]
+        (is (zero? (:exit r)) (:err r))
+        (is (= {:repo "beta"} (:facts (json/parse-string (:out r) true))))))
+    (testing "a checkout the replica does hold still contributes its markers"
+      (let [r (run-replica root "new" "track" "--title" "in alpha" "--repo" "alpha" "--format" "json")]
+        (is (zero? (:exit r)) (:err r))
+        (is (= {:repo "alpha" :team "a"} (:facts (json/parse-string (:out r) true))))))
+    (testing "a name that is no plain directory name is still refused"
+      (doseq [bad [".." "../holder" "alpha/.git" "/etc" ".tik" ""]]
+        (let [r (run-replica root "new" "track" "--title" "x" "--repo" bad)]
+          (is (= 1 (:exit r)) bad)
+          (is (str/includes? (:err r) "plain directory name") bad))))))
 
 (deftest no-repo-mints-without-a-repository
   (let [{:keys [root]} (holder!)
