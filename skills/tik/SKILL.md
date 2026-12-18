@@ -615,6 +615,18 @@ which admits exactly the actions its actor may take on a ticket right now.
   refused outright (`:remote/trust-misstated`), which `--accept` does not
   override; report it to the maintainer as a server that cannot be
   trusted.
+- A server with `--mcp-origin` also answers derived reads below
+  `/v1/` (or `/s/<store>/v1/`), with the same assertion as the sync
+  API: `GET status/<id>`, `explain/<id>`, `log/<id>`,
+  `tickets?where=<selector>&all=true` and `next` (your own inbox, for
+  the actor the assertion proves). Each answers `{"edn" … "receipts"
+  … "trust" …}`: `edn` is exactly what `tik status <id> --edn`, `tik
+  explain --edn`, `tik log --edn`, `tik ls --edn` or `tik next --edn`
+  print against the server's store, and each receipt names the
+  ticket's sorted heads and pinned definition hash the answer was
+  derived from, so you can fetch those heads and check the stage
+  yourself. An unknown ticket is a `404`, a bad selector a `400` with
+  the lens's words, no assertion a `401`.
 - A server limits each source address, each actor and each store. A
   `429` names `limit/address-requests`, `limit/actor-requests` or
   `limit/actor-bytes` and carries `Retry-After` in seconds: nothing ran,
