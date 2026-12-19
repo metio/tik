@@ -19,7 +19,6 @@
   that lies about them only misdates that knowledge. `sign` refuses,
   with nothing signed, whenever `refusal` names a reason."
   (:require [clojure.string :as str]
-            [tik.agent :as agent]
             [tik.args :refer [parse-value]]
             [tik.canonical :as canonical]
             [tik.cli-core :as core]
@@ -58,7 +57,7 @@
                       :set [:set (:path intent)]
                       :attest [:attest (:claim intent)]
                       nil)
-          admissible (when attempted (agent/agent-admissible (:ticket intent) actor))]
+          admissible (when attempted (compose/admissible (:ticket intent) actor))]
       (cond
         (nil? attempted) (refused 400 :prepare/not-gateable "only set and attest are gated")
         (not-any? #(= attempted (:action %)) admissible)

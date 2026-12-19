@@ -18,7 +18,6 @@
                                   root signing-key stage-delta the-store
                                   ticket-ctx]]
             [tik.composite-key :as ck]
-            [tik.dag :as dag]
             [tik.event :as event]
             [tik.event-signature :as event-signature]
             [tik.explain :as explain]

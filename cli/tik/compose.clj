@@ -25,13 +25,27 @@
   (:require [clojure.string :as str]
             [tik.args :refer [typed-value]]
             [tik.canonical :as canonical]
+            [tik.cli-core :refer [now the-store ticket-ctx]]
             [tik.dag :as dag]
             [tik.event :as event]
+            [tik.next :as next-lens]
             [tik.store.protocol :as store]))
 
 (def verbs
   "The verbs an intent may name."
   #{:set :retract :dispute :attest :attach :comment :new})
+
+(defn admissible
+  "The actions the frontier admits for `actor-name` on ticket `id` now:
+  derived from process, roles and current evidence, nothing else. The
+  authorization boundary of a gated write (PLAN §12): the same
+  admissibility the inbox projects, role membership plus the four-eyes
+  :not-actor exclusion, so a gate never admits a write the inbox would
+  deny."
+  [id actor-name]
+  (let [{:keys [events process roles]} (ticket-ctx (the-store) id)
+        {:keys [actions]} (next-lens/contributions id process events (now) roles)]
+    (filterv #(next-lens/admissible? % actor-name) actions)))
 
 (defn comment-bytes
   "The blob a comment of `text` stores."

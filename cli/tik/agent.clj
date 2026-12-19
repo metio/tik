@@ -12,22 +12,12 @@
             [tik.canonical :as canonical]
             [tik.compose :as compose]
             [tik.cli-core :refer [append!* die exit! now resolve-id the-store ticket-ctx]]
-            [tik.next :as next-lens]
             [tik.render :refer [emit-data]]))
 (defn agent-admissible
-  "The actions the frontier admits for this actor on this ticket —
-  derived from process + roles + current evidence, nothing else. THE
-  authorization boundary (PLAN §12): not a permission table, a
-  projection of the process definition."
+  "The actions the frontier admits for this actor on this ticket
+  (tik.compose/admissible), the authorization boundary of `tik agent`."
   [id actor-name]
-  (let [s (the-store)
-        {:keys [events process roles]} (ticket-ctx s id)
-        {:keys [actions]} (next-lens/contributions id process events
-                                                   (now) roles)]
-    ;; the SAME admissibility the inbox projects — role membership plus
-    ;; the four-eyes :not-actor exclusion — so the gate never admits a
-    ;; write the inbox would deny (they share next-lens/admissible?)
-    (filterv #(next-lens/admissible? % actor-name) actions)))
+  (compose/admissible id actor-name))
 
 (defn agent-refuse! [opts actor-name attempted admissible]
   ;; a refusal is an error: it goes to stderr and exits 3 in every format,
