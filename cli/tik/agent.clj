@@ -8,14 +8,12 @@
   the same one the inbox projects; everything an agent does lands as an
   ordinary signed event. Porcelain over tik.cli-core."
   (:require [clojure.string :as str]
-            [tik.args :refer [parse-key typed-value]]
+            [tik.args :refer [parse-key]]
             [tik.canonical :as canonical]
+            [tik.compose :as compose]
             [tik.cli-core :refer [append!* die exit! now resolve-id the-store ticket-ctx]]
-            [tik.dag :as dag]
-            [tik.event :as event]
             [tik.next :as next-lens]
-            [tik.render :refer [emit-data]]
-            [tik.store.protocol :as store]))
+            [tik.render :refer [emit-data]]))
 (defn agent-admissible
   "The actions the frontier admits for this actor on this ticket —
   derived from process + roles + current evidence, nothing else. THE
@@ -62,22 +60,18 @@
                     "attest" [:attest (canonical/parse
                                        (or (first args)
                                            (die "usage: tik agent attest <id> <claim-edn> --actor A")))])
-        base {:ticket id :actor who :at (now)
-              :parents (dag/heads (store/events s id))}]
+        at (now)]
     (when-not (some #(= attempted (:action %)) admissible)
       (agent-refuse! opts who attempted admissible))
     {:action attempted
-     :event (case sub
-              ;; declared-type aware, exactly as `tik set` — an agent and a
-              ;; human must ground the same key=value identically
-              "set" (event/assert-fact
-                     (assoc base
-                            :path (second attempted)
-                            :value (typed-value (:process (ticket-ctx s id))
-                                                (second attempted)
-                                                (second (str/split (first args) #"=" 2)))))
-              "attest" (event/add-attestation
-                        (assoc base :claim {:claim (second attempted)})))}))
+     ;; declared-type aware, exactly as `tik set`: an agent and a human
+     ;; must ground the same key=value identically
+     :event (compose/event-for s (:process (ticket-ctx s id))
+                               (case sub
+                                 "set" {:verb :set :ticket id :path (second attempted)
+                                        :raw (second (str/split (first args) #"=" 2))}
+                                 "attest" {:verb :attest :ticket id :claim (second attempted)})
+                               who at)}))
 
 (defn cmd-agent
   "The gated surface an agent works through (H7):

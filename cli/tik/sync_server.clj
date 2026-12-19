@@ -69,6 +69,7 @@
             [tik.inspect :as inspect]
             [tik.limits :as limits]
             [tik.mcp-auth :as auth]
+            [tik.prepare :as prepare]
             [tik.query :as query]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire]
@@ -382,6 +383,39 @@
                          (refusal 400 (:reason (ex-data e)) (ex-message e)))))
               (refusal 413 "sync/too-large")))))
 
+;; ------------------------------------------------------------ prepare
+
+(defn- refused [{:keys [status reason detail]}]
+  (refusal status (str (namespace reason) "/" (name reason)) detail))
+
+(defn- prepare-intent
+  "POST prepare {\"intent\" <EDN text>}: the event the intent composes
+  for `actor` now, unsigned and unstored, for the client to check and
+  sign (tik.prepare)."
+  [s actor msg]
+  (let [intent (prepare/intent-of (get msg "intent"))
+        {:keys [event] :as r} (if intent
+                                (try (prepare/compose-intent s actor intent (core/now))
+                                     (catch clojure.lang.ExceptionInfo e
+                                       {:status 400 :reason :prepare/refused :detail (ex-message e)}))
+                                {:status 400 :reason :sync/malformed
+                                 :detail "prepare takes {\"intent\" <EDN text of an intent>}"})]
+    (if event
+      (answer 200 {"ticket" (str (:event/ticket event))
+                   "id" (:event/id event)
+                   "event" (prepare/event-bytes event)})
+      (refused r))))
+
+(defn- put-definition [s h msg]
+  (let [sigs (get msg "signatures")
+        sigs (when (and (vector? sigs)
+                        (every? #(and (map? %) (string? (get % "name")) (bytes? (get % "bytes"))) sigs))
+               (mapv (fn [m] {:name (get m "name") :bytes (get m "bytes")}) sigs))]
+    (if (and sigs (bytes? (get msg "bytes")))
+      (let [r (prepare/admit-definition! s h (get msg "bytes") sigs)]
+        (if (:stored r) (answer 200 {"stored" (:stored r)}) (refused r)))
+      (refusal 400 "sync/malformed" "definitions/<hash> takes {\"bytes\" … \"signatures\" [{\"name\" … \"bytes\" …}]}"))))
+
 ;; ------------------------------------------------------------ derived reads
 
 (defn- query-param
@@ -454,7 +488,8 @@
       (let [[_ t h] (re-matches #"blob/([^/]+)/([^/]+)" path)]
         (blob s request-method t h request actor l))
 
-      (and (= :post request-method) (#{"want" "submit"} path))
+      (or (and (= :post request-method) (#{"want" "submit" "prepare"} path))
+          (and (= :put request-method) (re-matches #"definitions/[^/]+" path)))
       (let [bs (read-body request)]
         (if (nil? bs)
           (refusal 413 "sync/too-large")
@@ -463,6 +498,8 @@
                 (cond
                   (or (= ::malformed msg) (not (map? msg))) (refusal 400 "sync/malformed")
                   (= path "want") (want s msg)
+                  (= path "prepare") (prepare-intent s actor msg)
+                  (= :put request-method) (put-definition s (subs path (count "definitions/")) msg)
                   :else (submit s actor msg l))))))
 
       :else (refusal 404 "sync/not-found")))))

@@ -1061,6 +1061,23 @@
             (verify/definition-signatures (.getParentFile f) hash signers))
       (sorted-set))))
 
+(defn put-definition-signature!
+  "Write `signature`, made by the key with `fingerprint`, beside the
+  archived definition `hash` as <hash>.csig.<fingerprint>, unless that
+  file exists: a key that already published the definition keeps the
+  signature it made. Returns the sidecar File."
+  ^File [hash fingerprint ^bytes signature]
+  (let [dir (.getParentFile (by-hash-file hash))
+        target (io/file dir (object-signature/sidecar-name hash event-signature/kind fingerprint))]
+    (when-not (.exists target)
+      (.mkdirs dir)
+      (let [tmp (io/file dir (str "." (.getName target) ".tmp"))]
+        (io/copy signature tmp)
+        (java.nio.file.Files/move (.toPath tmp) (.toPath target)
+                                  (into-array java.nio.file.CopyOption
+                                              [java.nio.file.StandardCopyOption/ATOMIC_MOVE]))))
+    target))
+
 (defn publish-definition!
   "Sign the archived definition `hash` with the composite key in the key
   file `key` under `tik-process` (ADR 0055) and write the signature beside
@@ -1074,16 +1091,8 @@
                                     (java.nio.file.Files/readAllBytes (.toPath f)))
              (catch clojure.lang.ExceptionInfo e
                (die (str "cannot publish " hash ": " (ex-message e)
-                         " - nothing was written"))))
-        target (io/file (.getParentFile f)
-                        (object-signature/sidecar-name hash event-signature/kind fingerprint))]
-    (when-not (.exists target)
-      (let [tmp (io/file (.getParentFile f) (str "." (.getName target) ".tmp"))]
-        (io/copy ^bytes signature tmp)
-        (java.nio.file.Files/move (.toPath tmp) (.toPath target)
-                                  (into-array java.nio.file.CopyOption
-                                              [java.nio.file.StandardCopyOption/ATOMIC_MOVE]))))
-    target))
+                         " - nothing was written"))))]
+    (put-definition-signature! hash fingerprint signature)))
 
 (defn pin-policy
   "The store's definitions.edn, parsed (ADR 0054), or nil."
