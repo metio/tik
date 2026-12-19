@@ -20,6 +20,7 @@
             [tik.build-info :as build-info]
             [tik.canonical :as canonical]
             [tik.context :as context]
+            [tik.credit :as credit]
             [tik.store.sqlite :as sqlite]
             [tik.templates :as templates]
             [tik.dag :as dag]
@@ -30,7 +31,7 @@
             [tik.next :as next-lens]
             [tik.process :as process]
             [tik.reduce :as red]
-            [tik.render :refer [paint-stage sid]]
+            [tik.render :refer [paint-stage shash sid]]
             [tik.replica-store :as replica]
             [tik.pin-policy :as pin]
             [tik.pqsig :as pqsig]
@@ -616,6 +617,42 @@
                 " tickets — add more characters:\n  "
                 (str/join "\n  " (sort hits)))))))
 
+
+(defn anchor-pin
+  "The migration anchor digest this reader pins (ADR 0055 point 9): :anchor
+  in the entry of the host's stores.edn that names this store, or nil. A
+  registry that does not read is refused rather than read as no pin."
+  []
+  (try (some-> (registry/entry-for-root (registry/read-registry) (root)) :anchor)
+       (catch clojure.lang.ExceptionInfo e (die (ex-message e)))))
+
+(defn credit-context
+  "What derivation in store `s` credits, as tik.credit/context."
+  [s]
+  (credit/context s (root) {:pin (anchor-pin) :registry-events #(registry-events s)}))
+
+(defn credit-ticket
+  "The events `evs` of ticket `id` split by what the store credits
+  (tik.credit/judge)."
+  [s id evs]
+  (credit/judge (credit-context s) s id evs))
+
+(defn credited-events
+  "The events of ticket `id` that the store credits (tik.credit), read
+  now: what a derivation of the ticket reads."
+  [s id]
+  (:credited (credit-ticket s id (store/events s id))))
+
+(defn print-uncredited
+  "Name each event of `uncredited` (ticket-ctx) and why it contributes
+  nothing to the derivation; prints nothing when there are none."
+  [uncredited]
+  (when (seq uncredited)
+    (println (str "uncredited: " (count uncredited)
+                  " event(s) stay in the log and contribute nothing:"))
+    (doseq [u uncredited]
+      (println (str "  " (credit/describe #(str (shash %) "…") u))))))
+
 (defn ticket-ctx
   "One ticket's derivation inputs, plus the completeness of the log they
   came from. A replica's event set is partial between syncs by
@@ -628,17 +665,38 @@
   so, rather than presenting a mid-sync view with the confidence of a
   complete one.
 
+  Derivation reads only the events the store credits (ADR 0055 point 6,
+  tik.credit): :events holds them, :log every event of the ticket, and
+  :uncredited each event that contributes nothing, with its reason.
+  Heads and missing ancestors are read off the whole log, since a write
+  names every head as its parent whatever it is credited with. A ticket
+  whose create event is uncredited pins no process and derives nothing,
+  which is an ex-info naming the reason. :credit-registry? is true when
+  an event's credit rests on the identity registry's delegations.
+
   `shared` lets a long-running caller share work across tickets:
   :load-process replaces load-pinned-process (a memo over immutable
   archived definitions), and :register, when the key is present, is the
   role register already read for this request instead of re-reading
-  roles.edn per ticket."
+  roles.edn per ticket. :credit? false derives over every event of the
+  log, for the one lens that shows what a store derived before
+  derivation credited only signed events (tik migrate composite)."
   ([s id] (ticket-ctx s id {}))
   ([s id shared]
-  (let [evs (store/events s id)
+  (let [log (store/events s id)
+        {:keys [credited uncredited registry?]} (if (false? (:credit? shared))
+                                                  {:credited log}
+                                                  (credit-ticket s id log))
+        _ (when-let [u (and (seq log)
+                            (not-any? #(= :ticket/create (:event/type %)) credited)
+                            (first (filter #(= :ticket/create (:type %)) uncredited)))]
+            (throw (ex-info (str "ticket " id " derives nothing: its create event "
+                                 (credit/describe #(str (shash %) "…") u))
+                            {:reason :credit/create-uncredited :ticket id :uncredited uncredited})))
+        evs credited
         state (red/ticket-state evs)
         proc ((:load-process shared load-pinned-process) state)
-        absent (dag/missing-parents evs)]
+        absent (dag/missing-parents log)]
     (when (seq absent)
       (binding [*out* *err*]
         (println (str "warning: ticket " id " derives over an INCOMPLETE log — "
@@ -652,7 +710,10 @@
                                            (if (contains? shared :register)
                                              (:register shared)
                                              (role-register)))
-             :heads (dag/heads evs)}
+             :heads (dag/heads log)
+             :log log}
+      (seq uncredited) (assoc :uncredited uncredited)
+      registry? (assoc :credit-registry? true)
       (seq absent) (assoc :missing-parents (vec (sort absent)))))))
 
 (def ^:dynamic *registry-events*
@@ -697,6 +758,7 @@
      :actor (:as opts)
      :load-process load-pinned-process
      :role-register role-register
+     :credit (fn [st tid evs] (:credited (credit-ticket st tid evs)))
      :now now}))
 
 (defn display-title
@@ -875,8 +937,11 @@
            (get (swap! cache-state #(if (contains? % k) % (assoc % k loaded))) k))))))
 
 (defn cache-flush!
-  "Write the current store's derivation cache to its file when it changed since it was read."
+  "Write the current store's derivation cache to its file when it changed
+  since it was read, and every verdict cache that gained verdicts
+  (tik.credit)."
   []
+  (credit/flush!)
   (let [k (cache-key)]
     (when (get-in @cache-state [k :dirty?])
       (let [emit (requiring-resolve 'cheshire.core/generate-string)]
@@ -906,8 +971,10 @@
            (str "\n" (:pack (fstore/read-pack-index dir)))))))
 
 (defn event-ids-fingerprint
-  "sha256 over the ticket's sorted event filenames, its pack files and
-  the store's role register — the input identity of one ticket's
+  "sha256 over the ticket's sorted file names, signature sidecars
+  included, its pack files, the store's role register and the token of
+  what the store credits (tik.credit: `actors`, the anchors and the
+  reader's pin) — the input identity of one ticket's
   derivation as far as one listing and one small file can tell. The
   pack files count by name, size and time (`pack-token`), so a warm
   read opens no pack index. The register decides who counts in a
@@ -917,7 +984,9 @@
   one a running server started from before an update replaced it on
   disk, is a miss (ADR 0048). The definition is the other input; a
   pinned hash names it immutably, and compute-row refuses to cache a
-  row whose pin fell back to the mutable named file. nil when the store
+  row whose pin fell back to the mutable named file, and one whose credit
+  rests on the identity registry's delegations, which no listing here
+  stamps. nil when the store
   is not file-backed (cache bypassed)."
   [id]
   (let [d (io/file (root) "tickets" (str id) "events")
@@ -931,9 +1000,8 @@
                 (canonical/sha256-hex-bytes (java.nio.file.Files/readAllBytes (.toPath roles)))
                 "no-register")
               "\n"
-              (str/join "\n" (sort (keep #(let [n (.getName ^File %)]
-                                             (when (str/ends-with? n ".edn") n))
-                                          files)))))))))
+              (:token (credit-context (the-store))) "\n"
+              (str/join "\n" (sort (map #(.getName ^File %) files)))))))))
 
 (defn guard-ops
   "The guard operators the stages of process `proc` use."
@@ -1228,16 +1296,17 @@
   instant a time guard could change its verdict;
   :attested-within makes the ticket uncacheable."
   [s t id]
-  (let [{:keys [events state process roles]} (ticket-ctx s id)
+  (let [{:keys [events state process roles credit-registry?]} (ticket-ctx s id)
         reached (stage/effective-reached process events t roles)
         current (stage/current-stages process reached)
         ops (guard-ops process)
         fm (guard/fact-map state)]
     {:valid-until (cond
-                    ;; a freshness window, or a row derived under the
-                    ;; named file, which can change without the
-                    ;; fingerprint seeing it
+                    ;; a freshness window, a row derived under the named
+                    ;; file, or credit through a delegation, each of
+                    ;; which can change without the fingerprint seeing it
                     (or (contains? ops :attested-within)
+                        credit-registry?
                         (not (some-> (:process-hash state) by-hash-file .exists)))
                     :never-cache
                     ;; the earliest unsatisfied :due alone misses a

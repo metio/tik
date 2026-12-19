@@ -192,8 +192,12 @@
     (is (zero? (:exit (run (.getParentFile k) "key" "generate" k))))
     (io/copy (io/file "processes/track.edn")
              (io/file (doto (io/file d "processes") (.mkdirs)) "track.edn"))
-    (doseq [r [(h/run-tik! {:root d :env {"TIK_KEY" (str k)}} "new" "track" "--title" "a ticket")
-               (h/with-cli-root d #(cli/run-argv ["new" "track" "--title" "a ticket" "--key" (str k)]))]]
+    ;; the store grants the key to the actor both writes are by, so that
+    ;; derivation credits them
+    (spit (io/file d "actors") (str (ck/actors-line "tester" ["tik-event"] (ck/public-key-of (str k))) "\n"))
+    (h/signs-no-definitions! d)
+    (doseq [r [(h/run-tik! {:root d :actor "tester" :env {"TIK_KEY" (str k)}} "new" "track" "--title" "a ticket")
+               (h/with-cli-root d #(cli/run-argv ["new" "track" "--title" "a ticket" "--key" (str k) "--actor" "tester"]))]]
       (is (zero? (:exit r)) (:err r)))
     (let [names (for [^java.io.File t (.listFiles (io/file d "tickets"))
                       ^java.io.File f (.listFiles (io/file t "events"))]

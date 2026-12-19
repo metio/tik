@@ -1,0 +1,425 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+(ns tik.credit
+  "What derivation credits (ADR 0055 point 6): before the reducer runs,
+  the events of a ticket split into those a composite signature by their
+  own actor covers, or the store's migration anchor lists as verified for
+  that actor, and every other event, which stays in the log and
+  contributes nothing.
+
+  An event is credited when
+
+  - its bytes, emitted canonically from the event the reducer would read,
+    hash to its id, and
+  - a `.csig.` sidecar names a key `actors` registers for the event's
+    actor with `tik-event` and verifies under it, or a trusted delegation
+    on the identity registry covers the event and its composite key
+    verifies the sidecar (tik.delegation-trust), or
+  - a crediting migration anchor lists the event `:verified` for the
+    actor the event names. An anchor credits when it reads as a valid
+    anchor under its own name and carries witness signatures that all
+    verify; when the reader pins a digest (`:anchor` in the store's entry
+    of stores.edn), only the anchor of that digest credits.
+
+  Each uncredited event carries the reason, as data, for explain and
+  status to name: `:credit/unaddressed`, `:credit/unsigned`,
+  `:credit/signature` (with each sidecar's verdict),
+  `:credit/anchor-unsigned`, `:credit/anchor-failed` and
+  `:credit/anchor-other-actor`.
+
+  Verifying a composite signature costs milliseconds, so positive
+  verdicts are kept in `.verdict-cache` in the store root. A line there
+  records that the signature in one sidecar verifies, over bytes hashing
+  to its event id, under the key whose fingerprint the sidecar's name
+  carries. That is a fact about bytes and a key, which no change of
+  `actors` alters, so the grant is checked on every derive by a map
+  lookup and a revoked key stops crediting at once. A failed verdict is
+  never kept: a sidecar of the same name may be corrected. The cache
+  also records the digests of anchors that were read and found valid,
+  so later processes extract the anchor's verdicts without parsing its
+  EDN. `tik verify` and the evidence bundle never read the cache
+  (ADR 0013); it is disposable, and a missing or unreadable file is a
+  miss."
+  (:require [briko.fs :as bfs]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [tik.canonical :as canonical]
+            [tik.composite-key :as ck]
+            [tik.delegation :as delegation]
+            [tik.delegation-trust :as delegation-trust]
+            [tik.event-signature :as event-signature]
+            [tik.migration-anchor :as anchor]
+            [tik.store.protocol :as store])
+  (:import (java.io File)
+           (java.nio.file Files)))
+
+(set! *warn-on-reflection* true)
+
+;; ------------------------------------------------------------ verdict cache
+
+(def cache-name
+  "The verdict cache's file name in the store root."
+  ".verdict-cache")
+
+(def ^:private cache-header
+  "The first line of a verdict cache file of the format this reader knows."
+  "tik-verdict-cache 1")
+
+(def ^:private max-cache-bytes
+  "The largest cache file read; a larger one is a miss. A line is about
+  150 bytes, so this holds about 200000 verdicts."
+  (* 32 1024 1024))
+
+(defonce ^{:private true
+           :doc "Each store's verdict cache, by root: {:read? bool
+  :signatures #{sidecar-name} :anchors #{digest} :added? bool}."}
+  caches
+  (atom {}))
+
+(defn- cache-file ^File [root] (io/file (str root) cache-name))
+
+(defn- read-cache
+  "{:signatures #{…} :anchors #{…}} from the cache file of `root`; empty
+  when it is missing, too large, or not of this format."
+  [root]
+  (let [f (cache-file root)
+        empty-cache {:signatures #{} :anchors #{}}]
+    (or (try
+          (when (and (.isFile f) (<= (.length f) max-cache-bytes))
+            (let [[header & lines] (str/split-lines (slurp f))]
+              (when (= cache-header header)
+                (reduce (fn [acc ^String l]
+                          (cond
+                            (str/starts-with? l "s ") (update acc :signatures conj (subs l 2))
+                            (str/starts-with? l "a ") (update acc :anchors conj (subs l 2))
+                            :else acc))
+                        empty-cache
+                        lines))))
+          (catch Exception _ nil))
+        empty-cache)))
+
+(defn- cache-of
+  "The verdict cache of `root`, read from its file on first use."
+  [root]
+  (let [k (str root)]
+    (or (get @caches k)
+        (let [c (assoc (read-cache k) :added? false)]
+          (get (swap! caches #(if (contains? % k) % (assoc % k c))) k)))))
+
+(defn- cached-signature?
+  "Whether the cache of `root` holds the signature `name`; false without a root."
+  [root name]
+  (and root (contains? (:signatures (cache-of root)) name)))
+
+(defn- cached-anchor?
+  "Whether the cache of `root` holds the anchor `digest`; false without a root."
+  [root digest]
+  (and root (contains? (:anchors (cache-of root)) digest)))
+
+(defn- remember!
+  "Add `x` to the `kind` set of the cache of `root`; nothing without a root."
+  [root kind x]
+  (when root
+    (cache-of root)
+    (swap! caches update (str root) #(-> % (update kind conj x) (assoc :added? true)))))
+
+(defn flush!
+  "Write every store's verdict cache that gained verdicts since it was
+  read, merged with what its file holds now, so concurrent writers lose
+  at most each other's newest verdicts. A cache that cannot be written
+  is left as it is: it only costs re-verification."
+  []
+  (doseq [[root {:keys [added?] :as c}] @caches
+          :when added?]
+    (try
+      (let [on-disk (read-cache root)
+            sigs (into (:signatures on-disk) (:signatures c))
+            anchors (into (:anchors on-disk) (:anchors c))
+            text (str cache-header "\n"
+                      (str/join (map #(str "a " % "\n") (sort anchors)))
+                      (str/join (map #(str "s " % "\n") (sort sigs))))]
+        (when (.isDirectory (io/file root))
+          (bfs/atomic-write! (str (cache-file root)) (.getBytes text "UTF-8")))
+        (swap! caches assoc root (assoc c :signatures sigs :anchors anchors :added? false)))
+      (catch Exception _ nil))))
+
+(defonce ^:private flush-hook
+  (delay (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable flush!))))
+
+;; ------------------------------------------------------------------ anchors
+
+(def ^:private verdict-pattern
+  "One verdict in an anchor's canonical bytes: the event id, then the
+  verdict map, whose keys canonical EDN sorts. An actor is a principal
+  and a key a token of base64 and `:._-`, so neither holds a quote or a
+  brace."
+  #"\"(sha256-[0-9a-f]{64})\" \{(?::actor \"([^\"]*)\" :key \"[^\"]*\" )?:verdict :(verified|unsigned|failed)\}")
+
+(defn- extract-verdicts
+  "{event-id [verdict actor]} from the bytes of an anchor already found
+  valid."
+  [^bytes anchor-bytes]
+  (let [m (re-matcher verdict-pattern (String. anchor-bytes "UTF-8"))]
+    (loop [acc (transient {})]
+      (if (.find m)
+        (recur (assoc! acc (.group m 1) [(keyword (.group m 3)) (.group m 2)]))
+        (persistent! acc)))))
+
+(defn- anchor-files
+  "The anchors under `root`'s anchors/ directory: [[stem File] …]."
+  [root]
+  (let [dir (io/file (str root) anchor/directory)]
+    (sort-by first
+             (for [^File f (or (.listFiles dir) [])
+                   :let [n (.getName f)]
+                   :when (and (.isFile f) (str/ends-with? n ".edn"))]
+               [(subs n 0 (- (count n) 4)) f]))))
+
+(defn anchors-token
+  "The identity of `root`'s anchors directory as one string: every file
+  name with its size and modification time. A changed anchor or a new
+  witness signature is a new token."
+  [root]
+  (let [dir (io/file (str root) anchor/directory)]
+    (str/join "\n" (sort (for [^File f (or (.listFiles dir) [])]
+                           (str (.getName f) " " (.length f) "@" (.lastModified f)))))))
+
+(defn- anchor-verdicts
+  "{event-id [verdict actor]} of the anchor stored as `stem` in `f`, or
+  {:problem why} when it does not credit: it is not the anchor `pin`
+  names, it does not read as a valid anchor under its name, or its
+  witness signatures are missing or do not all verify under `registry`.
+  `cache-root` is the store whose verdict cache remembers valid anchors,
+  or nil."
+  [cache-root registry pin [stem ^File f]]
+  (let [bytes (Files/readAllBytes (.toPath f))
+        digest (anchor/digest bytes)
+        dir (.getParentFile f)
+        sigs (for [^File g (or (.listFiles dir) [])
+                   :let [n (.getName g)]
+                   :when (str/starts-with? n (str stem "." event-signature/kind "."))]
+               {:stem stem :anchor-bytes bytes :name n
+                :signature (Files/readAllBytes (.toPath g))})]
+    (cond
+      (and pin (not= pin digest)) {:digest digest :problem :not-pinned}
+      (empty? sigs) {:digest digest :problem :no-witness}
+      (not (every? #(= :verified (:verdict (anchor/judge registry %))) sigs))
+      {:digest digest :problem :witness-signature}
+      (and (not (cached-anchor? cache-root digest))
+           (:error (anchor/read-anchor stem bytes)))
+      {:digest digest :problem :malformed}
+      :else (do (when-not (cached-anchor? cache-root digest)
+                  (remember! cache-root :anchors digest))
+                {:digest digest :verdicts (extract-verdicts bytes)}))))
+
+;; ------------------------------------------------------------------- context
+
+(defonce ^{:doc "Each store's credit context, by root, with the stamp
+  of the trust files it was built from."}
+  contexts
+  (atom {}))
+
+(defn- file-stamp [^File f]
+  (if (.isFile f) (str (.length f) "@" (.lastModified f)) "absent"))
+
+(defn- read-bytes ^bytes [^File f]
+  (when (.isFile f) (Files/readAllBytes (.toPath f))))
+
+(defn context
+  "The credit context of the store `s` at `root`: the composite keys
+  `actors` registers, the anchors that credit, the trusted delegations
+  (read on first need), and :token, a string that changes whenever any
+  of them may. `opts`:
+
+    :pin              the anchor digest the reader pins, or nil
+    :registry-events  a thunk returning the events of the store's
+                      identity-registry tickets, where delegations live;
+                      it runs only when an event's answer needs one
+    :cache?           false keeps the verdict cache unread and unwritten,
+                      for a caller that must not write to the store
+
+  Built once per process for
+  as long as `actors`, `oidc.edn`, the anchors directory and the pin stay
+  the same; `forget!` drops it when the registry may have changed."
+  [s root {:keys [pin registry-events cache?] :or {cache? true}}]
+  @flush-hook
+  (let [root (str root)
+        k [root (boolean cache?)]
+        actors-file (io/file root "actors")
+        stamp [(file-stamp actors-file) (file-stamp (io/file root "oidc.edn"))
+               (anchors-token root) pin]
+        cached (get @contexts k)
+        cache-root (when cache? root)]
+    (if (= stamp (:stamp cached))
+      (:context cached)
+      (let [actors-bytes (read-bytes actors-file)
+            registry (if actors-bytes
+                       (event-signature/registry (String. ^bytes actors-bytes "UTF-8"))
+                       {})
+            judged (mapv #(anchor-verdicts cache-root registry pin %) (anchor-files root))
+            ctx {:root root
+                 :cache-root cache-root
+                 :registry registry
+                 :anchors (filterv :verdicts judged)
+                 :anchor-problems (filterv :problem judged)
+                 :pin pin
+                 :assess #(delegation-trust/assess root s (registry-events))
+                 :token (canonical/sha256-hex
+                         (str (if actors-bytes (canonical/sha256-hex-bytes actors-bytes) "no-actors")
+                              "\n" (anchors-token root) "\n" (or pin "unpinned")))}
+            ctx (assoc ctx :delegations (delay ((:assess ctx))))]
+        (swap! contexts assoc k {:stamp stamp :context ctx})
+        ctx))))
+
+(defn refresh-delegations!
+  "Read the delegations of every store's identity registry afresh on
+  their next use, keeping everything else of each credit context. A
+  long-running server calls it once per pass, since a new or revoked
+  delegation changes no file of the store root."
+  []
+  (swap! contexts update-vals
+         (fn [{:keys [context] :as c}]
+           (assoc-in c [:context :delegations] (delay ((:assess context)))))))
+
+(defn forget!
+  "Drop every store's credit context and in-memory verdicts, after
+  writing the verdicts the cache files lack. A long-running server calls
+  it when the identity registry may have changed under it."
+  []
+  (flush!)
+  (reset! caches {})
+  (reset! contexts {}))
+
+;; ------------------------------------------------------------------ judging
+
+(defn- composite-credit
+  "How the composite sidecar `name` over event `e`, whose canonical bytes
+  are `bytes`, stands: {:credited? true :via :actors|:delegation} or
+  {:credited? false :verdict v}, plus :registry? when the answer rests on
+  the identity registry rather than `actors` alone."
+  [{:keys [cache-root registry delegations]} s ticket-id e ^bytes bytes name]
+  (let [fpr (event-signature/sidecar-fingerprint (:event/id e) name)
+        reg (when fpr (get registry fpr))
+        granted? (and reg
+                      (= (:event/actor e) (:actor reg))
+                      (contains? (:namespaces reg) event-signature/context))
+        sig (delay (store/read-sidecar s ticket-id name))
+        verifies? (fn [pk]
+                    (or (cached-signature? cache-root name)
+                        (when (and @sig (event-signature/verify-with-key pk bytes @sig))
+                          (remember! cache-root :signatures name)
+                          true)))]
+    (cond
+      (nil? fpr) {:credited? false :verdict :bad-name}
+      granted? (if (verifies? (:public-key reg))
+                 {:credited? true :via :actors}
+                 {:credited? false :verdict :bad-signature})
+      :else
+      (if (some (fn [d]
+                  (when (and (:trusted? d) (delegation/covers? d e))
+                    (when-let [pk (ck/parse-public-key-line (:public-key d))]
+                      (when (and (= fpr (ck/fingerprint pk)) (verifies? pk))
+                        d))))
+                @delegations)
+        {:credited? true :via :delegation :registry? true}
+        {:credited? false :registry? true
+         :verdict (cond (nil? reg) :unknown-key
+                        (not= (:event/actor e) (:actor reg)) :other-actor
+                        :else :not-granted)}))))
+
+(defn- anchor-credit
+  "The crediting anchors' word on event `e`: {:credited? true} when one
+  lists it verified for its own actor, else the reason it does not."
+  [{:keys [anchors]} e]
+  (let [id (:event/id e)
+        listed (keep #(get (:verdicts %) id) anchors)]
+    (cond
+      (some (fn [[v actor]] (and (= :verified v) (= actor (:event/actor e)))) listed)
+      {:credited? true}
+      (some (fn [[v]] (= :verified v)) listed) {:reason :credit/anchor-other-actor}
+      (some (fn [[v]] (= :failed v)) listed) {:reason :credit/anchor-failed}
+      (seq listed) {:reason :credit/anchor-unsigned}
+      :else nil)))
+
+(defn- addressed-bytes
+  "The stored bytes of event `e` of ticket `ticket-id` in store `s` when
+  they hash to its id, else nil: a signature endorses those bytes, and
+  the parsed event alone need not re-emit them."
+  ^bytes [s ticket-id e]
+  (let [id (:event/id e)
+        b (when (string? id) (store/event-bytes s ticket-id id))]
+    (when (and b (= id (canonical/address-of-bytes b))) b)))
+
+(defn judge
+  "Split the events `evs` of ticket `ticket-id` by what `ctx` (`context`)
+  credits: {:credited [event …] :uncredited [{:event id :actor :type
+  :reason …} …] :registry? bool}. Order of `evs` is kept. :registry? is
+  true when some event's answer rests on the identity registry's
+  delegations, which no file of the store root stamps."
+  [ctx s ticket-id evs]
+  (let [names (store/sidecar-names s ticket-id)
+        by-event (group-by #(first (str/split % #"\.csig\." 2))
+                           (filter event-signature/sidecar? names))]
+    (reduce
+     (fn [acc e]
+       (let [id (:event/id e)
+             bytes (addressed-bytes s ticket-id e)
+             cnames (when bytes (filterv #(event-signature/sidecar-fingerprint id %)
+                                         (get by-event id)))
+             results (mapv #(assoc (composite-credit ctx s ticket-id e bytes %) :sidecar %) cnames)
+             registry? (boolean (some :registry? results))
+             credited-by-sig? (some :credited? results)
+             anchor (when (and bytes (not credited-by-sig?)) (anchor-credit ctx e))
+             uncredited (fn [reason extra]
+                          (update acc :uncredited conj
+                                  (merge {:event id :actor (:event/actor e)
+                                          :type (:event/type e) :reason reason}
+                                         extra)))
+             acc (cond-> acc registry? (assoc :registry? true))]
+         (cond
+           (nil? bytes) (uncredited :credit/unaddressed nil)
+           (or credited-by-sig? (:credited? anchor)) (update acc :credited conj e)
+           (seq results) (uncredited :credit/signature
+                                     {:signatures (mapv #(select-keys % [:sidecar :verdict]) results)})
+           anchor (uncredited (:reason anchor) nil)
+           :else (uncredited :credit/unsigned nil))))
+     {:credited [] :uncredited [] :registry? false}
+     evs)))
+
+(def reason-text
+  "What each reason an uncredited event carries says, after the event."
+  {:credit/unaddressed "does not hash to its id"
+   :credit/unsigned "carries no composite signature and no migration anchor lists it"
+   :credit/signature "carries no composite signature that credits it"
+   :credit/anchor-unsigned "is listed unsigned in the migration anchor"
+   :credit/anchor-failed "is listed with a failed signature in the migration anchor"
+   :credit/anchor-other-actor "is listed verified in the migration anchor for another actor"})
+
+(def signature-text
+  "What each composite verdict says about a sidecar that does not credit."
+  (merge event-signature/verdict-text
+         {:unknown-key "names a key actors does not register and no trusted delegation covers"}))
+
+(defn describe
+  "One line naming the uncredited event `u` and why it contributes
+  nothing; `shorten` shortens an event id."
+  [shorten {:keys [event actor type reason signatures]}]
+  (str (shorten event) " " (subs (str type) 1) " by " actor " "
+       (reason-text reason (name reason))
+       (when (seq signatures)
+         (str " (" (str/join "; " (for [{:keys [sidecar verdict]} signatures]
+                                    (str (subs sidecar (- (count sidecar) 12)) "… "
+                                         (signature-text verdict (name verdict)))))
+              ")"))))
+
+(defn anchor-problem-text
+  "What a migration anchor that credits nothing says, for a reader."
+  [{:keys [digest problem]}]
+  (str "the migration anchor " (subs digest 0 16) "… credits nothing: "
+       (case problem
+         :not-pinned "it is not the anchor you pinned"
+         :no-witness "it carries no witness signature"
+         :witness-signature "a witness signature does not verify"
+         :malformed "it is not a valid migration anchor"
+         (name problem))))
+

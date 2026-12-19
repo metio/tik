@@ -123,7 +123,7 @@
   reaches over every event, :after over the credited ones."
   [s t register id {:keys [covered verdicts]}]
   (try
-    (let [{:keys [events state process roles]} (ticket-ctx s id {:register register})
+    (let [{events :log :keys [state process roles]} (ticket-ctx s id {:register register :credit? false})
           kept (credited events covered verdicts)
           before (set (stage/effective-reached process events t roles))
           after (reached-over process kept t roles)]

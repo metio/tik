@@ -10,6 +10,7 @@
             [briko.fs :as bfs]
             [briko.process :as proc]
             [clojure.java.io :as io]
+            [tik.credit :as credit]
             [clojure.string :as str]
             [tik.admit :as admit]
             [tik.bundle :as bundle]
@@ -1899,12 +1900,16 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
 (defn verify-ticket
   "The per-ticket ladder (tik.verify) and the admission check; prints them
   and returns the number of failing checks."
-  [{:keys []} id]
+  [{:keys [opts]} id]
   (let [s (the-store)
         trust (delay (verify/trust (root) s (registry-events s)))
         ladder (verify/ticket-ladder
                 {:root (root) :store s :db (db-path) :id id
                  :trust @trust
+                 ;; the verdict cache is never read by an audit (ADR 0013)
+                 :credit (credit/context s (root) {:pin (expected-anchor opts)
+                                                   :registry-events #(registry-events s)
+                                                   :cache? false})
                  :load-process load-pinned-process
                  :role-register role-register
                  :now now})

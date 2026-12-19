@@ -124,6 +124,23 @@ back what the store let go from its own unpushed commits. A SQLite store
 opened by this release gains the `quarantine` and `quarantine_sidecars`
 tables.
 
+## Derivation credits only signed events
+
+Derivation reads only the events that a composite signature by their own
+actor covers, or that the store's migration anchor lists as verified for
+that actor. Every other event stays in the log and contributes nothing,
+and a ticket whose create event is uncredited derives nothing: `tik
+status` and `tik explain` name such a ticket and each uncredited event
+with its reason, and `tik ls` shows the ticket as one that cannot derive.
+A store that has not been migrated therefore derives nothing until it is.
+Before upgrading, register every writing actor's composite key, run `tik
+migrate composite` (see the administration guide), and add the anchor's
+digest as `:anchor` to the store's entry in `~/.config/tik/stores.edn`.
+
+Positive signature verdicts are kept in `.verdict-cache` in the store
+root, which belongs in the store's `.gitignore` beside
+`.derived-cache.json`.
+
 ## 2026.11.30
 
 `tik rederive --serve` binds 127.0.0.1 unless `--host` names another

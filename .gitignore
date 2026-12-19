@@ -25,4 +25,5 @@ board.html
 /target/
 /.derived-cache.json
 /.derived-cache.edn
+/.verdict-cache
 /target-split/
