@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-12-14
 title: A hosted tik-server listens off loopback only on its own TLS listener, a tenant is provisioned from events it signed, each tenant is one SQLite store, backups restore by union, and nothing a tenant wrote reaches a log
 supersedes: null
