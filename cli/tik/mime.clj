@@ -132,7 +132,7 @@
       (let [boundary (get params "boundary")
             segs (when (seq boundary)
                    (->> (str/split body
-                                   (re-pattern (str "(?m)^--\\Q" boundary "\\E.*$")))
+                                   (re-pattern (str "(?m)^--" (java.util.regex.Pattern/quote boundary) ".*$")))
                         rest                       ; drop the preamble
                         (map #(str/replace % #"^\r?\n" ""))
                         (remove str/blank?)))]
