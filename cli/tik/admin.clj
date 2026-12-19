@@ -12,12 +12,12 @@
             [clojure.string :as str]
             [tik.args :refer [actor read-edn-file slurp-existing]]
             [tik.canonical :as canonical]
+            [tik.compose :as compose]
             [tik.cli-core :refer [append!* archive-process! die load-process publish-definition!
                                   now pin-refusal pq-sidecar registers-actors? pq-signing-key put-signature! resolve-id role-register roles-file
                                   root signing-key stage-delta the-store
                                   ticket-ctx]]
             [tik.composite-key :as ck]
-            [tik.dag :as dag]
             [tik.event :as event]
             [tik.event-signature :as event-signature]
             [tik.explain :as explain]
@@ -115,10 +115,8 @@
         id (resolve-id s ticket)
         claim (canonical/parse claim-str)
         extra (some-> (:body opts) canonical/parse)]
-    (append!* s (event/add-attestation
-                 {:ticket id :actor (actor opts) :at (now)
-                  :parents (dag/heads (store/events s id))
-                  :claim (merge {:claim claim} extra)})
+    (append!* s (compose/event-for s nil {:verb :attest :ticket id :claim claim :body extra}
+                                   (actor opts) (now))
               opts)
     (println "attested" (pr-str claim) "as" (actor opts))))
 

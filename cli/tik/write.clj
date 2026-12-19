@@ -8,8 +8,9 @@
   stage re-derives itself. Porcelain over tik.cli-core."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [tik.args :refer [actor parse-key typed-value]]
+            [tik.args :refer [actor parse-key]]
             [tik.canonical :as canonical]
+            [tik.compose :as compose]
             [tik.cli-core :refer [append!* archive-process! cache-flush! context-facts
                                   die load-process load-ticket now
                                   open-ticket-rows replica? repo-dir repo-key repo-name? resolve-id stage-delta store-holder
@@ -60,11 +61,10 @@
         similar (when-let [title (:title opts)]
                   (take 3 (dupe/radar title (open-ticket-rows s t) 0.4)))
         id (random-uuid)
-        e (event/create-ticket {:ticket id :actor (actor opts) :at t
-                                :title (or (:title opts) "")
-                                :process (keyword proc-name)
-                                :version (:process/version proc)
-                                :process-hash (archive-process! proc)})]
+        e (compose/event-for s proc {:verb :new :ticket id :title (or (:title opts) "")
+                                     :process (keyword proc-name)
+                                     :process-hash (archive-process! proc)}
+                             (actor opts) t)]
     (append!* s e opts)
     (doseq [[path value] ctx]
       (append!* s (event/assert-fact
@@ -116,10 +116,8 @@
     ;; heads recomputed per event: linear chain within one command
     (doseq [kv kvs :let [[k v] (str/split kv #"=" 2)
                          path (parse-key k)]]
-      (append!* s (event/assert-fact
-                   {:ticket id :actor (actor opts) :at (now)
-                    :parents (dag/heads (store/events s id))
-                    :path path :value (typed-value process path v)})
+      (append!* s (compose/event-for s process {:verb :set :ticket id :path path :raw v}
+                                     (actor opts) (now))
                 opts))
     (println "ok")))
 
@@ -127,11 +125,9 @@
   (let [[ticket k] pos
         s (the-store)
         id (resolve-id s ticket)]
-    (append!* s (event/retract-fact
-                 {:ticket id :actor (actor opts) :at (now)
-                  :parents (dag/heads (store/events s id))
-                  :path (parse-key k)
-                  :reason (:reason opts)})
+    (append!* s (compose/event-for s nil {:verb :retract :ticket id :path (parse-key k)
+                                          :reason (:reason opts)}
+                                   (actor opts) (now))
               opts)
     (println "ok")))
 
@@ -183,12 +179,10 @@
         s (the-store)
         id (resolve-id s ticket)
         withdraw (:withdraw opts)]
-    (append!* s (event/dispute-fact
-                 {:ticket id :actor (actor opts) :at (now)
-                  :parents (dag/heads (store/events s id))
-                  :path (parse-key k)
-                  :reason (or (:reason opts) (if withdraw "withdrawn" "disputed"))
-                  :withdraw withdraw})
+    (append!* s (compose/event-for s nil {:verb :dispute :ticket id :path (parse-key k)
+                                          :reason (or (:reason opts) (if withdraw "withdrawn" "disputed"))
+                                          :withdraw withdraw}
+                                   (actor opts) (now))
               opts)
     (println "ok")))
 
@@ -205,9 +199,9 @@
     ;; by anything except what it is, and a replica's outbox learns of
     ;; the blob only from its own put-blob!
     (store/put-blob! s id hash bytes)
-    (append!* s (event/attach-artifact
-                 (cond-> {:ticket id :actor (actor opts) :at (now)
-                          :parents (dag/heads (store/events s id))
+    (append!* s (compose/event-for
+                 s nil
+                 {:verb :attach :ticket id
                           ;; `repro/` is the default because a support
                           ;; reproduction is the common case, but a guard
                           ;; matches on the artifact's path prefix, so any
@@ -215,11 +209,11 @@
                           ;; `sbom/`) says so with --as
                           :path (or (:as opts)
                                     (str "repro/" (.getName src)))
-                          :hash hash}
-                   ;; lineage is a CLAIM by the attacher (ADR 0014):
-                   ;; carried in the event body, disputable like any claim
-                   (:derived-from opts)
-                   (assoc :derived-from (:derived-from opts))))
+                  :hash hash
+                  ;; lineage is a CLAIM by the attacher (ADR 0014):
+                  ;; carried in the event body, disputable like any claim
+                  :derived-from (:derived-from opts)}
+                 (actor opts) (now))
               opts)
     (println "ok" hash)))
 
@@ -234,12 +228,9 @@
         text (str/join " " words)
         _ (when (str/blank? text)
             (die (str "a comment needs text: tik comment " ticket " <words…>")))
-        bytes (.getBytes ^String text "UTF-8")
+        bytes (compose/comment-bytes text)
         hash (canonical/address-of-bytes bytes)]
     (store/put-blob! s id hash bytes)
-    (append!* s (event/attach-artifact
-                 {:ticket id :actor (actor opts) :at at
-                  :parents (dag/heads (store/events s id))
-                  :path (str "comment/" at) :hash hash})
+    (append!* s (compose/event-for s nil {:verb :comment :ticket id :text text} (actor opts) at)
               opts)
     (println "ok" hash)))

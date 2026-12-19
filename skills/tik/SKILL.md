@@ -640,6 +640,29 @@ which admits exactly the actions its actor may take on a ticket right now.
   derived from, so you can fetch those heads and check the stage
   yourself. An unknown ticket is a `404`, a bad selector a `400` with
   the lens's words, no assertion a `401`.
+- The same server composes a write for you to sign: `POST prepare`
+  with `{"intent" "<EDN>"}` answers `{"ticket" "id" "event"}`, the
+  canonical bytes the matching CLI verb would append, by the actor the
+  assertion proves, at the server's time, with the ticket's heads as
+  parents. It stores nothing. An intent names a verb and its arguments:
+  `{:verb :set :ticket #uuid "…" :path [:k] :raw "text"}`, `:retract`
+  and `:dispute` with `:path` and `:reason`, `:attest` with `:claim`
+  and an optional `:body` map, `:attach` with `:path` and `:hash`,
+  `:comment` with `:text`, and `:new` with a `:ticket` id you choose,
+  `:process`, `:process-hash` and `:title`. Put the blob of an attach
+  or a comment first (`PUT blob/<ticket>/<hash>`); add `:gated true`
+  to a set or attest to be held to the frontier as `tik agent` is.
+  Before you sign, check the bytes against the intent
+  (`tik.prepare/refusal`): they must be canonical and name your
+  ticket, actor, event type, path, value, artifact and definition, at
+  a time within 60 seconds of your clock. Sign only bytes that pass,
+  then `POST submit` them with the signature.
+- `PUT definitions/<hash>` with `{"bytes" … "signatures" [{"name"
+  "<hash>.csig.<fingerprint>" "bytes" …}]}` publishes a definition:
+  stored only when the bytes are the canonical definition hashing to
+  `<hash>` and every signature verifies under `tik-process` for a key
+  the store's `actors` registers; otherwise a `400` or `403` and
+  nothing written.
 - A server limits each source address, each actor and each store. A
   `429` names `limit/address-requests`, `limit/actor-requests` or
   `limit/actor-bytes` and carries `Retry-After` in seconds: nothing ran,
