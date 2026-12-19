@@ -1,0 +1,109 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta content="metio.wtf" name=author><meta content="tik" name=subject><meta content="a process system, not a ticket system: stage is derived, never stored" name=description><meta name=viewport content="width=device-width,initial-scale=1"><meta property="og:site_name" content="tik"><meta property="og:title" content="A polling bridge commits exactly the files it wrote to a git-backed store, and a hint may name the facts a subscriber asked about · tik"><meta property="og:description" content="a process system, not a ticket system: stage is derived, never stored"><meta property="og:type" content="article"><meta property="og:url" content="https://tik.projects.metio.wtf/decisions/0049-a-bridge-commits-what-it-wrote-and-a-hint-may-name-changed-facts/"><meta property="og:locale" content="en"><meta property="og:image" content="https://tik.projects.metio.wtf/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="A polling bridge commits exactly the files it wrote to a git-backed store, and a hint may name the facts a subscriber asked about · tik"><meta name=twitter:description content="a process system, not a ticket system: stage is derived, never stored"><meta name=twitter:image content="https://tik.projects.metio.wtf/og-image.png"><meta name=fediverse:creator content="@sebhoss@mastodon.online"><script type=application/ld+json>{"@context":"https://schema.org","@type":"TechArticle","author":{"@type":"Organization","name":"metio.wtf"},"dateModified":"2026-12-11T05:34:19+01:00","datePublished":"2026-12-04T00:00:00Z","headline":"A polling bridge commits exactly the files it wrote to a git-backed store, and a hint may name the facts a subscriber asked about","isPartOf":{"@type":"WebSite","name":"tik","url":"https://tik.projects.metio.wtf/"},"mainEntityOfPage":"https://tik.projects.metio.wtf/decisions/0049-a-bridge-commits-what-it-wrote-and-a-hint-may-name-changed-facts/","url":"https://tik.projects.metio.wtf/decisions/0049-a-bridge-commits-what-it-wrote-and-a-hint-may-name-changed-facts/"}</script><script type=application/ld+json>{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://tik.projects.metio.wtf/","name":"Home","position":1},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/","name":"Decisions","position":2},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/0049-a-bridge-commits-what-it-wrote-and-a-hint-may-name-changed-facts/","name":"A polling bridge commits exactly the files it wrote to a git-backed store, and a hint may name the facts a subscriber asked about","position":3}]}</script><link href=https://tik.projects.metio.wtf/decisions/0049-a-bridge-commits-what-it-wrote-and-a-hint-may-name-changed-facts/ rel=canonical><link href=https://tik.projects.metio.wtf/atom.xml rel=alternate title="tik Atom" type=application/atom+xml><link href=https://tik.projects.metio.wtf/index.xml rel=alternate title="tik RSS" type=application/rss+xml><link href=https://tik.projects.metio.wtf/sitemap.xml rel=sitemap title="tik Sitemap" type=application/xml><link rel=author href=https://tik.projects.metio.wtf/humans.txt><link rel=alternate type=application/rdf+xml title=FOAF href=https://tik.projects.metio.wtf/foaf.rdf><link rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><link rel=icon href=https://tik.projects.metio.wtf/favicon.svg type=image/svg+xml><link rel=icon href=https://tik.projects.metio.wtf/favicon.ico sizes="48x48 32x32 16x16"><link rel=apple-touch-icon href=https://tik.projects.metio.wtf/apple-touch-icon.png><link href=https://tik.projects.metio.wtf/css/mobile.min.3e90c3f57209c53d17ddb88c757fb53a631191dbb9604fc0c1df0e92830dd82f7b53d24c250e74277ac903bff84f10ebe3340ea268a742d22916b54bbaeee5c4.css integrity="sha512-PpDD9XIJxT0X3biMdX+1OmMRkdu5YE/Awd8OkoMN2C97U9JMJQ50J3rJA7/4TxDr4zQOominQtIpFrVLuu7lxA==" media="screen and (max-width: 800px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/tablet.min.c9f3bed58b081cc4a4235c7fd12d5984ece257a9d4984e90926e4fbdd5039e31ba30113f8f63ab11d824e9ed7b11a2da6c3d79c4d88d9f26aec63fb53a36d7ab.css integrity="sha512-yfO+1YsIHMSkI1x/0S1ZhOziV6nUmE6Qkm5PvdUDnjG6MBE/j2OrEdgk6e17EaLabD15xNiNnyauxj+1OjbXqw==" media="screen and (min-width: 801px) and (max-width: 1199px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/desktop.min.9ddce84fa850d6b633e1d96f2cc406b2d606b20676ac02aa8e3d2cf920c0f705591f860b1e2d012784611d71687cb406a6ef6d11ae134e65f0cf8111418e2457.css integrity="sha512-ndzoT6hQ1rYz4dlvLMQGstYGsgZ2rAKqjj0s+SDA9wVZH4YLHi0BJ4RhHXFofLQGpu9tEa4TTmXwz4ERQY4kVw==" media="screen and (min-width: 1200px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/darkmode.min.c280ed569698d79b60e8054c444654532d79b5d4805c6744203be028828d1d90dfc58bcc909f6e503630f25c8fa642174433f2357ef2930c896f4911570143eb.css integrity="sha512-woDtVpaY15tg6AVMREZUUy15tdSAXGdEIDvgKIKNHZDfxYvMkJ9uUDYw8lyPpkIXRDPyNX7ykwyJb0kRVwFD6w==" media="screen and (prefers-color-scheme: dark)" rel=stylesheet><title>tik &ndash; A polling bridge commits exactly the files it wrote to a git-backed store, and a hint may name the facts a subscriber asked about</title></head><body id=site><header id=header><a id=logolink href=https://tik.projects.metio.wtf/ title=tik><img id=logo src=https://tik.projects.metio.wtf/images/logo.svg alt="tik logo" width=40 height=40></a><h1 id=projectname><a id=rootlink href=https://tik.projects.metio.wtf/>tik</a>
+<a href=https://tik.projects.metio.wtf/sitemap/ title="show me all pages" id=sitemaplink><img class=svgimg src=https://tik.projects.metio.wtf/images/sitemap.svg alt=sitemap width=30 height=30></a></h1><span id=actions><a href=https://github.com/metio/tik id=github title="want some code?"><img class=svgimg src=https://tik.projects.metio.wtf/images/github.svg alt=github width=32 height=32>
+</a><a href=https://tik.projects.metio.wtf/atom.xml id=newsfeed title="get notified about updates"><img class=svgimg src=https://tik.projects.metio.wtf/images/rss.svg alt=newsfeed width=32 height=32></a></span></header><nav id=navigation><ul><h3 class="mobileonly menutitle">Links</h3><li class=mobileonly><a href=https://tik.projects.metio.wtf/>Home</a></li><li class=mobileonly><a href=https://github.com/metio/tik>See some code at GitHub</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/atom.xml>Subscribe to the Atom feed</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/sitemap/>See all pages at the sitemap</a></li><hr class="mobileonly menudivider"><h3 class="mobile-and-tablet menutitle">Navigation</h3><li><a href=/get-started/>Get started</a><ul><li><a href=/get-started/install/>Install</a></li><li><a href=/get-started/guide/>Five-minute guide</a></li></ul></li><li><a href=/concepts/>Concepts</a><ul><li><a href=/concepts/derived-beats-declared/>Derived beats declared</a></li><li><a href=/concepts/events-and-facts/>Events and facts</a></li><li><a href=/concepts/stages/>Stages</a></li><li><a href=/concepts/guards/>Guards</a></li><li><a href=/concepts/explain/>Explain</a></li><li><a href=/concepts/replication/>Replication</a></li><li><a href=/concepts/event-log/>The event log</a></li><li><a href=/concepts/witness/>Witnessing</a></li></ul></li><li><a href=/cli/>CLI</a><ul><li><a href=/cli/recording-work/>Recording work</a></li><li><a href=/cli/reading-a-store/>Reading a store</a></li><li><a href=/cli/administration/>Store administration</a></li></ul></li><li><a href=/authoring/>Authoring processes</a><ul><li><a href=/authoring/writing-a-definition/>Writing a definition</a></li><li><a href=/authoring/lint-simulate-test/>Lint, simulate, test</a></li><li><a href=/authoring/roles-and-authority/>Roles and authority</a></li></ul></li><li><a href=/processes/>Processes</a></li><li><a href=/evidence/>Evidence</a><ul><li><a href=/evidence/bundle-format/>Bundle format</a></li><li><a href=/evidence/re-deriving/>Re-deriving a bundle</a></li><li><a href=/evidence/slsa/>SLSA, said honestly</a></li></ul></li><li><a href=/integrations/>Integrations</a><ul><li><a href=/integrations/claude-code/>Claude Code skill</a></li><li><a href=/integrations/mcp-server/>MCP server</a></li></ul></li><li><a href=/runbooks/>Runbooks</a></li><li><a href=/decisions/>Decisions</a></li><li><a href=/contributing/>Contributing</a></li></ul></nav><main id=content><div id=post-content><h1 id=adr-0049-a-bridge-commits-what-it-wrote-and-a-hint-may-name-changed-facts>ADR 0049: A bridge commits what it wrote, and a hint may name changed facts</h1><h2 id=decision>Decision</h2><p>Proposed on 2026-12-03 and accepted on 2026-12-04, once its
+implementation had merged as 07f9888 under ticket 80097d00 of the metio
+store and the maintainer had approved that ticket&rsquo;s review. The commit
+lives in <code>tik.commit-plan</code> and <code>tik.bridge-commit</code>, wired in
+<code>tik.bridge-sync</code>; the hints are changes to <code>tik.notify</code> and
+<code>tik.notifier</code>. It closes two gaps that kept agents polling GitHub after ADR 0045:
+the facts a bridge writes reached other clones of a git-backed store only
+when somebody committed them by hand, and a waiter on a fact that moves no
+stage (a pull request leaving the merge queue) was never woken. Each
+choice names the alternatives, ranked by security first, then
+extensibility and re-use, then performance. Both pieces stay where ADR
+0048 puts them: the commit with the bridges in the CLI module, the hints
+in the notifier, a server module.</p><h3 id=bridge-commits>Bridge commits</h3><p><strong>A polling bridge whose config has a <code>:git</code> block commits, at the end of
+its sweep, exactly the files it wrote, under the store&rsquo;s flock, and with
+<code>:push true</code> rebases onto the remote branch and pushes.</strong></p><ol><li><strong>Only what it wrote.</strong> The sweep&rsquo;s store is wrapped in a recording
+store that passes every call on and notes each event, sidecar and
+pinned definition it writes. Those paths are the only candidates, and
+every candidate must match the exact shape of such a file
+(<code>tickets/&lt;id>/events/sha256-&lt;hex>.edn</code>, a <code>.sig.</code>/<code>.pqsig.</code>/
+<code>.witness.</code>/<code>.pqwitness.</code> sidecar of one, <code>processes/by-hash/ sha256-&lt;hex>.edn</code>). They are staged by name and committed with
+<code>git commit --only --signoff</code>, so an untracked file another agent left is never
+staged and a change somebody else staged stays staged and out of the
+commit. Declined: <code>git add -A tickets/</code>, or committing what <code>git status</code> shows. Both would commit an agent&rsquo;s half-done work under the
+bridge&rsquo;s name, and a bridge is an actor whose writes must stay its own.</li><li><strong>The store&rsquo;s lock, as flock(2).</strong> The steps run while a child
+<code>flock --exclusive --timeout N &lt;git-dir>/&lt;lock> sh -c 'echo locked && exec sleep …'</code> holds the lock, the same lock the store&rsquo;s scripts take with <code>flock</code>,
+so a bridge never commits, fetches or rebases inside an agent&rsquo;s commit.
+Declined: a JVM <code>FileChannel.lock</code>, which on Linux is an fcntl lock
+that flock(2) does not see, so it would exclude nothing. The holder&rsquo;s
+death, or ours, releases the lock.
+Amended on 2026-12-11 under ticket b4308894 of the metio store: a host
+without the <code>flock</code> program, macOS among them, takes the lock as a
+<code>FileChannel</code> lock on the same file, held by the bridge&rsquo;s own process,
+instead of failing every commit. On macOS that lock and flock(2)
+exclude each other (checked with Perl&rsquo;s <code>flock</code> against an fcntl lock
+on macOS 27.2.1), so the store&rsquo;s scripts are still waited for; on Linux
+they do not, so <code>flock</code> stays the lock wherever it is installed. Threads
+of one process take turns before taking the file lock, which the JVM
+grants a process only once.</li><li><strong>Nothing is lost, nothing blocks.</strong> A lock not free in time, or a
+branch other than <code>:branch</code>, defers the commit; the paths go to a
+pending list beside the bridge cursors, outside the store, and the
+next sweep commits them. Paths read back from that list are checked
+against the same shapes, so a tampered list names nothing else, and
+paths whose file is gone are dropped. One commit names at most
+<code>:max-paths</code> files (2000 by default); the rest stay pending. A
+failed push leaves the commit on the branch; the next sweep pushes
+whenever the branch is ahead of the remote, also when it wrote
+nothing. A working tree with tracked changes that are not the bridge&rsquo;s
+defers the push instead of stashing somebody else&rsquo;s work. A failed
+commit or push counts as an error (exit 1, so a unit&rsquo;s <code>OnFailure</code>
+fires); a deferral does not.</li><li><strong>Opt-in, in the bridge config.</strong> Without <code>:git</code> nothing changes, so
+a store without git, without a remote, or kept in SQLite works as
+before; a SQLite store refuses the block. <code>:remote</code>, <code>:branch</code> and
+<code>:lock</code> must be plain names, so the config cannot point a push at a
+URL or the lock outside the git directory. Declined: a store-wide
+<code>git.edn</code>. The bridge config already sits in the store root, is the
+file a bridge reads, and lets one store commit from one bridge and not
+another. Declined: committing from the backend after a pipeline. The
+backend would have to tell the bridge&rsquo;s files from everybody else&rsquo;s
+without the record the bridge itself keeps.</li><li><strong>One step for the API bridges.</strong> <code>bridge github</code>, <code>gitlab</code>,
+<code>redmine</code> and <code>odoo</code> share it through <code>tik.bridge-sync/bridge-store</code>.
+The GitHub webhook server commits nothing, so it records nothing. The
+mail bridges (<code>email</code>, <code>imap</code>, <code>pop3</code>, <code>pimdir</code>) do not read a <code>:git</code>
+block and commit nothing.</li></ol><h3 id=fact-hints>Fact hints</h3><p><strong>A subscriber may name fact paths (<code>tik notify watch --facts merge.queue,merge.commit</code>, <code>"facts": [...]</code> in the subscribe request,
+<code>:facts</code> on a configured sink). It then also receives a hint when one of
+those facts changes without a stage change, and such a hint names the
+changed paths among those it asked for in <code>"facts"</code>.</strong></p><ol><li><strong>Names, never values.</strong> ADR 0040 keeps fact values out of a hint, and
+this keeps it so. The notifier tracks a digest of each fact&rsquo;s status
+and value per ticket, in its cursor, and a diff names the paths whose
+digest moved: assertion, change, retraction, dispute or conflict.
+Declined: carrying the new values, for the reason ADR 0040 point 1
+gives.</li><li><strong>Verified only.</strong> Fact changes ride on the same observation as stage
+changes: an observation that fails verification yields no diff and
+keeps the last verified digests, so an unsigned or forged event wakes
+nobody, and a later signed event on a ticket that still holds an
+unsigned one stays refused.</li><li><strong>Backwards compatible on the wire.</strong> A subscriber that names no facts
+gets exactly the hints it got before, with the same six keys; a hint
+whose stages did not move never reaches it. A notifier that routes
+facts names them in its <code>subscribed</code> answer, and <code>tik notify watch --facts</code> refuses an answer without them, so a new client never waits
+silently on an old notifier. An old client never sends <code>facts</code>. A
+cursor entry written before facts were tracked records them on its
+next change and names none, so an upgrade does not announce every
+fact of every ticket.</li><li><strong>Bounded and inert.</strong> A subscription names at most 32 paths of
+letters, digits and <code>_+?!-</code> joined by dots, at most 128 characters
+each; a hint only ever names such a path, so a fact name cannot forge
+a JSON line or reorder a terminal. A path covers the paths below it
+(<code>merge</code> covers <code>merge.queue</code>), never a prefix of a segment. Within a
+coalescing window, the changed paths are unioned.</li><li><strong>Declined: a separate hint kind.</strong> A <code>"kind": "facts"</code> message would
+reach old clients as an unknown hint, and a stage change that also
+changed a named fact would arrive as two hints. One hint with an
+optional key keeps one message per ticket per window.</li></ol><h2 id=consequences>Consequences</h2><ul><li>A store with <code>:git {:push true}</code> in its bridge config needs the
+bridge&rsquo;s environment to reach the remote and to sign commits the way
+its git config asks; otherwise every commit or push fails and the
+sweep exits 1 until it can.</li><li>An agent can wait on <code>tik notify watch --facts merge.queue</code> instead of
+asking GitHub whether a pull request left the merge queue, once a probe
+records that as a fact.</li><li>A rebase can still fail when another clone pushed files that sit
+untracked in this working tree; the push then fails, is reported, and is
+retried each sweep until somebody commits or removes those files.</li><li>A fact flipped and flipped back inside one coalescing window is still
+named as changed. Receivers re-derive, so the cost is one look.</li></ul><p class=subtitle><a href=https://github.com/metio/tik/commits/main/kb/decisions/0049-a-bridge-commits-what-it-wrote-and-a-hint-may-name-changed-facts.md>see history</a>
+&#183;
+<a href=https://github.com/metio/tik/edit/main/kb/decisions/0049-a-bridge-commits-what-it-wrote-and-a-hint-may-name-changed-facts.md>edit this page</a></p></div></main><footer id=footer><p xmlns:dct=http://purl.org/dc/terms/ xmlns:vcard=http://www.w3.org/2001/vcard-rdf/3.0#><a rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><img src=https://tik.projects.metio.wtf/images/cc0.png style=border-style:none alt=CC0-1.0 width=88px height=31px></a><br>To the extent possible under law,
+<a rel=dct:publisher href=https://tik.projects.metio.wtf/><span property="dct:title">metio.wtf</span>
+</a>has waived all copyright and related or neighboring rights to
+<span property="dct:title">tik.projects.metio.wtf</span>.
+This work is published from:
+<span property="vcard:Country" datatype="dct:ISO3166" content="EN" about="https://tik.projects.metio.wtf/">Germany</span></p><p id=footer-llms>For LLMs:
+<a href=https://tik.projects.metio.wtf/llms.txt>llms.txt</a> &#183;
+<a href=https://tik.projects.metio.wtf/llms-full.txt>llms-full.txt</a></p></footer></body></html>

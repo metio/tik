@@ -1,0 +1,309 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta content="metio.wtf" name=author><meta content="tik" name=subject><meta content="a process system, not a ticket system: stage is derived, never stored" name=description><meta name=viewport content="width=device-width,initial-scale=1"><meta property="og:site_name" content="tik"><meta property="og:title" content="A client in direct server mode keeps no ticket data, asks a trusted tik server for every read and derivation, and still signs every event it writes with its own key · tik"><meta property="og:description" content="a process system, not a ticket system: stage is derived, never stored"><meta property="og:type" content="article"><meta property="og:url" content="https://tik.projects.metio.wtf/decisions/0062-a-client-in-direct-server-mode-keeps-no-ticket-data-and-trusts-the-servers-derivation/"><meta property="og:locale" content="en"><meta property="og:image" content="https://tik.projects.metio.wtf/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="A client in direct server mode keeps no ticket data, asks a trusted tik server for every read and derivation, and still signs every event it writes with its own key · tik"><meta name=twitter:description content="a process system, not a ticket system: stage is derived, never stored"><meta name=twitter:image content="https://tik.projects.metio.wtf/og-image.png"><meta name=fediverse:creator content="@sebhoss@mastodon.online"><script type=application/ld+json>{"@context":"https://schema.org","@type":"TechArticle","author":{"@type":"Organization","name":"metio.wtf"},"dateModified":"2026-12-18T12:15:37+01:00","datePublished":"2026-12-18T00:00:00Z","headline":"A client in direct server mode keeps no ticket data, asks a trusted tik server for every read and derivation, and still signs every event it writes with its own key","isPartOf":{"@type":"WebSite","name":"tik","url":"https://tik.projects.metio.wtf/"},"mainEntityOfPage":"https://tik.projects.metio.wtf/decisions/0062-a-client-in-direct-server-mode-keeps-no-ticket-data-and-trusts-the-servers-derivation/","url":"https://tik.projects.metio.wtf/decisions/0062-a-client-in-direct-server-mode-keeps-no-ticket-data-and-trusts-the-servers-derivation/"}</script><script type=application/ld+json>{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://tik.projects.metio.wtf/","name":"Home","position":1},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/","name":"Decisions","position":2},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/0062-a-client-in-direct-server-mode-keeps-no-ticket-data-and-trusts-the-servers-derivation/","name":"A client in direct server mode keeps no ticket data, asks a trusted tik server for every read and derivation, and still signs every event it writes with its own key","position":3}]}</script><link href=https://tik.projects.metio.wtf/decisions/0062-a-client-in-direct-server-mode-keeps-no-ticket-data-and-trusts-the-servers-derivation/ rel=canonical><link href=https://tik.projects.metio.wtf/atom.xml rel=alternate title="tik Atom" type=application/atom+xml><link href=https://tik.projects.metio.wtf/index.xml rel=alternate title="tik RSS" type=application/rss+xml><link href=https://tik.projects.metio.wtf/sitemap.xml rel=sitemap title="tik Sitemap" type=application/xml><link rel=author href=https://tik.projects.metio.wtf/humans.txt><link rel=alternate type=application/rdf+xml title=FOAF href=https://tik.projects.metio.wtf/foaf.rdf><link rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><link rel=icon href=https://tik.projects.metio.wtf/favicon.svg type=image/svg+xml><link rel=icon href=https://tik.projects.metio.wtf/favicon.ico sizes="48x48 32x32 16x16"><link rel=apple-touch-icon href=https://tik.projects.metio.wtf/apple-touch-icon.png><link href=https://tik.projects.metio.wtf/css/mobile.min.3e90c3f57209c53d17ddb88c757fb53a631191dbb9604fc0c1df0e92830dd82f7b53d24c250e74277ac903bff84f10ebe3340ea268a742d22916b54bbaeee5c4.css integrity="sha512-PpDD9XIJxT0X3biMdX+1OmMRkdu5YE/Awd8OkoMN2C97U9JMJQ50J3rJA7/4TxDr4zQOominQtIpFrVLuu7lxA==" media="screen and (max-width: 800px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/tablet.min.c9f3bed58b081cc4a4235c7fd12d5984ece257a9d4984e90926e4fbdd5039e31ba30113f8f63ab11d824e9ed7b11a2da6c3d79c4d88d9f26aec63fb53a36d7ab.css integrity="sha512-yfO+1YsIHMSkI1x/0S1ZhOziV6nUmE6Qkm5PvdUDnjG6MBE/j2OrEdgk6e17EaLabD15xNiNnyauxj+1OjbXqw==" media="screen and (min-width: 801px) and (max-width: 1199px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/desktop.min.9ddce84fa850d6b633e1d96f2cc406b2d606b20676ac02aa8e3d2cf920c0f705591f860b1e2d012784611d71687cb406a6ef6d11ae134e65f0cf8111418e2457.css integrity="sha512-ndzoT6hQ1rYz4dlvLMQGstYGsgZ2rAKqjj0s+SDA9wVZH4YLHi0BJ4RhHXFofLQGpu9tEa4TTmXwz4ERQY4kVw==" media="screen and (min-width: 1200px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/darkmode.min.c280ed569698d79b60e8054c444654532d79b5d4805c6744203be028828d1d90dfc58bcc909f6e503630f25c8fa642174433f2357ef2930c896f4911570143eb.css integrity="sha512-woDtVpaY15tg6AVMREZUUy15tdSAXGdEIDvgKIKNHZDfxYvMkJ9uUDYw8lyPpkIXRDPyNX7ykwyJb0kRVwFD6w==" media="screen and (prefers-color-scheme: dark)" rel=stylesheet><title>tik &ndash; A client in direct server mode keeps no ticket data, asks a trusted tik server for every read and derivation, and still signs every event it writes with its own key</title></head><body id=site><header id=header><a id=logolink href=https://tik.projects.metio.wtf/ title=tik><img id=logo src=https://tik.projects.metio.wtf/images/logo.svg alt="tik logo" width=40 height=40></a><h1 id=projectname><a id=rootlink href=https://tik.projects.metio.wtf/>tik</a>
+<a href=https://tik.projects.metio.wtf/sitemap/ title="show me all pages" id=sitemaplink><img class=svgimg src=https://tik.projects.metio.wtf/images/sitemap.svg alt=sitemap width=30 height=30></a></h1><span id=actions><a href=https://github.com/metio/tik id=github title="want some code?"><img class=svgimg src=https://tik.projects.metio.wtf/images/github.svg alt=github width=32 height=32>
+</a><a href=https://tik.projects.metio.wtf/atom.xml id=newsfeed title="get notified about updates"><img class=svgimg src=https://tik.projects.metio.wtf/images/rss.svg alt=newsfeed width=32 height=32></a></span></header><nav id=navigation><ul><h3 class="mobileonly menutitle">Links</h3><li class=mobileonly><a href=https://tik.projects.metio.wtf/>Home</a></li><li class=mobileonly><a href=https://github.com/metio/tik>See some code at GitHub</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/atom.xml>Subscribe to the Atom feed</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/sitemap/>See all pages at the sitemap</a></li><hr class="mobileonly menudivider"><h3 class="mobile-and-tablet menutitle">Navigation</h3><li><a href=/get-started/>Get started</a><ul><li><a href=/get-started/install/>Install</a></li><li><a href=/get-started/guide/>Five-minute guide</a></li></ul></li><li><a href=/concepts/>Concepts</a><ul><li><a href=/concepts/derived-beats-declared/>Derived beats declared</a></li><li><a href=/concepts/events-and-facts/>Events and facts</a></li><li><a href=/concepts/stages/>Stages</a></li><li><a href=/concepts/guards/>Guards</a></li><li><a href=/concepts/explain/>Explain</a></li><li><a href=/concepts/replication/>Replication</a></li><li><a href=/concepts/event-log/>The event log</a></li><li><a href=/concepts/witness/>Witnessing</a></li></ul></li><li><a href=/cli/>CLI</a><ul><li><a href=/cli/recording-work/>Recording work</a></li><li><a href=/cli/reading-a-store/>Reading a store</a></li><li><a href=/cli/administration/>Store administration</a></li></ul></li><li><a href=/authoring/>Authoring processes</a><ul><li><a href=/authoring/writing-a-definition/>Writing a definition</a></li><li><a href=/authoring/lint-simulate-test/>Lint, simulate, test</a></li><li><a href=/authoring/roles-and-authority/>Roles and authority</a></li></ul></li><li><a href=/processes/>Processes</a></li><li><a href=/evidence/>Evidence</a><ul><li><a href=/evidence/bundle-format/>Bundle format</a></li><li><a href=/evidence/re-deriving/>Re-deriving a bundle</a></li><li><a href=/evidence/slsa/>SLSA, said honestly</a></li></ul></li><li><a href=/integrations/>Integrations</a><ul><li><a href=/integrations/claude-code/>Claude Code skill</a></li><li><a href=/integrations/mcp-server/>MCP server</a></li></ul></li><li><a href=/runbooks/>Runbooks</a></li><li><a href=/decisions/>Decisions</a></li><li><a href=/contributing/>Contributing</a></li></ul></nav><main id=content><div id=post-content><h1 id=adr-0062-a-client-in-direct-server-mode-keeps-no-ticket-data-and-trusts-the-servers-derivation>ADR 0062: A client in direct server mode keeps no ticket data and trusts the server&rsquo;s derivation</h1><h2 id=decision>Decision</h2><p>Proposed on 2026-12-18 under ticket c7dc869e of the metio store. Not
+accepted and not implemented. It records the maintainer&rsquo;s decision of
+2026-12-18 (kajero 8c5817ff): the tik server on the Mac mini is the only
+store of the metio organisation, and every host of the home network
+talks to it directly, with no local replica and no sync, because the
+server runs on the maintainer&rsquo;s own hardware, network and account. It
+adds a second client mode beside ADR 0050&rsquo;s verified replica and keeps
+that replica as the default for every other organisation, which the
+research of ticket 204d4809 (kajero 196e95ea) left as an organisation&rsquo;s
+choice. It was written against tik origin/main 1271767. Each choice
+names the alternatives, ranked by security first, then extensibility
+and re-use, then performance; what this record could not check is
+listed under &ldquo;Unverified&rdquo;.</p><p><strong>A store entry in <code>stores.edn</code> may say <code>:mode :direct</code>. A client in
+that mode keeps no events, sidecars, definitions, outbox, heads or
+derivation cache of the store on disk. Every verb is one or a few
+authenticated requests to the server: reads and lenses return the
+server&rsquo;s derivation, and a write is composed by the server
+(<code>prepare</code>), checked against the caller&rsquo;s intent and signed on the
+client with the actor&rsquo;s own key, then admitted by the server
+(<code>submit</code>) through the same gate a replica&rsquo;s submit passes. The server
+never signs for an actor. When the server cannot be reached, every verb
+fails with a refusal that names the server, and nothing is queued. The
+git repository <code>metio/tik-store</code> becomes the server&rsquo;s export and
+backup, which nobody writes and no client reads.</strong></p><h3 id=1-naming-the-server-and-choosing-the-mode>1. Naming the server and choosing the mode</h3><p><strong>Direct mode is a property of one store entry in the host&rsquo;s store
+registry (<code>tik.store-registry</code>), chosen by whoever writes that file:</strong></p><div class=highlight><pre tabindex=0 class=chroma><code class=language-clojure data-lang=clojure><span class=line><span class=cl><span class=p>{</span><span class=ss>:stores</span>
+</span></span><span class=line><span class=cl> <span class=p>{</span><span class=ss>:metio</span> <span class=p>{</span><span class=ss>:url</span> <span class=s>&#34;https://mini.home.arpa:7443/s/metio&#34;</span>
+</span></span><span class=line><span class=cl>          <span class=ss>:mode</span> <span class=ss>:direct</span>
+</span></span><span class=line><span class=cl>          <span class=ss>:org</span> <span class=s>&#34;metio&#34;</span>
+</span></span><span class=line><span class=cl>          <span class=ss>:actor</span> <span class=s>&#34;seb&#34;</span>
+</span></span><span class=line><span class=cl>          <span class=ss>:key</span> <span class=p>{</span><span class=ss>:command</span> <span class=p>[</span><span class=s>&#34;pasejo&#34;</span> <span class=s>&#34;secret&#34;</span> <span class=s>&#34;show&#34;</span> <span class=s>&#34;tik/metio/seb&#34;</span><span class=p>]}}}}</span>
+</span></span></code></pre></div><ul><li><code>:url</code> keeps its meaning: the server and the store path <code>/s/&lt;store></code>
+of ADR 0041, and the origin every connection assertion names. Off
+loopback it must be <code>https</code>, which ADR 0057 requires of the listener
+and ADR 0050 part 1 of the client. The host name above is a
+placeholder; the mini&rsquo;s name on the home network is unverified.</li><li><code>:mode</code> is <code>:replica</code> (the default, ADR 0050) or <code>:direct</code>. An entry
+without <code>:mode</code> behaves as today, so no host changes mode by
+upgrading tik.</li><li><code>tik --store metio</code> and <code>TIK_STORE=metio</code> select the entry as they do
+now (<code>selected-name</code>, <code>cli/tik/store_registry.clj</code>). <code>TIK_ROOT</code> set
+to a URL keeps naming a replica; direct mode is reachable only through
+a registry entry, so the mode a script runs in is written down in one
+reviewable file and never inferred from the shape of a variable.</li><li><code>TIK_ROOT</code> set to a directory, and the upward directory walk, still
+open a local store. A host in direct mode that also holds a checkout
+of the git export must not run <code>tik</code> inside it: the walk would find
+<code>tickets/</code> there and act on a stale copy. Section 6 removes those
+checkouts from the hosts that work tickets.</li></ul><p>Ranked alternatives:</p><ol><li><strong>Chosen: <code>:mode :direct</code> on a registry entry.</strong> The choice sits in a
+file the user controls, beside the actor and key it applies to, and
+one host can keep a replica of one store and talk directly to
+another.</li><li><strong>A server-published policy that tells clients which mode to run</strong>,
+the <code>storage-policy.edn</code> the research proposed (kajero 9be6b52c).
+It is what an organisation needs once it must bound what its
+members&rsquo; devices hold. metio has one maintainer who writes every
+registry, so the policy adds a trust input and a migration path
+without a reader who needs it. Deferred to the record that makes
+client storage configurable for other organisations; the mode name
+<code>:direct</code> is the <code>none</code> mode of that research, so the two compose.</li><li><strong>A URL scheme of its own (<code>tik+direct://…</code>) in <code>TIK_ROOT</code>.</strong> It
+keeps scripts that set only <code>TIK_ROOT</code> working, but a mode hidden in
+a URL is easy to change by accident and has nowhere to keep the key
+and actor. Declined.</li></ol><h3 id=2-authentication-and-signing>2. Authentication and signing</h3><p><strong>Every request carries the connection assertion of ADR 0038
+(<code>tik.mcp-auth</code>), signed by the actor&rsquo;s key on the client and verified
+by the server against the store&rsquo;s actors, exactly as the sync API
+checks it today (<code>cli/tik/sync_server.clj</code>). Every event and sidecar is
+signed on the client with the actor&rsquo;s key, as ADR 0055 requires, and the
+server stores only what passes the admission of ADR 0050 part 3
+(<code>tik.admit</code>). The server holds no key that any actor&rsquo;s events verify
+under.</strong></p><ul><li>The key spec of the registry entry signs both the assertion and the
+events, as it does for a replica today. Once ADR 0059 is accepted, an
+agent session signs both with its delegated short-lived key instead,
+and nothing in this record changes.</li><li>Reads are authenticated too. ADR 0057 answers nothing off loopback
+without an assertion or a passkey session, and in direct mode every
+board, inbox and explanation a host shows comes through that door.</li><li>The server derives what an actor may do from that actor&rsquo;s identity
+only. <code>next</code> and <code>agent actions</code> answer for the actor the assertion
+proved, never for an actor named in the request, so one actor cannot
+read another&rsquo;s inbox through the API by naming it.</li><li>Trusting the server means trusting what it reads, derives and
+serves. It never means letting it act for an actor: a stolen or
+compromised server can misstate a stage, but every event it could add
+on its own would fail signature verification wherever the store is
+verified, including the git export (section 7).</li></ul><p>Ranked alternatives:</p><ol><li><strong>Chosen: the client signs, the server verifies and gates.</strong> It is
+ADR 0038 and ADR 0050 part 3 unchanged.</li><li><strong>The server signs on the caller&rsquo;s behalf after authenticating it</strong>,
+as the MCP server did before ADR 0038. Every signature would prove
+only that the server agreed; it is the custody ADR 0038 removed.
+Declined.</li><li><strong>The verb runs on the server over SSH (<code>ssh mini tik …</code>).</strong> It is
+the least code, but the actor&rsquo;s key would have to be on the mini or
+reachable from it; SSH agent forwarding cannot carry the composite
+ML-DSA-87 key of ADR 0055. Declined.</li></ol><h3 id=3-how-every-verb-maps-onto-the-server>3. How every verb maps onto the server</h3><p><strong>A direct-mode verb calls the server&rsquo;s API at the level of the verb, so
+each command costs one request, or two for a write. The client opens no
+EventStore at all: the verbs that read <code>(root)</code> today (45 call sites at
+cd406e4b, counted in ADR 0050 part 1) take a separate direct-mode path
+in porcelain, <code>tik.direct</code>, and the kernel is not touched.</strong></p><p>The table names the endpoint each verb uses below <code>/s/&lt;store>/v1/</code>.
+<strong>New</strong> marks an endpoint the server must add; the rest exist on 1271767
+(<code>cli/tik/sync_server.clj</code>).</p><table><thead><tr><th>Verb</th><th>Request</th><th>What the client gets or sends</th></tr></thead><tbody><tr><td><code>ls</code>, <code>ls --where …</code>, <code>board</code></td><td><strong>new</strong> <code>GET tickets?where=&lt;selector>&amp;all=&lt;bool></code></td><td>the derived rows of <code>tik ls --edn</code>, filtered on the server</td></tr><tr><td><code>next</code></td><td><strong>new</strong> <code>GET next</code></td><td>the caller&rsquo;s inbox, derived for the proven actor</td></tr><tr><td><code>status &lt;id></code>, <code>explain &lt;id></code></td><td><strong>new</strong> <code>GET status/&lt;id></code>, <code>GET explain/&lt;id></code></td><td>the EDN <code>tik status</code> and <code>tik explain --edn</code> print</td></tr><tr><td><code>log &lt;id></code></td><td><strong>new</strong> <code>GET log/&lt;id></code></td><td>the evidence timeline of the evolve fold, rendered on the client</td></tr><tr><td><code>show &lt;process> [&lt;id>]</code></td><td><code>GET definitions</code>, and <code>GET status/&lt;id></code> with an id</td><td>the definition drawn on the client, with the ticket&rsquo;s reached stages over it</td></tr><tr><td><code>agent actions &lt;id></code></td><td><strong>new</strong> <code>GET actions/&lt;id></code></td><td>the frontier for the proven actor</td></tr><tr><td><code>set</code>, <code>agent set</code>, <code>attest</code>, <code>agent attest</code>, <code>comment</code>, <code>attach</code></td><td><strong>new</strong> <code>POST prepare</code>, then <code>POST submit</code></td><td>the event bytes to sign; then the event and its sidecars; a blob goes first through <code>PUT blob/&lt;ticket>/&lt;hash></code></td></tr><tr><td><code>new &lt;process></code></td><td><strong>new</strong> <code>POST prepare</code> with <code>:create</code>, then <code>POST submit</code></td><td>as above, the create event pinning a published definition (ADR 0054)</td></tr><tr><td><code>probe &lt;id></code></td><td><code>GET status/&lt;id></code> and <code>GET definitions</code>, then <code>prepare</code>/<code>submit</code> per changed fact</td><td>the probe command runs on the client, in the client&rsquo;s checkout of the ticket&rsquo;s repository</td></tr><tr><td><code>review</code></td><td><strong>new</strong> <code>GET next?waiting=self</code>, then <code>prepare</code>/<code>submit</code> per event</td><td>what waits on the caller alone, then one signed batch</td></tr><tr><td><code>sign</code> (the caller&rsquo;s own unsigned events)</td><td><strong>new</strong> <code>GET unsigned?actor=self</code>, then <code>POST submit</code> of sidecars</td><td>the bytes of the caller&rsquo;s events missing a sidecar for this key</td></tr><tr><td><code>witness &lt;id></code></td><td><code>POST want</code> with no heads, then <code>POST submit</code> of the witness sidecars</td><td>the ticket&rsquo;s bytes, verified in memory before countersigning (part 4)</td></tr><tr><td><code>verify &lt;id></code></td><td><code>POST want</code> with no heads, <code>GET trust</code></td><td>the ticket&rsquo;s bytes, verified in memory and discarded (part 4)</td></tr><tr><td><code>verify</code> (whole store)</td><td>refused in direct mode</td><td>it is a job of the export host (section 7)</td></tr><tr><td><code>process sign</code>, <code>process publish</code></td><td><code>GET definitions</code>, then <strong>new</strong> <code>PUT definitions/&lt;hash></code> with the signature</td><td>the definition&rsquo;s bytes, signed on the client</td></tr><tr><td><code>lint</code>, <code>test</code>, <code>sim</code>, <code>keys</code>, <code>help</code></td><td>none</td><td>they read no store</td></tr><tr><td><code>clone</code>, <code>sync</code>, <code>outbox</code>, <code>remote trust</code></td><td>refused in direct mode</td><td>replica verbs, with nothing to act on</td></tr></tbody></table><p>What the server must add:</p><ul><li><strong>Derived reads</strong> (<code>tickets</code>, <code>next</code>, <code>status</code>, <code>explain</code>, <code>log</code>,
+<code>actions</code>, <code>unsigned</code>). They render the same functions the CLI runs
+today, from the warm derivation cache of ADR 0052, behind the
+assertion. The board routes <code>/tickets.edn</code> and <code>/explain/&lt;id>.edn</code> of
+<code>cli/tik/serve.clj</code> answer the same data without an assertion on
+loopback; they stay for the loopback board, and the API routes are new
+so that every direct-mode read is authenticated and limited by
+<code>tik.limits</code> as the sync API is.</li><li><strong>Each derived answer names what it was derived from</strong>: per ticket,
+the sorted head ids, the pinned definition&rsquo;s hash and the digest of
+the trust inputs. It costs a few hashes per row, and it gives
+<code>verify &lt;id></code> and a doubting reader a precise target: the same heads,
+fetched and derived locally, must give the same stage. It is a
+receipt, not authoritative state; a client never stores it.</li><li><strong><code>prepare</code> for every write verb.</strong> <code>tik prepare</code> composes gated
+intents only (<code>set</code> and <code>attest</code>, <code>cli/tik/submit.clj</code>); direct mode
+needs it for <code>new</code>, <code>comment</code>, <code>attach</code>, links and the open writes of
+people. The composition is the CLI&rsquo;s own: <code>prepare</code> runs the same
+functions <code>tik set</code> runs against a local store, with the server&rsquo;s
+current heads as parents.</li><li><strong><code>PUT definitions/&lt;hash></code></strong> for a definition and its publishing
+signature (ADR 0054), admitted only when the signature verifies for
+an actor the store registers.</li><li><strong>A switch that turns the replica sync API off for a store</strong>
+(<code>:sync-api false</code> in the backend&rsquo;s store entry). Once every metio host
+runs in direct mode, the server serves <code>heads</code>, <code>changes</code> and a
+whole-store <code>want</code> to nobody, so no stale replica can reappear. <code>want</code>
+of one ticket stays, for <code>verify</code> and <code>witness</code>.</li></ul><p>The MCP tools need nothing new. The server&rsquo;s <code>/mcp</code> runs on the server
+and already offers <code>tik_prepare</code> and <code>tik_submit</code> for clients that sign
+for themselves (<code>cli/tik/mcp.clj</code>); a local <code>tik mcp</code> over a direct-mode
+entry answers its reading tools from the derived-read API and its
+writing tools through <code>prepare</code> and <code>submit</code>, never with a key it
+holds for another actor.</p><p>Ranked alternatives:</p><ol><li><strong>Chosen: one request per verb, against derived-read and
+prepare/submit endpoints.</strong> It costs a round trip per command and no
+local state, and the server already holds every derivation warm.</li><li><strong>An ephemeral replica per command</strong>: fetch, verify and derive in
+memory, then discard (the research&rsquo;s <code>ephemeral</code> mode, kajero
+fe865f47). For a per-ticket verb it costs one <code>want</code> of the ticket
+and of the identity-registry tickets, and it keeps the stage
+self-verified. For <code>ls</code>, <code>next</code> and <code>tik-merge</code>&rsquo;s query it fetches
+the store, 277 MB for the metio replica on 2026-12-17 (kajero
+b07d3515). It also needs an in-memory EventStore, which does not
+exist: the SQLite store opens a new connection per call, so a
+<code>:memory:</code> database is empty on each, and definitions, trust inputs
+and blobs live as files beside it (the verifier&rsquo;s observation on
+kajero 9be6b52c). More secure for the stage verbs; declined as the
+rule because the maintainer&rsquo;s decision trusts the server&rsquo;s
+derivation, and kept for <code>verify</code> and <code>witness</code> (part 4).</li><li><strong>The EventStore protocol over HTTP, one request per method.</strong>
+ADR 0050 part 2 declined it: one <code>events</code> request per ticket for
+<code>ls</code>, and no method for the trust files, definitions and caches that
+verbs open under <code>(root)</code>. Declined again.</li></ol><h3 id=4-verbs-whose-meaning-is-verification>4. Verbs whose meaning is verification</h3><p><strong><code>verify &lt;id></code> and <code>witness &lt;id></code> fetch the ticket&rsquo;s bytes, their
+sidecars, its pinned definition and the identity-registry tickets into
+memory, verify them as a replica&rsquo;s pull does (bytes, canonical form,
+parents, signatures) and, for <code>witness</code>, derive locally before
+countersigning the head. Nothing is written to disk.</strong> A witness
+countersignature claims that its signer saw and checked a head; signing
+a head the server only described would make that claim false. <code>verify</code>
+is how a person who doubts the server checks one ticket on demand,
+against the receipt of section 3.</p><p>The trust inputs this check reads come from the same server, so it
+catches corruption and server bugs, not a server that lies on purpose.
+That is the threat the maintainer accepted. An organisation that does
+not accept it keeps the replica of ADR 0050, whose pins are what make
+local derivation worth more than the server&rsquo;s word.</p><p>This needs the in-memory store that alternative 2 of section 3 lacks,
+scoped to one ticket: a map from event id to bytes behind the
+EventStore protocol, with definitions and trust inputs held as values,
+not files.</p><h3 id=5-when-the-server-cannot-be-reached>5. When the server cannot be reached</h3><p><strong>Direct mode has no offline mode. A verb that cannot reach the server,
+cannot authenticate or is answered with a malformed response exits 69
+(<code>EX_UNAVAILABLE</code> of <code>sysexits.h</code>) and prints the server&rsquo;s URL and the
+reason; a refusal by the server keeps exit 3 and the server&rsquo;s reason.
+Nothing is queued, and no partly signed state is kept.</strong></p><ul><li>A write whose <code>submit</code> answer is lost is retried with the same bytes
+within the same command, a bounded number of times. A retry is
+harmless, because submit is idempotent by id and answers <code>present</code>
+for bytes it holds (ADR 0050 part 2). If every retry fails, the
+command exits 69 and says that the outcome is unknown; <code>tik status</code>
+shows whether the event landed. Running the command again composes a
+new event with new parents and a new <code>:event/at</code>, which asserts the
+same value again and derives as one fact (ADR 0011), so the worst
+outcome of a blind retry is a duplicate assertion in the log.</li><li>A command never falls back to a replica or a checkout it finds on
+disk. Today a replica that cannot pull warns &ldquo;working offline from the
+replica&rdquo; and reads stale data for every verb outside <code>stage-verbs</code>
+(<code>before-command!</code>, <code>cli/tik/remote.clj</code>); on the Mac mini on
+2026-12-18 <code>tik-claude-mini explain</code> for this ticket printed that
+warning after the server refused <code>v1/changes</code> with 401
+<code>:mcp-auth/unverified</code>, and went on to explain from the replica.
+Direct mode replaces the warning with a refusal.</li></ul><p>Ranked alternatives:</p><ol><li><strong>Chosen: fail closed with a distinct exit code.</strong> No reader ever
+acts on data it was not served now, and a script can tell &ldquo;the
+server said no&rdquo; (3) from &ldquo;the server was not there&rdquo; (69).</li><li><strong>A local outbox for writes only</strong>, submitted on the next command.
+It keeps work going through a restart of the server, but it is the
+state the maintainer decided to drop, and a queued gated write may
+be refused later against a moved frontier (ADR 0050 part 6), so the
+caller learns of the refusal after it moved on. Declined.</li><li><strong>Fall back to the git export for reads.</strong> The export lags the
+server by its schedule and holds no derivation; a stale stage there
+looks like a real one. Declined.</li></ol><h3 id=6-the-metio-wrappers>6. The metio wrappers</h3><p><strong>Every wrapper keeps its interface and loses its store handling: it
+selects the <code>metio</code> registry entry, which is in direct mode, and runs
+<code>tik</code> as before.</strong> The wrappers on the Mac mini were read in
+<code>~/.local/share/metio/bin</code> on 2026-12-18; those on prox15 were not read
+for this record, and their changes are stated from their documented
+behaviour (ADR 0050 part 9, the worker instructions).</p><table><thead><tr><th>Wrapper</th><th>Today</th><th>In direct mode</th></tr></thead><tbody><tr><td><code>tik-claude</code>, <code>tik-claude-mini</code></td><td>sign the assertion and run <code>tik</code> against the account&rsquo;s replica</td><td>run <code>tik --store metio</code>; key handling unchanged</td></tr><tr><td><code>tik-store-commit</code></td><td>commit <code>tickets/&lt;id></code> to the git checkout, or alias <code>tik-claude-mini sync</code> once the store is served</td><td>removed; every write is stored when its command returns. A transition alias exits 0 and says so</td></tr><tr><td><code>tik-pr</code>, <code>tik-pr-mini</code></td><td><code>status &lt;id></code> and <code>agent set &lt;id> pr.url=…</code> through the replica, then commit</td><td>the same two verbs in direct mode; no commit step</td></tr><tr><td><code>tik-merge</code>, <code>tik-merge-mini</code></td><td><code>status</code>/<code>probe</code> of the ticket, and <code>ls --all --where "fact:krei.config.ref=… stage=:approved"</code> over the whole replica (<code>tik-merge-mini</code> line 200)</td><td>the same verbs; the <code>ls</code> query runs on the server through <code>GET tickets?where=…</code></td></tr><tr><td><code>tik-review</code></td><td>pull, sign with the maintainer&rsquo;s key, commit and push under <code>flock</code></td><td><code>tik review</code> in direct mode on the maintainer&rsquo;s machine; no lock, no push</td></tr><tr><td><code>tik-session</code>, <code>tik-mini</code></td><td>start a worker session and keep its account&rsquo;s replica fresh</td><td>start the session; no replica to prepare</td></tr><tr><td><code>tik-replica</code></td><td>name the account&rsquo;s replica directory</td><td>removed</td></tr><tr><td><code>tik probe</code> (supervisor, prox15)</td><td>run the probe in the ticket&rsquo;s repository and assert changed facts into the git checkout</td><td>the same probe, its facts sent through <code>prepare</code>/<code>submit</code></td></tr><tr><td>bridges, export job</td><td>run as pipelines of the server on the mini (ADR 0050 part 9)</td><td>unchanged; they share the store&rsquo;s host and write to it directly</td></tr></tbody></table><p>The worker and supervisor instructions change with them: they stop
+naming <code>tik-store-commit</code>, a replica or the git checkout, and the
+runbooks under <code>kb/runbooks/</code> of <code>metio/tik-store</code> stay where they are,
+read from a clone of that repository, until a separate decision moves
+them.</p><h3 id=7-the-git-store-afterwards>7. The git store afterwards</h3><p><strong><code>metio/tik-store</code> is the server&rsquo;s export and backup, written only by
+the export job (ADR 0049, ADR 0050 part 7) and read by nobody to work a
+ticket. Its value is that it is verifiable with coreutils and
+<code>tik verify</code> on a host other than the server, and that it restores the
+store by union (ADR 0057).</strong></p><ul><li>A scheduled <code>tik verify</code> of a fresh clone of the export on prox15
+checks every event and signature the server holds against the
+committed <code>actors</code>. It is the one independent check of the server
+that direct mode keeps: a server that stores an event no actor signed,
+or a sidecar that does not verify, is found there within a schedule
+period. It does not find a misstated stage or a withheld event.</li><li>A restore creates an empty store on a new server and imports the
+export with admission (<code>tik import --verify</code>, ADR 0050 rollout step 2),
+then the hosts&rsquo; registry entries change their <code>:url</code>.</li><li>Nobody commits to the repository by hand once the transition ends.
+Branch protection that admits only the export job&rsquo;s identity makes
+that checkable.</li></ul><h3 id=8-the-security-model>8. The security model</h3><p><strong>The server is trusted for availability, for what it serves and for
+every derivation a host acts on. It is not trusted to speak for an
+actor.</strong> Concretely:</p><table><thead><tr><th>A compromised or faulty server can</th><th>It cannot</th></tr></thead><tbody><tr><td>misstate any stage, inbox or frontier, and so make <code>tik-merge</code> merge or a worker act on a stage that does not hold</td><td>sign an event as any actor, since it holds no key</td></tr><tr><td>withhold an event, such as a dispute or a retraction, from every reader, and roll a ticket back, since no client remembers heads</td><td>make a forged event verify in the export or in <code>verify &lt;id></code> against the actors the export commits</td></tr><tr><td>refuse or delay writes</td><td>make a client sign bytes other than its intent: the client checks what <code>prepare</code> returned, as below</td></tr><tr><td>read everything stored in it</td><td>read an actor&rsquo;s key, which never leaves its host</td></tr></tbody></table><p>What the client checks before it signs a prepared event: that the bytes
+are canonical (<code>tik.canonical</code>), name the ticket, actor, type, fact path
+and value the command was given, carry an <code>:event/at</code> within the
+assertion&rsquo;s 60 seconds of the client&rsquo;s clock, and pin, for a create, the
+definition the caller named. The parents it cannot check, and need not:
+parents record what the author knew (ADR 0004), and a server that lies
+about them only misdates that knowledge.</p><p>Ranked alternatives for the trust boundary:</p><ol><li><strong>The replica of ADR 0050, verified against pinned trust inputs.</strong>
+The most secure: a server can neither misstate a stage nor roll a
+ticket back undetected. Declined for metio by the maintainer&rsquo;s
+decision, with its cost recorded in kajero 8c5817ff: a 12-minute
+first clone (tickets 3309793d and 2010d72b), stale views, and every
+stage verb on every ticket blocked by one event the replica refused
+(ticket 08b4afef, live on the Mac mini on 2026-12-18, kajero
+03b4ccc6).</li><li><strong>Direct mode with a heads memo</strong>: the client remembers, per ticket,
+the heads it was last shown and refuses an answer whose heads do not
+descend from them (kajero fe865f47 point 3). It detects rollback at a
+cost of about 0.2 MB of hashes for the metio store, an estimate not
+measured. It is local state a host must keep and share between its
+accounts, and it detects only what that host saw. Declined for now;
+it can be added later without changing the API, because the
+receipts of section 3 carry the heads.</li><li><strong>Chosen: direct mode as above</strong>, with <code>verify &lt;id></code> on demand and
+<code>tik verify</code> of the export as the checks independent of the server.</li><li><strong>Direct mode that also lets the server sign.</strong> Declined in section
+2.</li></ol><p>The network between the hosts and the mini is the home network. ADR
+0057 applies there unchanged: TLS terminated in tik-server, no route
+answering without an assertion, no static token off loopback. A
+connection assertion is a bearer credential for up to 15 minutes plus
+60 seconds of skew (ADR 0057), so a host that is compromised can act as its actors for
+that long after it loses its key; that is the same in both modes.</p><h3 id=9-what-does-not-change>9. What does not change</h3><ul><li>The kernel, the seven event types and the twelve guard operators. No
+verb derives differently; it derives somewhere else.</li><li>No derived value becomes authoritative. The server&rsquo;s derived answers
+come from the warm cache of ADR 0052, which is a disposable index
+keyed on every input, and a receipt is a description of an answer,
+never an input to one.</li><li>ADR 0021. The client holds nothing, so it coordinates with nothing.
+A write is still a content-addressed event, and two hosts that
+prepare against the same heads both submit and leave the union to
+derivation, as two replicas do. A future second server instance over
+one database still needs no leader.</li><li>The replica mode of ADR 0050, which stays the default and the mode of
+every organisation that has not chosen otherwise.</li></ul><h3 id=10-rollout>10. Rollout</h3><p>Implementation tickets follow once this record is accepted; each step
+names its exit.</p><ol><li><strong>Derived-read API</strong> with receipts, behind the assertion and the
+limits. Exit: for every ticket of a copy of the metio store,
+<code>GET status/&lt;id></code> equals <code>tik status --edn</code> on the same store, and an
+unauthenticated request is answered 401.</li><li><strong><code>prepare</code> for every write verb, <code>PUT definitions/&lt;hash></code>, and the
+client&rsquo;s check of prepared bytes.</strong> Exit: a negative test per check
+(wrong ticket, actor, path, value, time, definition) refuses to sign,
+and a property test shows that a direct-mode write and the same write
+to a local store produce events that differ only in <code>:event/at</code> and
+parents.</li><li><strong><code>:mode :direct</code> and <code>tik.direct</code></strong> for every verb of section 3,
+exit 69, the in-memory one-ticket store for <code>verify</code> and <code>witness</code>.
+Exit: the native smoke runs every verb of the table against a
+loopback server with no file under <code>$XDG_STATE_HOME/tik</code> afterwards,
+and a stopped server makes every verb exit 69.</li><li><strong>TLS on the mini</strong> per ADR 0057, and the registry entries of every
+metio host switched to <code>:mode :direct</code>. Exit: the supervisor and a
+worker each complete a ticket from mint to merge with no replica on
+either host.</li><li><strong>Wrappers and instructions</strong> of section 6, and <code>:sync-api false</code>
+for the metio store. Exit: no <code>tik-store-commit</code> call and no replica
+directory on any metio host for seven days.</li><li><strong>Export check</strong> of section 7 on prox15. Exit: one scheduled run is
+clean, and a planted unsigned event in a test copy fails it.</li></ol><h2 id=context>Context</h2><h3 id=where-metio-stands-on-2026-12-18>Where metio stands on 2026-12-18</h3><p>The metio store is served by the tik server on the Mac mini on
+loopback (<code>http://127.0.0.1:7777/s/metio</code> in the worker account&rsquo;s
+<code>~/.config/tik/stores.edn</code>, read on 2026-12-18), with every agent
+working through a replica (ADR 0050 phase 1). The research of ticket
+3309793d measured a first clone of the metio store at about 12 minutes
+and found that every stage verb pulls the whole store first, so one
+ticket the replica refuses blocks every stage verb on every ticket
+(kajero 03b4ccc6). The same day an inadmissible event stalled every
+replica&rsquo;s sync (ticket 08b4afef). The research of ticket 204d4809 had
+already shown that a client keeping no ticket data can serve every verb
+if it accepts the server&rsquo;s derivation for reads (kajero fe865f47,
+9be6b52c); its proposal was disputed only on the in-memory store, which
+section 4 scopes to one ticket and lists as new code.</p><h3 id=related-records>Related records</h3><p>ADR 0038 (no keys on the server, <code>prepare</code>/<code>submit</code>), ADR 0041 (one
+backend, several stores), ADR 0050 (the replica client), ADR 0052 (the
+warm derivation cache), ADR 0055 (composite signatures), ADR 0057 (TLS
+off loopback) and, proposed, ADR 0059 (delegated session keys). kajero
+entries: the maintainer&rsquo;s decision 8c5817ff, the client-storage
+research 196e95ea with its findings fe865f47 and 9be6b52c, and the
+clone research 159f9b8c with its verb table 03b4ccc6.</p><h2 id=open-choices>Open choices</h2><ol><li><strong>Whether <code>tik-merge</code> verifies its ticket in memory before it
+merges.</strong> Recommended: yes, with <code>verify &lt;id></code>&rsquo;s path. A merge is the
+one action the store drives outside tik, and the check costs one
+<code>want</code> of one ticket. The alternative takes the server&rsquo;s stage, as
+every other verb does.</li><li><strong>The certificate of the mini&rsquo;s TLS listener</strong>: a private CA whose
+root every host trusts, or one self-signed certificate pinned in each
+registry entry. Recommended: the private CA, because the JDK trust
+store and host-name check of <code>briko.http</code> then work unchanged.</li><li><strong>The exit code for an unreachable server.</strong> Recommended: 69, so it
+does not collide with 3 (refused) and 75 (<code>tik-pr-mini</code>&rsquo;s full
+repository).</li></ol><h2 id=unverified>Unverified</h2><ul><li>The wrappers on prox15 (<code>tik-claude</code>, <code>tik-merge</code>, <code>tik-pr</code>,
+<code>tik-review</code>, <code>tik-mini</code>, <code>tik-infra</code>) were not read; section 6
+describes their changes from their documented behaviour.</li><li>The mini&rsquo;s host name and port on the home network, and whether a
+private CA exists there.</li><li>The latency of one derived read from prox15 to the mini, and whether
+<code>next</code> over the warm cache answers fast enough for an interactive
+inbox. ADR 0052 measured the cache on one host only.</li><li>Whether the derived-read rows and the receipts fit the 64 MiB body
+bound of ADR 0056 for <code>tickets?all=true</code> on the metio store.</li><li>The heads memo size of section 8, alternative 2, which is an estimate.</li></ul><h2 id=consequences>Consequences</h2><ul><li>A metio host holds no ticket data, so a first use costs nothing, no
+view is stale, and one bad ticket blocks only the verbs that read it.</li><li>Every verb on every host depends on the mini being up and reachable;
+an outage of the server is an outage of tik for metio.</li><li>The server gains an authenticated derived-read API, <code>prepare</code> for
+every write, definition publication and a switch for the sync API.
+Organisations that keep replicas gain the same API for boards and
+thin clients, which is ADR 0050&rsquo;s <code>:trust-server-derivation</code> fast path
+served from endpoints that exist.</li><li>A misstated stage or a withheld event by the mini goes undetected
+unless someone runs <code>verify &lt;id></code>; a forged event is found by the
+export check.</li><li><code>tik-store-commit</code>, <code>tik-replica</code> and the per-agent store commits
+end, and <code>metio/tik-store</code> changes only through the export job.</li></ul><p class=subtitle><a href=https://github.com/metio/tik/commits/main/kb/decisions/0062-a-client-in-direct-server-mode-keeps-no-ticket-data-and-trusts-the-servers-derivation.md>see history</a>
+&#183;
+<a href=https://github.com/metio/tik/edit/main/kb/decisions/0062-a-client-in-direct-server-mode-keeps-no-ticket-data-and-trusts-the-servers-derivation.md>edit this page</a></p></div></main><footer id=footer><p xmlns:dct=http://purl.org/dc/terms/ xmlns:vcard=http://www.w3.org/2001/vcard-rdf/3.0#><a rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><img src=https://tik.projects.metio.wtf/images/cc0.png style=border-style:none alt=CC0-1.0 width=88px height=31px></a><br>To the extent possible under law,
+<a rel=dct:publisher href=https://tik.projects.metio.wtf/><span property="dct:title">metio.wtf</span>
+</a>has waived all copyright and related or neighboring rights to
+<span property="dct:title">tik.projects.metio.wtf</span>.
+This work is published from:
+<span property="vcard:Country" datatype="dct:ISO3166" content="EN" about="https://tik.projects.metio.wtf/">Germany</span></p><p id=footer-llms>For LLMs:
+<a href=https://tik.projects.metio.wtf/llms.txt>llms.txt</a> &#183;
+<a href=https://tik.projects.metio.wtf/llms-full.txt>llms-full.txt</a></p></footer></body></html>

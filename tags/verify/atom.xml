@@ -1,0 +1,555 @@
+<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en"><generator uri="https://gohugo.io/" version="0.169.0">Hugo</generator><title type="html">Verify on tik</title><link href="https://tik.projects.metio.wtf/tags/verify/" rel="alternate" type="text/html" title="html"/><link href="https://tik.projects.metio.wtf/tags/verify/index.xml" rel="alternate" type="application/rss+xml" title="rss"/><link href="https://tik.projects.metio.wtf/tags/verify/atom.xml" rel="self" type="application/atom+xml" title="atom"/><updated>2026-12-19T11:52:13+00:00</updated><author><name>metio.wtf</name></author><id>https://tik.projects.metio.wtf/tags/verify/</id><entry><title type="html">Store administration</title><link href="https://tik.projects.metio.wtf/cli/administration/?utm_source=atom_feed" rel="alternate" type="text/html"/><link href="https://tik.projects.metio.wtf/evidence/re-deriving/?utm_source=atom_feed" rel="related" type="text/html" title="Re-deriving a bundle"/><link href="https://tik.projects.metio.wtf/cli/reading-a-store/?utm_source=atom_feed" rel="related" type="text/html" title="Reading a store"/><link href="https://tik.projects.metio.wtf/cli/recording-work/?utm_source=atom_feed" rel="related" type="text/html" title="Recording work"/><link href="https://tik.projects.metio.wtf/authoring/roles-and-authority/?utm_source=atom_feed" rel="related" type="text/html" title="Roles and authority"/><id>https://tik.projects.metio.wtf/cli/administration/</id><published>0001-01-01T00:00:00+00:00</published><updated>2026-12-15T06:55:21+01:00</updated><content type="html"><![CDATA[<blockquote>Identity, roles, verification, migration, storage backends, and alerts.</blockquote><h2 id="identity">Identity</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik actor add alice ~/.config/tik/id_ed25519.pub
+</span></span><span class="line"><span class="cl">tik sign <span class="m">3184</span>
+</span></span><span class="line"><span class="cl">tik witness <span class="m">3184</span>
+</span></span></code></pre></div><p><code>actor add</code> registers a signer in the store&rsquo;s allowed-signers registry. An
+actor name is letters, digits and <code>._@+-</code>, and the key file holds one
+OpenSSH public key on one line; anything else is refused, because the name
+and key are written verbatim into the registry, where <code>*</code>, <code>?</code>, <code>!</code> and <code>,</code>
+are principal patterns and a line break starts another grant. A rung-2
+binding (<code>tik bridge oidc</code>, <code>tik bridge workload</code>) whose actor or key fails
+the same check grants nothing.</p>
+<p>The registry may also be edited by hand, with OpenSSH&rsquo;s allowed-signers
+options. tik reads Ed25519 signatures in process and honours them as
+<code>ssh-keygen</code> does: <code>namespaces=&quot;…&quot;</code> is a pattern list where <code>*</code> and <code>?</code> are
+wildcards and a matching <code>!pattern</code> refuses, a <code>cert-authority</code> line never
+accepts a direct signature by the CA key, and a line with an option OpenSSH
+does not know grants nothing. A line carrying <code>valid-before</code> or
+<code>valid-after</code> depends on the time of the check, so <code>verify</code> hands it to
+<code>ssh-keygen</code>, and reports the signature unchecked on a host without one.</p>
+<p>A hardware security key works as a signer too. Generate a key that lives
+on the device, register its public half, and point <code>TIK_KEY</code> at the key
+handle; every signature then needs a touch, and with <code>-O verify-required</code>
+the device PIN as well:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">ssh-keygen -t ed25519-sk -O verify-required -f ~/.config/tik/id_ed25519_sk
+</span></span><span class="line"><span class="cl">tik actor add alice ~/.config/tik/id_ed25519_sk.pub
+</span></span></code></pre></div><p>tik verifies these signatures in process and counts one only when the
+device reports that a user was present, a flag inside the signed bytes.
+<code>ssh-keygen -Y verify</code> accepts a security-key signature made without a
+touch, so <code>verify</code> and the bundle&rsquo;s <code>verify.sh</code> read the flag themselves.
+That holds for an ECDSA security key (<code>ecdsa-sk</code>) too: tik reads its flag
+in process, and only a touched signature is passed on to <code>ssh-keygen</code> for
+the cryptographic check.</p>
+<h3 id="composite-keys">Composite keys</h3>
+<p>Every event tik writes carries one post-quantum signature: an RFC 10073
+composite of ML-DSA-87 and ECDSA P-384 (<code>id-MLDSA87-ECDSA-P384-SHA512</code>),
+which counts only when both halves verify. A write needs a composite key
+in <code>TIK_KEY</code> or <code>--key</code>, and refuses before it stores anything when there
+is none, when the file holds an OpenSSH key, or when signing fails:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik key generate ~/.config/tik/key &gt; key.pub
+</span></span><span class="line"><span class="cl">tik actor add alice key.pub --namespaces tik-event
+</span></span><span class="line"><span class="cl">tik actor check
+</span></span><span class="line"><span class="cl"><span class="nb">export</span> <span class="nv">TIK_KEY</span><span class="o">=</span>~/.config/tik/key <span class="nv">TIK_ACTOR</span><span class="o">=</span>alice
+</span></span></code></pre></div><p>The signature is a sidecar <code>&lt;event-id&gt;.csig.&lt;fingerprint&gt;</code> beside the
+event, over the event&rsquo;s stored bytes under the context <code>tik-event</code>; the
+fingerprint is the hex SHA-256 of the composite public key. <code>tik verify</code>
+counts it when <code>actors</code> registers that key for the event&rsquo;s own actor
+with <code>tik-event</code>, and names the rule a sidecar breaks otherwise: a key
+<code>actors</code> does not register, one registered for another actor or without
+<code>tik-event</code>, or a signature that does not verify under the key it names.</p>
+<p>Every other object tik signs is signed with the composite key too, each
+under its own context: a published definition under <code>tik-process</code>, a
+witness mark under <code>tik-witness</code> and a skill manifest under
+<code>tik-skill-manifest</code>. A signature of one context never verifies under
+another, so a key granted <code>tik-process</code> alone publishes definitions and
+signs no events. <code>tik verify</code> still reads the SSHSIG signatures of stores
+that have not migrated: <code>.sig.</code> definition signatures, <code>.witness.</code> marks
+and skill manifests in briko&rsquo;s <code>skill-manifest-v1</code> format.</p>
+<p><code>key generate</code> writes one new file, a PEM <code>PRIVATE KEY</code> (PKCS#8 with the
+composite OID) readable by its owner only, and prints its public key line,
+<code>mldsa87-p384 &lt;base64&gt;</code>, with the fingerprint on stderr. It never replaces
+an existing file. <code>tik key public &lt;file&gt;</code>, or <code>tik key public</code> with
+<code>--key</code> or <code>TIK_KEY</code>, prints the line again. <code>tik key sign &lt;file&gt;</code> signs
+the bytes in a file, the event <code>tik prepare</code> printed, under <code>tik-event</code>
+with the key <code>--key</code> or <code>TIK_KEY</code> names, and prints the signature in
+base64 for <code>tik submit</code>. Reading a key file is refused
+when group or others may read it, when it is a symbolic link, and when it
+holds anything but a composite key: an OpenSSH key of any type, including
+<code>ecdsa-sha2-nistp384</code>, is not one, because neither half of a composite
+key may be used on its own.</p>
+<p>A composite key is registered in <code>actors</code> as</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">alice namespaces=&#34;tik-event,tik-process&#34; mldsa87-p384 &lt;base64&gt; [comment]
+</span></span></code></pre></div><p>The namespaces are listed exactly, each one of <code>tik-event</code>, <code>tik-process</code>,
+<code>tik-witness</code>, <code>tik-anchor</code>, <code>tik-skill-manifest</code>, <code>tik-evidence-bundle</code>
+and <code>tik-actor-proof</code>. A pattern such as <code>tik-*</code> is refused, so a key
+signs witness marks or anchors only when its line names <code>tik-witness</code> or
+<code>tik-anchor</code>. A composite line with any other option, a pattern, an
+unknown namespace, a principal list, or a malformed key grants nothing,
+and neither does a key named on more than one line. <code>actor add</code> refuses
+each of these before writing, and <code>actor check</code> reports every such line
+in a hand-edited registry and exits 1. OpenSSH skips composite lines as
+keys it cannot read, so the file keeps working for SSH signatures.</p>
+<p>Exporting <code>TIK_KEY</code> signs every write as it happens; <code>sign</code> adds your
+composite signature to your own earlier events that carry none, and only
+your own — signing somebody else&rsquo;s would assert something false. Given an
+OpenSSH key, <code>sign</code> writes an SSHSIG <code>.sig.</code> sidecar instead, the last
+classical signature an event receives before a store migrates.</p>
+<p><code>witness</code> marks every head of a ticket with a witness key, and one mark
+timestamps the entire ancestry beneath it. The mark is a sidecar
+<code>&lt;head&gt;.cwitness.&lt;fingerprint&gt;</code> holding the canonical EDN
+<code>{:witness/ticket … :witness/head … :witness/at … :witness/signature …}</code>;
+the signature covers the rest of the map, so the instant cannot change
+without the key. A witness key is dedicated: <code>verify</code> counts its mark
+only when <code>actors</code> grants the key <code>tik-witness</code> and nothing beyond
+<code>tik-witness</code> and <code>tik-anchor</code>, so a key that signs events cannot witness
+them.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">w namespaces=&#34;tik-anchor,tik-witness&#34; mldsa87-p384 &lt;base64&gt;
+</span></span></code></pre></div><h2 id="roles">Roles</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik roles
+</span></span><span class="line"><span class="cl">tik roles add triager alice
+</span></span><span class="line"><span class="cl">tik roles remove triager bob
+</span></span></code></pre></div><p>A process definition declares which roles exist and who starts in them; the
+store&rsquo;s register decides who is in one today, for every ticket at once. Use
+it for a hire or a departure — it takes effect on in-flight tickets
+immediately, with no definition version bump and no per-ticket migration.
+See <a href="/authoring/roles-and-authority/">Roles and authority</a>
+.</p>
+<h2 id="published-definitions">Published definitions</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik process sign support-request
+</span></span><span class="line"><span class="cl"><span class="nb">echo</span> <span class="s1">&#39;{:pin :published-by-another}&#39;</span> &gt; definitions.edn
+</span></span></code></pre></div><p>A ticket is judged by the definition it pins, so a store whose <code>actors</code>
+file registers an actor pins only published definitions: <code>tik new</code>, <code>tik_new</code> over MCP,
+<code>rollout</code>, <code>recur</code>, <code>reprocess --apply</code> and the bridges that open tickets
+refuse a definition that no registered actor has signed with
+<code>tik process sign</code>, and write nothing. <code>process sign</code> signs the archived
+<code>processes/by-hash/&lt;hash&gt;.edn</code> with the composite key under <code>tik-process</code>
+and writes <code>&lt;hash&gt;.csig.&lt;fingerprint&gt;</code> beside it; the signature counts for
+the actor <code>actors</code> grants that key with <code>tik-process</code>. Signing covers one content hash, so
+an edited definition is unpublished until it is signed again.</p>
+<p><code>definitions.edn</code> in the store root states the rule explicitly:</p>
+<table>
+	<thead>
+			<tr>
+					<th><code>:pin</code></th>
+					<th>A ticket may pin a definition that</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>:any</code></td>
+					<td>exists; for a store that does not sign its definitions</td>
+			</tr>
+			<tr>
+					<td><code>:published</code></td>
+					<td>a registered actor has signed</td>
+			</tr>
+			<tr>
+					<td><code>:published-by-another</code></td>
+					<td>a registered actor other than the one minting has signed</td>
+			</tr>
+	</tbody>
+</table>
+<p>Without the file, a store whose <code>actors</code> file registers an actor requires
+<code>:published</code>, and any other store requires nothing, since no signature could
+be credited there. <code>tik actor add</code> says so when it registers the store&rsquo;s
+first actor.
+<code>tik new --published-only</code>, and every mint over MCP, raise the requirement
+to <code>:published-by-another</code> for that call; nothing lowers it. A
+<code>definitions.edn</code> that is not exactly this map refuses every mint until it
+is fixed. The rule applies when a ticket is minted or re-pinned: tickets
+that already pin an unpublished definition keep deriving as before, and
+publishing that definition later covers them.</p>
+<h2 id="verification">Verification</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik verify
+</span></span><span class="line"><span class="cl">tik verify --changed
+</span></span><span class="line"><span class="cl">tik root --witness
+</span></span></code></pre></div><p><code>verify</code> runs the ladder: content addressing, schema, signatures, and
+re-derivation. <code>--changed</code> skips unchanged heads for a fast drift check
+rather than the full audit. <code>root</code> prints one hash committing to the entire
+store, optionally marked by a witness key as
+<code>roots/&lt;root&gt;.cwitness.&lt;fingerprint&gt;</code> over
+<code>{:witness/root … :witness/at …}</code>, optionally anchored to a third-party
+timestamp.</p>
+<p>A review verdict can also be signed by a throwaway key the reviewer
+delegated to for one batch (ADR 0037). The delegation is an attestation
+on the identity registry:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:claim</span> <span class="ss">:delegation</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:delegation/public-key</span> <span class="s">&#34;ssh-ed25519 AAAA…&#34;</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:delegation/not-after</span> <span class="o">#</span><span class="nv">inst</span> <span class="s">&#34;2026-11-23T20:04:00Z&#34;</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:delegation/scope</span> <span class="o">#</span><span class="p">{[</span><span class="o">#</span><span class="nv">uuid</span> <span class="s">&#34;…&#34;</span> <span class="s">&#34;sha256-…&#34;</span><span class="p">]}</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:delegation/facts</span> <span class="o">#</span><span class="p">{[</span><span class="ss">:review</span> <span class="ss">:verdict</span><span class="p">]}}</span>
+</span></span></code></pre></div><p><code>verify</code> credits a signature by that key to the reviewer only when the
+delegation is signed with a key <code>actors</code> grants the reviewer, and the
+verdict lies inside it. The verdict must name the reviewer as its actor,
+be claimed no more than five minutes after the delegation, and sit on a
+ticket and head pair the scope lists. It must also assert a fact path
+the delegation allows. A key granted through an identity binding or
+another delegation cannot delegate. With
+<code>{:delegation {:require-touch true}}</code> in <code>oidc.edn</code>, the delegation must
+also carry a touched security key&rsquo;s SSHSIG over its bytes beside the
+composite signature; the touch adds user presence and never counts on
+its own. <code>tik review --batch</code> makes it with the <code>sk-</code> key in
+<code>--touch-key</code> or <code>TIK_TOUCH_KEY</code>, which <code>actors</code> registers for the
+reviewer, before it stores anything. The <code>:delegation</code> map holds exactly
+<code>:require-touch</code> with <code>true</code> or <code>false</code>; any other key, a missing one or
+another value makes the setting malformed, and a malformed setting
+credits no delegation at all. A delegation that credits nothing is
+named in the output with the reason.</p>
+<p>An event can also carry a post-quantum signature, an ML-DSA-65 sidecar
+<code>&lt;id&gt;.pqsig.&lt;fpr&gt;</code> beside its SSHSIG one. <code>verify</code> checks every such
+sidecar against <code>pq-signers</code> in the store root, which holds one line per
+key:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">seb namespaces=&#34;tik-*&#34; ml-dsa-65 MIIHsjALBglghkgBZQMEAxID…
+</span></span></code></pre></div><p>The key is the base64 DER SubjectPublicKeyInfo, and <code>&lt;fpr&gt;</code> is the hex
+SHA-256 of that DER. <code>namespaces</code> takes comma-separated patterns where
+<code>*</code> is the only wildcard and every other character, brackets included,
+stands for itself. A sidecar that does not verify, names a key
+<code>pq-signers</code> lacks, or a key registered for another actor fails the
+audit, and so does a malformed line. A store without the file is
+checked as before.</p>
+<p>To sign with ML-DSA-65, make a key with OpenSSL 3.5 or later, register
+its public half, and point <code>TIK_PQ_KEY</code> at the private key:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">openssl genpkey -algorithm ML-DSA-65 -out ~/.config/tik/id_ml_dsa_65.pem
+</span></span><span class="line"><span class="cl"><span class="nb">echo</span> <span class="s2">&#34;seb namespaces=\&#34;tik-*\&#34; ml-dsa-65 </span><span class="k">$(</span>openssl pkey -in ~/.config/tik/id_ml_dsa_65.pem -pubout -outform DER <span class="p">|</span> base64 -w0<span class="k">)</span><span class="s2">&#34;</span> &gt;&gt; pq-signers
+</span></span><span class="line"><span class="cl"><span class="nb">export</span> <span class="nv">TIK_PQ_KEY</span><span class="o">=</span>~/.config/tik/id_ml_dsa_65.pem
+</span></span></code></pre></div><p>Every write then carries both signatures. A write whose <code>TIK_PQ_KEY</code>
+<code>pq-signers</code> does not grant the actor is refused before anything is
+stored. <code>tik sign &lt;id&gt;</code> with <code>TIK_PQ_KEY</code> adds the sidecar to your own
+events that lack one, which is how events written earlier gain it.</p>
+<h3 id="requiring-post-quantum-signatures">Requiring post-quantum signatures</h3>
+<p><code>signatures.edn</code> in the store root makes the second signature a
+requirement from a chosen instant on:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:require</span> <span class="o">#</span><span class="p">{</span><span class="ss">:ssh-ed25519</span> <span class="ss">:ml-dsa-65</span><span class="p">}</span> <span class="ss">:from</span> <span class="o">#</span><span class="nv">inst</span> <span class="s">&#34;2026-12-01T00:00:00Z&#34;</span><span class="p">}</span>
+</span></span></code></pre></div><p><code>:from</code> is written with seconds, at most three fraction digits, and <code>Z</code>
+or a UTC offset in hours and minutes, such as
+<code>#inst &quot;2026-12-01T00:00:00+01:00&quot;</code>. <code>verify</code>, <code>rederive</code> and the
+bundle&rsquo;s <code>verify.sh</code> read only that spelling, so they always name the
+same instant; lower case, a leap second, <code>24:00</code> and an instant before
+1970 make the file malformed.</p>
+<p>An event claimed at or after <code>:from</code> must carry a verifying signature by
+its own actor for every algorithm in <code>:require</code>. An event claimed before
+it needs the classical signature only, and must be anchored: it or a
+later event in its ticket carries an ML-DSA-65 witness countersignature,
+which seals the whole ancestry. Once Ed25519 can be forged, anyone can
+write a new event with an old instant; the anchor tells that event apart
+from the history that existed when the policy took effect. <code>:require</code>
+always keeps <code>:ssh-ed25519</code>, so the scheme stays hybrid, and a file that
+does not read as exactly this shape fails <code>verify</code> rather than counting
+as no policy.</p>
+<p>Switch it on in this order, with a key <code>pq-signers</code> allows to witness
+(the <code>tik-*</code> pattern covers both <code>tik-event</code> and <code>tik-witness</code>):</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl"><span class="nb">echo</span> <span class="s1">&#39;{:require #{:ssh-ed25519 :ml-dsa-65} :from #inst &#34;2026-12-01T00:00:00Z&#34;}&#39;</span> &gt; signatures.edn
+</span></span><span class="line"><span class="cl"><span class="nv">TIK_PQ_KEY</span><span class="o">=</span>~/.config/tik/id_ml_dsa_65.pem tik anchor
+</span></span><span class="line"><span class="cl">tik verify
+</span></span></code></pre></div><p><code>tik anchor</code> writes <code>&lt;head&gt;.pqwitness.&lt;fpr&gt;</code> on every head of every
+ticket. Anchor again whenever events claimed before <code>:from</code> were written
+after the last anchor; <code>verify</code> names each event no anchor covers. Under
+the policy, a write without <code>TIK_KEY</code> or, from <code>:from</code> on, without
+<code>TIK_PQ_KEY</code> is refused before anything is stored. <code>tik review --batch</code>
+meets the policy when <code>TIK_PQ_KEY</code> is set: its verdicts carry the
+throwaway key&rsquo;s delegated Ed25519 signature and an ML-DSA-65 signature by
+the reviewer&rsquo;s own key.</p>
+<h3 id="the-migration-anchor">The migration anchor</h3>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik migrate composite --dry-run
+</span></span><span class="line"><span class="cl"><span class="nv">TIK_KEY</span><span class="o">=</span>~/.config/tik/witness tik migrate composite
+</span></span><span class="line"><span class="cl">tik verify --expect-anchor &lt;sha256&gt;
+</span></span></code></pre></div><p>A store whose history was signed with Ed25519 moves to composite
+signatures through one signed file, the migration anchor
+<code>anchors/&lt;instant&gt;.edn</code>. <code>migrate composite</code> is the only command that
+still reads the SSHSIG signature of an event. It judges every event that
+no composite signature by its own actor covers against <code>actors</code> as it
+stands, and records one verdict per event: <code>:verified</code> with the actor and
+the key&rsquo;s fingerprint (<code>SHA256:…</code>) when an SSHSIG signature verifies as
+the event&rsquo;s actor, <code>:unsigned</code> when the event carries none, and <code>:failed</code>
+when none of its signatures verifies. The anchor also records its
+instant and the SHA-256 of the <code>actors</code> file it judged against.</p>
+<p>Before it writes anything, the command lists every ticket whose reached
+stages change once only covered events count: an event a composite
+signature by its own actor covers, or one the anchor lists <code>:verified</code>
+for the actor the event names. A ticket whose create event is neither
+reaches nothing. <code>--dry-run</code> prints that list and stops; <code>--edn</code> prints
+it as data. Without <code>--dry-run</code> the anchor is signed with the key
+<code>TIK_KEY</code> names, which must be a witness key: <code>actors</code> grants it
+<code>tik-anchor</code> and nothing beyond <code>tik-anchor</code> and <code>tik-witness</code>.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-text" data-lang="text"><span class="line"><span class="cl">witness namespaces=&#34;tik-anchor,tik-witness&#34; mldsa87-p384 &lt;base64&gt;
+</span></span></code></pre></div><p>Any other key is refused before anything is judged. The signature is the
+sidecar <code>anchors/&lt;instant&gt;.csig.&lt;fingerprint&gt;</code>, and the command prints
+the anchor&rsquo;s digest, the hex SHA-256 of its bytes. Record that digest
+outside the store, on the migration ticket and in each reader&rsquo;s
+configuration. <code>tik verify --expect-anchor &lt;digest&gt;</code>, or <code>:anchor</code> in the
+store&rsquo;s entry of <code>~/.config/tik/stores.edn</code>, pins it:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:stores</span> <span class="p">{</span><span class="ss">:metio</span> <span class="p">{</span><span class="ss">:root</span> <span class="s">&#34;~/git/github.com/metio/.tik&#34;</span> <span class="ss">:org</span> <span class="s">&#34;metio&#34;</span> <span class="ss">:actor</span> <span class="s">&#34;seb&#34;</span>
+</span></span><span class="line"><span class="cl">                  <span class="ss">:anchor</span> <span class="s">&#34;&lt;64 hex&gt;&#34;</span><span class="p">}}}</span>
+</span></span></code></pre></div><p>With a pin, <code>verify</code> fails unless the store holds an anchor of that
+digest whose witness signatures all verify, and names every other anchor
+as crediting nothing. Without one, it checks every anchor and names each
+as unpinned. Derivation follows the same pin: with <code>:anchor</code> in
+<code>stores.edn</code>, only that anchor credits events in <code>tik status</code>, <code>tik explain</code> and every other lens, and without one every anchor whose
+witness signatures verify does. <code>tik verify &lt;id&gt;</code> notes each event of the
+ticket that derivation does not credit, with the reason. The command refuses a replica, because the anchor is a
+store file and a replica&rsquo;s files never reach the server it mirrors; run
+it where the store lives on disk.</p>
+<h2 id="moving-tickets-to-newer-rules">Moving tickets to newer rules</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik reprocess <span class="m">3184</span> processes/support-request.edn
+</span></span><span class="line"><span class="cl">tik reprocess <span class="m">3184</span> processes/support-request.edn --apply
+</span></span></code></pre></div><p>A ticket is judged by the rules it was minted under, so a definition that
+grows leaves existing tickets deriving under the old one until you move
+them — deliberately, because an implicit upgrade would re-judge a whole
+store on an edit. The dry run prints the pinned-versus-proposed hashes,
+which stages would be gained or would regress, and the new blockers.
+<code>--apply</code> records the re-pin as a signed event, so the log keeps which
+rules judged the ticket when.</p>
+<h2 id="storage">Storage</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik init --sqlite
+</span></span><span class="line"><span class="cl">tik store migrate --to file
+</span></span><span class="line"><span class="cl">tik <span class="nb">export</span> ./audit-copy
+</span></span><span class="line"><span class="cl">tik pack
+</span></span><span class="line"><span class="cl">tik gc --apply
+</span></span></code></pre></div><p>The file store is the signed interchange format; SQLite keeps the same
+events in one file. Migration is lossless in both directions — events,
+their detached signatures and the attached blobs travel together. A file
+store keeps a ticket&rsquo;s blobs in <code>tickets/&lt;id&gt;/blobs/</code>; a SQLite store keeps
+them in <code>blobs/&lt;id&gt;/</code> beside <code>tik.db</code>. <code>export</code> materializes any store
+as the file format. <code>pack</code> consolidates settled tickets into one
+content-addressed pack each, and <code>gc</code> removes archived definitions no
+ticket pins any more and no named definition is at, together with their
+publication signatures.</p>
+<h2 id="handing-a-ticket-to-someone-else">Handing a ticket to someone else</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik bundle <span class="m">3184</span> --out evidence.tgz
+</span></span><span class="line"><span class="cl">tik import evidence.tgz
+</span></span><span class="line"><span class="cl">tik rederive evidence.tgz
+</span></span></code></pre></div><p><code>bundle</code> packs one ticket as an <a href="/evidence/">evidence bundle</a>
+: the events,
+their signatures, the pinned definition and the registry, checkable with
+coreutils. <code>import</code> brings someone else&rsquo;s events into this store, merging
+by content address so importing twice is a no-op. An import is a write:
+every event it adds must carry a composite signature by its own actor
+that this store&rsquo;s <code>actors</code> grants <code>tik-event</code>, and every composite
+signature beside it must verify, or nothing is imported. The <code>actors</code> file
+a bundle carries is not consulted. Every event and sidecar then
+passes the first three checks of <a href="#admission">admission</a>
+ before it is
+stored; what they refuse is named, stays out, and makes the command exit 3.
+A blob whose bytes do not hash to its name stops the import before anything
+is written. In a replica, the imported events, signatures and blobs wait in
+the outbox until the next push submits them. <code>rederive</code> recomputes
+what a bundle&rsquo;s facts imply without importing anything.</p>
+<h2 id="admission">Admission</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik admit outbox/ --as bot
+</span></span><span class="line"><span class="cl">tik import --verify evidence.tgz
+</span></span></code></pre></div><p><code>admit</code> judges a batch of events and sidecars the way a server judges what
+a client submits, and writes nothing. Each event is refused at the first
+check it fails: its bytes must be canonical and hash to its id, every
+parent must be in the store, a composite signature by its actor that
+<code>actors</code> grants <code>tik-event</code> must verify, as must every signature
+<code>signatures.edn</code> requires, its actor must be the one <code>--as</code> names, and
+<code>write-policy.edn</code> must admit it. A refused event refuses its descendants.
+A sidecar is admitted only when it verifies over its event&rsquo;s bytes for a
+key of that event&rsquo;s actor and no other bytes are stored under its name.
+Every refusal is printed with its step and reason, and the command exits 3
+when there is one; <code>--edn</code> prints every verdict.</p>
+<p><code>import --verify</code> runs the same checks on a bundle or another store&rsquo;s
+directory and stores only what they admit.</p>
+<p>The first three checks, bytes, parents and signatures, judge an event and
+its sidecars alone, so every replica of a store runs them the same way on
+what it pulls. Every path that adds an event to a store runs them as well:
+a local write, which a server&rsquo;s pipelines and bridges write through, a
+plain <code>import</code>, the git export&rsquo;s intake and a replica&rsquo;s pull. A write they
+refuse stores nothing and names the step, such as a second
+<code>:ticket/create</code> of a ticket (<code>:parents/second-root</code>). A store therefore
+never holds an event a replica of it refuses. The one exception is a local write&rsquo;s
+own composite signature by a key <code>actors</code> does not register: the write is
+stored, <code>tik verify</code> fails its signature, and a replica refuses that
+signature until the writer&rsquo;s key is registered with <code>tik actor add</code>. A store written by an older
+release may still hold such events: <code>tik verify</code> names each one under
+&ldquo;admission&rdquo;, and <code>tik-server</code> logs them under <code>[&lt;store&gt;/admission]</code> when it
+starts.</p>
+<h2 id="quarantine">Quarantine</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik verify 12501c51
+</span></span><span class="line"><span class="cl">tik quarantine 12501c51
+</span></span><span class="line"><span class="cl">tik quarantine 12501c51 281c5fca --reason <span class="s2">&#34;a second root the Mac mini&#39;s bridge minted&#34;</span> --apply
+</span></span></code></pre></div><p><code>quarantine</code> repairs a ticket the store holds and a replica refuses. It
+moves the events it is given, every event of the ticket that descends from
+one of them and their signatures out of the store&rsquo;s event set into the
+store&rsquo;s quarantine, where they are kept byte for byte: <code>quarantine/&lt;id&gt;/</code>
+beside <code>tickets/</code> in a file store, the <code>quarantine</code> tables in a SQLite
+store. Nothing is deleted. Without event ids it takes the events a replica
+refuses; of two roots that is the later in <code>(at, id)</code> order. A replica keeps
+the root it saw first, so when replicas hold the later root, name the other
+one. Without <code>--apply</code> it prints what would move and changes nothing.</p>
+<p>With <code>--apply</code> it first records the move as a signed attestation on the
+ticket, <code>{:claim :quarantine :events [...] :reason &quot;...&quot;}</code> by the actor
+who ran it, so who quarantined which events, when and why reaches every
+replica. It refuses unless that actor is a member of the <code>:maintainer</code>
+role of the store&rsquo;s <code>roles.edn</code>, a key signs, <code>--reason</code> says why in at
+least ten characters, and the ticket afterwards keeps a <code>:ticket/create</code>
+and holds nothing a replica refuses. It runs on the store itself, never on
+a replica; for a store a server holds, run it with <code>TIK_ROOT</code> naming the
+store&rsquo;s directory on the server. From then on the admission gate refuses
+every quarantined event and its descendants (<code>:parents/quarantined</code>), so
+no import, git export or submit brings them back, and replicas that
+isolated the ticket pull it again.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik prepare <span class="nb">set</span> <span class="m">3184</span> <span class="nv">outcome</span><span class="o">=</span>shipped --actor bot --format json
+</span></span><span class="line"><span class="cl"><span class="nb">printf</span> %s <span class="s2">&#34;</span><span class="nv">$EVENT_BASE64</span><span class="s2">&#34;</span> <span class="p">|</span> base64 -d &gt; event
+</span></span><span class="line"><span class="cl">tik submit <span class="m">3184</span> <span class="s2">&#34;</span><span class="nv">$EVENT_BASE64</span><span class="s2">&#34;</span> <span class="s2">&#34;</span><span class="k">$(</span>tik key sign event --key ~/.config/tik/bot.key<span class="k">)</span><span class="s2">&#34;</span> --as bot
+</span></span></code></pre></div><p><code>prepare</code> prints the bytes of the event <code>tik agent set</code> or
+<code>tik agent attest</code> would append for an actor, refused unless the frontier
+admits it, and writes nothing. The actor signs them with its composite
+key, <code>tik key sign &lt;file&gt;</code>, which prints the signature in base64, and
+<code>submit</code> stores the event and its signature once the same checks admit
+them. The signature is named by the key of the event&rsquo;s actor in <code>actors</code>
+that made it, so a submit signed by any other key is refused before the
+checks run.</p>
+<p><code>write-policy.edn</code> decides who may append at all. Without it every actor
+may append any event it signed, as on a local store:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:default</span> <span class="ss">:gated</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:actors</span> <span class="p">{</span><span class="s">&#34;seb&#34;</span>    <span class="ss">:open</span>
+</span></span><span class="line"><span class="cl">          <span class="s">&#34;github&#34;</span> <span class="p">{</span><span class="ss">:writes</span> <span class="p">[[</span><span class="ss">:fact/assert</span> <span class="p">[</span><span class="ss">:pr</span><span class="p">]]]}</span>
+</span></span><span class="line"><span class="cl">          <span class="s">&#34;bot&#34;</span>    <span class="p">{</span><span class="ss">:writes</span> <span class="p">[[</span><span class="ss">:ticket/create</span><span class="p">]]}}}</span>
+</span></span></code></pre></div><p>An open actor may append anything it signed. A gated actor may append a
+fact or an attestation only when the frontier admits it for that actor,
+exactly as <code>tik agent set</code> does. An actor with <code>:writes</code> may append what
+its patterns match, <code>[type]</code> or <code>[fact-type path-prefix]</code>, and is gated
+for everything else. An actor the policy does not name gets <code>:default</code>.</p>
+<h2 id="remote-stores">Remote stores</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik-server serve --port <span class="m">7777</span> --mcp-origin http://127.0.0.1:7777
+</span></span><span class="line"><span class="cl">tik clone http://127.0.0.1:7777 ./replica
+</span></span><span class="line"><span class="cl"><span class="nb">cd</span> replica <span class="o">&amp;&amp;</span> tik <span class="nb">set</span> <span class="m">3184</span> <span class="nv">outcome</span><span class="o">=</span>shipped
+</span></span><span class="line"><span class="cl">tik sync
+</span></span><span class="line"><span class="cl">tik outbox
+</span></span><span class="line"><span class="cl">tik remote trust --accept
+</span></span></code></pre></div><p>A server with an origin answers the sync API below <code>/v1/</code>, or below
+<code>/s/&lt;store&gt;/v1/</code> for a store of a multi-store backend whose <code>:mcp-origin</code>
+is set. Every request carries a connection assertion signed by an actor of
+that store with its composite key (<code>tik mcp-auth</code>), so the CLI needs
+<code>TIK_ACTOR</code> and <code>TIK_KEY</code> for a replica, and the store&rsquo;s <code>actors</code> must
+grant that key <code>tik-event</code>. The replica names the server&rsquo;s origin in its assertions;
+it is the store&rsquo;s URL unless <code>remote.edn</code> sets <code>:origin</code>, so a server is
+configured with that URL as its origin.</p>
+<p>The server reads at most 64 KiB of a request body before it has checked
+the request&rsquo;s credentials, which it reads from the headers. Once a
+connection assertion or the <code>/mcp</code> bearer token holds, a body below
+<code>/v1/</code> may be as large as the sync API&rsquo;s 64 MiB, and one on <code>/mcp</code> as
+large as an MCP message. A request without them is answered <code>401</code>
+unread, a declared <code>Content-Length</code> past what the request may send
+answers <code>413</code> before any of the body is read, and a chunked body answers
+<code>413</code> once it passes the limit. A request head may be 16 KiB (<code>431</code>
+above), a connection that sends or takes nothing for 30 s is closed, a
+body slower than 1 KiB/s once 10 s have passed answers <code>408</code>, and the
+number of connections is not capped. Under babashka the server runs on
+the http-kit babashka ships instead, which reads up to 8 MiB of every
+body before any check and has none of these timeouts (ADR 0056).</p>
+<p><code>clone</code> shows the store&rsquo;s trust inputs (<code>actors</code>, <code>pq-signers</code>,
+<code>signatures.edn</code>, <code>definitions.edn</code>, <code>oidc.edn</code>, <code>roles.edn</code> and the
+issuer keys under <code>jwks/</code>) with the digests of their bytes. It pins them in the
+replica&rsquo;s <code>remote.edn</code> once you accept them, or at once with
+<code>--accept-trust</code>, and then pulls every ticket. Each pulled event must have
+canonical bytes that hash to its id, parents the replica holds and the
+signatures <code>signatures.edn</code> requires, verified against the pinned inputs.
+A pulled event needs no composite signature, since a server may hold
+events written before every write carried one; every write the replica
+submits carries one, and the server refuses a write without it.
+The named and archived process definitions, and the signatures that
+publish them, come along. A pull whose trust inputs differ from the pins
+stops and names both digests until <code>tik remote trust --accept</code> pins the
+served ones. The replica then holds exactly the served trust inputs: the
+accept writes the changed ones and removes those the server no longer
+serves, and a pull removes any trust input the replica holds without a
+pin. The replica hashes every served input itself and refuses one whose
+stated digest is not that of its bytes; it never writes an input whose
+bytes do not hash to the digest it is pinned under. A pull is refused as
+a rollback when the server no longer holds an event the replica pulled
+from it.</p>
+<p>A ticket of which the server serves an event or sidecar the replica does
+not admit is isolated, and the pull goes on with every other ticket and
+advances its cursor. The replica keeps what passed of that ticket, prints
+a warning naming the ticket and the refusal on every pull, keeps it under
+<code>:isolated</code> in <code>.tik-remote-state.edn</code>, and asks the server for the ticket
+again on every pull until it passes, which it does once the server&rsquo;s
+maintainer has repaired the ticket with <code>tik quarantine</code>.</p>
+<p>In a replica, every command reads and derives from the replica&rsquo;s own
+events. Before a command runs, the replica pulls when its last pull is
+older than <code>:freshness</code> (two seconds). It always pulls before
+<code>agent</code>, <code>probe</code>, <code>review</code>, <code>sign</code> and <code>verify</code>, which refuse to run when
+the pull fails. A write is signed, stored in the replica and named in
+<code>.tik-outbox/</code>, and the command submits it once it returns. The server
+judges it by the checks of <code>tik admit</code> for the actor the assertion proved.
+An event it refuses leaves the replica for <code>.tik-refused/</code>, and its
+reason is stored beside it. <code>outbox</code> lists what is still pending and what
+was refused, and <code>sync</code> submits and pulls at once. A replica that cannot
+reach its server keeps working from what it holds, and <code>TIK_OFFLINE=1</code>
+keeps every command off the network. Two replicas that wrote while apart
+hold the same events once both have synced, because the store only grows
+and every event is named by its content.</p>
+<p><code>TIK_ROOT</code> may name the store&rsquo;s URL instead of a directory. The CLI then
+keeps the replica in <code>$XDG_STATE_HOME/tik/remotes/&lt;host&gt;_&lt;port&gt;/&lt;store&gt;-&lt;digest&gt;/</code>,
+the digest taken over the whole URL, so URLs that differ in scheme or
+in a path prefix before <code>/s/</code> keep separate replicas. It clones the
+replica on first use, pinning whatever trust inputs the server serves
+at that moment, and refuses a replica directory whose <code>remote.edn</code>
+names another URL. An entry of the host&rsquo;s store registry with <code>:url</code>
+opens the same replica by name, <code>tik --store &lt;name&gt; …</code> or <code>TIK_STORE</code>,
+and signs as the entry&rsquo;s actor with its key. <code>tik remote blob &lt;id&gt; &lt;hash&gt;</code> fetches one blob into
+the replica; blobs a replica attaches are uploaded with its next
+submission.</p>
+<p>The server limits what each client may ask of it, before the work a
+request would cost. Each source address pays one token per request,
+before the request is routed or its assertion verified. Each actor of a
+store pays one token per request once its assertion verified, and one
+per byte of every request body before the body is read as a message. A
+submit carries at most <code>:submit/events</code> events and as many sidecars, and
+the store&rsquo;s blobs together at most <code>:store/blob-bytes</code>. A request the
+bucket cannot pay for now is answered 429 with <code>Retry-After</code> in seconds;
+a body larger than the actor&rsquo;s whole byte burst, a submit with too many
+entries and a blob over the quota are answered 413. The message names
+the limit (<code>limit/address-requests</code>, <code>limit/actor-requests</code>,
+<code>limit/actor-bytes</code>, <code>limit/submit-events</code>, <code>limit/blob-quota</code>), and the
+server logs every refusal with the limit, the address, actor or store, and
+how often that limit refused so far.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Limit</th>
+					<th>Default</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>:address/requests</code></td>
+					<td>600 a minute, 120 at once</td>
+			</tr>
+			<tr>
+					<td><code>:actor/requests</code></td>
+					<td>600 a minute, 120 at once</td>
+			</tr>
+			<tr>
+					<td><code>:actor/bytes</code></td>
+					<td>64 MiB a minute, 128 MiB at once</td>
+			</tr>
+			<tr>
+					<td><code>:submit/events</code></td>
+					<td>2000</td>
+			</tr>
+			<tr>
+					<td><code>:store/blob-bytes</code></td>
+					<td>1 GiB</td>
+			</tr>
+	</tbody>
+</table>
+<p>The CLI submits at most 1500 events and sidecars at once, so a store
+whose <code>:submit/events</code> is lower refuses a large push from a replica.
+An IPv6 source is counted by its /64. Behind a reverse proxy every
+request comes from the proxy, so a multi-store backend names the proxy
+in <code>:serve :trusted-proxies</code>, and the rightmost address of
+<code>X-Forwarded-For</code> that is not a trusted proxy is the source; from any
+other peer the header is ignored. The buckets live in the server&rsquo;s
+memory, at most 65536 per table with the least recently used dropped
+first, and a restart refills them.</p>
+<h2 id="alerts-out-mail-in">Alerts out, mail in</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik effects run --config effects.edn --dry-run
+</span></span><span class="line"><span class="cl">tik bridge email &lt; message.eml
+</span></span></code></pre></div><p><code>effects run</code> pushes derived stage transitions to Slack, Discord, Matrix,
+Teams, ntfy, PagerDuty, plain webhooks, email, or any program through the
+command sink. Any sink field may be a secret resolved at send time — from
+an environment variable, a file, a command, or a systemd credential — so
+no secret sits in the config file.</p>
+<p>The email bridge turns messages into tickets and comments, and replies
+carrying <code>tik&gt; key=value</code> lines become facts, which closes the loop for
+people who never leave their inbox.</p>
+<h2 id="the-gated-agent-surface">The gated agent surface</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik agent actions <span class="m">3184</span> --actor bot
+</span></span><span class="line"><span class="cl">tik agent <span class="nb">set</span> <span class="m">3184</span> <span class="nv">severity</span><span class="o">=</span>:high --actor bot
+</span></span></code></pre></div><p>An agent sees only what the frontier admits for its role, and anything else
+is refused with the derived reason. The boundary is the same derivation
+everyone else reads, so it cannot be talked around.</p>
+]]></content><category scheme="https://tik.projects.metio.wtf/tags/cli" term="cli" label="cli"/><category scheme="https://tik.projects.metio.wtf/tags/verify" term="verify" label="verify"/><category scheme="https://tik.projects.metio.wtf/tags/roles" term="roles" label="roles"/><category scheme="https://tik.projects.metio.wtf/tags/migration" term="migration" label="migration"/><category scheme="https://tik.projects.metio.wtf/tags/effects" term="effects" label="effects"/></entry></feed>
