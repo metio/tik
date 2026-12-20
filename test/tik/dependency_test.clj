@@ -45,7 +45,8 @@
         (tik store "set" a "result=shipped")
         (let [nxt (:out (tik store "next" "--actor" "seb"))]
           (is (not (re-find #"blocked:" nxt)) "no dependency block remains")
-          (is (re-find #"unlocks" nxt) "B's own work is now offered"))
+          (is (re-find #"Next on the main path:\n.*downstream B" nxt)
+              "B's own work is now offered"))
         (is (not (re-find #"blocked:" (:out (tik store "status" b))))
             "status shows no blocker once the upstream is settled")))))
 
