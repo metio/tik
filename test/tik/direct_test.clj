@@ -159,7 +159,7 @@
                   ["show" "support-request"] ["agent" "actions" t] ["agent" "set" t "a=b"]
                   ["agent" "attest" t ":x"] ["set" t "a=b"] ["retract" t "a"] ["dispute" t "a"]
                   ["attest" t ":x"] ["comment" t "words"] ["new" "support-request" "--title" "x"]
-                  ["verify" t] ["witness" t "--key" (get-in srv [:keys "witness"])] ["process" "sign" "support-request"]]]
+                  ["verify" t] ["witness" t "--key" (get-in srv [:keys "witness"])] ["probe" t "--command" "true"] ["review" "--yes"] ["sign" t] ["process" "sign" "support-request"]]]
       (let [r (apply tik argv)]
         (is (= 69 (:exit r)) (str argv "\n" (:out r) (:err r)))
         (is (str/includes? (:err r) url) (str argv))))
@@ -172,3 +172,42 @@
   (is (empty? (registry/check {:stores {:a {:url url :mode :direct :org "o" :actor "a"}}})))
   (is (nil? (:root (registry/lookup {:stores {:a {:url url :mode :direct :org "o" :actor "a"}}} "a")))))
 
+(def ^:private approve-process
+  {:process/id :approve :process/version 1 :process/guard-vocab 1
+   :process/facts {[:ok] :boolean}
+   :process/stages [{:stage/id :opened :guards []}
+                    {:stage/id :approved :after [:opened] :guards [[:fact [:ok]]]}]})
+
+(deftest probe-review-and-sign-run-here-and-submit-what-they-wrote
+  (let [srv (server)
+        t (:ticket srv)
+        {:keys [tik state]} (host srv "alice")
+        ok (fn [& argv]
+             (let [r (apply tik argv)]
+               (is (zero? (:exit r)) (str argv "\n" (:out r) (:err r)))
+               r))
+        fact (fn [id path] (some #(when (= path (get-in % [:event/body :fact/path]))
+                                    (get-in % [:event/body :fact/value]))
+                                 (sort-by :event/at (events-of srv id))))]
+    (testing "probe runs its command in the checkout below the working directory"
+      (ok "set" t "repo=dev")
+      (ok "probe" t "--command" "echo severity=low")
+      (is (= :low (fact t [:severity]))))
+    (testing "sign adds the signatures of another key of the actor"
+      (let [k (str (:file (h/composite-key! "direct-alice-2")))
+            sidecars #(count (store/sidecar-names (fstore/file-store (:root srv)) t))]
+        (spit (io/file (:root srv) "actors")
+              (str (h/composite-actors-line "alice" "direct-alice-2" ["tik-event"]) "\n") :append true)
+        (let [before (sidecars)]
+          (ok "sign" t "--key" k)
+          (is (= (+ before (count (events-of srv t))) (sidecars))))))
+    (testing "review signs what waits on the reviewer alone"
+      (spit (io/file (:root srv) "processes" "approve.edn") (pr-str approve-process))
+      (let [id (binding [core/*root* (:root srv)]
+                 (parse-uuid (first (str/split-lines
+                                     (:out (cli/run-argv ["new" "approve" "--no-repo" "--title" "approve me"
+                                                          "--actor" "alice" "--key" (get-in srv [:keys "alice"])]))))))]
+        (ok "review" "ok=true" "--yes")
+        (is (true? (fact id [:ok])))))
+    (testing "nothing of the store lies under the state home afterwards"
+      (is (empty? (files-under (io/file state "tik")))))))

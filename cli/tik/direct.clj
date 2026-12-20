@@ -17,7 +17,11 @@
     signature;
   - `verify <id>` and `witness <id>` fetch the ticket, the identity
     registry and the trust inputs, check them as a replica's pull does
-    and derive locally, and `witness` countersigns only heads it checked.
+    and derive locally, and `witness` countersigns only heads it checked;
+  - `probe`, `review` and `sign` fetch the tickets they act on the same
+    way, run the local verb over them in that private store and submit
+    the events and sidecars it wrote, which the server's admission gate
+    judges as it judges a prepared event (`review --batch` is refused).
 
   The client keeps no events, sidecars, definitions, outbox or cache. A
   verb that cannot reach the server, cannot authenticate, or is answered
@@ -25,6 +29,7 @@
   a refusal by the server exits 3 with its reason. Nothing is queued and
   nothing falls back to a replica or a checkout on disk."
   (:require [briko.fs :as bfs]
+            [tik.admin :as admin]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -43,8 +48,10 @@
             [tik.prepare :as prepare]
             [tik.process :as process]
             [tik.remote :as remote]
+            [tik.review :as review]
             [tik.render :refer [emit-data paint-explain paint-stage sid shash tint]]
             [tik.store-registry :as registry]
+            [tik.storeops :as storeops]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
             [tik.witness-mark :as witness-mark])
@@ -68,7 +75,7 @@
 
 (def served-verbs
   "Every verb direct mode serves through the server."
-  (into (into read-verbs write-verbs) #{"agent" "verify" "witness" "process"}))
+  (into (into read-verbs write-verbs) #{"agent" "verify" "witness" "process" "probe" "review" "sign"}))
 
 (def store-free-verbs
   "The verbs that read no store and run as they do anywhere."
@@ -426,27 +433,36 @@
                           (java.nio.file.attribute.PosixFilePermissions/fromString "rwx------"))]))))
 
 (defn- fetched
-  "The ticket `t`, the identity-registry tickets and the trust inputs
+  "The tickets `ts`, the identity-registry tickets and the trust inputs
   and definitions they need, as the server serves them now:
-  {:trust [{name bytes}] :tickets [want rows] :definitions [{hash bytes}]}.
-  Every trust input must hash to the digest the server states for it."
-  [c t]
+  {:trust [{name bytes}] :tickets [want rows] :definitions [{hash bytes}]
+  :files {[dir name] bytes}}, :files being the definitions it serves by
+  name and by hash with their publishing signatures. Every trust input
+  must hash to the digest the server states for it."
+  [c ts]
   (let [inputs (get (get! c "trust") "inputs")
         _ (doseq [{:strs [name bytes digest]} inputs
                   :when (not (and (string? name) (bytes? bytes)
                                   (= digest (canonical/address-of-bytes bytes))))]
             (unavailable! c (str "its trust input " name " does not hash to the digest it states")))
         registry (keep :id (:data (derived c "tickets" {"where" "process=identity-registry" "all" "true"})))
-        ids (distinct (cons (str t) (map str registry)))
+        ids (distinct (concat (map str ts) (map str registry)))
         msg (post! c "want" {"tickets" (vec (for [i ids] {"ticket" i "have" [] "sidecars" []}))})]
-    {:trust inputs :tickets (get msg "tickets") :definitions (get msg "definitions")}))
+    {:trust inputs :tickets (get msg "tickets") :definitions (get msg "definitions")
+     :files (definitions c)}))
 
 (defn- checked-store!
   "Admit what `fetched` served into a fresh store at `root` by the steps
   a replica's pull runs (bytes, canonical form, parents, signatures):
   the refusals, an empty vector when everything passed."
-  [root {:keys [trust tickets definitions]}]
+  [root {:keys [trust tickets definitions files]}]
   (let [s (fstore/file-store (str root))]
+    (doseq [[[k n] bs] files
+            :when (re-matches #"[A-Za-z0-9._-]+" n)
+            :let [dir (if (= "named" k) (io/file root "processes") (io/file root "processes" "by-hash"))]]
+      (.mkdirs dir)
+      (java.nio.file.Files/write (.toPath (io/file dir n)) ^bytes bs
+                                 ^"[Ljava.nio.file.OpenOption;" (make-array java.nio.file.OpenOption 0)))
     (doseq [{:strs [name bytes]} trust] (store/put-trust-input! s name bytes))
     (doseq [{:strs [hash bytes]} definitions :when (and (store/address? hash) (bytes? bytes))]
       (store/put-definition! s hash bytes))
@@ -464,14 +480,16 @@
         (vec (admit/refused result))))))
 
 (defn- in-private-store
-  "Run `f` with the root bound to a private directory holding the ticket
-  `t` as the server serves it, checked; the directory is removed when
-  `f` returns or ends the command. `f` gets the refusals of the check
-  and the heads the server's receipt names."
-  [c t f]
+  "Run `f` with the root bound to a private directory holding the
+  tickets `ts` as the server serves them, checked; the directory is
+  removed when `f` returns or ends the command. `f` gets the refusals of
+  the check and the heads the server's receipt names for the first of
+  `ts`. A command `f` ends with exit 0 counts as a return."
+  [c ts f]
   (let [d (private-dir)
-        served (fetched c t)
-        receipt (set (get-in (derived c (str "status/" t)) [:receipts 0 "heads"]))
+        served (fetched c ts)
+        receipt (when-let [t (first ts)]
+                  (set (get-in (derived c (str "status/" t)) [:receipts 0 "heads"])))
         code (volatile! nil)]
     (try
       (let [refusals (checked-store! d served)]
@@ -499,7 +517,7 @@
   (when (empty? pos)
     (fail! 1 "tik verify of the whole store is refused in direct mode: it is a job of the host that holds the export"))
   (let [t (ticket-id c (first pos))]
-    (in-private-store c t
+    (in-private-store c [t]
                       (fn [refusals receipt]
                         (let [ok? (report-check! refusals receipt t)]
                           (audit/cmd-verify (assoc parsed :pos [(str t)]))
@@ -508,7 +526,7 @@
 (defn- witness-verb [c {:keys [pos] :as parsed}]
   (let [t (ticket-id c (or (first pos) (fail! 1 "usage: tik witness <id>")))
         marks (volatile! nil)]
-    (in-private-store c t
+    (in-private-store c [t]
                       (fn [refusals receipt]
                         (when-not (report-check! refusals receipt t)
                           (fail! 1 "refusing to witness ticket " t ": it did not check"))
@@ -523,6 +541,97 @@
                               "the witness marks"))
     (doseq [{:keys [head]} @marks] (println "witnessed" (shash head) "…"))
     (println (count @marks) "head(s) countersigned — each timestamps its entire ancestry")))
+
+;; ------------------------------------------------- local verbs, submitted
+
+(defn- held
+  "What the private store at the bound root holds: per ticket of `ts`
+  its event ids and sidecar names, and the publishing signatures beside
+  its archived definitions."
+  [ts]
+  (let [s (fstore/file-store (str core/*root*))]
+    {:tickets (into {} (for [t ts]
+                         [t {:events (set (map :event/id (store/events s t)))
+                             :sidecars (set (store/sidecar-names s t))}]))
+     :signatures (set (for [^java.io.File f (.listFiles (io/file (str core/*root*) "processes" "by-hash"))
+                            :when (re-matches #"sha256-[0-9a-f]{64}\.csig\.[0-9a-f]+" (.getName f))]
+                        (.getName f)))}))
+
+(defn- added
+  "What the private store gained over `before` (a `held`), as a submit
+  batch and the definition signatures to PUT: {:batch :definitions}."
+  [ts before]
+  (let [s (fstore/file-store (str core/*root*))
+        now (held ts)
+        dir (io/file (str core/*root*) "processes" "by-hash")
+        bytes-of #(java.nio.file.Files/readAllBytes (.toPath (io/file dir %)))]
+    {:batch {"events" (vec (for [t ts
+                                 id (sort (remove (get-in before [:tickets t :events])
+                                                  (get-in now [:tickets t :events])))]
+                             {"ticket" (str t) "id" id "bytes" (store/event-bytes s t id)}))
+             "sidecars" (vec (for [t ts
+                                   n (sort (remove (get-in before [:tickets t :sidecars])
+                                                   (get-in now [:tickets t :sidecars])))]
+                               {"ticket" (str t) "name" n "bytes" (store/read-sidecar s t n)}))}
+     :definitions (vec (for [n (sort (remove (:signatures before) (:signatures now)))
+                             :let [hash (first (str/split n #"\.csig\."))]]
+                         {:hash hash :name n :bytes (bytes-of (str hash ".edn")) :signature (bytes-of n)}))}))
+
+(defn- run-locally!
+  "Run the local verb `f` over the tickets `ts` fetched into a private
+  store, as the connection's actor with its signing key, then submit
+  what it wrote: the events and sidecars through the server's admission
+  gate, the definitions it published through PUT definitions/<hash>.
+  The server judges client-composed bytes as it judges prepared ones,
+  so a write the frontier no longer admits is refused there (exit 3)."
+  [c ts parsed f]
+  (let [out (volatile! nil)
+        parsed (update parsed :opts assoc :actor (:actor c) :key (:signing-key c))]
+    (in-private-store c ts
+                      (fn [refusals _]
+                        (when (seq refusals)
+                          (fail! 1 "the server served events that do not check: "
+                                 (str/join ", " (map #(or (:id %) (:name %)) refusals))))
+                        (let [before (held ts)]
+                          (try (f parsed)
+                               (finally (vreset! out (added ts before)))))))
+    (let [{:keys [batch definitions]} @out]
+      (doseq [{:keys [hash name bytes signature]} definitions]
+        (answer! c (str "definitions/" hash)
+                 (request c :put (str "definitions/" hash)
+                          {"bytes" bytes "signatures" [{"name" name "bytes" signature}]})))
+      (when (or (seq (get batch "events")) (seq (get batch "sidecars")))
+        (refused-rows! c (submit! c batch "what the command wrote"))))))
+
+(defn- open-ids
+  "The ids of the open tickets the server lists, narrowed by `where`."
+  [c where]
+  (keep :id (:data (derived c "tickets" {"where" where}))))
+
+(defn- probe-verb [c {:keys [pos opts] :as parsed}]
+  (let [ts (if-let [ref (first pos)] [(ticket-id c ref)] (open-ids c (:where opts)))
+        here (.getCanonicalFile (io/file "."))]
+    ;; the probe runs in this host's checkout: the ticket's repository is
+    ;; the directory of its name below the working directory, as below a
+    ;; store holder
+    (run-locally! c ts parsed
+                  (fn [p]
+                    (binding [core/*holder* here]
+                      (storeops/cmd-probe
+                       (cond-> (assoc p :pos (mapv str (take 1 pos)))
+                         (first pos) (update :opts dissoc :where))))))))
+
+(defn- review-verb [c {:keys [opts] :as parsed}]
+  (when (:batch opts)
+    (fail! 1 "tik review --batch signs a delegation on the identity registry; it is not served in direct mode"))
+  (let [inbox (:data (derived c "next"))
+        ts (vec (distinct (for [{:keys [unlocks]} (:items inbox) {:keys [ticket]} unlocks]
+                            (parse-uuid (str ticket)))))]
+    (run-locally! c (remove nil? ts) parsed review/cmd-review)))
+
+(defn- sign-verb [c {:keys [pos] :as parsed}]
+  (let [t (ticket-id c (or (first pos) (fail! 1 "usage: tik sign <id>")))]
+    (run-locally! c [t] (assoc parsed :pos [(str t)]) admin/cmd-sign)))
 
 ;; ------------------------------------------------------------ dispatch
 
@@ -541,5 +650,8 @@
       (= "agent" cmd) (agent-verb c parsed)
       (= "process" cmd) (process-verb c parsed)
       (= "verify" cmd) (verify-verb c parsed)
-      (= "witness" cmd) (witness-verb c parsed))))
+      (= "witness" cmd) (witness-verb c parsed)
+      (= "probe" cmd) (probe-verb c parsed)
+      (= "review" cmd) (review-verb c parsed)
+      (= "sign" cmd) (sign-verb c parsed))))
 

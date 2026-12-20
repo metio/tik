@@ -633,7 +633,11 @@ which admits exactly the actions its actor may take on a ticket right now.
   every verb asks the server. Reads render its derivation, a write is
   composed by the server (`prepare`), checked and signed here with the
   entry's key and submitted, and `verify <id>` and `witness <id>` fetch
-  the one ticket and check it before they report or countersign. A
+  the one ticket and check it before they report or countersign;
+  `probe`, `review` and `sign` run over the tickets they need, fetched
+  the same way, and submit what they wrote (a probe runs in the
+  repository of the ticket's name below the working directory, and
+  `review --batch` is refused). A
   command that cannot reach the server or authenticate exits 69 and
   names the server; a refusal exits 3 with its reason. Nothing is
   queued, so after a 69 run the command again once the server is back,

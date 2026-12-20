@@ -1015,12 +1015,20 @@
        guards))
     @ops))
 
+(def ^:dynamic *holder*
+  "The directory a command run over a store it does not hold (direct
+  mode, tik.direct) takes as the store holder, or nil."
+  nil)
+
 (defn store-holder
-  "The directory the store sits IN: the parent of a hidden .tik root,
-  the root itself otherwise. Context collection walks cwd up to here."
+  "The directory the store sits IN: a bound *holder*, else the parent of
+  a hidden .tik root, else the root itself. Context collection walks cwd
+  up to here."
   ^File []
-  (let [r (.getCanonicalFile (io/file (root)))]
-    (if (= ".tik" (.getName r)) (.getParentFile r) r)))
+  (if *holder*
+    (.getCanonicalFile (io/file (str *holder*)))
+    (let [r (.getCanonicalFile (io/file (root)))]
+      (if (= ".tik" (.getName r)) (.getParentFile r) r))))
 
 (defn repo-key
   "The [:repo] value for a repository directory or name: a keyword when the
