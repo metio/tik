@@ -1,6 +1,6 @@
 ---
 type: decision
-status: proposed
+status: accepted
 date: 2026-12-18
 title: A client in direct server mode keeps no ticket data, asks a trusted tik server for every read and derivation, and still signs every event it writes with its own key
 supersedes: null
@@ -10,9 +10,9 @@ supersedes: null
 
 ## Decision
 
-Proposed on 2026-12-18 under ticket c7dc869e of the metio store. Not
-accepted and not implemented. It records the maintainer's decision of
-2026-12-18 (kajero 8c5817ff): the tik server on the Mac mini is the only
+Proposed on 2026-12-18 under ticket c7dc869e of the metio store and
+accepted by the maintainer on 2026-12-20. It records the maintainer's
+decision of 2026-12-18 (kajero 8c5817ff): the tik server on the Mac mini is the only
 store of the metio organisation, and every host of the home network
 talks to it directly, with no local replica and no sync, because the
 server runs on the maintainer's own hardware, network and account. It
