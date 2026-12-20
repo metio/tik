@@ -1,0 +1,174 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+(ns tik.direct-test
+  "Direct server mode (ADR 0062): a registry entry with :mode :direct
+  runs every verb against the server through its v1 API, keeps nothing
+  of the store on this host, and exits 69 when the server cannot be
+  reached."
+  (:require [briko.http.fake :as fake]
+            [briko.paths :as paths]
+            [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [tik.cli :as cli]
+            [tik.cli-core :as core]
+            [tik.harness :as h]
+            [tik.serve :as serve]
+            [tik.store-registry :as registry]
+            [tik.store.file :as fstore]
+            [tik.store.protocol :as store])
+  (:import (java.io ByteArrayInputStream InputStream)
+           (java.net URI)))
+
+(def ^:private url "http://127.0.0.1:7777/s/t")
+
+(defn- server
+  "Store t of a multi-store router with the support-request definition
+  published, alice's and bob's composite keys granted tik-event (alice's
+  also tik-process and tik-witness), and one ticket alice minted."
+  []
+  (let [{:keys [root]} (h/temp-store!)
+        ks {"alice" (str (:file (h/composite-key! "direct-alice")))
+            "bob" (str (:file (h/composite-key! "direct-bob")))
+            "witness" (str (:file (h/composite-key! "direct-witness")))}]
+    (spit (io/file root "actors")
+          (str (h/composite-actors-line "alice" "direct-alice" ["tik-event" "tik-process"]) "\n"
+               (h/composite-actors-line "alice" "direct-witness" ["tik-witness"]) "\n"
+               (h/composite-actors-line "bob" "direct-bob" ["tik-event"]) "\n"))
+    (h/signs-no-definitions! root)
+    (io/copy (io/file "processes/support-request.edn")
+             (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
+    (let [out (binding [core/*root* (str root)]
+                (cli/run-argv ["new" "support-request" "--no-repo" "--title" "seeded"
+                               "--actor" "alice" "--key" (ks "alice")]))]
+      {:root (str root) :keys ks
+       :ticket (parse-uuid (first (str/split-lines (:out out))))
+       :router (serve/store-router {:host "127.0.0.1" :port 7777
+                                    :stores {"t" {:ctx {:name "t" :root (str root) :actor "alice"}
+                                                  :origin url :board? false}}})})))
+
+(defn- ring-request [{:keys [method url headers body]}]
+  (let [u (URI. url)]
+    {:request-method method :uri (.getRawPath u) :query-string (.getRawQuery u)
+     :headers (assoc (into {} (for [[k v] headers] [(str/lower-case k) v]))
+                     "host" (str (.getHost u) ":" (.getPort u)))
+     :body (when body (ByteArrayInputStream. ^bytes body))}))
+
+(defn- hop-answer [r]
+  {:status (:status r)
+   :headers (into {} (for [[k v] (:headers r)] [(str/lower-case k) (str v)]))
+   :body (let [b (:body r)]
+           (cond (instance? InputStream b) (.readAllBytes ^InputStream b)
+                 (string? b) b
+                 (nil? b) ""
+                 :else (str b)))})
+
+(defn- network [srv up]
+  (fake/transport [[(constantly true)
+                    (fn [hop]
+                      (if @up
+                        (hop-answer ((:router srv) (ring-request hop)))
+                        (fake/connect-failed)))]]))
+
+(defn- host
+  "A host whose registry names store t of `srv` in direct mode for
+  `actor`, with its own empty state home: {:tik f :state dir :up atom}."
+  [srv actor]
+  (let [cfg (h/temp-dir! "tik-direct-registry")
+        state (h/temp-dir! "tik-direct-state")
+        f (io/file cfg "stores.edn")
+        up (atom true)]
+    (spit f (pr-str {:stores {:t {:url url :mode :direct :org "o" :actor actor
+                                  :key (get-in srv [:keys actor])}}}))
+    {:state state :up up
+     :tik (fn [& argv]
+            (with-redefs [registry/path (constantly (str f))
+                          paths/state-home (constantly (str state))]
+              (binding [core/*root* nil]
+                (cli/run-argv (into ["--store" "t"] (map str) argv) {:transport (network srv up)}))))}))
+
+(defn- files-under [dir]
+  (vec (filter #(.isFile ^java.io.File %) (file-seq (io/file (str dir))))))
+
+(defn- events-of [srv t]
+  (store/events (fstore/file-store (:root srv)) t))
+
+(deftest every-verb-runs-against-the-server-and-keeps-nothing-here
+  (let [srv (server)
+        t (:ticket srv)
+        {:keys [tik state]} (host srv "alice")
+        ok (fn [& argv]
+             (let [r (apply tik argv)]
+               (is (zero? (:exit r)) (str argv "\n" (:out r) (:err r)))
+               r))]
+    (testing "reads render the server's derivation"
+      (is (str/includes? (:out (ok "ls")) "seeded"))
+      (is (= #{t} (set (map :id (edn/read-string {:default (fn [_ v] v)} (:out (ok "ls" "--edn")))))))
+      (is (str/includes? (:out (ok "status" (subs (str t) 0 8))) (str t)))
+      (is (vector? (edn/read-string {:default (fn [_ v] v)} (:out (ok "explain" t "--edn")))))
+      (ok "log" t)
+      (ok "next")
+      (ok "board")
+      (is (str/includes? (:out (ok "show" "support-request" t)) "support-request"))
+      (is (str/includes? (:out (ok "agent" "actions" t)) ":admissible")))
+    (testing "process sign publishes a definition with a signature made here"
+      (is (str/includes? (:out (ok "process" "sign" "support-request")) "published")))
+    (testing "writes are prepared on the server, signed here and admitted there"
+      (let [before (count (events-of srv t))]
+        (ok "set" t "note=from-direct")
+        (ok "attest" t ":reviewed")
+        (ok "comment" t "looks" "good")
+        (let [f (io/file (h/temp-dir! "tik-direct-file") "log.txt")]
+          (spit f "a log")
+          (ok "attach" t (str f)))
+        (ok "retract" t "note")
+        (ok "dispute" t "note" "--reason" "wrong")
+        (is (= (+ before 6) (count (events-of srv t))))
+        (is (every? #(= "alice" (:event/actor %)) (events-of srv t)))))
+    (testing "new mints a ticket pinning the published definition"
+      (let [id (parse-uuid (str/trim (:out (ok "new" "support-request" "--title" "direct"))))]
+        (is (= 1 (count (events-of srv id))))))
+    (testing "verify and witness check the ticket fetched into a private directory"
+      (ok "verify" t)
+      (let [r (ok "witness" t "--key" (get-in srv [:keys "witness"]))]
+        (is (str/includes? (:out r) "countersigned"))
+        (is (some #(str/includes? % ".cwitness.")
+                  (store/sidecar-names (fstore/file-store (:root srv)) t)))))
+    (testing "the replica verbs and the whole-store verify are refused"
+      (doseq [argv [["sync"] ["outbox"] ["clone"] ["verify"]]]
+        (is (= 1 (:exit (apply tik argv))) (str argv))))
+    (testing "nothing of the store lies under the state home afterwards"
+      (is (empty? (files-under (io/file state "tik")))))))
+
+(deftest a-gated-write-the-frontier-does-not-admit-is-refused-with-exit-3
+  (let [srv (server)
+        t (:ticket srv)
+        {:keys [tik]} (host srv "bob")
+        before (count (events-of srv t))
+        r (tik "agent" "set" t "nothing.here=1")]
+    (is (= 3 (:exit r)) (str (:out r) (:err r)))
+    (is (= before (count (events-of srv t))))))
+
+(deftest a-stopped-server-makes-every-verb-exit-69
+  (let [srv (server)
+        t (str (:ticket srv))
+        {:keys [tik up state]} (host srv "alice")]
+    (reset! up false)
+    (doseq [argv [["ls"] ["board"] ["next"] ["status" t] ["explain" t] ["log" t]
+                  ["show" "support-request"] ["agent" "actions" t] ["agent" "set" t "a=b"]
+                  ["agent" "attest" t ":x"] ["set" t "a=b"] ["retract" t "a"] ["dispute" t "a"]
+                  ["attest" t ":x"] ["comment" t "words"] ["new" "support-request" "--title" "x"]
+                  ["verify" t] ["witness" t "--key" (get-in srv [:keys "witness"])] ["process" "sign" "support-request"]]]
+      (let [r (apply tik argv)]
+        (is (= 69 (:exit r)) (str argv "\n" (:out r) (:err r)))
+        (is (str/includes? (:err r) url) (str argv))))
+    (testing "an unreachable server leaves nothing behind either"
+      (is (empty? (files-under (io/file state "tik")))))))
+
+(deftest a-direct-entry-needs-a-url-and-a-known-mode
+  (is (seq (registry/check {:stores {:a {:root "/x" :mode :direct :org "o" :actor "a"}}})))
+  (is (seq (registry/check {:stores {:a {:url url :mode :ephemeral :org "o" :actor "a"}}})))
+  (is (empty? (registry/check {:stores {:a {:url url :mode :direct :org "o" :actor "a"}}})))
+  (is (nil? (:root (registry/lookup {:stores {:a {:url url :mode :direct :org "o" :actor "a"}}} "a")))))
+

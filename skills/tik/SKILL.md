@@ -22,7 +22,8 @@ or `.tik/`. Commands find it git-style: `TIK_ROOT` env wins, then the store
 `tik --store <name> …` (before the verb) or `TIK_STORE` names in the host's
 registry `~/.config/tik/stores.edn`, whose entry also supplies the actor
 (an entry with `:url` opens a replica of that server's store, cloned on
-first use, and its `:key` signs there),
+first use, and its `:key` signs there; with `:mode :direct` as well it
+keeps no replica and asks the server for everything),
 else the nearest ancestor with such a marker, else the current directory.
 `tik store which` names the registered store a command here acts on and
 exits 1 when there is none. Every write needs `TIK_KEY` (or `--key`): a
@@ -628,6 +629,17 @@ which admits exactly the actions its actor may take on a ticket right now.
   refused outright (`:remote/trust-misstated`), which `--accept` does not
   override; report it to the maintainer as a server that cannot be
   trusted.
+- A registry entry with `:url` and `:mode :direct` keeps no replica:
+  every verb asks the server. Reads render its derivation, a write is
+  composed by the server (`prepare`), checked and signed here with the
+  entry's key and submitted, and `verify <id>` and `witness <id>` fetch
+  the one ticket and check it before they report or countersign. A
+  command that cannot reach the server or authenticate exits 69 and
+  names the server; a refusal exits 3 with its reason. Nothing is
+  queued, so after a 69 run the command again once the server is back,
+  and after a write whose outcome is unknown check `tik status` first.
+  `clone`, `sync`, `outbox`, `remote` and a whole-store `verify` are
+  refused in this mode.
 - A server with `--mcp-origin` also answers derived reads below
   `/v1/` (or `/s/<store>/v1/`), with the same assertion as the sync
   API: `GET status/<id>`, `explain/<id>`, `log/<id>`,

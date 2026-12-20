@@ -20,6 +20,7 @@
             [tik.build-info :as build-info]
             [tik.cli-core :refer [*exit-fn* exit!]]
             [tik.design :as design]
+            [tik.direct :as direct]
             [tik.effects :as effects]
             [tik.gallery :as gallery]
             [tik.inspect :as inspect]
@@ -540,7 +541,7 @@
                     " — nothing ran")))
     (exit! 1)))
 
-(declare run-command)
+(declare run-command dispatch-local)
 
 (defn- dispatch
   "Run the command `cmd` with the `parsed` arguments: --help prints the usage, unknown flags are refused, and an unknown verb says so."
@@ -551,6 +552,14 @@
     (println usage)
     (exit! 0))
   (check-flags! cmd parsed)
+  (if-let [e (when-not (direct/store-free-verbs cmd) (direct/entry))]
+    (direct/run e cmd parsed)
+    (dispatch-local cmd parsed)))
+
+(defn- dispatch-local
+  "Run `cmd` against a store this host holds: a store on disk or a
+  replica."
+  [cmd parsed]
   ;; a replica of a remote store pulls before the verb and submits
   ;; what it wrote after (ADR 0050); any other store is left alone
   (remote/before-command! cmd parsed)

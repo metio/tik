@@ -1,0 +1,545 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+(ns tik.direct
+  "Direct server mode (ADR 0062): a store entry of the host's registry
+  with `:mode :direct` names a tik server that holds the store, and this
+  host keeps none of it. Every verb is one or a few authenticated
+  requests below `<url>/v1/`:
+
+  - a read (`ls`, `board`, `next`, `status`, `explain`, `log`, `show`,
+    `agent actions`) asks for the server's derivation and renders it;
+  - a write (`set`, `retract`, `dispute`, `attest`, `comment`, `attach`,
+    `new`, `agent set|attest`) asks the server to `prepare` the event of
+    its intent, refuses to sign bytes that are not that intent
+    (tik.prepare), signs them with the actor's own key and `submit`s
+    them through the server's admission gate;
+  - `process sign` signs a definition here and `PUT`s it with its
+    signature;
+  - `verify <id>` and `witness <id>` fetch the ticket, the identity
+    registry and the trust inputs, check them as a replica's pull does
+    and derive locally, and `witness` countersigns only heads it checked.
+
+  The client keeps no events, sidecars, definitions, outbox or cache. A
+  verb that cannot reach the server, cannot authenticate, or is answered
+  with a malformed message exits 69 (EX_UNAVAILABLE) naming the server;
+  a refusal by the server exits 3 with its reason. Nothing is queued and
+  nothing falls back to a replica or a checkout on disk."
+  (:require [briko.fs :as bfs]
+            [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [tik.admit :as admit]
+            [tik.args :refer [parse-key]]
+            [tik.audit :as audit]
+            [tik.canonical :as canonical]
+            [tik.cli-core :as core]
+            [tik.compose :as compose]
+            [tik.context :as context]
+            [tik.dag :as dag]
+            [tik.draw :as draw]
+            [tik.event-signature :as event-signature]
+            [tik.explain :as explain]
+            [tik.object-signature :as object-signature]
+            [tik.prepare :as prepare]
+            [tik.process :as process]
+            [tik.remote :as remote]
+            [tik.render :refer [emit-data paint-explain paint-stage sid shash tint]]
+            [tik.store-registry :as registry]
+            [tik.store.file :as fstore]
+            [tik.store.protocol :as store]
+            [tik.witness-mark :as witness-mark])
+  (:import (java.net URLEncoder)
+           (java.time Instant)))
+
+(set! *warn-on-reflection* true)
+
+(def unavailable
+  "The exit code of a verb whose server could not be reached, could not
+  authenticate it or answered nonsense: EX_UNAVAILABLE of sysexits.h,
+  apart from 3, a refusal the server gave."
+  69)
+
+(def refused
+  "The exit code of a write or read the server refused."
+  3)
+
+(def read-verbs #{"ls" "board" "next" "status" "explain" "log" "show"})
+(def write-verbs #{"set" "retract" "dispute" "attest" "comment" "attach" "new"})
+
+(def served-verbs
+  "Every verb direct mode serves through the server."
+  (into (into read-verbs write-verbs) #{"agent" "verify" "witness" "process"}))
+
+(def store-free-verbs
+  "The verbs that read no store and run as they do anywhere."
+  #{"help" "version" "lint" "test" "sim" "keys" "key" "author" "skill" "mcp-auth"})
+
+;; ------------------------------------------------------------ the entry
+
+(defn entry
+  "The registry entry this invocation selects when it is in direct mode,
+  else nil. TIK_ROOT, a bound store context or a bound root decide the
+  store before the registry does, so none of them is ever direct."
+  []
+  (when-not (or core/*root* (:root context/*store*))
+    (let [e (registry/named-entry)]
+      (when (= :direct (:mode e)) e))))
+
+(defn- fail!
+  "Print `msg` to stderr and end the command with `code`."
+  [code & msg]
+  (binding [*out* *err*] (println (apply str "tik: " msg)))
+  (core/exit! code))
+
+(defn- client
+  "How this command reaches the server of entry `e`. The entry's key
+  proves the connection; --key or TIK_KEY may name another key of the
+  same actor for what it signs, such as the dedicated witness key."
+  [e opts transport]
+  (let [actor (:actor e)
+        conn (or (registry/remote-key e) (context/env "TIK_KEY") (:key opts))
+        key (or (:key opts) (context/env "TIK_KEY") conn)]
+    (when (and (:actor opts) (not= (str (:actor opts)) actor))
+      (fail! 1 "store " (:name e) " acts as " actor " in direct mode; --actor " (:actor opts)
+             " names another actor, and the server answers only for the actor its connection proves"))
+    (when (str/blank? key)
+      (fail! 1 "store " (:name e) " signs every request with its actor's key: :key in the registry, --key or TIK_KEY"))
+    (let [url (str/replace (:url e) #"/+$" "")]
+      {:url url :origin url :actor actor :key conn :signing-key key :transport transport})))
+
+(defn- unavailable!
+  [c why]
+  (fail! unavailable (:url c) " is unavailable: " why
+         " - direct mode has no offline mode, and nothing was queued"))
+
+(defn- request
+  "One request of the server's v1 API: [status message]. A server that
+  cannot be reached or answers with no sync message ends the command
+  with exit 69."
+  [c method path & [body opts]]
+  (try (remote/call c method (str "v1/" path) body opts)
+       (catch clojure.lang.ExceptionInfo e
+         (if (#{:remote/unreachable :remote/malformed} (:reason (ex-data e)))
+           (unavailable! c (ex-message e))
+           (throw e)))))
+
+(defn- answer!
+  "The message of a 200 answer to `path`; a 401 ends the command with
+  exit 69 (it cannot authenticate), any other refusal with exit 3 and
+  the server's reason."
+  [c path [status msg]]
+  (cond
+    (and (= 200 status) (map? msg)) msg
+    (= 200 status) (unavailable! c (str "it answered " path " with a malformed message"))
+    (= 401 status) (unavailable! c (str "it refused the connection's assertion ("
+                                        (or (when (map? msg) (get msg "error")) "no reason given") ")"))
+    :else (fail! refused (:url c) " refused " path " (" status "): "
+                 (or (when (map? msg) (str (get msg "error") (some->> (get msg "detail") (str ": "))))
+                     "no reason given"))))
+
+(defn- get! [c path] (answer! c path (request c :get path)))
+(defn- post! [c path msg] (answer! c path (request c :post path msg)))
+
+(defn- query [params]
+  (let [ps (for [[k v] params :when (some? v)]
+             (str k "=" (URLEncoder/encode (str v) "UTF-8")))]
+    (if (seq ps) (str "?" (str/join "&" ps)) "")))
+
+(defn- read-edn [text]
+  (edn/read-string {:default (fn [_ v] v)} text))
+
+(defn- derived
+  "The parsed EDN and the receipts of the derived read `path`."
+  [c path & [params]]
+  (let [msg (get! c (str path (query params)))
+        text (get msg "edn")]
+    (when-not (string? text) (unavailable! c (str "it answered " path " with no derivation")))
+    {:data (try (read-edn text) (catch Exception _ (unavailable! c (str "it answered " path " with unreadable EDN"))))
+     :receipts (get msg "receipts")}))
+
+(defn- ticket-id
+  "The full id of the one ticket `ref` names on the server."
+  [c ref]
+  (or (parse-uuid (str ref))
+      (when-not (re-matches #"[0-9a-f-]{1,36}" (str ref))
+        (fail! 1 "'" ref "' is no ticket id or prefix"))
+      (some-> (get-in (derived c (str "status/" ref)) [:receipts 0 "ticket"]) parse-uuid)
+      (fail! refused "no unique ticket matching '" ref "'")))
+
+;; ------------------------------------------------------------ reads
+
+(defn- print-ls [opts rows]
+  (when-not (emit-data opts rows)
+    (doseq [{:keys [id current title settled?]} rows
+            :let [current (set current)]]
+      (println (tint "2" (sid id))
+               (paint-stage (format "%-24s" (str/join "," (map name (sort-by str current))))
+                            settled? (contains? current :parked))
+               title))
+    (when (empty? rows) (println "no matching tickets"))))
+
+(defn- print-explain [opts blocks]
+  (when-not (emit-data opts blocks)
+    (let [stages (remove :uncredited blocks)]
+      (if (seq stages)
+        (print (paint-explain (explain/render stages)))
+        (println "nothing on the frontier - tik status names the reached stages"))
+      (core/print-uncredited (some :uncredited blocks)))))
+
+(defn- print-status [opts {:keys [ticket title rules current reached facts blocks uncredited] :as data}]
+  (when-not (emit-data opts data)
+    (println "ticket: " ticket)
+    (println "title:  " title)
+    (println "rules:  " (:process rules) (str "v" (:version rules))
+             (str "(pinned @ " (some-> (:hash rules) shash) "…)"))
+    (println "stage:  " (str/join ", " (map name current))
+             (str "(reached: " (str/join ", " (map name reached)) ")"))
+    (core/print-uncredited uncredited)
+    (println "facts:")
+    (doseq [[path {:keys [status value by note]}] (sort-by (comp pr-str key) facts)]
+      (println " " path "=" (pr-str value)
+               (case status
+                 :present (str "(by " by ")")
+                 :disputed (str "[DISPUTED by " by ": " note "]")
+                 :retracted (str "[retracted by " by "]")
+                 :conflicted "[CONFLICTED]"
+                 "")))
+    (println)
+    (print (paint-explain (explain/render blocks)))))
+
+(defn- print-log [opts entries]
+  (when-not (emit-data opts entries)
+    (doseq [{:keys [at type actor body derived]} entries]
+      (println (str at) (name type) actor (pr-str body))
+      (doseq [stage-id derived]
+        (println (str at) "derived —" (str "stage " stage-id " became reachable"))))))
+
+(defn- print-next [opts {:keys [items waiting] :as inbox}]
+  (when-not (emit-data opts inbox)
+    (if (empty? items)
+      (println "Nothing actionable right now.")
+      (doseq [{:keys [action who unlocks]} items]
+        (println (format "%-42s unlocks %d"
+                         (str (tint "1" (str (name (first action)) " " (pr-str (second action))))
+                              (when (not= :anyone who)
+                                (tint "2" (str "  (" (str/join ", " (sort who)) ")"))))
+                         (count unlocks)))
+        (doseq [{:keys [ticket stage hint]} unlocks]
+          (println (str "    " (sid ticket) " -> " stage (when hint (str "  (see: " hint ")")))))))
+    (when (seq waiting)
+      (println (str "waiting: " (count waiting) " stage(s) gated on time or upstream stages")))))
+
+(defn- definitions [c]
+  (let [msg (get! c "definitions")]
+    (into {} (for [k ["named" "archived"]
+                   {:strs [name bytes]} (get msg k)
+                   :when (and (string? name) (bytes? bytes))]
+               [[k name] bytes]))))
+
+(defn- named-definition
+  "The definition the server serves as processes/<n>.edn, or a definition
+  file `n` names on this host."
+  [c n]
+  (let [f (io/file (str n))]
+    (if (and (str/ends-with? (str n) ".edn") (.isFile f))
+      (canonical/parse (slurp f))
+      (if-let [bs (get (definitions c) ["named" (str n ".edn")])]
+        (canonical/parse (String. ^bytes bs "UTF-8"))
+        (fail! refused (:url c) " serves no definition named " n)))))
+
+(defn- show [c {:keys [pos]}]
+  (let [proc (named-definition c (or (first pos) (fail! 1 "usage: tik show <process|file.edn> [<id>]")))
+        reached (when-let [ref (second pos)]
+                  (set (:reached (:data (derived c (str "status/" (ticket-id c ref)))))))
+        status (when reached
+                 (into {} (for [st (:process/stages proc) :let [id (:stage/id st)]]
+                            [id (cond (reached id) :reached
+                                      (every? reached (:after st [])) :frontier
+                                      :else :blocked)])))]
+    (println (tint "1" (str (name (:process/id proc))
+                            (when-let [v (:process/version proc)] (str "  (v" v ")")))))
+    (println (tint "2" (str "  " (process/process-hash proc))))
+    (println)
+    (doseq [l (draw/process proc status)] (println l))))
+
+(defn- read-verb [c cmd {:keys [pos opts] :as parsed}]
+  (case cmd
+    ("ls" "board") (print-ls opts (:data (derived c "tickets" {"where" (:where opts)
+                                                               "all" (when (:all opts) "true")})))
+    "next" (print-next opts (:data (derived c "next" {"all" (when (:all opts) "true")})))
+    "status" (print-status opts (:data (derived c (str "status/" (ticket-id c (first pos))))))
+    "explain" (print-explain opts (:data (derived c (str "explain/" (ticket-id c (first pos))))))
+    "log" (print-log opts (:data (derived c (str "log/" (ticket-id c (first pos))))))
+    "show" (show c parsed)))
+
+;; ------------------------------------------------------------ writes
+
+(def ^:private submit-tries
+  "How often a submit whose answer was lost is sent again with the same
+  bytes; submit is idempotent by id, so a repeat is harmless."
+  3)
+
+(defn- submit!
+  "Submit `batch` with retries; the verdict rows. When no answer arrives
+  the command exits 69 saying the outcome is unknown."
+  [c batch what]
+  (loop [n 1]
+    (let [r (try (remote/call c :post "v1/submit" batch)
+                 (catch clojure.lang.ExceptionInfo e
+                   (if (#{:remote/unreachable :remote/malformed} (:reason (ex-data e))) e (throw e))))]
+      (cond
+        (vector? r) (let [msg (answer! c "submit" r)]
+                      (into (vec (get msg "events")) (get msg "sidecars")))
+        (< n submit-tries) (recur (inc n))
+        :else (unavailable! c (str (ex-message r) "; whether " what " landed is unknown,"
+                                   " and tik status shows it"))))))
+
+(defn- refused-rows! [c rows]
+  (when-let [bad (seq (filter #(= "refused" (get % "verdict")) rows))]
+    (apply fail! refused (:url c) " refused the write: "
+           (str/join "; " (for [r bad] (str (or (get r "id") (get r "name")) " "
+                                            (get r "reason") (some->> (get r "detail") (str ": "))))))))
+
+(defn- write!
+  "Prepare `intent` on the server, check and sign the prepared bytes
+  here, and submit them; the event's id."
+  [c intent]
+  (let [msg (post! c "prepare" {"intent" (canonical/emit intent)})
+        bs (get msg "event")
+        _ (when-not (bytes? bs) (unavailable! c "it answered prepare with no event"))
+        {:keys [id sidecar]} (try (prepare/sign intent (:actor c) bs (:signing-key c) (Instant/now))
+                                  (catch clojure.lang.ExceptionInfo e
+                                    (if (= :prepared/refused (:reason (ex-data e)))
+                                      (fail! refused (ex-message e) " - nothing was signed or sent")
+                                      (fail! 1 (ex-message e) " - nothing was sent"))))
+        t (str (:ticket intent))]
+    (refused-rows! c (submit! c {"events" [{"ticket" t "id" id "bytes" bs}]
+                                 "sidecars" [{"ticket" t "name" (:name sidecar) "bytes" (:bytes sidecar)}]}
+                              (str "event " id)))
+    id))
+
+(defn- put-blob! [c t ^bytes bs]
+  (let [h (canonical/address-of-bytes bs)]
+    (answer! c (str "blob/" t "/" h) (request c :put (str "blob/" t "/" h) bs))
+    h))
+
+(defn- kvs-of [kvs]
+  (reduce (fn [acc kv]
+            (cond (str/includes? kv "=") (conj acc kv)
+                  (empty? acc) (fail! 1 "'" kv "' is not key=value - write it as " kv "=<value>")
+                  :else (conj (pop acc) (str (peek acc) " " kv))))
+          [] kvs))
+
+(defn- set-intents [t kvs]
+  (for [kv (kvs-of kvs) :let [[k v] (str/split kv #"=" 2)]]
+    {:verb :set :ticket t :path (parse-key k) :raw v}))
+
+(defn- new! [c {:keys [pos opts]}]
+  (let [proc-name (or (first pos) (fail! 1 "usage: tik new <process> --title T"))
+        proc (named-definition c proc-name)
+        hash (process/process-hash proc)
+        _ (when-not (get (definitions c) ["archived" (str hash ".edn")])
+            (fail! refused (:url c) " holds no published definition " hash " of " proc-name
+                   "; tik process sign " proc-name " publishes it"))
+        t (random-uuid)]
+    (write! c {:verb :new :ticket t :title (str (or (:title opts) ""))
+               :process (keyword (name (or (:process/id proc) proc-name))) :process-hash hash})
+    (when-let [r (:repo opts)]
+      (when-not (core/repo-name? (str r)) (fail! 1 "--repo names one plain repository name in direct mode"))
+      (write! c {:verb :set :ticket t :path [:repo] :raw (pr-str (core/repo-key (str r)))}))
+    (when-not (emit-data opts {:id (str t) :process proc-name})
+      (println (str t)))))
+
+(defn- write-verb [c cmd {:keys [pos opts] :as parsed}]
+  (if (= "new" cmd)
+    (new! c parsed)
+    (let [[ref & args] pos
+          _ (when-not ref (fail! 1 "usage: tik " cmd " <id> …"))
+          t (ticket-id c ref)]
+      (case cmd
+        "set" (do (when (empty? args) (fail! 1 "usage: tik set <id> key=value [key=value ...]"))
+                  (doseq [i (set-intents t args)] (write! c i))
+                  (println "ok"))
+        "retract" (do (write! c {:verb :retract :ticket t :path (parse-key (first args)) :reason (:reason opts)})
+                      (println "ok"))
+        "dispute" (do (write! c {:verb :dispute :ticket t :path (parse-key (first args))
+                                 :reason (or (:reason opts) (if (:withdraw opts) "withdrawn" "disputed"))
+                                 :withdraw (:withdraw opts)})
+                      (println "ok"))
+        "attest" (let [claim (canonical/parse (or (first args) (fail! 1 "usage: tik attest <id> <claim-edn>")))]
+                   (write! c {:verb :attest :ticket t :claim claim :body (some-> (:body opts) canonical/parse)})
+                   (println "attested" (pr-str claim) "as" (:actor c)))
+        "comment" (let [text (str/join " " args)]
+                    (when (str/blank? text) (fail! 1 "a comment needs text: tik comment " ref " <words…>"))
+                    (let [h (put-blob! c t (compose/comment-bytes text))]
+                      (write! c {:verb :comment :ticket t :text text})
+                      (println "ok" h)))
+        "attach" (let [src (io/file (str (or (first args) (fail! 1 "usage: tik attach <id> <file> [--as PATH]"))))
+                       _ (when-not (.isFile src) (fail! 1 "no such file: " src))
+                       h (put-blob! c t (java.nio.file.Files/readAllBytes (.toPath src)))]
+                   (write! c {:verb :attach :ticket t :hash h
+                              :path (or (:as opts) (str "repro/" (.getName src)))})
+                   (println "attached" h))))))
+
+(defn- agent-verb [c {:keys [pos opts]}]
+  (let [[sub ref arg] pos
+        _ (when-not (and (#{"actions" "set" "attest"} sub) ref)
+            (fail! 1 "usage: tik agent actions|set|attest <id> ..."))
+        t (ticket-id c ref)]
+    (case sub
+      "actions" (let [data (:data (derived c (str "actions/" t)))]
+                  (when-not (emit-data opts data) (prn data)))
+      "set" (let [[i] (set-intents t [(or arg (fail! 1 "usage: tik agent set <id> key=value"))])]
+              (write! c (assoc i :gated true))
+              (println "ok" (pr-str [:set (:path i)])))
+      "attest" (let [claim (canonical/parse (or arg (fail! 1 "usage: tik agent attest <id> <claim-edn>")))]
+                 (write! c {:verb :attest :ticket t :claim claim :gated true})
+                 (println "ok" (pr-str [:attest claim]))))))
+
+(defn- process-verb [c {:keys [pos]}]
+  (let [[sub n] pos
+        _ (when-not (and (#{"sign" "publish"} sub) n)
+            (fail! 1 "usage: tik process sign <name|file.edn>"))
+        proc (named-definition c n)
+        bs (.getBytes (canonical/emit proc) "UTF-8")
+        hash (process/process-hash proc)
+        {:keys [signature fingerprint]}
+        (try (object-signature/sign (:signing-key c) object-signature/process-context bs)
+             (catch clojure.lang.ExceptionInfo e (fail! 1 "cannot sign " hash ": " (ex-message e))))
+        msg (answer! c (str "definitions/" hash)
+                     (request c :put (str "definitions/" hash)
+                              {"bytes" bs
+                               "signatures" [{"name" (object-signature/sidecar-name hash event-signature/kind fingerprint)
+                                              "bytes" signature}]}))]
+    (println "published" n "@" hash)
+    (doseq [s (get msg "stored")] (println "signature" s))))
+
+;; ------------------------------------------------------------ verify and witness
+
+(defn- private-dir
+  "A new directory only its owner can enter, outside $XDG_STATE_HOME."
+  ^java.io.File []
+  (.toFile (java.nio.file.Files/createTempDirectory
+            "tik-direct"
+            (into-array java.nio.file.attribute.FileAttribute
+                        [(java.nio.file.attribute.PosixFilePermissions/asFileAttribute
+                          (java.nio.file.attribute.PosixFilePermissions/fromString "rwx------"))]))))
+
+(defn- fetched
+  "The ticket `t`, the identity-registry tickets and the trust inputs
+  and definitions they need, as the server serves them now:
+  {:trust [{name bytes}] :tickets [want rows] :definitions [{hash bytes}]}.
+  Every trust input must hash to the digest the server states for it."
+  [c t]
+  (let [inputs (get (get! c "trust") "inputs")
+        _ (doseq [{:strs [name bytes digest]} inputs
+                  :when (not (and (string? name) (bytes? bytes)
+                                  (= digest (canonical/address-of-bytes bytes))))]
+            (unavailable! c (str "its trust input " name " does not hash to the digest it states")))
+        registry (keep :id (:data (derived c "tickets" {"where" "process=identity-registry" "all" "true"})))
+        ids (distinct (cons (str t) (map str registry)))
+        msg (post! c "want" {"tickets" (vec (for [i ids] {"ticket" i "have" [] "sidecars" []}))})]
+    {:trust inputs :tickets (get msg "tickets") :definitions (get msg "definitions")}))
+
+(defn- checked-store!
+  "Admit what `fetched` served into a fresh store at `root` by the steps
+  a replica's pull runs (bytes, canonical form, parents, signatures):
+  the refusals, an empty vector when everything passed."
+  [root {:keys [trust tickets definitions]}]
+  (let [s (fstore/file-store (str root))]
+    (doseq [{:strs [name bytes]} trust] (store/put-trust-input! s name bytes))
+    (doseq [{:strs [hash bytes]} definitions :when (and (store/address? hash) (bytes? bytes))]
+      (store/put-definition! s hash bytes))
+    (binding [core/*root* (str root)]
+      (let [batch {:events (vec (for [{:strs [ticket events]} tickets
+                                      {:strs [id bytes]} events]
+                                  {:ticket (parse-uuid ticket) :id id :bytes bytes}))
+                   :sidecars (vec (for [{:strs [ticket sidecars]} tickets
+                                        {:strs [name bytes]} sidecars]
+                                    {:ticket (parse-uuid ticket) :name name :bytes bytes}))}
+            result (admit/admit (assoc (core/admission-ctx {}) :store-only true) batch)]
+        (doseq [e (admit/admitted-events batch result)] (store/append! s e))
+        (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars batch result)]
+          (store/put-sidecar! s ticket name bytes))
+        (vec (admit/refused result))))))
+
+(defn- in-private-store
+  "Run `f` with the root bound to a private directory holding the ticket
+  `t` as the server serves it, checked; the directory is removed when
+  `f` returns or ends the command. `f` gets the refusals of the check
+  and the heads the server's receipt names."
+  [c t f]
+  (let [d (private-dir)
+        served (fetched c t)
+        receipt (set (get-in (derived c (str "status/" t)) [:receipts 0 "heads"]))
+        code (volatile! nil)]
+    (try
+      (let [refusals (checked-store! d served)]
+        (binding [core/*root* (str d)
+                  core/*exit-fn* (fn [n] (vreset! code n) (throw (ex-info "exit" {::exit n})))]
+          (try (f refusals receipt)
+               (catch clojure.lang.ExceptionInfo e
+                 (when-not (contains? (ex-data e) ::exit) (throw e))))))
+      (finally (bfs/delete-tree! d)))
+    (when (and @code (not (zero? (long @code)))) (core/exit! @code))))
+
+(defn- heads-of [t]
+  (set (dag/heads (store/events (fstore/file-store (str core/*root*)) t))))
+
+(defn- report-check! [refusals receipt t]
+  (doseq [{:keys [id name step reason detail]} refusals]
+    (println (tint "31" (str "  FAIL  " (or id name) " step " step " " reason (some->> detail (str ": "))))))
+  (let [heads (heads-of t)
+        same? (= receipt heads)]
+    (println (str (if same? "  ok    " "  FAIL  ") "the server's receipt names "
+                  (if same? "the heads fetched" (str (count receipt) " head(s), the fetched ticket has " (count heads)))))
+    (and (empty? refusals) same?)))
+
+(defn- verify-verb [c {:keys [pos] :as parsed}]
+  (when (empty? pos)
+    (fail! 1 "tik verify of the whole store is refused in direct mode: it is a job of the host that holds the export"))
+  (let [t (ticket-id c (first pos))]
+    (in-private-store c t
+                      (fn [refusals receipt]
+                        (let [ok? (report-check! refusals receipt t)]
+                          (audit/cmd-verify (assoc parsed :pos [(str t)]))
+                          (when-not ok? (core/exit! 1)))))))
+
+(defn- witness-verb [c {:keys [pos] :as parsed}]
+  (let [t (ticket-id c (or (first pos) (fail! 1 "usage: tik witness <id>")))
+        marks (volatile! nil)]
+    (in-private-store c t
+                      (fn [refusals receipt]
+                        (when-not (report-check! refusals receipt t)
+                          (fail! 1 "refusing to witness ticket " t ": it did not check"))
+                        (audit/cmd-verify (assoc parsed :pos [(str t)]))
+                        (let [at (core/now)]
+                          (vreset! marks (vec (for [h (sort (heads-of t))]
+                                                (assoc (witness-mark/sign (:signing-key c) h (witness-mark/head-body t h at))
+                                                       :head h)))))))
+    (refused-rows! c (submit! c {"events" []
+                                 "sidecars" (vec (for [{:keys [name bytes]} @marks]
+                                                   {"ticket" (str t) "name" name "bytes" bytes}))}
+                              "the witness marks"))
+    (doseq [{:keys [head]} @marks] (println "witnessed" (shash head) "…"))
+    (println (count @marks) "head(s) countersigned — each timestamps its entire ancestry")))
+
+;; ------------------------------------------------------------ dispatch
+
+(defn run
+  "Run `cmd` against the direct-mode store entry `e`: the verb's result,
+  or the end of the command with an exit code. A verb direct mode does
+  not serve is refused before any request."
+  [e cmd {:keys [opts transport] :as parsed}]
+  (when-not (served-verbs cmd)
+    (fail! 1 "tik " cmd " is not served in direct mode (store " (:name e) " at " (:url e) ")"
+           (when (#{"clone" "sync" "outbox" "remote"} cmd) ": it is a replica verb, and direct mode keeps no replica")))
+  (let [c (client e opts transport)]
+    (cond
+      (read-verbs cmd) (read-verb c cmd parsed)
+      (write-verbs cmd) (write-verb c cmd parsed)
+      (= "agent" cmd) (agent-verb c parsed)
+      (= "process" cmd) (process-verb c parsed)
+      (= "verify" cmd) (verify-verb c parsed)
+      (= "witness" cmd) (witness-verb c parsed))))
+

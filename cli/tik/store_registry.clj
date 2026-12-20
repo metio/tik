@@ -26,6 +26,10 @@
   others. `:key` is a file path or a secret spec reading a file, a
   credential or a command (briko.secret).
 
+  `:mode :direct` on a `:url` entry keeps no replica (ADR 0062): every
+  verb asks the server (tik.direct), and the entry has no `:root`.
+  `:mode :replica`, the default, is the replica above.
+
   The CLI picks its store in this order: TIK_ROOT; then the store named by
   `tik --store <name>` or TIK_STORE, the flag first; then the upward
   directory walk. The registry is read only when a name is given, so a
@@ -47,7 +51,7 @@
   "A store name: it becomes the URL path /s/<name>/ of a backend."
   #"[a-z0-9][a-z0-9._-]{0,62}")
 
-(def ^:private entry-keys #{:root :url :org :actor :key :mcp-token-file :board :anchor})
+(def ^:private entry-keys #{:root :url :mode :org :actor :key :mcp-token-file :board :anchor})
 
 (defn path
   "Where this host's registry lies."
@@ -104,6 +108,12 @@
 
         (and (contains? e :url) (url-problem (:url e)))
         (conj (str p ": :url " (pr-str (:url e)) " " (url-problem (:url e))))
+
+        (and (contains? e :mode) (not (#{:replica :direct} (:mode e))))
+        (conj (str p ": :mode must be :replica, a verified replica of the store (the default), or :direct, no local copy of it"))
+
+        (and (= :direct (:mode e)) (not (contains? e :url)))
+        (conj (str p ": :mode :direct needs :url, the server that holds the store"))
 
         (and (contains? e :url) (contains? e :key) (not (key-spec? (:key e))))
         (conj (str p ": :key must be a file path, {:file …}, {:credential …} or {:command …}"))
@@ -201,6 +211,9 @@
         (throw (ex-info (str "no store named " n " in " f " (it names "
                              (str/join ", " (sort (map name (keys (:stores reg))))) ")")
                         {:reason :registry/unknown-store :name n :path f}))
+
+        (= :direct (:mode e))
+        (assoc e :name n)
 
         (:url e)
         (assoc e :name n :root (replica/url-replica-dir (:url e)))
