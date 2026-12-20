@@ -62,7 +62,10 @@
              (str "tickets/" t "/events/sha256-" h ".witness.ab")
              (str "tickets/" t "/blobs/sha256-" h)
              (str "processes/by-hash/sha256-" h ".edn")
-             (str "processes/by-hash/sha256-" h ".sig.e8290a63236755f2")]]
+             (str "processes/by-hash/sha256-" h ".sig.e8290a63236755f2")
+             "anchors/2026-12-19T08:17:20Z.edn"
+             "anchors/2026-12-19T08:17:20.123Z.edn"
+             (str "anchors/2026-12-19T08:17:20Z.csig." h)]]
     (is (plan/exportable? p) p))
   (doseq [p ["actors" "signatures.edn" "write-policy.edn" "processes/track.edn" "kb/runbooks/x.md"
              ".derived-cache.json" (str "tickets/" t "/notes.txt")
@@ -70,6 +73,8 @@
              (str "tickets/-x/events/sha256-" h ".edn")
              (str "tickets/" t "/events/sha256-" h ".edn.orig")
              (str "tickets/" t "/blobs/x")
+             "anchors/x.edn" "anchors/2026-12-19T08:17:20Z.edn.orig"
+             "anchors/2026-12-19T08:17:20Z.csig.ab" "anchors/../actors"
              nil]]
     (is (not (plan/exportable? p)) (pr-str p))))
 
@@ -128,5 +133,8 @@
   (is (= [:blob t (str "sha256-" h)] (plan/store-file (str "tickets/" t "/blobs/sha256-" h))))
   (is (= [:definition (str "sha256-" h ".edn")] (plan/store-file (str "processes/by-hash/sha256-" h ".edn"))))
   (is (= [:definition (str "sha256-" h ".sig.ab")] (plan/store-file (str "processes/by-hash/sha256-" h ".sig.ab"))))
+  (is (= [:anchor "anchors/2026-12-19T08:17:20Z.edn"] (plan/store-file "anchors/2026-12-19T08:17:20Z.edn")))
+  (is (nil? (plan/ticket-of "anchors/2026-12-19T08:17:20Z.edn")) "an anchor belongs to no ticket")
+  (is (str/includes? (plan/commit-message ["anchors/2026-12-19T08:17:20Z.edn"]) "1 migration anchor file(s)"))
   (doseq [p ["actors" (str "tickets/" t "/notes.txt") (str "tickets/" t "/events/../x") nil]]
     (is (nil? (plan/store-file p)) (pr-str p))))

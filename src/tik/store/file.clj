@@ -164,7 +164,11 @@
                 (keep (fn [^File f]
                         (let [n (str "jwks/" (.getName f))]
                           (when (and (.isFile f) (p/trust-input-name? n)) n)))
-                      (or (.listFiles (io/file root "jwks")) [])))))
+                      (or (.listFiles (io/file root "jwks")) []))
+                (keep (fn [^File f]
+                        (let [n (str "anchors/" (.getName f))]
+                          (when (and (.isFile f) (p/trust-input-name? n)) n)))
+                      (or (.listFiles (io/file root "anchors")) [])))))
 
 (defn delete-trust-file!
   "p/delete-trust-input! for the store at `root`."

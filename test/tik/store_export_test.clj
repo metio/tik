@@ -673,3 +673,19 @@
     (is (not (#{:refused :failed} (:push r))) (pr-str r))
     (is (nil? (:head-refused r)) (pr-str r))
     (is (nil? (fact-of served ours)) "the quarantine keeps it out")))
+
+(deftest a-migration-anchor-of-the-served-store-reaches-the-checkout-and-the-remote
+  (let [{:keys [checkout served remote]} (sqlite-fixture!)
+        a "anchors/2026-12-19T08:17:20Z.edn"
+        s (str "anchors/2026-12-19T08:17:20Z.csig." (str/join (repeat 64 "a")))
+        put! (fn [n text] (io/make-parents (io/file served n)) (spit (io/file served n) text))]
+    (put! a "{:anchor/format 1}\n")
+    (put! s "signature")
+    (let [r (export-served! checkout served)]
+      (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+      (is (= "{:anchor/format 1}\n" (slurp (io/file checkout a))) "the checkout holds the anchor")
+      (is (= "signature" (slurp (io/file checkout s))) "and its signature")
+      (is (= #{a s} (set (str/split-lines (git! remote "ls-tree" "-r" "--name-only" "main" "--" "anchors"))))
+          "and the remote's commit holds both"))
+    (testing "a second run finds nothing new"
+      (is (= :nothing (:outcome (export-served! checkout served)))))))

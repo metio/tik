@@ -216,14 +216,23 @@
   "The trust inputs that live as single files at the store root."
   #{"actors" "pq-signers" "signatures.edn" "oidc.edn" "roles.edn" "definitions.edn"})
 
+(def anchor-name-re
+  "A migration anchor or its composite signature under anchors/: the
+  anchor's instant as java.time.Instant prints it, then `.edn` or
+  `.csig.<64 lowercase hex>`, the names tik.migration-anchor gives them."
+  #"anchors/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?Z(?:\.edn|\.csig\.[0-9a-f]{64})")
+
 (defn trust-input-name?
-  "Whether `name` names a trust input: one of `trust-input-files`, or an
+  "Whether `name` names a trust input: one of `trust-input-files`, an
   issuer's pinned key set jwks/<slug>.json, its slug as
-  tik.identity-trust/issuer-slug makes it."
+  tik.identity-trust/issuer-slug makes it, or a migration anchor or its
+  signature under anchors/, which derivation credit reads beside the
+  actors file."
   [name]
   (and (string? name)
        (or (contains? trust-input-files name)
-           (boolean (re-matches #"jwks/[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.json" name)))))
+           (boolean (re-matches #"jwks/[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.json" name))
+           (boolean (re-matches anchor-name-re name)))))
 
 (defn check-trust-input-name!
   "`name` when it names a trust input, else an ex-info with
