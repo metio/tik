@@ -90,6 +90,24 @@
                  (map (juxt :path :actual)))
         missing))
 
+(defn- stage-def [process stage-id]
+  (first (filter #(= stage-id (:stage/id %)) (:process/stages process))))
+
+(defn waits-on
+  "Whom a ticket standing at `reached` waits on: one entry
+  {:stage :role :members #{actors}} per current stage that names a
+  :waits-on role, the members resolved through `roles`. A role the
+  ticket's roles do not name waits on nobody, and still appears."
+  [process reached roles]
+  (shape/process process)
+  (shape/plain-set :reached reached)
+  (let [roles (shape/roles (or roles {}))]
+    (vec (for [id (sort-by str (stage/current-stages process reached))
+               :let [role (:waits-on (stage-def process id))]
+               :when (keyword? role)]
+           {:stage id :role role
+            :members (set (get-in roles [role :members]))}))))
+
 (defn settled-reached?
   "settled? over an already-derived reached set — the stage fixpoint is
   the expensive part, so a caller that holds one never re-derives it."
@@ -111,7 +129,9 @@
 
 (defn contributions
   "One ticket's actionable work: [{:ticket :stage :action :who :hint}].
-  Also returns waiting reasons under :waiting and the ticket's
+  An action toward a stage marked :stage/escape? carries :escape?.
+  Also returns the roles the ticket waits on under :waits-on (see
+  `waits-on`), waiting reasons under :waiting and the ticket's
   :settled? flag (dropped from the default inbox). The 7-arity takes the
   `reached` set and the explain `blocks` a caller already derived for the
   same inputs, so neither is derived twice."
@@ -128,6 +148,8 @@
                             :stage stage
                             :action (reason->action r)
                             :who (reason->who r roles restrictions)}
+                     (:stage/escape? (stage-def process stage))
+                     (assoc :escape? true)
                      (reason->role r restrictions)
                      (assoc :role (reason->role r restrictions))
                      (seq overwrites) (assoc :overwrites overwrites)
@@ -147,6 +169,7 @@
                                       0 events)]
                   (max 0 (- (inst-ms (shape/instant :now now)) last-at)))
       :settled? (settled-reached? process reached)
+      :waits-on (waits-on process reached roles)
       :waiting (vec (for [{:keys [stage missing]} blocks
                           r missing
                           :when (empty? (actionable r))]
@@ -263,23 +286,62 @@
                    :tickets (count tickets)
                    :blocked (count blocked)}]))))
 
+(defn- waits-on-who?
+  "Whether the selection {:actor :role} is one a :waits-on entry waits
+  on: the actor is a member of its role, the role is its role, and a
+  selection naming neither takes every entry."
+  [{:keys [role members]} actor role-sel]
+  (and (or (nil? actor) (contains? members actor))
+       (or (nil? role-sel) (= role-sel role))))
+
+(defn- owed
+  "The actions of one narrowed ticket as owed steps
+  [{:action :stage :hint? :overwrites?}], main-path steps before escape
+  hatches and, within each, the steps restricted to one of the roles
+  `first-roles` first, each action once per stage."
+  [actions first-roles]
+  (vec (distinct
+        (for [a (sort-by (juxt (comp boolean :escape?)
+                               #(not (contains? first-roles (:role %))))
+                         actions)]
+          (cond-> (select-keys a [:action :stage :hint])
+            (:escape? a) (assoc :escape? true)
+            (seq (:overwrites a)) (assoc :overwrites? true))))))
+
 (defn inbox
-  "Group contributions from many tickets into the inbox: items sorted by
-  how much each action unlocks, optionally filtered to what `actor` may
-  do. `per-ticket` is a coll of `contributions` results.
+  "Group contributions from many tickets into the inbox, optionally
+  filtered to what `actor` (and the role `:role` of `opts`) may do.
+  `per-ticket` is a coll of `contributions` results; a :title an entry
+  carries is passed through to every ticket the inbox names.
+
+  Three tiers, in the order an actor works them:
+
+  - :waiting-on, the tickets standing in a stage whose :waits-on role
+    the actor holds (or the selected role; every such ticket when
+    neither is given), each with the steps the selection owes there.
+  - the main path: :items without :escape?, and :tickets, the same
+    work grouped by ticket, for the tickets not already in :waiting-on.
+  - the escape hatches: :items with :escape?, actions toward a stage
+    marked :stage/escape? (abandon, retire), which sort after all else.
 
   Settled tickets (sticky terminal reached) are dropped unless
   `include-settled?` — finished work's escape hatches are not next work.
   A ticket carrying `:blocked-by` waits on an upstream ticket and is
   left out, its waiting reasons too. The actions come from `work`.
 
-  Items that would replace a settled fact (see `overwrites`) carry
-  :overwrites? and sort after every item that only adds evidence.
+  Items are grouped by action and sorted by how many tickets each
+  unlocks. Items that would replace a settled fact (see `overwrites`)
+  carry :overwrites? and sort after every item that only adds evidence
+  within their tier.
 
-  Returns {:items [{:action :who :overwrites?
-                    :unlocks [{:ticket :stage :hint? :overwrites {path value}?}]}]
+  Returns {:waiting-on [{:ticket :title? :roles #{} :stages [] :owes [step]}]
+           :tickets [{:ticket :title? :current #{} :owes [step]}]
+           :items [{:action :who :overwrites? :escape?
+                    :unlocks [{:ticket :title? :stage :hint?
+                               :overwrites {path value}?}]}]
            :waiting [{:ticket :stage :reason}]
-           :settled <count of tickets hidden>}."
+           :settled <count of tickets hidden>},
+  where a step is {:action :stage :hint? :escape? :overwrites?}."
   ([per-ticket] (inbox per-ticket nil nil))
   ([per-ticket actor] (inbox per-ticket actor nil))
   ([per-ticket actor opts]
@@ -290,19 +352,46 @@
                         per-ticket
                         (remove :settled? per-ticket)))
          stale-of (into {} (map (juxt :ticket :stale-ms)) live)
+         title-of (into {} (keep #(when (:title %) [(:ticket %) (:title %)])) live)
          ;; four-eyes excludes its :by from the actor view (they can't
          ;; break the tie); the unfiltered inbox (actor nil) still lists it
-         actions (mapcat :actions
-                         (:tickets (work per-ticket (cond-> {:actor actor} role (assoc :role role))
-                                         {:include-settled? include-settled?})))
+         narrowed (:tickets (work per-ticket (cond-> {:actor actor} role (assoc :role role))
+                                  {:include-settled? include-settled?}))
+         actions-of (into {} (map (juxt :ticket :actions)) narrowed)
+         by-quiet (fn [entries]
+                    (vec (sort-by (juxt #(- (or (stale-of (:ticket %)) 0))
+                                        #(str (:ticket %)))
+                                  entries)))
+         with-title (fn [m] (if-let [t (title-of (:ticket m))] (assoc m :title t) m))
+         waiting-on (by-quiet
+                     (for [c live
+                           :let [hits (filter #(waits-on-who? % actor role)
+                                              (:waits-on c))]
+                           :when (seq hits)]
+                       (with-title {:ticket (:ticket c)
+                                    :roles (into #{} (map :role) hits)
+                                    :stages (mapv :stage hits)
+                                    :owes (owed (actions-of (:ticket c))
+                                                (into #{} (map :role) hits))})))
+         waiting-ids (into #{} (map :ticket) waiting-on)
+         tickets (by-quiet
+                  (for [c narrowed
+                        :when (not (waiting-ids (:ticket c)))
+                        :let [main (remove :escape? (:actions c))]
+                        :when (seq main)]
+                    (with-title {:ticket (:ticket c)
+                                 :current (:current c #{})
+                                 :owes (owed main #{})})))
          ;; an action that adds evidence on one ticket and replaces a
          ;; settled fact on another is two items, so neither reads as
          ;; the other
-         items (for [[[action overwrites?] contribs]
-                     (group-by (juxt :action (comp boolean :overwrites))
-                               actions)]
+         items (for [[[action overwrites? escape?] contribs]
+                     (group-by (juxt :action (comp boolean :overwrites)
+                                     (comp boolean :escape?))
+                               (mapcat :actions narrowed))]
                  {:action action
                   :overwrites? overwrites?
+                  :escape? escape?
                   ;; the quietest ticket this action unlocks — silence
                   ;; is debt, and debt breaks unlock-count ties
                   :stale-ms (reduce max 0 (keep (comp stale-of :ticket)
@@ -313,10 +402,14 @@
                          :anyone
                          (reduce into #{} (map :who contribs)))
                   :unlocks (vec (distinct
-                                 (map #(select-keys % [:ticket :stage :hint
-                                                       :overwrites])
+                                 (map #(with-title
+                                         (select-keys % [:ticket :stage :hint
+                                                         :overwrites]))
                                       contribs)))})]
-     {:items (vec (sort-by (juxt :overwrites?
+     {:waiting-on waiting-on
+      :tickets tickets
+      :items (vec (sort-by (juxt :escape?
+                                 :overwrites?
                                  #(- (count (:unlocks %)))
                                  #(- (:stale-ms %))
                                  #(pr-str (:action %)))

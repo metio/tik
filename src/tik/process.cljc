@@ -25,6 +25,12 @@
    [:after {:optional true} [:vector :keyword]]
    [:guards {:optional true} [:vector Guard]]
    [:stage/sticky? {:optional true} :boolean]
+   ;; the role a ticket standing in this stage waits on: tik next lists
+   ;; the ticket first in the inbox of every member of that role
+   [:waits-on {:optional true} :keyword]
+   ;; a way out of the process (abandon, retire), which the inbox lists
+   ;; after every action that advances the work
+   [:stage/escape? {:optional true} :boolean]
    [:hint {:optional true} :string]
    [:effort {:optional true} :string]        ; optional ISO-8601, never inferred
    [:sla {:optional true} [:map-of :keyword :any]]])

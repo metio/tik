@@ -12,7 +12,8 @@
             [tik.event :as event]
             [tik.explain :as explain]
             [tik.gen-events :as ge]
-            [tik.next :as next-lens])
+            [tik.next :as next-lens]
+            [tik.stage :as stage])
   (:import (java.time Instant)))
 
 (defn at [s] (Instant/parse s))
@@ -384,3 +385,91 @@
                                u (:unlocks item)]
                            [(:ticket u) (:action item)]))]
       (is (= via-work via-inbox) (pr-str who)))))
+
+;; The inbox tiers: a ticket waiting on one of the actor's roles first,
+;; the main path next, escape hatches last.
+
+(def ^:private tiered
+  {:process/id :tiered :process/version 1
+   :process/stages
+   [{:stage/id :open :guards []}
+    {:stage/id :proposed :after [:open] :guards [[:fact [:pr]]]}
+    {:stage/id :asked :guards [[:fact [:ask]]]}
+    {:stage/id :answered :guards [[:signed-by :supervisor [:answer]]]}
+    {:stage/id :waiting-on-supervisor :after [:asked] :waits-on :supervisor
+     :guards [[:not [:stage-reached :answered]]]}
+    {:stage/id :abandon-proposed :stage/escape? true
+     :guards [[:fact [:abandoned]]]}]})
+
+(defn- tiered-ticket [n title & facts]
+  (let [tid (java.util.UUID/fromString (format "018f2f6e-7c1a-7000-8000-%012d" n))
+        c (event/create-ticket {:ticket tid :actor "worker"
+                                :at (at "2026-07-08T10:00:00Z")
+                                :title title :process :tiered})]
+    (reduce (fn [evs [path v]]
+              (conj evs (event/assert-fact {:ticket tid :actor "worker"
+                                            :parents #{(:event/id (peek evs))}
+                                            :at (at "2026-07-08T10:01:00Z")
+                                            :path path :value v})))
+            [c] (partition 2 facts))))
+
+(defn- tiered-contribs [roles evs title]
+  (assoc (next-lens/contributions (:event/ticket (first evs)) tiered evs now roles)
+         :title title :roles roles))
+
+(deftest the-inbox-lists-what-waits-on-you-first-and-escape-hatches-last
+  (let [roles {:supervisor {:members ["claude"]}}
+        asking (tiered-ticket 1 "asks a question" [:ask] "which base branch?")
+        plain (tiered-ticket 2 "plain work")
+        per (mapv #(tiered-contribs roles %1 %2) [asking plain]
+                  ["asks a question" "plain work"])
+        {:keys [waiting-on tickets items]} (next-lens/inbox per "claude")]
+    (testing "the ticket in a stage waiting on the supervisor heads claude's inbox"
+      (is (= [(:event/ticket (first asking))] (mapv :ticket waiting-on)))
+      (is (= "asks a question" (:title (first waiting-on))))
+      (is (= [:waiting-on-supervisor] (:stages (first waiting-on))))
+      (is (= [:set [:answer]] (:action (first (:owes (first waiting-on))))))
+      (is (= [:set [:abandoned]] (:action (peek (:owes (first waiting-on)))))
+          "its escape hatch comes after what it owes"))
+    (testing "the main path is grouped by ticket, without the waiting ticket"
+      (is (= [(:event/ticket (first plain))] (mapv :ticket tickets)))
+      (is (= "plain work" (:title (first tickets))))
+      (is (not-any? :escape? (:owes (first tickets)))))
+    (testing "escape hatches sort after every main-path action"
+      (is (= [:set [:abandoned]] (:action (peek items))))
+      (is (:escape? (peek items)))
+      (is (= 2 (count (:unlocks (peek items)))) "it unlocks the most, and still comes last")
+      (is (every? (complement :escape?) (butlast items))))
+    (testing "an actor outside the role finds nothing waiting on them"
+      (is (empty? (:waiting-on (next-lens/inbox per "seb")))))
+    (testing "the unfiltered inbox names every waiting ticket"
+      (is (= 1 (count (:waiting-on (next-lens/inbox per nil))))))
+    (testing "a role selection names the tickets waiting on that role"
+      (is (= 1 (count (:waiting-on (next-lens/inbox per nil {:role :supervisor})))))
+      (is (empty? (:waiting-on (next-lens/inbox per nil {:role :maintainer})))))))
+
+(deftest a-role-change-moves-a-ticket-between-inboxes
+  (let [asking (tiered-ticket 1 "asks" [:ask] "which base branch?")
+        waits-for (fn [roles actor]
+                    (mapv :ticket (:waiting-on
+                                   (next-lens/inbox [(tiered-contribs roles asking "asks")]
+                                                    actor))))
+        before {:supervisor {:members ["claude"]}}
+        after {:supervisor {:members ["claude-2"]}}
+        tid (:event/ticket (first asking))]
+    (is (= [tid] (waits-for before "claude")))
+    (is (empty? (waits-for before "claude-2")))
+    (is (empty? (waits-for after "claude")))
+    (is (= [tid] (waits-for after "claude-2")))))
+
+(deftest an-answered-ticket-no-longer-waits
+  (let [roles {:supervisor {:members ["claude"]}}
+        tid (java.util.UUID/fromString "018f2f6e-7c1a-7000-8000-000000000001")
+        evs (tiered-ticket 1 "asks" [:ask] "which base branch?")
+        answered (conj evs (event/assert-fact {:ticket tid :actor "claude"
+                                               :parents #{(:event/id (peek evs))}
+                                               :at (at "2026-07-08T10:02:00Z")
+                                               :path [:answer] :value "main"}))]
+    (is (= [{:stage :waiting-on-supervisor :role :supervisor :members #{"claude"}}]
+           (next-lens/waits-on tiered (stage/effective-reached tiered evs now roles) roles)))
+    (is (empty? (:waits-on (tiered-contribs roles answered "asks"))))))
