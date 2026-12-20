@@ -1125,7 +1125,7 @@ kill "${rs_pid}" 2>/dev/null || true
 ds="${work}/direct-store"
 dstate="${work}/direct-state"
 dcfg="${work}/direct-config"
-mkdir -p "${ds}/processes" "${dstate}" "${dcfg}/tik"
+mkdir -p "${ds}/processes" "${dstate}" "${dcfg}/tik" "${dcfg}/ds-repo"
 (cd "${ds}" && env -u TIK_ROOT "${bin}" init) > "${work}/ds-init.out" 2>&1
 ckey "${work}/witness_ckey"
 {
@@ -1175,6 +1175,10 @@ direct_verbs() {
 0 process sign support-request
 0 verify ${ds_id}
 0 witness ${ds_id} --key ${work}/witness_ckey
+0 set ${ds_id} repo=ds-repo
+0 probe ${ds_id} --command true
+0 review --yes
+0 sign ${ds_id}
 EOF
 }
 if [ -z "${ds_id}" ]; then
