@@ -190,6 +190,7 @@
       :sidecar (store/read-sidecar store t n)
       :blob (store/blob-bytes store t n)
       :definition (file-bytes (definition-file root (first args)))
+      :anchor (store/trust-input-bytes store t)
       nil)))
 
 (defn- holds?
@@ -205,6 +206,7 @@
   path of a large tree costs one listing rather than a read per file."
   [{:keys [store root]}]
   (let [inv (store/inventory store)
+        anchors (delay (set (store/trust-input-names store)))
         blobs (memoize #(set (store/blob-hashes store %)))]
     (fn [p]
       (let [[kind t n] (plan/store-file p)]
@@ -214,6 +216,7 @@
                        (not (contains? (get-in inv [t :events]) (store/sidecar-target n))))
           :blob (not (contains? (blobs t) n))
           :definition (not (.isFile (definition-file root t)))
+          :anchor (not (contains? @anchors t))
           false)))))
 
 (defn- held-back-fn
@@ -261,8 +264,9 @@
 (defn materialize!
   "Write every file of the `source` that the checkout at `checkout`
   lacks into it, in the file store's layout: events, their signature and
-  witness sidecars, blobs, and the archived definitions with their
-  signatures. Events go through the file store's append, as `tik export`
+  witness sidecars, blobs, the archived definitions with their
+  signatures, and the migration anchors with theirs, without which
+  derivation credit finds no anchor in a checkout. Events go through the file store's append, as `tik export`
   writes them, so the two produce the same bytes; each written event is
   checked to hash to its name. A file the checkout already holds is
   never replaced, whatever its bytes. Returns the number of files
@@ -294,6 +298,10 @@
         (doseq [b new-blobs]
           (store/put-blob! dest t b (store/blob-bytes store t b))
           (vswap! n inc)))
+      (doseq [a (sort (remove (set (store/trust-input-names dest))
+                              (filter plan/exportable? (store/trust-input-names store))))]
+        (store/put-trust-input! dest a (store/trust-input-bytes store a))
+        (vswap! n inc))
       (+ (long @n) (long (write-new-definitions! root checkout)))
       (catch clojure.lang.ExceptionInfo e
         (if (::stop (ex-data e))
@@ -311,7 +319,7 @@
                                (plan/status-entries
                                 (git! git "status" ["status" "--porcelain=v1" "-z" "--no-renames"
                                                     "--untracked-files=all" "--"
-                                                    "tickets" "processes/by-hash"])))
+                                                    "tickets" "processes/by-hash" "anchors"])))
         {add true foreign false} (if source
                                    (group-by #(holds? source root %) add)
                                    {true add})

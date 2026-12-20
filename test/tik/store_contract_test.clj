@@ -188,7 +188,16 @@
       (is (true? (store/delete-trust-input! store "jwks/token.actions.githubusercontent.com.json")))
       (is (= ["actors"] (vec (store/trust-input-names store))))
       (is (nil? (store/trust-input-bytes store "oidc.edn")))
-      (doseq [n ["../actors" "jwks/../actors" "jwks/.json" "jwks/a/b.json" "tik.db"
+      (testing "a migration anchor and its signature are trust inputs"
+        (let [a "anchors/2026-12-19T08:17:20Z.edn"
+              s (str "anchors/2026-12-19T08:17:20Z.csig." (str/join (repeat 64 "a")))]
+          (store/put-trust-input! store a (utf8 "{}"))
+          (store/put-trust-input! store s (utf8 "sig"))
+          (is (= ["actors" s a] (vec (store/trust-input-names store))))
+          (is (= "sig" (text (store/trust-input-bytes store s))))
+          (is (true? (store/delete-trust-input! store a)))
+          (is (true? (store/delete-trust-input! store s)))))
+      (doseq [n ["../actors" "jwks/../actors" "jwks/.json" "jwks/a/b.json" "tik.db" "anchors/x.edn" "anchors/../actors"
                  "tickets" "processes/x.edn" nil]]
         (is (= :trust/malformed-name (refusal #(store/put-trust-input! store n (utf8 "x"))))
             (pr-str n))

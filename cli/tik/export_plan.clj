@@ -9,7 +9,8 @@
 
   An export commits and pushes only the files a store holds for its
   tickets: events, their signature and witness sidecars, blobs, and the
-  archived definitions tickets pin. Each path is checked against the
+  archived definitions tickets pin, and the migration anchors with
+  their signatures that derivation credit reads. Each path is checked against the
   exact shape the file store gives it, so a stray file in the checkout, a
   file a person edited or a path from the remote that names anything
   else is never staged, pushed or taken in."
@@ -125,7 +126,7 @@
   "Every path an export may commit or take in, relative to the store
   root, with the ticket (group 1) and, for a content-addressed file, the
   content address its bytes must have (group 2, 3 or 4)."
-  #"tickets/([0-9A-Za-z][0-9A-Za-z-]{0,99})/(?:events/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.(?:csig|sig|pqsig|witness|pqwitness|cwitness)\.[0-9A-Za-z_-]{1,100})|blobs/(sha256-[0-9a-f]{64}))|processes/by-hash/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.c?sig\.[0-9A-Za-z_-]{1,100})")
+  #"tickets/([0-9A-Za-z][0-9A-Za-z-]{0,99})/(?:events/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.(?:csig|sig|pqsig|witness|pqwitness|cwitness)\.[0-9A-Za-z_-]{1,100})|blobs/(sha256-[0-9a-f]{64}))|processes/by-hash/(?:(sha256-[0-9a-f]{64})\.edn|sha256-[0-9a-f]{64}\.c?sig\.[0-9A-Za-z_-]{1,100})|anchors/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?Z(?:\.edn|\.csig\.[0-9a-f]{64})")
 
 (defn exportable?
   "Whether `p` is a store path an export may commit, push or take in."
@@ -147,9 +148,10 @@
 
 (defn store-file
   "What the exportable path `p` holds of a store: [:event ticket id],
-  [:sidecar ticket name], [:blob ticket hash] or [:definition file
-  name] for an archived definition or its signature, all of which live
-  under processes/by-hash/ whatever the backend. nil for any other path."
+  [:sidecar ticket name], [:blob ticket hash], [:definition file name]
+  for an archived definition or its signature, all of which live under
+  processes/by-hash/ whatever the backend, or [:anchor trust-input-name]
+  for a migration anchor or its signature. nil for any other path."
   [p]
   (when (exportable? p)
     (if-let [[_ t kind n] (re-matches #"tickets/([^/]+)/(events|blobs)/([^/]+)" p)]
@@ -157,7 +159,9 @@
         (= "blobs" kind) [:blob t n]
         (str/ends-with? n ".edn") [:event t (subs n 0 (- (count n) 4))]
         :else [:sidecar t n])
-      [:definition (subs p (count "processes/by-hash/"))])))
+      (if (str/starts-with? p "anchors/")
+        [:anchor p]
+        [:definition (subs p (count "processes/by-hash/"))]))))
 
 (defn event-path?
   "Whether `p` is an event file."
@@ -180,10 +184,12 @@
   "The message of the commit that holds `paths`: a subject counting the
   events and tickets, naming up to three tickets by short id, and a body
   with each ticket's full id and its event count (at most 50, then a
-  count of the rest)."
+  count of the rest), and the counts of archived definition and
+  migration anchor files."
   [paths]
   (let [by-ticket (into (sorted-map) (group-by ticket-of (filter ticket-of paths)))
-        defs (remove ticket-of paths)
+        anchors (filter #(= :anchor (first (store-file %))) paths)
+        defs (remove #(or (ticket-of %) (= :anchor (first (store-file %)))) paths)
         evs (count (filter event-path? paths))
         short (map #(subs % 0 (min 8 (count %))) (keys by-ticket))
         n (count by-ticket)]
@@ -198,7 +204,9 @@
                 (when (> n max-listed) (str "\n- and " (- n max-listed) " more"))
                 "\n"))
          (when (seq defs)
-           (str (when (pos? n) "\n") (count defs) " archived definition file(s)\n")))))
+           (str (when (pos? n) "\n") (count defs) " archived definition file(s)\n"))
+         (when (seq anchors)
+           (str (when (or (pos? n) (seq defs)) "\n") (count anchors) " migration anchor file(s)\n")))))
 
 (defn merge-message
   "The message of the commit joining the remote's `tip` after its
