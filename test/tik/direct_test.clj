@@ -89,7 +89,7 @@
                 (cli/run-argv (into ["--store" "t"] (map str) argv) {:transport (network srv up)}))))}))
 
 (defn- files-under [dir]
-  (vec (filter #(.isFile ^java.io.File %) (file-seq (io/file (str dir))))))
+  (filterv #(.isFile ^java.io.File %) (file-seq (io/file (str dir)))))
 
 (defn- events-of [srv t]
   (store/events (fstore/file-store (:root srv)) t))
