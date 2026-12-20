@@ -14,7 +14,10 @@
 # stdin, one multi-store backend
 # serving two stores with their own keys and MCP tokens, and one running
 # two bridge pipelines and an IMAP watch as child processes, which never
-# overlap a pipeline's runs and report the one that times out. The remote systems are the
+# overlap a pipeline's runs and report the one that times out. A store
+# served over the sync API is worked through a replica and in direct mode,
+# where every verb runs against a loopback server, leaves no file under
+# $XDG_STATE_HOME/tik, and exits 69 once the server is stopped. The remote systems are the
 # loopback fakes in dev/native-smoke/fakes.clj (run with babashka), so
 # nothing real is contacted. native-image carries only what its build
 # reached, so a namespace, class or resource the build missed fails here
@@ -1113,6 +1116,105 @@ else
   fi
 fi
 kill "${rs_pid}" 2>/dev/null || true
+
+# ------------------------------------------------------------- direct mode
+
+# A registry entry with :mode :direct (ADR 0062): every verb runs against
+# the server's v1 API and leaves no file under $XDG_STATE_HOME/tik, and
+# once the server is stopped every verb exits 69.
+ds="${work}/direct-store"
+dstate="${work}/direct-state"
+dcfg="${work}/direct-config"
+mkdir -p "${ds}/processes" "${dstate}" "${dcfg}/tik"
+(cd "${ds}" && env -u TIK_ROOT "${bin}" init) > "${work}/ds-init.out" 2>&1
+ckey "${work}/witness_ckey"
+{
+  echo "smoke namespaces=\"tik-event,tik-process\" $(cat "${work}/smoke_ckey.pub")"
+  echo "smoke namespaces=\"tik-witness\" $(cat "${work}/witness_ckey.pub")"
+} > "${ds}/actors"
+echo '{:pin :any}' > "${ds}/definitions.edn"
+cp "${repo}/processes/support-request.edn" "${ds}/processes/support-request.edn"
+ds_id=$(TIK_ROOT="${ds}" as_smoke new support-request --title "direct" --no-repo --edn 2>"${work}/ds-new.err" \
+  | sed -n 's/.*:id "\{0,1\}\([0-9a-f-]\{36\}\).*/\1/p' | head -n 1)
+ds_port=$(free_port)
+ds_url="http://127.0.0.1:${ds_port}"
+TIK_ROOT="${ds}" "${server}" serve --host 127.0.0.1 --port "${ds_port}" --mcp-origin "${ds_url}" \
+  --surfaces sync > "${work}/ds-serve.out" 2>&1 &
+ds_pid=$!
+pids="${pids} ${ds_pid}"
+echo "{:stores {:direct {:url \"${ds_url}\" :mode :direct :org \"smoke\" :actor \"smoke\" :key \"${work}/smoke_ckey\"}}}" \
+  > "${dcfg}/tik/stores.edn"
+printf 'a log\n' > "${work}/ds-attach.txt"
+# as_direct <verb…>: the verb in direct mode, with nothing of the store in TIK_ROOT or the cwd
+as_direct() {
+  (cd "${dcfg}" && env -u TIK_ROOT -u TIK_KEY -u TIK_ACTOR XDG_STATE_HOME="${dstate}" XDG_CONFIG_HOME="${dcfg}" \
+     TIK_STORE=direct "${bin}" "$@" < /dev/null)
+}
+# The verbs of ADR 0062 section 3, each with the arguments it needs and
+# the exit code it ends with while the server runs: support-request admits
+# no attestation, so the gated one is refused (3) by the server.
+direct_verbs() {
+  cat <<EOF
+0 ls
+0 board
+0 next
+0 status ${ds_id}
+0 explain ${ds_id}
+0 log ${ds_id}
+0 show support-request ${ds_id}
+0 agent actions ${ds_id}
+0 set ${ds_id} note=direct
+0 agent set ${ds_id} severity=high
+0 attest ${ds_id} :checked
+3 agent attest ${ds_id} :checked
+0 comment ${ds_id} from the smoke
+0 attach ${ds_id} ${work}/ds-attach.txt
+0 retract ${ds_id} note
+0 dispute ${ds_id} severity --reason smoke
+0 new support-request --title direct-new
+0 process sign support-request
+0 verify ${ds_id}
+0 witness ${ds_id} --key ${work}/witness_ckey
+EOF
+}
+if [ -z "${ds_id}" ]; then
+  fail "direct: no ticket was minted in the served store" "${work}/ds-new.err"
+elif ! wait_on "${ds_pid}" 30 sh -c "curl -s -o /dev/null -w '%{http_code}' '${ds_url}/v1/heads' | grep -q 401"; then
+  fail "direct: the server did not come up" "${work}/ds-serve.out"
+else
+  direct_verbs > "${work}/ds-verbs.txt"
+  while read -r want line; do
+    # shellcheck disable=SC2086 # each line is one verb with its words
+    code=0
+    as_direct ${line} > "${work}/ds-verb.out" 2>&1 || code=$?
+    if [ "${code}" -eq "${want}" ]; then
+      ok "direct: tik ${line%% *} against the server (exit ${code})"
+    else
+      echo "exit ${code}, expected ${want}" >> "${work}/ds-verb.out"
+      fail "direct: tik ${line}" "${work}/ds-verb.out" "${work}/ds-serve.out"
+    fi
+  done < "${work}/ds-verbs.txt"
+  if [ -z "$(find "${dstate}/tik" -type f 2>/dev/null)" ]; then
+    ok "direct: no file under XDG_STATE_HOME/tik after every verb"
+  else
+    find "${dstate}/tik" -type f > "${work}/ds-state.out"
+    fail "direct: files under XDG_STATE_HOME/tik" "${work}/ds-state.out"
+  fi
+  kill "${ds_pid}" 2>/dev/null || true
+  wait "${ds_pid}" 2>/dev/null || true
+  while read -r _ line; do
+    # shellcheck disable=SC2086 # each line is one verb with its words
+    code=0
+    as_direct ${line} > "${work}/ds-down.out" 2>&1 || code=$?
+    if [ "${code}" -eq 69 ] && grep -q "${ds_url}" "${work}/ds-down.out"; then
+      ok "direct: tik ${line%% *} exits 69 when the server is stopped"
+    else
+      echo "exit ${code}" >> "${work}/ds-down.out"
+      fail "direct: tik ${line} with the server stopped" "${work}/ds-down.out"
+    fi
+  done < "${work}/ds-verbs.txt"
+fi
+kill "${ds_pid}" 2>/dev/null || true
 
 if [ "${failures}" -gt 0 ]; then
   echo "${failures} check(s) failed"

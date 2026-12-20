@@ -34,6 +34,7 @@
     GET  v1/log/<id>              tik log <id> --edn
     GET  v1/tickets?where=&all=   tik ls --edn [--where s] [--all]
     GET  v1/next?all=             tik next --edn --actor <the proven actor>
+    GET  v1/actions/<id>          tik agent actions <id> --actor <the proven actor>
 
   Each answers {\"edn\" text \"receipts\" [...] \"trust\" digest}: the
   lens's EDN text exactly as the CLI prints it, and per ticket the
@@ -69,6 +70,7 @@
             [tik.inspect :as inspect]
             [tik.limits :as limits]
             [tik.mcp-auth :as auth]
+            [tik.compose :as compose]
             [tik.prepare :as prepare]
             [tik.query :as query]
             [tik.store.protocol :as store]
@@ -466,6 +468,13 @@
     (cond
       lens (one-ticket s ({"status" inspect/cmd-status "explain" inspect/cmd-explain "log" inspect/cmd-log} lens)
                        prefix {})
+      (re-matches #"actions/[0-9a-f-]{1,36}" path)
+      (one-ticket s (fn [{:keys [pos]}]
+                      (let [id (parse-uuid (first pos))]
+                        (prn {:actor actor :ticket id
+                              :admissible (mapv #(select-keys % [:action :stage])
+                                                (compose/admissible id actor))})))
+                  (subs path (count "actions/")) {})
       (= path "tickets")
       (derived s query/cmd-ls {:opts (cond-> {:edn true :all (= "true" (query-param request "all"))}
                                        (query-param request "where") (assoc :where (query-param request "where")))}
