@@ -257,8 +257,9 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   (`actors` grants it `tik-anchor` and nothing beyond `tik-witness`),
   and the command prints the digest readers pin with `tik verify
   --expect-anchor <sha256>` or `:anchor` in their `stores.edn` entry.
-  Derivation credits only events a composite signature by their own
-  actor or that anchor covers; `tik status` and `tik explain` name every
+  Derivation credits only events that anchor covers or a composite
+  signature covers whose key `actors`, a verified binding or a trusted
+  delegation grants their own actor; `tik status` and `tik explain` name every
   other event as uncredited, with its reason, and it contributes nothing.
 - `tik bundle <id> --out ev.tgz` — one ticket as a portable evidence bundle
   (`tik-evidence-bundle` version 2): events, signatures, witness marks, key
@@ -491,8 +492,9 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
 
   The binding binds the composite public key of `TIK_KEY` (or of the key
   file or public key line `--public-key` names), and inside the token's
-  window `tik verify` credits that key's `tik-event` signatures to the
-  bound actor. A key bound to two actors speaks for neither.
+  window `tik verify` and derivation credit that key's `tik-event`
+  signatures to the bound actor, so the bound actor's tickets derive
+  without a line in `actors`. A key bound to two actors speaks for neither.
 
   A SPIFFE JWT-SVID binds the same way (`--token-file`): it may omit `iss`,
   and its trust domain (`spiffe://example.org`) is then the issuer, pinned
