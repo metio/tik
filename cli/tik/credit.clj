@@ -12,7 +12,10 @@
   - its bytes, emitted canonically from the event the reducer would read,
     hash to its id, and
   - a `.csig.` sidecar names a key `actors` registers for the event's
-    actor with `tik-event` and verifies under it, or a trusted delegation
+    actor with `tik-event` and verifies under it, or a verified identity
+    binding (`bridge oidc`, `bridge workload`) grants the actor that
+    composite key at the event's claimed instant and it verifies the
+    sidecar, as `tik verify` judges it, or a trusted delegation
     on the identity registry covers the event and its composite key
     verifies the sidecar (tik.delegation-trust), or
   - a crediting migration anchor lists the event `:verified` for the
@@ -48,6 +51,7 @@
             [tik.delegation :as delegation]
             [tik.delegation-trust :as delegation-trust]
             [tik.event-signature :as event-signature]
+            [tik.identity-trust :as identity-trust]
             [tik.migration-anchor :as anchor]
             [tik.store.protocol :as store])
   (:import (java.io File)
@@ -263,11 +267,14 @@
                  :anchors (filterv :verdicts judged)
                  :anchor-problems (filterv :problem judged)
                  :pin pin
-                 :assess #(delegation-trust/assess root s (registry-events))
+                 :assess (fn []
+                           (let [evs (registry-events)]
+                             {:delegations (delegation-trust/assess root s evs)
+                              :bound-at (identity-trust/composite-view root evs)}))
                  :token (canonical/sha256-hex
                          (str (if actors-bytes (canonical/sha256-hex-bytes actors-bytes) "no-actors")
                               "\n" (anchors-token root) "\n" (or pin "unpinned")))}
-            ctx (assoc ctx :delegations (delay ((:assess ctx))))]
+            ctx (assoc ctx :trust (delay ((:assess ctx))))]
         (swap! contexts assoc k {:stamp stamp :context ctx})
         ctx))))
 
@@ -279,7 +286,7 @@
   []
   (swap! contexts update-vals
          (fn [{:keys [context] :as c}]
-           (assoc-in c [:context :delegations] (delay ((:assess context)))))))
+           (assoc-in c [:context :trust] (delay ((:assess context)))))))
 
 (defn forget!
   "Drop every store's credit context and in-memory verdicts, after
@@ -294,12 +301,16 @@
 
 (defn- composite-credit
   "How the composite sidecar `name` over event `e`, whose canonical bytes
-  are `bytes`, stands: {:credited? true :via :actors|:delegation} or
+  are `bytes`, stands: {:credited? true :via :actors|:binding|:delegation} or
   {:credited? false :verdict v}, plus :registry? when the answer rests on
   the identity registry rather than `actors` alone."
-  [{:keys [cache-root registry delegations]} s ticket-id e ^bytes bytes name]
+  [{:keys [cache-root registry trust]} s ticket-id e ^bytes bytes name]
   (let [fpr (event-signature/sidecar-fingerprint (:event/id e) name)
         reg (when fpr (get registry fpr))
+        ;; a key `actors` registers is judged by its line there alone, so a
+        ;; binding never widens what that line grants
+        bound (delay (when (and fpr (nil? reg))
+                       (get ((:bound-at @trust) (:event/at e)) fpr)))
         granted? (and reg
                       (= (:event/actor e) (:actor reg))
                       (contains? (:namespaces reg) event-signature/context))
@@ -314,13 +325,18 @@
       granted? (if (verifies? (:public-key reg))
                  {:credited? true :via :actors}
                  {:credited? false :verdict :bad-signature})
+      (and @bound (= (:event/actor e) (:actor @bound)))
+      (if (verifies? (:public-key @bound))
+        {:credited? true :via :binding :registry? true}
+        {:credited? false :verdict :bad-signature :registry? true})
+
       :else
       (if (some (fn [d]
                   (when (and (:trusted? d) (delegation/covers? d e))
                     (when-let [pk (ck/parse-public-key-line (:public-key d))]
                       (when (and (= fpr (ck/fingerprint pk)) (verifies? pk))
                         d))))
-                @delegations)
+                (:delegations @trust))
         {:credited? true :via :delegation :registry? true}
         {:credited? false :registry? true
          :verdict (cond (nil? reg) :unknown-key

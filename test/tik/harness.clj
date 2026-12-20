@@ -382,10 +382,13 @@
                         "fuzz"))
         own-key? (not (or (contains? env "TIK_KEY") (some #{"--key"} (map str args))))
         store-root (or root (discovered-store dir))
-        key-file (:file (if store-root
-                          (try (actor-key! store-root writer)
-                               (catch Exception _ (composite-key!)))
-                          (composite-key! (str "actor-" writer))))
+        ;; a key the caller names is registered nowhere, so a test can
+        ;; write with a key only something besides `actors` grants
+        key-file (:file (cond
+                          (not own-key?) (composite-key!)
+                          store-root (try (actor-key! store-root writer)
+                                          (catch Exception _ (composite-key!)))
+                          :else (composite-key! (str "actor-" writer))))
         r (apply sh/sh (concat ["bb" (str "-Djava.io.tmpdir=" tmp)
                                 "--config" (str repo "/bb.edn") "tik"]
                                (map str args)

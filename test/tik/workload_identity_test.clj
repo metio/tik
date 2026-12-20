@@ -14,6 +14,7 @@
             [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [tik.composite-key :as ck]
             [tik.harness :as h]
             [tik.identity-trust :as trust])
   (:import (java.security KeyPairGenerator Signature)
@@ -420,3 +421,38 @@
     (is (pos? (:exit r)) out)
     (is (str/includes? out "key-not-committed") out)
     (is (str/includes? out "tik#tik-key-") "the refusal names the audience to request")))
+
+(deftest a-composite-key-a-workload-binds-earns-derivation-credit
+  ;; the release job's shape: actors registers nobody for `ci-bound`, the
+  ;; job generates a composite key, binds it with its token, and the
+  ;; tickets it writes derive through the binding alone
+  (let [{:keys [root env]} (setup!)
+        registry (ticket-id (:out (h/run-tik! env "new" "identity-registry"
+                                              "--title" "identity registry")))
+        ;; generated outside the harness, which registers its own keys in
+        ;; `actors` for whoever writes with them
+        {:keys [file public-key]} (ck/generate! (str (io/file root "ci_composite")))
+        pub (str file ".pub")
+        _ (spit pub (str (ck/public-key-line public-key) "\n"))
+        token-file (str (io/file root "ci-bound.jwt"))
+        _ (spit token-file (id-token {:key file}))
+        ci-env (assoc env :actor "ci-bound" :env {"TIK_KEY" file})
+        bound (h/run-tik! ci-env "bridge" "workload" "--registry" registry
+                          "--token-file" token-file "--public-key" pub
+                          "--actor" "ci-bound")]
+    (is (zero? (:exit bound)) (str "binding failed: " (:err bound) (:out bound)))
+    (is (not (str/includes? (slurp (io/file root "actors")) "ci-bound"))
+        "the key must reach credit through the binding, not through actors")
+    (let [work (ticket-id (:out (h/run-tik! ci-env "new" "identity-registry"
+                                            "--title" "recorded by the pipeline")))
+          set* (h/run-tik! ci-env "set" work "description=\"built by CI\"")
+          st (h/run-tik! env "status" work)]
+      (is work)
+      (is (zero? (:exit set*)) (str (:err set*) (:out set*)))
+      (is (not (str/includes? (str (:out st) (:err st)) "derives nothing"))
+          (str (:out st) (:err st)))
+      (testing "and the same key signing after its token expired earns nothing"
+        (spit (trust/jwks-file root issuer) (other-jwks))
+        (let [st (h/run-tik! env "status" work)]
+          (is (str/includes? (str (:out st) (:err st)) "derives nothing")
+              (str (:out st) (:err st))))))))
