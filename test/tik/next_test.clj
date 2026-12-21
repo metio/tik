@@ -473,3 +473,32 @@
     (is (= [{:stage :waiting-on-supervisor :role :supervisor :members #{"claude"}}]
            (next-lens/waits-on tiered (stage/effective-reached tiered evs now roles) roles)))
     (is (empty? (:waits-on (tiered-contribs roles answered "asks"))))))
+
+(deftest or-of-signed-by-admits-a-member-of-either-role
+  ;; the feature process's planned stage: [:fact= [:plan :standing]
+  ;; :current] beside [:or [:signed-by :supervisor …] [:signed-by :bridge
+  ;; …]]. Explain offers the write to a member of either role, so the
+  ;; frontier admits it to both and to no one outside them.
+  (let [path [:plan :standing]
+        proc {:process/id :m :process/version 1
+              :process/stages [{:stage/id :open :guards []}
+                               {:stage/id :planned :after [:open]
+                                :guards [[:fact= path :current]
+                                         [:or [:signed-by :supervisor path]
+                                          [:signed-by :bridge path]]]}]}
+        evs (ticket 21)
+        roles {:supervisor {:members ["claude" "mini-supervisor"]}
+               :bridge {:members ["bridge"]}}
+        contrib (next-lens/contributions (:event/ticket (first evs))
+                                         proc evs now roles)
+        admitted? (fn [actor]
+                    (boolean (some #(and (= [:set path] (:action %))
+                                         (next-lens/admissible? % actor))
+                                   (:actions contrib))))]
+    (is (admitted? "claude"))
+    (is (admitted? "mini-supervisor"))
+    (is (admitted? "bridge"))
+    (is (not (admitted? "carol")) "a member of neither role is refused")
+    (is (= #{:supervisor :bridge}
+           (set (keep :role (filter #(= [:set path] (:action %))
+                                    (:actions contrib))))))))
