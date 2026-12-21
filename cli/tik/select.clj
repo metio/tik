@@ -12,6 +12,9 @@
     fact:severity=:high           …present and equal (keyword/string
                                   spellings of a name match)
     actor=seb                     some event authored by seb
+    waits-on=seb                  a current stage :waits-on a role
+                                  seb is a member of
+    waits-on=:supervisor          …a stage that waits on that role
     process=change                the ticket was minted against the
                                   process `change`
     disputed | conflicted         some fact is disputed / conflicted
@@ -32,6 +35,7 @@
     {:current      #{stage-keywords}
      :facts        {fact-path value}      ; effective values
      :actors       #{actor-strings}
+     :waits-on     [{:stage :role :members #{actor-strings}}]
      :derived-from #{hash-strings}
      :process      process-keyword        ; the name the ticket pins
      :haystack     \"lowercased searchable text\"
@@ -84,6 +88,14 @@
           "stage" (let [want (parse-scalar v)]
                     (fn [row] (boolean (some #(name= want %) (:current row)))))
           "actor" (fn [row] (contains? (:actors row) v))
+          "waits-on" (cond
+                       (str/blank? v) (bad!)
+                       (str/starts-with? v ":")
+                       (let [want (keyword (subs v 1))]
+                         (fn [row] (boolean (some #(= want (:role %)) (:waits-on row)))))
+                       :else
+                       (fn [row] (boolean (some #(contains? (:members %) v)
+                                                (:waits-on row)))))
           "derived-from" (fn [row] (contains? (:derived-from row) v))
           ;; the process name lives in the create event, not in a fact,
           ;; so no fact: term can select by it

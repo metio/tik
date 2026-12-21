@@ -14,8 +14,28 @@ tik next --role :triager
 tik explain 3184 --actor alice
 ```
 
-`next` ranks by how much downstream work each step unlocks, with quiet
-tickets rising. A step that would replace a fact already settled, such as
+`next` lists first the tickets standing in a stage that waits on one of
+your roles, then the steps that advance a main path, and last the escape
+hatches: steps toward a stage marked `:stage/escape?`, such as an
+abandon. With `--actor` or `--role` the main path is grouped by ticket,
+each with its title, its stages and the step you owe next:
+
+```text
+Waiting on claude:
+  52401764  tik next: an inbox first  [:waiting-on-supervisor]  waits on :supervisor
+      next: set [:needs :what] -> :need-answered  (see: kb/runbooks/worker-need-answered.md)
+Next on the main path:
+  7087c27e  fix the login form  [:scoped]
+      next: set [:pr :url] -> :proposed  (+1 more)
+  … and 12 more
+Escape hatches:
+set [:abandoned :reason]                   unlocks 14
+    7087c27e -> :abandon-proposed  fix the login form
+```
+
+Each group names its first five tickets and then how many more it holds.
+Within a section, steps are ranked by how much downstream work each
+unlocks, with quiet tickets rising. A step that would replace a fact already settled, such as
 offering `:declined` on a request whose decision is `:accepted`, is marked
 `(overrides a settled fact)`, names the value it replaces on each ticket,
 and ranks after every step that only adds evidence:
@@ -42,6 +62,8 @@ tik search firefox login
 
 A selector is space-separated terms, all ANDed, each optionally negated:
 `stage=:blocked`, `fact:severity`, `fact:severity=:high`, `actor=seb`,
+`waits-on=seb` (a current stage waits on a role seb holds) or
+`waits-on=:supervisor` (on that role),
 `process=change` (the process the ticket was minted against), `disputed`,
 `conflicted`, `unsigned`, `derived-from=<hash>`, `~text`. The same grammar
 drives `search`, `stats --where`, `notify watch --where` and

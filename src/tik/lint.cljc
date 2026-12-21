@@ -229,6 +229,17 @@
                        " Link kb/runbooks/, or a judgment-stage runbook"
                        " saying whose judgment and how to record it, or"
                        " set {:lint {:runbooks :off}}.")}))
+        ;; a stage named for whom it waits on, without saying so in
+        ;; data, never reaches that role's inbox in tik next
+        (for [s stages
+              :let [id (:stage/id s)]
+              :when (and (str/starts-with? (name id) "waiting-on-")
+                         (not (:waits-on s)))]
+          {:level :warning
+           :msg (str "stage " id " is named for whom it waits on but has"
+                     " no :waits-on; name the role, as in :waits-on "
+                     (keyword (subs (name id) (count "waiting-on-")))
+                     ", so tik next lists the ticket in that role's inbox.")})
         ;; closed guard vocabulary, per the DECLARED version
         (let [vocab (case (:process/guard-vocab process 1)
                       1 guard-operators-v1

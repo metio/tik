@@ -80,6 +80,29 @@ unaffected — the same event set always derives the same answer — but a
 reach observed before a sync is not promised to survive it, which is why an
 effect pipeline records that it fired as its own fact.
 
+## Whom a stage waits on
+
+A stage can name the role a ticket standing in it waits on, and a stage
+that is a way out of the process can say so:
+
+```clojure
+{:stage/id :waiting-on-supervisor :after [:need-addressed]
+ :waits-on :supervisor
+ :guards [[:fact= [:needs :from] :supervisor]
+          [:not [:stage-reached :need-answered]]]}
+
+{:stage/id :abandon-proposed :stage/escape? true
+ :guards [[:fact [:abandoned :reason]]]}
+```
+
+`tik next` lists a ticket whose current stages include one that waits on
+a role ahead of everything else in the inbox of each member of that
+role, and ranks the steps toward an escape stage after every step that
+advances the work. Membership comes from the ticket's roles, so a change
+of the role register moves the ticket between inboxes without a new
+event. `tik lint` warns on a stage named `waiting-on-*` that names no
+`:waits-on`.
+
 ## Time
 
 Time enters derivation as an explicit `now` argument. The kernel reads no

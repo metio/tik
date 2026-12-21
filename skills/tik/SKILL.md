@@ -77,10 +77,24 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   (bidirectional controls, zero-width characters) as `\uXXXX`, and a map
   whose keys would print to one name (`:a` and `"a"`) prints every key in
   EDN (`":a"`, `"\"a\""`) instead of naming one twice.
-- `tik next [--actor A]` — your inbox: what you can act on now. An item
-  marked `(overrides a settled fact)` would replace a value already set
-  (`replacing [:decision] = :accepted`), the branch the ticket did not
-  take; it ranks after the forward steps and is rarely the next work.
+- `tik next [--actor A]` — your inbox: what you can act on now, in three
+  sections. `Waiting on A:` comes first and lists the tickets standing in
+  a stage whose `:waits-on` role A holds, each with its title, its stages,
+  the role it waits on and the step A owes there (`next: set [:needs
+  :what] -> :need-answered`). `Next on the main path:` follows: with
+  `--actor` or `--role` it is grouped by ticket (title, current stages and
+  the next step), without them by action (`set [:pr :url]  unlocks 7`,
+  then the tickets it unlocks). `Escape hatches:` comes last and holds
+  the actions toward a stage marked `:stage/escape? true` (abandon,
+  retire), grouped by action. Each group names its first five tickets
+  with their titles and then `… and N more`. An item marked `(overrides
+  a settled fact)` would replace a value already set (`replacing
+  [:decision] = :accepted`), the branch the ticket did not take; it
+  ranks after the forward steps of its section and is rarely the next
+  work. `--edn` returns the same tiers as `:waiting-on`, `:tickets` and
+  `:items` (each item with `:escape?`). `tik ls --where waits-on=A` (or
+  `waits-on=:role`) selects the waiting tickets, and `tik notify watch
+  --where waits-on=A` wakes A when one arrives, whatever its process.
 - `tik new <process> --title "…"` — mint a ticket against a process
   (pins the process definition's hash). In a store whose `actors`
   file registers an actor, the definition must be **published** first: a registered actor

@@ -253,3 +253,15 @@
     (testing "an explicit nil is an argument"
       (is (not-any? #(re-find #"argument" (:msg %))
                     (errors (with-guard [:fact= [:category] nil])))))))
+
+(deftest a-waiting-stage-names-the-role-it-waits-on
+  (let [proc (fn [stage]
+               {:process/id :w :process/version 1 :lint {:runbooks :off}
+                :process/stages [{:stage/id :open :guards []} stage]})
+        warns #(filter (fn [w] (re-find #":waits-on" (:msg w))) (warnings %))]
+    (is (= 1 (count (warns (proc {:stage/id :waiting-on-supervisor :after [:open]})))))
+    (is (re-find #":waits-on :supervisor"
+                 (:msg (first (warns (proc {:stage/id :waiting-on-supervisor :after [:open]}))))))
+    (is (empty? (warns (proc {:stage/id :waiting-on-supervisor :after [:open]
+                              :waits-on :supervisor}))))
+    (is (empty? (warns (proc {:stage/id :review :after [:open]}))))))

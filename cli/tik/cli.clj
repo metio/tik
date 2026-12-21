@@ -291,10 +291,12 @@
                                                 facts and stages derive. Idempotent.
                                                 --where limits the sweep to the tickets
                                                 an ls selector picks (process=<name>)
-  tik next [--actor A] [--role :r] [--all]      the inbox: what unlocks the most work,
-                                                quiet tickets rising; --actor = what I
-                                                can do, --role = what a role is being
-                                                waited on for (--all adds settled)
+  tik next [--actor A] [--role :r] [--all]      the inbox: tickets waiting on your
+                                                role first, then what unlocks the most
+                                                work, escape hatches last; --actor =
+                                                what I can do, grouped by ticket, --role
+                                                = what a role is being waited on for
+                                                (--all adds settled)
   tik pack [<id>]                               consolidate settled tickets into one
                                                 content-addressed pack file each —
                                                 fewer inodes and git objects; verify
