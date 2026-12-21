@@ -266,6 +266,15 @@
                  nil)))
         (all-ticket-ctx s)))
 
+(defn ls-data
+  "What `ls --edn` prints for listing `rows` (derived records or board
+  rows): each ticket's id, title, current stages, description and
+  whether it is settled."
+  [rows]
+  (mapv #(-> (select-keys % [:id :title :current :describe :settled?])
+             (update :current set))
+        rows))
+
 (defn cmd-ls
   "Open tickets by default; settled ones (sticky terminal reached —
   :landed, :closed, :validated, :killed) hide behind --all. `--where`
@@ -290,9 +299,7 @@
                (filter (compiled-selector (:where opts))
                        (selector-rows s t)))
         visible (if (:all opts) rows (remove :settled? rows))]
-    (when-not (emit-data opts
-                         (mapv #(select-keys % [:id :title :current :describe :settled?])
-                               visible))
+    (when-not (emit-data opts (ls-data visible))
       (doseq [{:keys [id current title describe settled? links error]} visible]
         (println (tint "2" (sid id))
                  (if error

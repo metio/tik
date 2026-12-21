@@ -3,7 +3,7 @@
 (ns tik.serve
   "tik-server serve: the live board over HTTP, read-only. Serves the per-role
   inbox and passkey sign-in (tik.board-http, ADR 0047), the full board at
-  /board (query/cmd-board), /tickets.edn (query/cmd-ls), and
+  /board (query/cmd-board), /tickets.edn (query/ls-data), and
   /explain/<id>.edn (inspect/cmd-explain) for tools — every response is a rendering of the
   same derivation, so nothing here is authoritative. With
   --mcp-token-file or --mcp-origin it also speaks MCP on /mcp
@@ -161,14 +161,13 @@
                (board request)
                (cond
               (= uri "/tickets.edn")
-              (let [{:keys [tag]} (dc/warm-records (the-store) (now))]
+              (let [{:keys [rows tag]} (dc/warm-records (the-store) (now))]
                 (tagged request tag
                         #(memo-body bodies uri tag
                                     (fn []
                                       {:status 200
                                        :headers {"Content-Type" "application/edn"}
-                                       :body (with-out-str
-                                               (query/cmd-ls {:opts {:edn true :all true}}))}))))
+                                       :body (with-out-str (prn (query/ls-data rows)))}))))
 
               (= uri "/board.edn")
               (let [{:keys [rows tag]} (dc/warm-records (the-store) (now))]

@@ -434,7 +434,7 @@
   records: deriving a record, reading a ticket's log and definition, and
   rendering a data body."
   [#'dc/derive-record #'core/ticket-ctx #'core/load-pinned-process
-   #'query/cmd-ls #'query/cmd-board])
+   #'query/ls-data #'query/cmd-board])
 
 (deftest a-warm-request-reads-no-unchanged-ticket
   (let [{:keys [root up]} (dependency-store!)
@@ -459,7 +459,23 @@
         (is (= 1 (get counts 'tik.derivation-cache/derive-record))
             "only the changed ticket is derived")
         (is (= 1 (get counts 'tik.cli-core/ticket-ctx)) "and only its log is read")
-        (is (= 1 (get counts 'tik.query/cmd-ls)) "the listing is rendered once for its new tag")))))
+        (is (= 1 (get counts 'tik.query/ls-data)) "the listing is rendered once for its new tag")))))
+
+(deftest tickets-edn-after-a-change-is-the-one-shot-listing
+  (let [{:keys [root up]} (dependency-store!)
+        h (serve/request-handler {:host "127.0.0.1" :port 7777 :board? true})
+        get-body! #(in-store root
+                             (fn [_]
+                               (:body (h {:uri "/tickets.edn" :request-method :get
+                                          :headers {"host" "127.0.0.1:7777"}}))))]
+    (get-body!)
+    (tik! root "set" up "result=shipped" "--actor" "seb")
+    (let [[body counts] (counting [#'core/ticket-ctx] get-body!)]
+      (is (= 1 (get counts 'tik.cli-core/ticket-ctx))
+          "only the changed ticket's log is read to render the listing")
+      (is (= (edn/read-string (tik! root "ls" "--edn" "--all"))
+             (edn/read-string body))
+          "the body is what `ls --edn --all` prints for the same store"))))
 
 (deftest a-memoized-body-is-answered-until-its-tag-changes
   (let [bodies (atom {})
