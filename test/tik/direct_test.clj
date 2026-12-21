@@ -13,6 +13,7 @@
             [clojure.test :refer [deftest is testing]]
             [tik.cli :as cli]
             [tik.cli-core :as core]
+            [tik.context :as context]
             [tik.harness :as h]
             [tik.serve :as serve]
             [tik.store-registry :as registry]
@@ -88,6 +89,23 @@
               (binding [core/*root* nil]
                 (cli/run-argv (into ["--store" "t"] (map str) argv) {:transport (network srv up)}))))}))
 
+(defn- two-actor-host
+  "A host whose registry names store t of `srv` twice in direct mode, as
+  :t for alice and :t-bob for bob, on one :url."
+  [srv]
+  (let [cfg (h/temp-dir! "tik-direct-registry")
+        state (h/temp-dir! "tik-direct-state")
+        f (io/file cfg "stores.edn")
+        entry (fn [actor] {:url url :mode :direct :org "o" :actor actor
+                           :key (get-in srv [:keys actor])})]
+    (spit f (pr-str {:stores {:t (entry "alice") :t-bob (entry "bob")}}))
+    (fn [env & argv]
+      (with-redefs [registry/path (constantly (str f))
+                    paths/state-home (constantly (str state))
+                    context/env (fn [k] (get env k))]
+        (binding [core/*root* nil]
+          (cli/run-argv (mapv str argv) {:transport (network srv (atom true))}))))))
+
 (defn- files-under [dir]
   (filterv #(.isFile ^java.io.File %) (file-seq (io/file (str dir)))))
 
@@ -149,6 +167,34 @@
         r (tik "agent" "set" t "nothing.here=1")]
     (is (= 3 (:exit r)) (str (:out r) (:err r)))
     (is (= before (count (events-of srv t))))))
+
+(deftest one-host-acts-as-several-actors-of-one-store
+  (let [srv (server)
+        t (:ticket srv)
+        tik (two-actor-host srv)
+        last-actor #(:event/actor (last (sort-by :event/at (events-of srv t))))
+        ok (fn [env & argv]
+             (let [r (apply tik env argv)]
+               (is (zero? (:exit r)) (str argv "\n" (:out r) (:err r)))
+               r))]
+    (testing "the store name selects the entry and so the actor"
+      (ok {} "--store" "t-bob" "comment" t "by" "bob")
+      (is (= "bob" (last-actor)))
+      (ok {"TIK_STORE" "t"} "comment" t "by" "alice")
+      (is (= "alice" (last-actor))))
+    (testing "--actor and TIK_ACTOR switch to the entry of that actor"
+      (ok {} "--store" "t" "comment" t "--actor" "bob" "again")
+      (is (= "bob" (last-actor)))
+      (ok {"TIK_STORE" "t-bob" "TIK_ACTOR" "alice"} "comment" t "again")
+      (is (= "alice" (last-actor))))
+    (testing "an actor no entry of the url holds a key for is refused"
+      (let [before (count (events-of srv t))]
+        (doseq [[env argv] [[{} ["--store" "t" "comment" t "--actor" "carol" "x"]]
+                            [{"TIK_STORE" "t" "TIK_ACTOR" "carol"} ["comment" t "x"]]]]
+          (let [r (apply tik env argv)]
+            (is (= 1 (:exit r)) (str argv (:out r) (:err r)))
+            (is (str/includes? (:err r) "carol"))))
+        (is (= before (count (events-of srv t))))))))
 
 (deftest a-stopped-server-makes-every-verb-exit-69
   (let [srv (server)

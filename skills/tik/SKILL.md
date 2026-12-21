@@ -659,7 +659,14 @@ which admits exactly the actions its actor may take on a ticket right now.
   queued, so after a 69 run the command again once the server is back,
   and after a write whose outcome is unknown check `tik status` first.
   `clone`, `sync`, `outbox`, `remote` and a whole-store `verify` are
-  refused in this mode.
+  refused in this mode. One host may act as several actors in one
+  store: give each actor a direct entry of its own on the same `:url`,
+  each with its own `:actor` and `:key`, and pick one with `--store` or
+  `TIK_STORE`, or keep one name and pass `--actor` (or `TIK_ACTOR`),
+  which switches to the entry of that actor. An actor no direct entry
+  of the `:url` names is refused with exit 1; sharing a `:url` with a
+  replica entry, or between two entries of one actor or one key, is a
+  malformed registry.
 - A server with `--mcp-origin` also answers derived reads below
   `/v1/` (or `/s/<store>/v1/`), with the same assertion as the sync
   API: `GET status/<id>`, `explain/<id>`, `log/<id>`,
