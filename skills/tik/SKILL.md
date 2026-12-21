@@ -636,7 +636,10 @@ which admits exactly the actions its actor may take on a ticket right now.
   the one ticket and check it before they report or countersign;
   `probe`, `review` and `sign` run over the tickets they need, fetched
   the same way, and submit what they wrote (a probe runs in the
-  repository of the ticket's name below the working directory, and
+  repository of the ticket's name below the working directory, a
+  definition's `probes/<name>` only as the script the server serves
+  beside the definitions, refused when it is not served or its bytes do
+  not hash to the digest the server states, and
   `review --batch` is refused). A
   command that cannot reach the server or authenticate exits 69 and
   names the server; a refusal exits 3 with its reason. Nothing is
