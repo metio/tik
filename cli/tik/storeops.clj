@@ -22,6 +22,7 @@
             [tik.dag :as dag]
             [tik.event :as event]
             [tik.next :as next-lens]
+            [tik.sync-wire :as wire]
             [tik.process :as process]
             [tik.query :as query]
             [tik.reduce :as red]
@@ -684,6 +685,30 @@
                             :when (< 1 (count es))]
                         [n (mapv :path es)]))}))
 
+(def ^:dynamic *served-probes*
+  "Whether a definition's :probe names a script the store serves below
+  its root, probes/<name>, rather than a file found from the working
+  directory: true in direct mode, whose root holds exactly the scripts
+  the server served."
+  false)
+
+(defn- probe-argv
+  "The argv that runs `probe`, or {:blocked reason}. --command runs as
+  given: a file it names, else a shell command. A definition's probe
+  under *served-probes* runs only as the script the store serves."
+  [probe from-command?]
+  (if (and *served-probes* (not from-command?))
+    (let [[_ n] (re-matches #"probes/([^/]+)" (str probe))
+          f (io/file (str (root)) "probes" (str n))]
+      (if (and n (re-matches wire/probe-script-re n) (.isFile f))
+        ["sh" (.getPath (.getAbsoluteFile f))]
+        {:blocked (str "the server serves no probe script " probe)}))
+    (let [^File f (resolve-file probe)]
+      ;; the probe runs with cwd in the repository, so a file found
+      ;; relative to tik's own working directory travels as an
+      ;; absolute path
+      (if (.exists f) ["sh" (.getPath (.getAbsoluteFile f))] ["sh" "-c" probe]))))
+
 (defn current-definition
   "The process definition named by the ticket `state`, as it stands in
   processes/ now (the definition a probe is looked up in, not the one the
@@ -715,6 +740,7 @@
                                             (repo-under-holder holder repo-name))
         definition (current-definition state)
         probe (or (:command opts) (:probe definition))
+        argv (when probe (probe-argv probe (some? (:command opts))))
         ;; only a :subject the definition declares lets a ticket
         ;; without a repository be probed
         spath (when (some? (:subject definition))
@@ -734,16 +760,12 @@
                   (str "process " (process-name state)
                        " declares no :probe — pass --command to run one")
                   dir-error dir-error
+                  (map? argv) (:blocked argv)
                   :else nil)
         base {:id id :label label :collisions []}]
     (if blocked
       (assoc base :outcome :blocked :reason blocked)
-      (let [^File f (resolve-file probe)
-            ;; the probe runs with cwd in the repository, so a file found
-            ;; relative to tik's own working directory travels as an
-            ;; absolute path
-            argv (if (.exists f) ["sh" (.getPath (.getAbsoluteFile f))] ["sh" "-c" probe])
-            {facts :env collisions :collisions} (fact-env state)
+      (let [{facts :env collisions :collisions} (fact-env state)
             before (stage/effective-reached process events (now) roles)
             r (proc/run argv
                         (merge (context/child-env-options
@@ -805,7 +827,9 @@
   holder itself for a ticket whose subject has no repository, and assert
   each CHANGED value as an ordinary signed fact. The probe comes from --command or the :probe field of the
   ticket's process definition (looked up by name — a porcelain
-  convenience, never derivation semantics). Idempotent by
+  convenience, never derivation semantics). In direct mode a
+  definition's probe probes/<name> runs only as the script the server
+  serves beside the definitions, checked against the digest it states. Idempotent by
   construction: unchanged values assert nothing; stages derive from
   whatever landed.
 

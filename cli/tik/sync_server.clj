@@ -207,6 +207,16 @@
      "archived" (mapv entry (concat (files-in (io/file dir "by-hash") #"sha256-[0-9a-f]{64}\.edn")
                                      (files-in (io/file dir "by-hash") wire/archived-sidecar-re)))}))
 
+(defn probe-files
+  "The probe scripts below the root, probes/<name>, that a definition's
+  :probe names: [{name bytes digest}]. A client in direct mode keeps no
+  checkout of the store, so it runs the script as the server serves it
+  and checks it against the digest stated here."
+  []
+  (vec (for [^java.io.File f (files-in (io/file (str (root)) "probes") wire/probe-script-re)
+             :let [bs (java.nio.file.Files/readAllBytes (.toPath f))]]
+         {"name" (.getName f) "bytes" bs "digest" (canonical/address-of-bytes bs)})))
+
 (defn definitions-digest
   "One digest over every file `definition-files` would serve."
   [defs]
@@ -510,7 +520,7 @@
       (and (= :get request-method) (= path "trust")) (trust s)
       (and (= :get request-method) (= path "definitions"))
       (let [defs (definition-files)]
-        (answer 200 (assoc defs "digest" (definitions-digest defs))))
+        (answer 200 (assoc defs "digest" (definitions-digest defs) "probes" (probe-files))))
       (and (#{:get :put} request-method) (re-matches #"blob/[^/]+/[^/]+" path))
       (let [[_ t h] (re-matches #"blob/([^/]+)/([^/]+)" path)]
         (blob s request-method t h request actor l))

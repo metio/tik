@@ -48,6 +48,7 @@
             [tik.prepare :as prepare]
             [tik.process :as process]
             [tik.remote :as remote]
+            [tik.sync-wire :as wire]
             [tik.review :as review]
             [tik.render :refer [emit-data paint-explain paint-stage sid shash tint]]
             [tik.store-registry :as registry]
@@ -254,12 +255,29 @@
     (when (seq waiting)
       (println (str "waiting: " (count waiting) " stage(s) gated on time or upstream stages")))))
 
-(defn- definitions [c]
-  (let [msg (get! c "definitions")]
-    (into {} (for [k ["named" "archived"]
+(defn- definitions-of
+  "The definition files of the GET definitions answer `msg`:
+  {[\"named\"|\"archived\" name] bytes}."
+  [msg]
+  (into {} (for [k ["named" "archived"]
                    {:strs [name bytes]} (get msg k)
                    :when (and (string? name) (bytes? bytes))]
-               [[k name] bytes]))))
+               [[k name] bytes])))
+
+(defn- definitions [c] (definitions-of (get! c "definitions")))
+
+(defn- probe-scripts
+  "The probe scripts of the GET definitions answer `msg`: {name bytes},
+  each checked against the digest the server states for it, so the
+  script a probe runs is the one the server holds beside the
+  definitions."
+  [c msg]
+  (into {} (for [{:strs [name bytes digest]} (get msg "probes")
+                 :when (and (string? name) (re-matches wire/probe-script-re name))]
+             (if (and (bytes? bytes) (= digest (canonical/address-of-bytes bytes)))
+               [name bytes]
+               (fail! refused (:url c) " serves the probe script " name
+                      " with content that does not hash to the digest it states")))))
 
 (defn- named-definition
   "The definition the server serves as processes/<n>.edn, or a definition
@@ -455,8 +473,9 @@
   "The tickets `ts`, the identity-registry tickets and the trust inputs
   and definitions they need, as the server serves them now:
   {:trust [{name bytes}] :tickets [want rows] :definitions [{hash bytes}]
-  :files {[dir name] bytes}}, :files being the definitions it serves by
-  name and by hash with their publishing signatures. Every trust input
+  :files {[dir name] bytes} :probes {name bytes}}, :files being the
+  definitions it serves by name and by hash with their publishing
+  signatures, :probes the probe scripts it serves. Every trust input
   must hash to the digest the server states for it."
   [c ts]
   (let [inputs (get (get! c "trust") "inputs")
@@ -466,16 +485,22 @@
             (unavailable! c (str "its trust input " name " does not hash to the digest it states")))
         registry (keep :id (:data (derived c "tickets" {"where" "process=identity-registry" "all" "true"})))
         ids (distinct (concat (map str ts) (map str registry)))
-        msg (post! c "want" {"tickets" (vec (for [i ids] {"ticket" i "have" [] "sidecars" []}))})]
+        msg (post! c "want" {"tickets" (vec (for [i ids] {"ticket" i "have" [] "sidecars" []}))})
+        defs (get! c "definitions")]
     {:trust inputs :tickets (get msg "tickets") :definitions (get msg "definitions")
-     :files (definitions c)}))
+     :files (definitions-of defs) :probes (probe-scripts c defs)}))
+
 
 (defn- checked-store!
   "Admit what `fetched` served into a fresh store at `root` by the steps
   a replica's pull runs (bytes, canonical form, parents, signatures):
   the refusals, an empty vector when everything passed."
-  [root {:keys [trust tickets definitions files]}]
+  [root {:keys [trust tickets definitions files probes]}]
   (let [s (fstore/file-store (str root))]
+    (doseq [[n bs] probes]
+      (let [dir (doto (io/file root "probes") (.mkdirs))]
+        (java.nio.file.Files/write (.toPath (io/file dir n)) ^bytes bs
+                                   ^"[Ljava.nio.file.OpenOption;" (make-array java.nio.file.OpenOption 0))))
     (doseq [[[k n] bs] files
             :when (re-matches #"[A-Za-z0-9._-]+" n)
             :let [dir (if (= "named" k) (io/file root "processes") (io/file root "processes" "by-hash"))]]
@@ -635,7 +660,8 @@
     ;; store holder
     (run-locally! c ts parsed
                   (fn [p]
-                    (binding [core/*holder* here]
+                    (binding [core/*holder* here
+                              storeops/*served-probes* true]
                       (storeops/cmd-probe
                        (cond-> (assoc p :pos (mapv str (take 1 pos)))
                          (first pos) (update :opts dissoc :where))))))))
