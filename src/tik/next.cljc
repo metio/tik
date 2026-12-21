@@ -32,13 +32,13 @@
     nil))
 
 (defn- signed-by-restrictions
-  "path -> role for every [:signed-by role path] in a stage's guard
-  tree. Consulted so the inbox answers who can UNLOCK, not merely who
+  "path -> sorted vector of the roles of every [:signed-by role path]
+  in a stage's guard tree. Consulted so the inbox answers who can UNLOCK, not merely who
   could assert: a fact that is missing reads as anyone's work, but if a
   sibling guard demands a role's signature over the same path, only
-  that role's assertion advances the stage. (Conservative under :or —
-  a role restriction inside an alternative still restricts; the honest
-  refinement waits for a real process that needs it.)"
+  that role's assertion advances the stage. Several roles restricting
+  one path, as an :or of :signed-by guards does, each get the action:
+  a member of any of them may take it, the rule explain applies."
   [process stage-id]
   (let [stage (first (filter #(= stage-id (:stage/id %))
                              (:process/stages process)))
@@ -54,19 +54,23 @@
                    (:and :or) (mapcat walk (rest g))
                    :not (walk (second g))
                    nil)))]
-    (into {} (map (fn [[role path]] [path role]))
-          (mapcat walk (:guards stage [])))))
+    (update-vals (reduce (fn [m [role path]] (update m path (fnil conj #{}) role))
+                         {} (mapcat walk (:guards stage [])))
+                 #(vec (sort-by str %)))))
 
-(defn- reason->role
-  "The role an action is restricted to, or nil for anyone's work."
+(defn- reason->roles
+  "The roles an action is restricted to, one action each, or [nil] for
+  anyone's work."
   [r restrictions]
-  (or (when (= :role/unsatisfied (:reason r)) (:role r))
-      (restrictions (:path r))))
+  (or (when (= :role/unsatisfied (:reason r)) [(:role r)])
+      (restrictions (:path r))
+      [nil]))
 
-(defn- reason->who
-  "Who may perform the action: a set of actor names, or :anyone."
-  [r roles restrictions]
-  (if-let [role (reason->role r restrictions)]
+(defn- role->who
+  "Who may perform an action restricted to `role`: a set of actor names,
+  or :anyone for a nil role."
+  [role roles]
+  (if role
     (set (get-in roles [role :members]))
     :anyone))
 
@@ -143,15 +147,15 @@
    (let [actions (for [{:keys [stage missing hint]} blocks
                        :let [restrictions (signed-by-restrictions process stage)
                              overwrites (overwrites missing)]
-                       r (distinct (mapcat actionable missing))]
+                       r (distinct (mapcat actionable missing))
+                       role (reason->roles r restrictions)]
                    (cond-> {:ticket ticket-id
                             :stage stage
                             :action (reason->action r)
-                            :who (reason->who r roles restrictions)}
+                            :who (role->who role roles)}
                      (:stage/escape? (stage-def process stage))
                      (assoc :escape? true)
-                     (reason->role r restrictions)
-                     (assoc :role (reason->role r restrictions))
+                     role (assoc :role role)
                      (seq overwrites) (assoc :overwrites overwrites)
                     ;; four-eyes is anyone's EXCEPT the person who asserted
                     ;; both facts — carry that exclusion for the inbox filter
