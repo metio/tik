@@ -30,11 +30,15 @@
   print with --edn, run on the server against the store it serves:
 
     GET  v1/status/<id>           tik status <id> --edn
-    GET  v1/explain/<id>          tik explain <id> --edn
+    GET  v1/explain/<id>?actor=   tik explain <id> --edn [--actor a]
     GET  v1/log/<id>              tik log <id> --edn
     GET  v1/tickets?where=&all=   tik ls --edn [--where s] [--all]
     GET  v1/next?all=             tik next --edn --actor <the proven actor>
     GET  v1/actions/<id>          tik agent actions <id> --actor <the proven actor>
+
+  explain takes any actor the store's actors file registers, so a
+  reader sees another role's frontier without that role's key; it reads
+  and signs nothing for that actor.
 
   Each answers {\"edn\" text \"receipts\" [...] \"trust\" digest}: the
   lens's EDN text exactly as the CLI prints it, and per ticket the
@@ -70,6 +74,7 @@
             [tik.inspect :as inspect]
             [tik.limits :as limits]
             [tik.mcp-auth :as auth]
+            [tik.composite-key :as ck]
             [tik.compose :as compose]
             [tik.prepare :as prepare]
             [tik.query :as query]
@@ -461,11 +466,24 @@
     (derived s lens {:pos [(str id)] :opts (merge {:edn true} extra-opts)} (constantly [id]))
     (refusal 404 "read/no-ticket" (str "no unique ticket matching '" prefix "'"))))
 
+(defn- registered-actors
+  "The actor names the store's `actors` file registers a key for."
+  []
+  (let [f (io/file (str (root)) "actors")]
+    (set (keep :actor (:keys (ck/read-actors (when (.isFile f) (slurp f))))))))
+
 (defn- derived-read
   "The derived read `path` names for `actor`, or nil when it names none."
   [s actor path request]
   (let [[_ lens prefix] (re-matches #"(status|explain|log)/([0-9a-f-]{1,36})" path)]
     (cond
+      (and (= lens "explain") (query-param request "actor"))
+      (let [who (query-param request "actor")]
+        (if (contains? (registered-actors) who)
+          (one-ticket s inspect/cmd-explain prefix {:actor who})
+          (refusal 400 "read/unknown-actor"
+                   (str "explain explains for an actor the store's actors file registers; it names no '" who "'"))))
+
       lens (one-ticket s ({"status" inspect/cmd-status "explain" inspect/cmd-explain "log" inspect/cmd-log} lens)
                        prefix {})
       (re-matches #"actions/[0-9a-f-]{1,36}" path)

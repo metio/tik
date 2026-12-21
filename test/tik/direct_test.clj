@@ -257,3 +257,23 @@
         (is (true? (fact id [:ok])))))
     (testing "nothing of the store lies under the state home afterwards"
       (is (empty? (files-under (io/file state "tik")))))))
+
+(deftest explain-for-another-registered-actor-matches-the-replica
+  (let [srv (server)
+        t (:ticket srv)
+        {:keys [tik]} (host srv "alice")
+        local (fn [who] (binding [core/*root* (:root srv)]
+                          (cli/run-argv ["explain" (str t) "--edn" "--actor" who])))
+        read (fn [r] (edn/read-string {:default (fn [_ v] v)} (:out r)))]
+    (testing "bob's frontier, asked with alice's key, is the one a replica derives for bob"
+      (let [r (tik "explain" t "--edn" "--actor" "bob")]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (= (read (local "bob")) (read r)))))
+    (testing "the entry's own actor is explained as before"
+      (is (= (read (local "alice")) (read (tik "explain" t "--edn" "--actor" "alice")))))
+    (testing "an actor the actors file does not register is refused with exit 3"
+      (let [r (tik "explain" t "--edn" "--actor" "mallory")]
+        (is (= 3 (:exit r)) (str (:out r) (:err r)))
+        (is (str/includes? (:err r) "mallory"))))
+    (testing "another verb still refuses a foreign --actor"
+      (is (= 1 (:exit (tik "status" t "--actor" "bob")))))))

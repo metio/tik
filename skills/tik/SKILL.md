@@ -666,10 +666,14 @@ which admits exactly the actions its actor may take on a ticket right now.
   which switches to the entry of that actor. An actor no direct entry
   of the `:url` names is refused with exit 1; sharing a `:url` with a
   replica entry, or between two entries of one actor or one key, is a
-  malformed registry.
+  malformed registry. On `explain` alone `--actor` names whose frontier
+  to show rather than who asks: `tik explain <id> --actor A` shows the
+  frontier of any actor the store's `actors` file registers, without
+  A's key, and an unregistered A exits 3.
 - A server with `--mcp-origin` also answers derived reads below
   `/v1/` (or `/s/<store>/v1/`), with the same assertion as the sync
-  API: `GET status/<id>`, `explain/<id>`, `log/<id>`,
+  API: `GET status/<id>`, `explain/<id>` (with `?actor=A`, the frontier
+  for A, any actor `actors` registers; another name is a `400`), `log/<id>`,
   `tickets?where=<selector>&all=true` and `next` (your own inbox, for
   the actor the assertion proves). Each answers `{"edn" … "receipts"
   … "trust" …}`: `edn` is exactly what `tik status <id> --edn`, `tik
