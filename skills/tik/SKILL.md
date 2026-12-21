@@ -77,10 +77,24 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   (bidirectional controls, zero-width characters) as `\uXXXX`, and a map
   whose keys would print to one name (`:a` and `"a"`) prints every key in
   EDN (`":a"`, `"\"a\""`) instead of naming one twice.
-- `tik next [--actor A]` — your inbox: what you can act on now. An item
-  marked `(overrides a settled fact)` would replace a value already set
-  (`replacing [:decision] = :accepted`), the branch the ticket did not
-  take; it ranks after the forward steps and is rarely the next work.
+- `tik next [--actor A]` — your inbox: what you can act on now, in three
+  sections. `Waiting on A:` comes first and lists the tickets standing in
+  a stage whose `:waits-on` role A holds, each with its title, its stages,
+  the role it waits on and the step A owes there (`next: set [:needs
+  :what] -> :need-answered`). `Next on the main path:` follows: with
+  `--actor` or `--role` it is grouped by ticket (title, current stages and
+  the next step), without them by action (`set [:pr :url]  unlocks 7`,
+  then the tickets it unlocks). `Escape hatches:` comes last and holds
+  the actions toward a stage marked `:stage/escape? true` (abandon,
+  retire), grouped by action. Each group names its first five tickets
+  with their titles and then `… and N more`. An item marked `(overrides
+  a settled fact)` would replace a value already set (`replacing
+  [:decision] = :accepted`), the branch the ticket did not take; it
+  ranks after the forward steps of its section and is rarely the next
+  work. `--edn` returns the same tiers as `:waiting-on`, `:tickets` and
+  `:items` (each item with `:escape?`). `tik ls --where waits-on=A` (or
+  `waits-on=:role`) selects the waiting tickets, and `tik notify watch
+  --where waits-on=A` wakes A when one arrives, whatever its process.
 - `tik new <process> --title "…"` — mint a ticket against a process
   (pins the process definition's hash). In a store whose `actors`
   file registers an actor, the definition must be **published** first: a registered actor
@@ -257,8 +271,9 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   (`actors` grants it `tik-anchor` and nothing beyond `tik-witness`),
   and the command prints the digest readers pin with `tik verify
   --expect-anchor <sha256>` or `:anchor` in their `stores.edn` entry.
-  Derivation credits only events a composite signature by their own
-  actor or that anchor covers; `tik status` and `tik explain` name every
+  Derivation credits only events that anchor covers or a composite
+  signature covers whose key `actors`, a verified binding or a trusted
+  delegation grants their own actor; `tik status` and `tik explain` name every
   other event as uncredited, with its reason, and it contributes nothing.
 - `tik bundle <id> --out ev.tgz` — one ticket as a portable evidence bundle
   (`tik-evidence-bundle` version 2): events, signatures, witness marks, key
@@ -491,8 +506,9 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
 
   The binding binds the composite public key of `TIK_KEY` (or of the key
   file or public key line `--public-key` names), and inside the token's
-  window `tik verify` credits that key's `tik-event` signatures to the
-  bound actor. A key bound to two actors speaks for neither.
+  window `tik verify` and derivation credit that key's `tik-event`
+  signatures to the bound actor, so the bound actor's tickets derive
+  without a line in `actors`. A key bound to two actors speaks for neither.
 
   A SPIFFE JWT-SVID binds the same way (`--token-file`): it may omit `iss`,
   and its trust domain (`spiffe://example.org`) is then the issuer, pinned
@@ -646,10 +662,21 @@ which admits exactly the actions its actor may take on a ticket right now.
   queued, so after a 69 run the command again once the server is back,
   and after a write whose outcome is unknown check `tik status` first.
   `clone`, `sync`, `outbox`, `remote` and a whole-store `verify` are
-  refused in this mode.
+  refused in this mode. One host may act as several actors in one
+  store: give each actor a direct entry of its own on the same `:url`,
+  each with its own `:actor` and `:key`, and pick one with `--store` or
+  `TIK_STORE`, or keep one name and pass `--actor` (or `TIK_ACTOR`),
+  which switches to the entry of that actor. An actor no direct entry
+  of the `:url` names is refused with exit 1; sharing a `:url` with a
+  replica entry, or between two entries of one actor or one key, is a
+  malformed registry. On `explain` alone `--actor` names whose frontier
+  to show rather than who asks: `tik explain <id> --actor A` shows the
+  frontier of any actor the store's `actors` file registers, without
+  A's key, and an unregistered A exits 3.
 - A server with `--mcp-origin` also answers derived reads below
   `/v1/` (or `/s/<store>/v1/`), with the same assertion as the sync
-  API: `GET status/<id>`, `explain/<id>`, `log/<id>`,
+  API: `GET status/<id>`, `explain/<id>` (with `?actor=A`, the frontier
+  for A, any actor `actors` registers; another name is a `400`), `log/<id>`,
   `tickets?where=<selector>&all=true` and `next` (your own inbox, for
   the actor the assertion proves). Each answers `{"edn" … "receipts"
   … "trust" …}`: `edn` is exactly what `tik status <id> --edn`, `tik

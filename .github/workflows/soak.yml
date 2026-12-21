@@ -19,10 +19,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
+      - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
         with:
           registries: github:metio/toolchains
-      - uses: metio/ci/clojure-deps@a8a6c9ca9f0db875a57c34092bb3ba223fac6188 # 2026.12.14130655
+      - uses: metio/ci/clojure-deps@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
         with:
           prepare: clojure -P -M:test
       - env:

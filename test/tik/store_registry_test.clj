@@ -57,7 +57,19 @@
     (testing "two names for one store"
       (is (str/includes? (problems {:a ok :b (assoc ok :root "/srv/a/../a")}) "stores a and b name the same root"))
       (let [u {:url "https://x.example/s/a" :org "o" :actor "a"}]
-        (is (str/includes? (problems {:a u :b u}) "name the same url"))))))
+        (is (str/includes? (problems {:a u :b u}) "name the same url"))
+        (testing "apart from direct entries of distinct actors and keys"
+          (let [d (assoc u :mode :direct)]
+            (is (empty? (registry/check {:stores {:a (assoc d :key "/k/a")
+                                                  :b (assoc d :actor "b" :key "/k/b")}})))
+            (is (str/includes? (problems {:a (assoc d :key "/k/a") :b (assoc d :key "/k/b")})
+                               "name the same url"))
+            (is (str/includes? (problems {:a (assoc d :key "/k/a") :b (assoc d :actor "b" :key "/k/a")})
+                               "name the same url"))
+            (is (str/includes? (problems {:a (assoc d :key "/k/a") :b (assoc d :actor "b")})
+                               "name the same url"))
+            (is (str/includes? (problems {:a (assoc d :key "/k/a") :b (assoc u :actor "b" :key "/k/b")})
+                               "name the same url"))))))))
 
 (deftest a-remote-entry-resolves-to-its-replica-directory
   (let [reg {:stores {:hosted {:url "https://tik.example.org/s/metio" :org "o" :actor "seb"}}}

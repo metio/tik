@@ -342,9 +342,103 @@
     (warm-inbox-tickets s t include-settled?)
     (cold-inbox-tickets s t include-settled?)))
 
+(def ^:private next-group-size
+  "How many tickets one group of tik next names before it says how many
+  more it holds."
+  5)
+
+(defn- print-capped
+  "Print `print-one` over the first next-group-size of `xs`, then how
+  many remain."
+  [indent xs print-one]
+  (run! print-one (take next-group-size xs))
+  (when (> (count xs) next-group-size)
+    (println (str indent "… and " (- (count xs) next-group-size) " more"))))
+
+(defn- step-line
+  "One owed step: the action, the stage it reaches and its runbook."
+  [{:keys [action stage hint overwrites?]}]
+  (str (name (first action)) " " (pr-str (second action)) " -> " stage
+       (when overwrites? (tint "31" "  (overrides a settled fact)"))
+       (when hint (tint "2" (str "  (see: " hint ")")))))
+
+(defn- ticket-head
+  "A ticket's heading line: short id, title and the stages it stands in."
+  [ticket title stages]
+  (str "  " (sid ticket) "  " (tint "1" (or title "(untitled)"))
+       "  " (tint "2" (str "[" (str/join " " (sort-by str stages)) "]"))))
+
+(defn- print-owes [owes]
+  (if (seq owes)
+    (println (str "      next: " (step-line (first owes))
+                  (when (next owes) (tint "2" (str "  (+" (dec (count owes)) " more)")))))
+    (println (tint "2" "      nothing to set here; the runbook of the stage says what to do"))))
+
+(defn- print-items
+  "The inbox items grouped by action, each with the first tickets it
+  unlocks."
+  [items]
+  (doseq [{:keys [action who unlocks stale-ms overwrites?]} items
+          :let [days (quot (or stale-ms 0) 86400000)]]
+    (println (format "%-42s unlocks %d%s%s"
+                     (str (tint "1" (str (name (first action)) " "
+                                         (pr-str (second action))))
+                          (when (not= :anyone who)
+                            (tint "2" (str "  ("
+                                           (str/join ", " (sort who))
+                                           ")"))))
+                     (count unlocks)
+                     (if (>= days 2)
+                       (tint "33" (str "  (quiet " days "d)"))
+                       "")
+                     (if overwrites?
+                       (tint "31" "  (overrides a settled fact)")
+                       "")))
+    (print-capped "    " unlocks
+                  (fn [{:keys [ticket title stage hint overwrites]}]
+                    (println (str "    " (sid ticket) " -> " stage
+                                  (when title (str "  " title))
+                                  (when (seq overwrites)
+                                    (str "  replacing "
+                                         (str/join ", "
+                                                   (for [[p v] (sort-by (comp pr-str key)
+                                                                        overwrites)]
+                                                     (str p " = " (pr-str v))))))
+                                  (when hint (tint "2" (str "  (see: " hint ")")))))))))
+
+(defn- print-inbox
+  "The text rendering of tik.next/inbox: whatever waits on the selection
+  first, then the main path (grouped by ticket when an actor or role is
+  selected, by action otherwise), then the escape hatches."
+  [{:keys [waiting-on tickets items]} selection]
+  (let [escapes (filter :escape? items)
+        main (remove :escape? items)]
+    (when (seq waiting-on)
+      (println (tint "1" (str "Waiting on " (or selection "a role") ":")))
+      (print-capped "  " waiting-on
+                    (fn [{:keys [ticket title stages roles owes]}]
+                      (println (str (ticket-head ticket title stages)
+                                    (tint "2" (str "  waits on "
+                                                   (str/join ", " (sort-by str roles))))))
+                      (print-owes owes))))
+    (if selection
+      (when (seq tickets)
+        (println (tint "1" "Next on the main path:"))
+        (print-capped "  " tickets
+                      (fn [{:keys [ticket title current owes]}]
+                        (println (ticket-head ticket title current))
+                        (print-owes owes))))
+      (when (seq main)
+        (println (tint "1" "Next on the main path:"))
+        (print-items main)))
+    (when (seq escapes)
+      (println (tint "1" "Escape hatches:"))
+      (print-items escapes))))
+
 (defn cmd-next
-  "The inbox: frontier actions across every ticket, sorted by unlock
-  count, filtered by --actor when given. A rendering of tik.next — plus
+  "The inbox: the tickets waiting on the selection, then frontier actions
+  across every ticket sorted by unlock count, escape hatches last,
+  filtered by --actor when given. A rendering of tik.next — plus
   a cross-ticket step: a ticket whose `[:link :depends-on]` upstream is
   not yet settled is held back as blocked, not offered as work."
   [{:keys [opts]}]
@@ -355,41 +449,17 @@
             (doseq [{:keys [ticket error]} errors]
               (println (str "skipping " (sid ticket) ": " error))))
         deps-blocked (filter (comp seq :blocked-by) per-ticket)
-        {:keys [items waiting] :as inbox}
+        {:keys [items waiting waiting-on] :as inbox}
         (next-lens/inbox per-ticket (:actor opts)
                          {:include-settled? (:all opts)
                           :role (some-> (:role opts) parse-value)})
         settled (or settled (:settled inbox))]
     (when-not (emit-data opts inbox)
-      (if (empty? items)
+      (if (and (empty? items) (empty? waiting-on))
         (println "Nothing actionable"
                  (if (:actor opts) (str "for " (:actor opts)) "right now")
                  "right now.")
-        (doseq [{:keys [action who unlocks stale-ms overwrites?]} items
-                :let [days (quot (or stale-ms 0) 86400000)]]
-          (println (format "%-42s unlocks %d%s%s"
-                           (str (tint "1" (str (name (first action)) " "
-                                               (pr-str (second action))))
-                                (when (not= :anyone who)
-                                  (tint "2" (str "  ("
-                                                 (str/join ", " (sort who))
-                                                 ")"))))
-                           (count unlocks)
-                           (if (>= days 2)
-                             (tint "33" (str "  (quiet " days "d)"))
-                             "")
-                           (if overwrites?
-                             (tint "31" "  (overrides a settled fact)")
-                             "")))
-          (doseq [{:keys [ticket stage hint overwrites]} unlocks]
-            (println (str "    " (sid ticket) " -> " stage
-                          (when (seq overwrites)
-                            (str "  replacing "
-                                 (str/join ", "
-                                           (for [[p v] (sort-by (comp pr-str key)
-                                                                overwrites)]
-                                             (str p " = " (pr-str v))))))
-                          (when hint (str "  (see: " hint ")")))))))
+        (print-inbox inbox (or (:actor opts) (:role opts))))
       ;; waiting and blocked are reported whether or not anything is
       ;; actionable — a fully dependency-blocked store must still say so
       (when (seq waiting)

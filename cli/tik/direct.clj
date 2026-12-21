@@ -99,17 +99,35 @@
   (binding [*out* *err*] (println (apply str "tik: " msg)))
   (core/exit! code))
 
+(defn acting-entry
+  "The entry this invocation acts through: `e`, or, when --actor or
+  TIK_ACTOR (the flag first) names another actor, the direct entry of the
+  registry that serves the same :url as that actor. An actor no such
+  entry holds a key for is refused: the server answers only for the
+  actor the connection proves."
+  [e opts]
+  (let [[via wanted] (cond (:actor opts) ["--actor" (str (:actor opts))]
+                           (not (str/blank? (context/env "TIK_ACTOR"))) ["TIK_ACTOR" (context/env "TIK_ACTOR")])]
+    (if (or (nil? wanted) (= wanted (str (:actor e))))
+      e
+      (or (registry/direct-entry-for-actor (registry/read-registry) e wanted)
+          (fail! 1 "store " (:name e) " acts as " (:actor e) " in direct mode; " via " " wanted
+                 " names an actor no direct entry of " (:url e)
+                 " holds a key for, and the server answers only for the actor its connection proves")))))
+
 (defn- client
-  "How this command reaches the server of entry `e`. The entry's key
-  proves the connection; --key or TIK_KEY may name another key of the
-  same actor for what it signs, such as the dedicated witness key."
-  [e opts transport]
-  (let [actor (:actor e)
+  "How this command reaches the server of entry `e`, as the actor
+  `acting-entry` chooses. That entry's key proves the connection; --key
+  or TIK_KEY may name another key of the same actor for what it signs,
+  such as the dedicated witness key. When `actor-free?`, --actor names
+  whom the read is about rather than who asks, so it chooses no entry."
+  [e0 opts transport & [actor-free?]]
+  (let [e (acting-entry e0 (cond-> opts actor-free? (dissoc :actor)))
+        actor (:actor e)
         conn (or (registry/remote-key e) (context/env "TIK_KEY") (:key opts))
-        key (or (:key opts) (context/env "TIK_KEY") conn)]
-    (when (and (:actor opts) (not= (str (:actor opts)) actor))
-      (fail! 1 "store " (:name e) " acts as " actor " in direct mode; --actor " (:actor opts)
-             " names another actor, and the server answers only for the actor its connection proves"))
+        ;; TIK_KEY belongs to the actor the environment names; an entry
+        ;; chosen for another actor signs with its own key.
+        key (or (:key opts) (when (identical? e e0) (context/env "TIK_KEY")) conn)]
     (when (str/blank? key)
       (fail! 1 "store " (:name e) " signs every request with its actor's key: :key in the registry, --key or TIK_KEY"))
     (let [url (str/replace (:url e) #"/+$" "")]
@@ -293,7 +311,8 @@
                                                                "all" (when (:all opts) "true")})))
     "next" (print-next opts (:data (derived c "next" {"all" (when (:all opts) "true")})))
     "status" (print-status opts (:data (derived c (str "status/" (ticket-id c (first pos))))))
-    "explain" (print-explain opts (:data (derived c (str "explain/" (ticket-id c (first pos))))))
+    "explain" (print-explain opts (:data (derived c (str "explain/" (ticket-id c (first pos)))
+                                                 {"actor" (some-> (:actor opts) str)})))
     "log" (print-log opts (:data (derived c (str "log/" (ticket-id c (first pos))))))
     "show" (show c parsed)))
 
@@ -669,7 +688,7 @@
   (when-not (served-verbs cmd)
     (fail! 1 "tik " cmd " is not served in direct mode (store " (:name e) " at " (:url e) ")"
            (when (#{"clone" "sync" "outbox" "remote"} cmd) ": it is a replica verb, and direct mode keeps no replica")))
-  (let [c (client e opts transport)]
+  (let [c (client e opts transport (= "explain" cmd))]
     (cond
       (read-verbs cmd) (read-verb c cmd parsed)
       (write-verbs cmd) (write-verb c cmd parsed)

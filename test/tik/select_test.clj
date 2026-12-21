@@ -83,3 +83,14 @@
         ;; a compiled predicate must itself be total over the row
         :else (try (boolean? ((:pred outcome) row))
                    (catch Throwable _ false))))))
+
+(deftest waits-on-selects-by-member-or-role
+  (let [r {:waits-on [{:stage :waiting-on-supervisor :role :supervisor
+                       :members #{"claude"}}]}]
+    (is (match? "waits-on=claude" r))
+    (is (not (match? "waits-on=seb" r)))
+    (is (match? "waits-on=:supervisor" r))
+    (is (not (match? "waits-on=:maintainer" r)))
+    (is (not (match? "waits-on=claude" {})) "a row that waits on nobody")
+    (is (match? "not waits-on=seb" r))
+    (is (thrown? clojure.lang.ExceptionInfo (select/compile "waits-on=")))))

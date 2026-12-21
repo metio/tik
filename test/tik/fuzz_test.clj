@@ -592,6 +592,7 @@
     tik.causal/support              "internal to causal (registered): the events one guard consumes"
     tik.next/settled?               "predicate over a derived reached-set, not raw input"
     tik.next/settled-reached?       "predicate over a derived reached-set, not raw input; the fixpoint-sharing core of settled? (registered via contributions)"
+    tik.next/waits-on               "lens over a derived reached-set, not raw input; the roles a current stage waits on (registered via contributions)"
     tik.next/inbox                  "combiner over already-derived contributions output (registered), not raw input"
     tik.next/admissible?            "predicate over one already-derived contribution action + an actor, not raw input; the per-actor gate inbox and cli/agent-admissible share"
     tik.next/admits?                "predicate over one already-derived contribution action + a selection map (checked plain), not raw input; admissible? plus role and unrestricted filters"
