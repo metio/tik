@@ -118,9 +118,10 @@
   "How this command reaches the server of entry `e`, as the actor
   `acting-entry` chooses. That entry's key proves the connection; --key
   or TIK_KEY may name another key of the same actor for what it signs,
-  such as the dedicated witness key."
-  [e0 opts transport]
-  (let [e (acting-entry e0 opts)
+  such as the dedicated witness key. When `actor-free?`, --actor names
+  whom the read is about rather than who asks, so it chooses no entry."
+  [e0 opts transport & [actor-free?]]
+  (let [e (acting-entry e0 (cond-> opts actor-free? (dissoc :actor)))
         actor (:actor e)
         conn (or (registry/remote-key e) (context/env "TIK_KEY") (:key opts))
         ;; TIK_KEY belongs to the actor the environment names; an entry
@@ -292,7 +293,8 @@
                                                                "all" (when (:all opts) "true")})))
     "next" (print-next opts (:data (derived c "next" {"all" (when (:all opts) "true")})))
     "status" (print-status opts (:data (derived c (str "status/" (ticket-id c (first pos))))))
-    "explain" (print-explain opts (:data (derived c (str "explain/" (ticket-id c (first pos))))))
+    "explain" (print-explain opts (:data (derived c (str "explain/" (ticket-id c (first pos)))
+                                                 {"actor" (some-> (:actor opts) str)})))
     "log" (print-log opts (:data (derived c (str "log/" (ticket-id c (first pos))))))
     "show" (show c parsed)))
 
@@ -660,7 +662,7 @@
   (when-not (served-verbs cmd)
     (fail! 1 "tik " cmd " is not served in direct mode (store " (:name e) " at " (:url e) ")"
            (when (#{"clone" "sync" "outbox" "remote"} cmd) ": it is a replica verb, and direct mode keeps no replica")))
-  (let [c (client e opts transport)]
+  (let [c (client e opts transport (= "explain" cmd))]
     (cond
       (read-verbs cmd) (read-verb c cmd parsed)
       (write-verbs cmd) (write-verb c cmd parsed)
