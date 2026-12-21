@@ -269,13 +269,17 @@
   derivation credit finds no anchor in a checkout. Events go through the file store's append, as `tik export`
   writes them, so the two produce the same bytes; each written event is
   checked to hash to its name. A file the checkout already holds is
-  never replaced, whatever its bytes. Returns the number of files
-  written; stops with :failed when the source cannot be read or an event
-  does not hash to its name."
+  never replaced, whatever its bytes. A sidecar whose event the
+  checkout does not hold after the events are written is left out and
+  named, so one orphaned signature holds back neither its ticket's other
+  files nor any other ticket. Returns {:written n :skipped [{:ticket
+  :name :event}]}; stops with :failed when the source cannot be read or
+  an event does not hash to its name."
   [{:keys [store root] :as _source} checkout]
   (let [dest (fstore/file-store (str checkout))
         have (store/inventory dest)
-        n (volatile! 0)]
+        n (volatile! 0)
+        skipped (volatile! [])]
     (try
       (doseq [[t {:keys [events sidecars]}] (sort-by key (store/inventory store))
               :let [held (get have t)
@@ -292,9 +296,12 @@
                 (stop! :failed (str "the event " id " of " t " was written as " written
                                     "; the checkout's copy is not the store's"))))
             (vswap! n inc)))
-        (doseq [s new-sidecars]
-          (store/put-sidecar! dest t s (store/read-sidecar store t s))
-          (vswap! n inc))
+        (doseq [s new-sidecars
+                :let [target (store/sidecar-target s)]]
+          (if (and target (not (store/has-event? dest t target)))
+            (vswap! skipped conj {:ticket (str t) :name s :event target})
+            (do (store/put-sidecar! dest t s (store/read-sidecar store t s))
+                (vswap! n inc))))
         (doseq [b new-blobs]
           (store/put-blob! dest t b (store/blob-bytes store t b))
           (vswap! n inc)))
@@ -302,7 +309,8 @@
                               (filter plan/exportable? (store/trust-input-names store))))]
         (store/put-trust-input! dest a (store/trust-input-bytes store a))
         (vswap! n inc))
-      (+ (long @n) (long (write-new-definitions! root checkout)))
+      {:written (+ (long @n) (long (write-new-definitions! root checkout)))
+       :skipped @skipped}
       (catch clojure.lang.ExceptionInfo e
         (if (::stop (ex-data e))
           (throw e)
@@ -669,8 +677,10 @@
                  ", not on " (:branch cfg) "; not exporting")}
       (let [retracted (retract-step! git root cfg source)
             head (when source (take-in-head! git cfg (:import! intake) source))
-            written (if source (materialize! source root) 0)
-            c (merge (assoc (commit-step git root cfg source) :written written :retracted retracted) head)]
+            {:keys [written skipped]} (if source (materialize! source root) {:written 0})
+            c (merge (cond-> (assoc (commit-step git root cfg source) :written written :retracted retracted)
+                       (seq skipped) (assoc :skipped skipped))
+                     head)]
         (try
           (cond-> c
             (:push cfg) (merge (push-step git root cfg intake)))
@@ -691,7 +701,8 @@
   for a git, lock or admission failure; returns {:outcome
   :committed|:nothing|:deferred|:refused|:failed :written n :retracted n
   :files n :events n :push :none|:pushed|:refused|:failed|:deferred :taken n
-  :head-taken n :head-refused … :why … :ignored [entries]}."
+  :head-taken n :head-refused … :skipped [{:ticket :name :event}] :why …
+  :ignored [entries]}."
   [root cfg {:keys [git lock import! source]}]
   (try
     (let [intake {:import! import!
@@ -711,8 +722,12 @@
   "Write the outcome of `run-once!` under the label `lbl`: a commit, a
   push and anything taken in at :info, a deferral at :notice, a refusal
   or failure at :err, and each changed file the export leaves alone at
-  :warning. Returns true when the run neither failed nor refused."
-  [lbl {:keys [outcome files events push taken why ignored head-taken head-refused retracted]}]
+  :warning, as is each sidecar left out because the checkout lacks its
+  event. Returns true when the run neither failed nor refused."
+  [lbl {:keys [outcome files events push taken why ignored head-taken head-refused retracted skipped]}]
+  (doseq [{:keys [ticket name event]} skipped]
+    (run/emit! :warning lbl (str "left out, the sidecar " name " of " ticket
+                                 " names the event " event " the ticket does not hold")))
   (doseq [{:keys [xy path foreign]} (take 10 ignored)]
     (run/emit! :warning lbl (str (if foreign
                                    "left alone, not a file the served store holds: "

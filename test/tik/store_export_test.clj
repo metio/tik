@@ -689,3 +689,28 @@
           "and the remote's commit holds both"))
     (testing "a second run finds nothing new"
       (is (= :nothing (:outcome (export-served! checkout served)))))))
+
+(deftest a-sidecar-naming-an-event-the-ticket-lacks-is-reported-and-skipped
+  (let [{:keys [checkout served remote]} (sqlite-fixture!)
+        orphaned (served-ticket! served "holds an orphaned sidecar")
+        other (served-ticket! served "exports beside it")
+        missing (str "sha256-" (str/join (repeat 64 "0")))
+        name (str missing ".sig.orphan")
+        db (:db ((requiring-resolve 'tik.store.sqlite/sqlite-store) (str (io/file served "tik.db"))))
+        _ ((requiring-resolve 'tik.store.sqlite-jdbc/exec!)
+           db "INSERT INTO sidecars(name,ticket,bytes) VALUES(?,?,?)" name orphaned (.getBytes "sig"))
+        r (export-served! checkout served)]
+    (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+    (is (= [{:ticket orphaned :name name :event missing}] (:skipped r)))
+    (is (not (.exists (io/file checkout "tickets" orphaned "events" name)))
+        "the orphaned sidecar stays out of the checkout")
+    (doseq [t [orphaned other]]
+      (is (some #(str/starts-with? % (str "tickets/" t "/events/")) (tree-files remote "main"))
+          (str t " still reaches the remote")))
+    (testing "the report names the sidecar and the run counts as a success"
+      (let [out (with-out-str (binding [*err* *out*] (is (true? (ex/report! "export" r)))))]
+        (is (str/includes? out name) out)))
+    (testing "a later write still goes out"
+      (served! served "set" other "x=1" "--actor" "seb")
+      (let [r (export-served! checkout served)]
+        (is (= [:committed :pushed 1] [(:outcome r) (:push r) (:events r)]) (pr-str r))))))

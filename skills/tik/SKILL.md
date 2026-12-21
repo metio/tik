@@ -785,7 +785,10 @@ which admits exactly the actions its actor may take on a ticket right now.
   remote that moved is fetched, its new ticket files go through `tik import
   --verify`, and a merge joins it; a rewritten remote, a remote change to
   anything but new ticket files, or a file the gate refuses stops the
-  export with `EXPORT refused` under `[<store>/export]`. The export keeps
+  export with `EXPORT refused` under `[<store>/export]`. A sidecar of the
+  store that names an event its ticket does not hold is left out of the
+  checkout with a warning naming it, and every other file still goes out.
+  The export keeps
   what the remote last held in its own ref under `refs/tik-export/`, so a
   plain `git fetch` in the checkout is harmless; a remote without the
   branch (a freshly created, empty repository) gets it from the first push
