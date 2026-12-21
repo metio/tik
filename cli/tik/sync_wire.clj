@@ -136,6 +136,10 @@
   "The name of a named process definition, processes/<name>.edn."
   #"[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.edn")
 
+(def probe-script-re
+  "The name of a probe script the server serves, probes/<name>."
+  #"[A-Za-z0-9][A-Za-z0-9._-]{0,200}")
+
 (def archived-sidecar-re
   "The name of a signature beside an archived definition: the hash it
   signs, its kind and the signer's fingerprint."

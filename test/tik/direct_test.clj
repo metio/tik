@@ -17,7 +17,8 @@
             [tik.serve :as serve]
             [tik.store-registry :as registry]
             [tik.store.file :as fstore]
-            [tik.store.protocol :as store])
+            [tik.store.protocol :as store]
+            [tik.sync-wire :as wire])
   (:import (java.io ByteArrayInputStream InputStream)
            (java.net URI)))
 
@@ -211,3 +212,69 @@
         (is (true? (fact id [:ok])))))
     (testing "nothing of the store lies under the state home afterwards"
       (is (empty? (files-under (io/file state "tik")))))))
+
+(def ^:private probed-process
+  {:process/id :probed :process/version 1 :process/guard-vocab 1
+   :probe "probes/demo.sh"
+   :process/facts {[:severity] [:enum :low :high]}
+   :process/stages [{:stage/id :opened :guards []}
+                    {:stage/id :rated :after [:opened] :guards [[:fact [:severity]]]}]})
+
+(defn- probed-ticket!
+  "A ticket of `probed-process` with repo=dev, minted on `srv`, whose
+  root serves probes/demo.sh printing severity=low."
+  [srv]
+  (spit (io/file (:root srv) "processes" "probed.edn") (pr-str probed-process))
+  (spit (io/file (doto (io/file (:root srv) "probes") (.mkdirs)) "demo.sh") "echo severity=low\n")
+  (binding [core/*root* (:root srv)]
+    (let [k (get-in srv [:keys "alice"])
+          id (parse-uuid (first (str/split-lines
+                                 (:out (cli/run-argv ["new" "probed" "--no-repo" "--title" "probe me"
+                                                      "--actor" "alice" "--key" k])))))]
+      (cli/run-argv ["set" (str id) "repo=dev" "--actor" "alice" "--key" k])
+      id)))
+
+(defn- tampered
+  "`network` of `srv` whose GET definitions answer carries every probe
+  script with bytes other than the ones its digest states."
+  [srv]
+  (fake/transport [[(constantly true)
+                    (fn [hop]
+                      (let [a (hop-answer ((:router srv) (ring-request hop)))]
+                        (if (str/ends-with? (str (:url hop)) "/v1/definitions")
+                          (update a :body
+                                  (fn [b]
+                                    (wire/encode
+                                     (update (wire/decode b) "probes"
+                                             (fn [ps] (mapv #(assoc % "bytes" (.getBytes "echo severity=high\n")) ps))))))
+                          a)))]]))
+
+(deftest a-definitions-probe-runs-the-script-the-server-serves
+  (let [srv (server)
+        id (probed-ticket! srv)
+        {:keys [tik]} (host srv "alice")
+        severity #(some (fn [e] (when (= [:severity] (get-in e [:event/body :fact/path]))
+                                  (get-in e [:event/body :fact/value])))
+                        (events-of srv id))]
+    (testing "the working directory holds no probes/demo.sh; the served script runs"
+      (is (not (.exists (io/file "probes" "demo.sh"))))
+      (let [r (tik "probe" id)]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (= :low (severity)))))
+    (testing "a script the server does not serve is refused, not run as a shell command"
+      (spit (io/file (:root srv) "processes" "probed.edn")
+            (pr-str (assoc probed-process :probe "probes/missing.sh")))
+      (let [r (tik "probe" id)]
+        (is (not (zero? (:exit r))))
+        (is (str/includes? (str (:out r) (:err r)) "serves no probe script probes/missing.sh"))))))
+
+(deftest a-probe-script-whose-content-differs-from-the-served-digest-is-refused
+  (let [srv (server)
+        id (probed-ticket! srv)
+        {:keys [tik]} (host srv "alice")
+        r (with-redefs [cli/run-argv (let [run cli/run-argv]
+                                       (fn [argv & _] (run argv {:transport (tampered srv)})))]
+            (tik "probe" id))]
+    (is (= 3 (:exit r)) (str (:out r) (:err r)))
+    (is (str/includes? (str (:out r) (:err r)) "does not hash to the digest"))
+    (is (not-any? #(= [:severity] (get-in % [:event/body :fact/path])) (events-of srv id)))))
