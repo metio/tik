@@ -27,7 +27,10 @@
   credential or a command (briko.secret).
 
   `:mode :direct` on a `:url` entry keeps no replica (ADR 0062): every
-  verb asks the server (tik.direct), and the entry has no `:root`.
+  verb asks the server (tik.direct), and the entry has no `:root`. Two
+  names may share one `:url` only when every entry of it is direct and
+  each names an `:actor` and a `:key` of its own: one host acting as
+  several actors in one store, selected by name or by --actor/TIK_ACTOR.
   `:mode :replica`, the default, is the replica above.
 
   The CLI picks its store in this order: TIK_ROOT; then the store named by
@@ -132,6 +135,17 @@
   [root]
   (.getCanonicalPath (io/file (paths/expand-home (str root)))))
 
+(defn- direct-actors-apart
+  "Whether the entries `es`, which name one :url, may share it: each is
+  in direct mode, acts as an actor of its own and names a key of its own.
+  Direct mode keeps no replica, so the entries share no directory, and
+  each is one actor's connection to the server."
+  [es]
+  (and (every? #(= :direct (:mode %)) es)
+       (apply distinct? (map (comp str :actor) es))
+       (every? #(some? (:key %)) es)
+       (apply distinct? (map :key es))))
+
 (defn check
   "Every problem with a parsed registry, as strings; empty when it may be
   used. Pure apart from canonicalising roots to find two names for one
@@ -144,17 +158,18 @@
     :else
     (let [stores (:stores reg)
           problems (vec (mapcat (fn [[n e]] (entry-problems n e)) (sort-by (comp str key) stores)))
-          named-twice (fn [k f]
+          named-twice (fn [k f & [shared?]]
                         (for [[v ns] (group-by second
                                                (for [[n e] stores
                                                      :when (and (map? e) (text? (get e k)))]
                                                  [n (f (get e k))]))
-                              :when (< 1 (count ns))]
+                              :when (and (< 1 (count ns))
+                                         (not (and shared? (shared? (map #(get stores (first %)) ns)))))]
                           (str "stores " (str/join " and " (sort (map (comp name first) ns)))
                                " name the same " (name k) " " v)))]
       (-> problems
           (into (named-twice :root canonical-root))
-          (into (named-twice :url identity))))))
+          (into (named-twice :url identity direct-actors-apart))))))
 
 (def ^:private cache
   "The last registry read, with the path and modification time it was
@@ -219,6 +234,17 @@
         (assoc e :name n :root (replica/url-replica-dir (:url e)))
 
         :else (assoc e :name n :root (canonical-root (:root e)))))))
+
+(defn direct-entry-for-actor
+  "The direct-mode entry of `reg` that serves the same :url as entry `e`
+  and acts as `actor`, with :name added, or nil when the registry names
+  none. An actor is chosen per invocation only among these entries, each
+  of which holds that actor's key."
+  [reg e actor]
+  (first (for [[n x] (sort-by (comp name key) (:stores reg))
+               :when (and (map? x) (= :direct (:mode x)) (= (:url e) (:url x))
+                          (= (str actor) (str (:actor x))))]
+           (assoc x :name (name n)))))
 
 (defn named-entry
   "The registry entry the store name selects, when TIK_ROOT does not
