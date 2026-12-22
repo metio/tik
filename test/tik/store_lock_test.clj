@@ -159,3 +159,54 @@
           (is (str/includes? (str (::bc/unavailable r)) "not free within 1 s")
               "flock(1) waits for it"))
         (finally (proc/close holder))))))
+
+(defn- stand-in-flock!
+  "An executable in `dir` taking flock-lock's argv, `--exclusive
+  --timeout T FILE cmd…`, that excludes for real where util-linux flock
+  is missing: it takes the directory FILE.d, waiting up to T seconds,
+  writes its pid to FILE.pid, runs cmd as a child and removes FILE.d
+  when it exits."
+  ^File [^File dir]
+  (let [f (io/file dir "flock")]
+    (spit f (str "#!/bin/sh\n"
+                 "t=$3; lf=$4; shift 4\n"
+                 "n=0\n"
+                 "until mkdir \"$lf.d\" 2>/dev/null; do\n"
+                 "  n=$((n+1)); [ \"$n\" -gt $((t*10)) ] && exit 1\n"
+                 "  sleep 0.1\n"
+                 "done\n"
+                 "trap 'rmdir \"$lf.d\"' EXIT\n"
+                 "echo $$ > \"$lf.pid\"\n"
+                 "\"$@\"\n"))
+    (.setExecutable f true)
+    f))
+
+(defn- kill-tree!
+  "Kill the process `pid` and its descendants, if alive."
+  [pid]
+  (when-let [^ProcessHandle ph (.orElse (ProcessHandle/of (long pid)) nil)]
+    (run! #(.destroyForcibly ^ProcessHandle %) (iterator-seq (.iterator (.descendants ph))))
+    (.destroyForcibly ph)))
+
+(deftest a_flock_holder_ends_with_a_killed_tik
+  (let [dir (h/temp-dir! "tik-lock-orphan")
+        lf (io/file dir "tik-bridge.lock")
+        flock (str (stand-in-flock! dir))
+        holder (proc/start (jvm-argv `(do (require 'tik.bridge-commit)
+                                          ((bc/flock-lock (io/file ~(str lf)) 5 nil ~flock)
+                                           (fn [] (println "held") (Thread/sleep 600000))))))]
+    (try
+      (proc/wait-ready holder {:pattern #"held" :timeout-ms 120000 :settle-ms 0})
+      (testing "the stand-in excludes while the holder lives"
+        (let [r (try ((bc/flock-lock lf 1 nil flock) (constantly :ran))
+                     (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+          (is (str/includes? (str (::bc/unavailable r)) "not free within 1 s"))))
+      (testing "a SIGKILL of the holding process frees the lock within seconds"
+        (.destroyForcibly ^ProcessHandle (.get (ProcessHandle/of (long (:pid holder)))))
+        (is (= :ran (try ((bc/flock-lock lf 10 nil flock) (constantly :ran))
+                         (catch clojure.lang.ExceptionInfo e (ex-data e))))))
+      (finally
+        (proc/close holder)
+        (let [pf (io/file (str lf ".pid"))]
+          (when (.exists pf)
+            (some-> (slurp pf) str/trim not-empty parse-long kill-tree!)))))))

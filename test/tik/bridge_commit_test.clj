@@ -257,11 +257,11 @@
           holder (proc/start ["flock" (str lf) "sh" "-c" "echo held && exec sleep 30"])]
       (try
         (proc/wait-ready holder {:pattern #"held" :timeout-ms 10000 :settle-ms 0})
-        (let [r (try ((bc/flock-lock lf 1 nil) (constantly :ran))
+        (let [r (try ((bc/flock-lock lf 1 nil "flock") (constantly :ran))
                      (catch clojure.lang.ExceptionInfo e (ex-data e)))]
           (is (str/includes? (str (::bc/unavailable r)) "not free within 1 s")))
         (proc/close holder)
-        (is (= :ran ((bc/flock-lock lf 5 nil) (constantly :ran))) "a free lock runs the thunk")
+        (is (= :ran ((bc/flock-lock lf 5 nil "flock") (constantly :ran))) "a free lock runs the thunk")
         (finally (proc/close holder))))))
 
 (deftest a_bridge_without_git_writes_through_the_plain_store
