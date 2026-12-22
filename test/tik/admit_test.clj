@@ -15,6 +15,8 @@
             [tik.event :as event]
             [tik.event-signature :as es]
             [tik.harness :as h]
+            [tik.object-signature :as object-signature]
+            [tik.process :as process]
             [tik.sign :as sign]
             [tik.store.protocol :as store]
             [tik.verify :as verify])
@@ -31,8 +33,10 @@
 
 (defn- fixture
   "A file store whose `actors` registers seb and claude, each with a
-  composite key granted tik-event and an OpenSSH key, the one
-  signatures.edn and a witness countersignature still name."
+  composite key granted tik-event and tik-process and an OpenSSH key,
+  the one signatures.edn and a witness countersignature still name. Its
+  definitions.edn pins unsigned definitions, so that only the tests of
+  the pin policy meet it."
   []
   (let [{:keys [root store]} (h/temp-store!)
         keys (into {} (for [a ["seb" "claude"]
@@ -44,7 +48,8 @@
     (spit (io/file root "actors")
           (str/join (for [[a {:keys [pub]}] keys]
                       (str (sign/allowed-signers-line a pub) "\n"
-                           (h/composite-actors-line a (str "admit-" a)) "\n"))))
+                           (h/composite-actors-line a (str "admit-" a) ["tik-event" "tik-process"]) "\n"))))
+    (h/signs-no-definitions! root)
     {:root root :store store :keys keys}))
 
 (defn- ctx
@@ -401,6 +406,113 @@
                "{:actors {\"a\" {:writes [[:fact/assert []]]}}}"
                "{:actors {\"a\" {:writes [[:fact/assert [:x]]] :also 1}}}"]]
     (is (admit/write-policy-malformed (admit/parse-write-policy bad)) bad)))
+
+;; ------------------------------------------------------------ step 5: pin policy
+
+(def ^:private track-hash (process/process-hash track))
+
+(def ^:private track-v2
+  (assoc track :process/purpose "track, as a later definition reads it"))
+
+(def ^:private v2-hash (process/process-hash track-v2))
+
+(defn- pins!
+  "Set the definitions.edn of fixture `fx` and archive both definitions
+  of track, unsigned."
+  [fx text]
+  (spit (io/file (:root fx) "definitions.edn") text)
+  (doseq [p [track track-v2]]
+    (let [f (io/file (:root fx) "processes" "by-hash" (str (process/process-hash p) ".edn"))]
+      (io/make-parents f)
+      (spit f (canonical/emit p)))))
+
+(defn- publish!
+  "Sign the archived definition `hash` of fixture `fx` as `actor`."
+  [{:keys [root keys]} actor hash]
+  (let [dir (io/file root "processes" "by-hash")
+        {:keys [signature fingerprint]}
+        (object-signature/sign (get-in keys [actor :ckey]) object-signature/process-context
+                               (java.nio.file.Files/readAllBytes (.toPath (io/file dir (str hash ".edn")))))]
+    (io/copy signature (io/file dir (object-signature/sidecar-name hash es/kind fingerprint)))))
+
+(defn- pinned-create [actor hash]
+  (event/create-ticket {:ticket tid :actor actor :at (at "2026-12-01T00:00:00Z")
+                        :title "admitted" :process :track :process-hash hash}))
+
+(defn- migrate [actor parent hash]
+  (event/migrate-process {:ticket tid :actor actor :at (at "2026-12-01T02:00:00Z")
+                          :parents #{(:event/id parent)} :version (:process/version track-v2)
+                          :process-hash hash}))
+
+(deftest step-5-refuses-a-create-pinning-an-unpublished-definition
+  (let [fx (fixture)
+        _ (pins! fx "{:pin :published}")
+        r (admit/admit (ctx fx) (signed fx (pinned-create "seb" track-hash)))]
+    (is (= [[:refused :pin/unpublished]] (verdicts r)) "seb is open: no write-policy.edn")
+    (is (= 5 (:step (first (:events r)))))))
+
+(deftest step-5-refuses-a-raw-migrate-to-an-unpublished-definition
+  (let [fx (fixture)
+        _ (pins! fx "{:pin :published}")
+        _ (publish! fx "claude" track-hash)
+        c (pinned-create "seb" track-hash)
+        r (admit/admit (ctx fx) (signed fx c (migrate "seb" c v2-hash)))]
+    (is (= [[:admitted nil] [:refused :pin/unpublished]] (verdicts r)))
+    (is (= 5 (:step (second (:events r)))))
+    (testing "and admits it once the definition is published"
+      (publish! fx "claude" v2-hash)
+      (is (= [[:admitted nil] [:admitted nil]]
+             (verdicts (admit/admit (ctx fx) (signed fx c (migrate "seb" c v2-hash)))))))))
+
+(deftest step-5-refuses-a-self-published-pin
+  (let [fx (fixture)
+        _ (pins! fx "{:pin :published-by-another}")
+        _ (publish! fx "claude" track-hash)
+        _ (publish! fx "seb" v2-hash)
+        c (pinned-create "seb" track-hash)
+        r (admit/admit (ctx fx) (signed fx c (migrate "seb" c v2-hash)))]
+    (is (= [[:admitted nil] [:refused :pin/self-published]] (verdicts r)))
+    (testing "and admits the same pin by claude"
+      (is (= [[:admitted nil] [:admitted nil]]
+             (verdicts (admit/admit (ctx fx) (signed fx c (migrate "claude" c v2-hash)))))))))
+
+(deftest step-5-refuses-a-pin-under-a-malformed-definitions-policy
+  (let [fx (fixture)
+        _ (pins! fx "{:pin :whoever}")
+        r (admit/admit (ctx fx) (signed fx (pinned-create "seb" track-hash)))]
+    (is (= [[:refused :pin/malformed-policy]] (verdicts r)))))
+
+(deftest step-5-binds-a-pipeline-actor-whose-pattern-matches
+  (let [fx (fixture)
+        _ (pins! fx "{:pin :published}")
+        _ (publish! fx "seb" track-hash)
+        _ (policy! fx "{:actors {\"seb\" :open \"claude\" {:writes [[:process/migrate]]}}}")
+        c (pinned-create "seb" track-hash)
+        r (admit/admit (ctx fx) (signed fx c (migrate "claude" c v2-hash)))]
+    (is (= [[:admitted nil] [:refused :pin/unpublished]] (verdicts r)))))
+
+(deftest step-5-refuses-a-gated-actors-migrate
+  (let [fx (fixture)
+        _ (pins! fx "{:pin :published}")
+        _ (publish! fx "seb" track-hash)
+        _ (publish! fx "seb" v2-hash)
+        _ (policy! fx "{:actors {\"seb\" :open \"claude\" :gated}}")
+        c (pinned-create "seb" track-hash)
+        r (admit/admit (ctx fx) (signed fx c (migrate "claude" c v2-hash)))]
+    (is (= [[:admitted nil] [:refused :policy/not-admitted]] (verdicts r)))))
+
+(deftest a-store-only-judgment-never-judges-a-pin
+  (let [{:keys [store] :as fx} (fixture)
+        _ (pins! fx "{:pin :published}")
+        c (pinned-create "seb" track-hash)
+        m (migrate "seb" c v2-hash)
+        batch (signed fx c m)]
+    (is (= [[:admitted nil] [:admitted nil]]
+           (verdicts (admit/admit (ctx fx :store-only true) batch))))
+    (store/append! store c)
+    (store/append! store m)
+    (is (empty? (admit/inadmissible (ctx fx :write? false) [tid]))
+        "stored history is not judged again under a later definitions.edn")))
 
 ;; ------------------------------------------------------------ the CLI
 

@@ -158,7 +158,12 @@ refuse a definition that no registered actor has signed with
 `processes/by-hash/<hash>.edn` with the composite key under `tik-process`
 and writes `<hash>.csig.<fingerprint>` beside it; the signature counts for
 the actor `actors` grants that key with `tik-process`. Signing covers one content hash, so
-an edited definition is unpublished until it is signed again.
+an edited definition is unpublished until it is signed again. A server's
+admission gate applies the same rule to every create and re-pin a client
+submits, so a hand-composed event that pins an unpublished definition is
+refused there as well; `tik submit`, `tik import --verify` and `tik admit`
+judge it the same way. History a store already holds is not judged again
+under a later `definitions.edn`.
 
 `definitions.edn` in the store root states the rule explicitly:
 
@@ -361,6 +366,7 @@ it where the store lives on disk.
 ```sh
 tik reprocess 3184 processes/support-request.edn
 tik reprocess 3184 processes/support-request.edn --apply
+tik reprocess 3184 sha256-b105287f… --apply
 ```
 
 A ticket is judged by the rules it was minted under, so a definition that
@@ -370,6 +376,13 @@ store on an edit. The dry run prints the pinned-versus-proposed hashes,
 which stages would be gained or would regress, and the new blockers.
 `--apply` records the re-pin as a signed event, so the log keeps which
 rules judged the ticket when.
+
+The target is a file or the hash of a definition the store has archived
+in `processes/by-hash/`. A client in direct server mode names it by hash,
+since a file on that host is a definition the server never received:
+publish it first with `tik process sign`, then name the hash it prints.
+The dry run and the re-pin run on the client over the ticket the server
+serves, and the server's admission gate judges the re-pin it submits.
 
 ## Storage
 

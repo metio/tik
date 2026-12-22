@@ -33,7 +33,6 @@
             [tik.reduce :as red]
             [tik.render :refer [paint-stage shash sid]]
             [tik.replica-store :as replica]
-            [tik.pin-policy :as pin]
             [tik.pqsig :as pqsig]
             [tik.sigpolicy :as sigpolicy]
             [tik.sign :as sign]
@@ -1061,13 +1060,7 @@
   definition `hash` verifies (tik.verify/definition-signatures); empty
   when it is unarchived or unsigned."
   [hash]
-  (let [f (by-hash-file hash)
-        signers (io/file (root) "actors")]
-    (if (and (.isFile f) (.isFile signers))
-      (into (sorted-set)
-            (keep :publisher)
-            (verify/definition-signatures (.getParentFile f) hash signers))
-      (sorted-set))))
+  (admit/definition-publishers (root) hash))
 
 (defn put-definition-signature!
   "Write `signature`, made by the key with `fingerprint`, beside the
@@ -1105,18 +1098,14 @@
 (defn pin-policy
   "The store's definitions.edn, parsed (ADR 0054), or nil."
   []
-  (let [f (io/file (root) "definitions.edn")]
-    (when (.isFile f) (pin/parse (slurp f)))))
+  (admit/pin-policy (root)))
 
 (defn registers-actors?
   "Whether the store's actors file registers anybody: a line that is
   neither blank nor a comment. Publication is a signature by a registered
   actor, so a store without one can publish nothing."
   []
-  (let [f (io/file (root) "actors")]
-    (boolean (and (.isFile f)
-                  (some #(let [l (str/trim %)] (and (seq l) (not (str/starts-with? l "#"))))
-                        (str/split-lines (slurp f)))))))
+  (admit/registers-actors? (root)))
 
 (defn pin-refusal
   "Why `actor-name` may not pin the definition `hash` in this store, as
@@ -1124,12 +1113,17 @@
   :published-only raises the store's requirement to
   :published-by-another for this write."
   [hash actor-name opts]
-  (pin/refusal {:policy (pin-policy)
-                :actors? (registers-actors?)
-                :floor (when (:published-only opts) :published-by-another)
-                :hash hash
-                :actor actor-name
-                :publishers (if (string? hash) (definition-publishers hash) #{})}))
+  (admit/pin-refusal (root) hash actor-name
+                     (when (:published-only opts) :published-by-another)))
+
+(defn archived-definition
+  "The archived definition `hash`, or nil unless its file holds exactly
+  the definition that hashes to it."
+  [hash]
+  (let [f (by-hash-file hash)]
+    (when (.isFile f)
+      (let [p (try (canonical/parse (slurp f)) (catch Exception _ nil))]
+        (when (and (map? p) (= hash (process/process-hash p))) p)))))
 
 (defn require-pinnable!
   "Dies, before anything is stored, unless `actor-name` may pin the
