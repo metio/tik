@@ -99,16 +99,19 @@
 
 (defn- signature-pending
   "The reason a ticket that could not derive is waiting for a signature,
-  or nil when its refusal stands: its create event is uncredited only
-  because no authorship sidecar of any kind names it yet, the state of a
-  write that appended the event and has not put its signature. A create
-  with a sidecar that does not credit, or with only a legacy `.sig.` that
-  will never gain a composite one, is refused."
-  [s id ^Exception e]
+  or nil when its refusal stands: the ticket is new to the cursor (its
+  create is not among the `seen` event ids) and its create event is
+  uncredited only because neither a composite `.csig.` nor an SSHSIG
+  `.sig.` sidecar names it yet, the state of a write that appended the
+  event and has not put its signature. A create the cursor already saw
+  verified, one with a sidecar that does not credit, and one with only a
+  legacy `.sig.` that will never gain a composite one are refused."
+  [s id seen ^Exception e]
   (let [{:keys [reason uncredited]} (ex-data e)
         create (first (filter #(= :ticket/create (:type %)) uncredited))]
     (when (and (= :credit/create-uncredited reason)
                (= :credit/unsigned (:reason create))
+               (not (contains? (set seen) (str (:event create))))
                (not (contains? (core/signed-event-ids s id) (str (:event create)))))
       (ex-message e))))
 
@@ -127,7 +130,7 @@
        :facts (fact-digests (:state ctx))
        :verified? ok? :why why :row row})
     (catch Exception e
-      (if-let [why (signature-pending s id e)]
+      (if-let [why (signature-pending s id seen e)]
         {:fp fp :verified? false :waiting? true :why why}
         {:fp fp :verified? false :why (str "cannot derive: " (ex-message e))}))))
 

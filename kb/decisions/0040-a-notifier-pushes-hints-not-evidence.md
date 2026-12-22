@@ -46,7 +46,7 @@ and re-derives with `tik status` before acting.
      DAG, every signature present, and the signature policy.
 
    A ticket that fails sends nothing and logs why. A new ticket whose
-   create event has no signature sidecar yet logs that it waits for
+   create event has no `.csig.` or `.sig.` sidecar yet logs that it waits for
    one, sends nothing, and is derived again when the sidecar's arrival
    moves its fingerprint. Its cursor entry
    keeps the last verified stages, so the next verified change diffs

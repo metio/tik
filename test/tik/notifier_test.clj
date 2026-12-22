@@ -160,6 +160,35 @@
       (is (= [{:store "s" :ticket id :title "signed late" :from [] :to ["open"] :actor "seb"}]
              @got)))))
 
+(deftest a_create_that_cannot_gain_its_signature_sends_nothing
+  (let [s (signed-store!)
+        [got sink] (fake-sink)
+        st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
+        c (assoc cfg :stores {"s" (str (:root s))})]
+    (quiet-tick! st c (at 0))
+    (testing "a ticket already announced whose create loses its signature"
+      (let [id (new-ticket! s "announced")]
+        (quiet-tick! st c (at 100))
+        (quiet-tick! st c (at 1200))
+        (is (= 1 (count @got)))
+        (move-sidecars! (:root s) id (csig-names (:root s) id) (aside-dir!))
+        (let [err (quiet-tick! st c (at 1300))]
+          (is (str/includes? err id) err)
+          (is (str/includes? err "sends nothing") err)
+          (is (not (str/includes? err "waits for a signature")) err))))
+    (testing "a new create that carries only a legacy signature"
+      (let [id (new-ticket! s "legacy only")
+            names (csig-names (:root s) id)
+            create (first (str/split (first names) #"\.csig\." 2))
+            _ (move-sidecars! (:root s) id names (aside-dir!))
+            _ (spit (io/file (h/events-dir (:root s) id) (str create ".sig.seb")) "legacy")
+            err (quiet-tick! st c (at 1400))]
+        (is (str/includes? err id) err)
+        (is (str/includes? err "sends nothing") err)
+        (is (not (str/includes? err "waits for a signature")) err)))
+    (quiet-tick! st c (at 5000))
+    (is (= 1 (count @got)) "neither ticket sends a hint")))
+
 (deftest a_failed_verification_sends_nothing_and_says_why
   (let [s (signed-store!)
         [got sink] (fake-sink)
