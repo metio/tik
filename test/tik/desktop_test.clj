@@ -160,7 +160,7 @@
   (let [runner (pfake/runner [[#(= "notify-send" (first %)) {:out "9\n"}]])
         ctx (ctx-with runner {:on-click :sign :sign ["tik-review" "--yes" "{items}"]})]
     (dn/apply-waiting! ctx items)
-    (is (= {:shown 9 :pins (mapv :pin items)} @(:st ctx)))
+    (is (= {:shown 9 :seen (mapv :pin items) :pins (mapv :pin items)} @(:st ctx)))
     (testing "an unchanged set starts nothing"
       (dn/apply-waiting! ctx items)
       (is (= 1 (count (pfake/calls runner)))))))
@@ -188,3 +188,26 @@
     @(dn/handle-line! ctx 5 "default")
     (is (= [(into ["foot" "--hold" "--" "tik-review"] (map :pin items))]
            (mapv :argv (pfake/calls runner))))))
+
+;; ------------------------------------------------------------ choices
+
+(def ^:private with-choice
+  (assoc waiting :choices [{:id "018f2f6e-7c1a-7000-8000-000000000002" :title "abandon or approve"
+                            :process "feature" :heads #{"sha256-3"}}]))
+
+(deftest a_ticket_that_needs_a_choice_is_announced_but_never_clicked
+  (let [its (d/items with-choice review/pin)
+        choice (first (filter :choice? its))]
+    (is (= "018f2f6e-7c1a-7000-8000-000000000002@sha256-3" (:pin choice)))
+    (is (str/includes? (:line choice) "needs a choice"))
+    (testing "the captured pins leave the choice out"
+      (let [st (d/raised {} 7 its)]
+        (is (not-any? #{(:pin choice)} (:pins st)))
+        (is (= {:click (:pins st)} (:effect (d/on-signal st {:signal :action-invoked :id 7 :action "default"}))))
+        (is (nil? (:effect (d/on-waiting st its))) "an unchanged set with a choice raises nothing")))
+    (testing "the sign label counts only signable items"
+      (is (= ["default" "Sign 2 items"] (:actions (d/waiting-notification its "seb" :sign true))))
+      (is (= [] (:actions (d/waiting-notification [choice] "seb" :sign true)))))))
+
+(deftest a_choice_pin_is_never_a_one_click_pin
+  (is (not (d/valid-pin? "018f2f6e-7c1a-7000-8000-000000000002@sha256-3@abandoned"))))

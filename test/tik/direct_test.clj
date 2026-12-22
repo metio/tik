@@ -344,3 +344,39 @@
         (is (str/includes? (:err r) "mallory"))))
     (testing "another verb still refuses a foreign --actor"
       (is (= 1 (:exit (tik "status" t "--actor" "bob")))))))
+
+(def ^:private exit-process
+  {:process/id :exit :process/version 1 :process/guard-vocab 1
+   :process/facts {[:ok] :boolean [:gone] :boolean}
+   :process/stages [{:stage/id :opened :guards []}
+                    {:stage/id :approved :after [:opened] :guards [[:fact [:ok]]]}
+                    {:stage/id :gone :after [:opened] :stage/sticky? true :guards [[:fact [:gone]]]}]})
+
+(deftest direct-review-reads-dependencies-from-the-served-inbox
+  (let [srv (server)
+        open-upstream (str (:ticket srv))
+        {:keys [tik]} (host srv "alice")
+        local (fn [& argv]
+                (binding [core/*root* (:root srv)]
+                  (cli/run-argv (into (vec argv) ["--actor" "alice" "--key" (get-in srv [:keys "alice"])]))))
+        mint (fn [process & facts]
+               (let [id (str/trim (first (str/split-lines (:out (local "new" process "--no-repo" "--title" process)))))]
+                 (doseq [f facts] (local "set" id f))
+                 (parse-uuid id)))
+        fact (fn [id path] (some #(when (= path (get-in % [:event/body :fact/path]))
+                                    (get-in % [:event/body :fact/value]))
+                                 (sort-by :event/at (events-of srv id))))]
+    (spit (io/file (:root srv) "processes" "exit.edn") (pr-str exit-process))
+    (spit (io/file (:root srv) "processes" "approve.edn") (pr-str approve-process))
+    (testing "a ticket that waits on an open upstream is offered only its exit"
+      (let [id (mint "exit" (str "link.depends-on=" open-upstream))
+            r (tik "review" "ok=true" "gone=true" "--yes")]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (true? (fact id [:gone])))
+        (is (nil? (fact id [:ok])) "the forward plan waits on the upstream")))
+    (testing "a ticket whose upstream is settled is offered its plan"
+      (let [up (mint "exit" "gone=true")
+            id (mint "approve" (str "link.depends-on=" up))
+            r (tik "review" "ok=true" "--yes")]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (true? (fact id [:ok])))))))

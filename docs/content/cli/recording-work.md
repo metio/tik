@@ -107,6 +107,27 @@ asks only for your signatures and the facts you pass. A branch that needs
 a fact nobody recorded, or a passed value other than the one it expects,
 keeps the ticket back unless another branch is complete.
 
+A ticket can hold more than one plan you complete alone, such as an
+approval of its plan beside a proposed abandon. Plans that sign the same
+facts count as one. A ticket with several distinct plans is never signed
+by a plain `tik review --yes`: it is listed under "needs a choice",
+settling plans first, each with a pin `<ticket-id>@<heads>@<stage>`.
+Passing that pin signs that plan alone, and only while the ticket's
+heads are the ones listed:
+
+```sh
+tik review 249b553b-…@sha256-…@abandoned --yes
+```
+
+A ticket whose `[:link :depends-on]` upstream is not settled yet is
+offered only the plans that settle it, such as an abandon, the same
+exits `tik next` lists for it. Its forward plans wait for the upstream.
+
+With `--list`, review also names every ticket that waits on you by `tik
+next --actor` but cannot be batched, with the reasons of its owed stages
+that you cannot discharge alone: a fact nobody recorded, a value other
+than the one passed, a disputed fact.
+
 Arguments without `=` narrow the batch to a process name or a ticket id
 prefix. Publishing a definition needs a key, given with `--key` or
 `TIK_KEY`.

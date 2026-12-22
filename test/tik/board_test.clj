@@ -99,3 +99,15 @@
   (is (= {"x" ""} (board/query-params "x")))
   (is (= {} (board/query-params "%zz=1")))
   (is (= {} (board/query-params nil))))
+
+(deftest a-blocked-tickets-exit-shows-as-held-work
+  (let [exit (update per-ticket 1 assoc :stale-ms 0 :actions
+                     [{:ticket t2 :stage :abandoned :action [:set [:abandoned :reason]]
+                       :who :anyone :settles? true}])
+        index (next-lens/role-index exit)
+        v (board/view {:per-ticket exit :actor "seb" :settled 0 :at "2026-12-02T00:00:00Z"}
+                      (board/selection {} index "seb"))
+        html (board/inbox-html v {:store "metio" :csrf "tok" :login? true})]
+    (is (= [t1 t2] (map :ticket (:tickets v))))
+    (is (empty? (:blocked v)))
+    (is (str/includes? html "class=\"ticket held\""))))

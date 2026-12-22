@@ -126,7 +126,8 @@
 
 (defn waiting
   "What waits for the actor of `cfg`, as `tik review --list` derives it,
-  with every ticket whose log does not verify left out and logged."
+  {:definitions :tickets :choices}, with every ticket whose log does not
+  verify left out and logged."
   [cfg]
   (binding [core/*root* (:store cfg)]
     (let [s (core/the-store)
@@ -134,12 +135,13 @@
           who (:actor cfg)
           given (for [kv (:given cfg)] (str/split kv #"=" 2))
           all (constantly true)
-          tickets (review/waiting-tickets s t who given all)]
+          {:keys [tickets choices]} (review/waiting-tickets s t who given all)
+          verified (fn [{:keys [id]}]
+                     (let [{:keys [ok? why]} (watch/verify s id (:events (core/ticket-ctx s id)) [])]
+                       (or ok? (do (log "left out" (str id) "-" why) false))))]
       {:definitions (review/unsigned-definitions who all)
-       :tickets (filterv (fn [{:keys [id]}]
-                           (let [{:keys [ok? why]} (watch/verify s id (:events (core/ticket-ctx s id)) [])]
-                             (or ok? (do (log "left out" (str id) "-" why) false))))
-                         tickets)})))
+       :tickets (filterv verified tickets)
+       :choices (filterv verified choices)})))
 
 ;; ------------------------------------------------------------ the bus
 

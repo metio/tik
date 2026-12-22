@@ -48,9 +48,13 @@
 (defn items
   "The waiting set `waiting`, as `tik review --list` derives it
   ({:definitions [{:process :hash}] :tickets [{:id :title :process
-  :stage :heads}]}), as a vector of {:pin :line} sorted by pin. `pin-of`
-  turns an item into its pin. Every line is one clean line of text."
-  [{:keys [definitions tickets]} pin-of]
+  :stage :heads}] :choices [{:id :title :process :heads}]}), as a vector
+  of {:pin :line :choice?} sorted by pin. `pin-of` turns an item into its
+  pin. A ticket that needs a choice is announced with its two-part pin,
+  so a change to it raises the notification again, and carries
+  :choice? true: a click never signs it, since nobody chose. Every line
+  is one clean line of text."
+  [{:keys [definitions tickets choices]} pin-of]
   (vec (sort-by :pin
                 (concat
                  (for [d definitions]
@@ -60,6 +64,11 @@
                    {:pin (pin-of t)
                     :line (n/clean-text (str (short-id id) " " process " → " (some-> stage name)
                                              ": " title)
+                                        max-line)})
+                 (for [{:keys [id title process heads]} choices]
+                   {:pin (pin-of {:id id :heads heads})
+                    :choice? true
+                    :line (n/clean-text (str (short-id id) " " process " needs a choice: " title)
                                         max-line)})))))
 
 ;; ------------------------------------------------------------ payloads
@@ -87,17 +96,19 @@
 (defn waiting-notification
   "The notification announcing `items` for `actor`: {:summary :body
   :actions :category}. `mode` is :confirm or :sign and names the action;
-  `action?` false leaves the notification without one."
+  `action?` false, or no item a click can sign (see `items`), leaves the
+  notification without one, and the label counts only signable items."
   [items actor mode action?]
   (let [n (count items)
+        signable (count (remove :choice? items))
         shown (take max-lines items)
         more (- n (count shown))]
     {:summary (escape-markup (str (plural n "item") " " (if (= 1 n) "waits" "wait") " for "
                                   (n/clean-text actor 64) "'s review"))
      :body (str/join "\n" (cond-> (mapv (comp escape-markup :line) shown)
                             (pos? more) (conj (str "… and " more " more"))))
-     :actions (if action?
-                ["default" (if (= mode :sign) (str "Sign " (plural n "item")) "Review")]
+     :actions (if (and action? (pos? signable))
+                ["default" (if (= mode :sign) (str "Sign " (plural signable "item")) "Review")]
                 [])
      :category "tik.review.waiting"}))
 
@@ -163,7 +174,8 @@
 
 (defn on-waiting
   "What to do now that `items` wait, given `state`, the listener's memory
-  {:shown id-or-nil :pins [pin]} of the last notification it raised.
+  {:shown id-or-nil :seen [pin] :pins [pin]} of the last notification it
+  raised, :seen every pin it announced and :pins those a click signs.
   Returns {:state :effect}, the effect one of nil, {:close id} or
   {:raise items :replaces id-or-0}. An unchanged set raises nothing, also
   after the notification was clicked or dismissed; a raise only becomes
@@ -173,16 +185,18 @@
   (let [pins (mapv :pin items)
         shown (:shown state)]
     (cond
-      (= pins (:pins state)) {:state state :effect nil}
-      (empty? pins) {:state (assoc state :pins [] :shown nil)
+      (= pins (:seen state (:pins state))) {:state state :effect nil}
+      (empty? pins) {:state (assoc state :seen [] :pins [] :shown nil)
                      :effect (when shown {:close shown})}
       :else {:state state :effect {:raise items :replaces (or shown 0)}})))
 
 (defn raised
   "`state` once the notification of `items` was raised with bus id `id`:
-  the pins it captured are the only ones a click on `id` acts on."
+  the pins it captured, those of the items without :choice?, are the
+  only ones a click on `id` acts on."
   [state id items]
-  (assoc state :shown id :pins (mapv :pin items)))
+  (assoc state :shown id :seen (mapv :pin items)
+         :pins (mapv :pin (remove :choice? items))))
 
 (def ^:private click-actions #{"default" "review"})
 

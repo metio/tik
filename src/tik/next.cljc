@@ -131,9 +131,18 @@
   [process events now roles]
   (settled-reached? process (stage/effective-reached process events now roles)))
 
+(defn- settling?
+  "Is `stage-id` a sticky stage with no downstream, the per-stage test
+  `settled-reached?` applies?"
+  [process stage-id]
+  (boolean (and (:stage/sticky? (stage-def process stage-id))
+                (empty? (stage/downstream process stage-id)))))
+
 (defn contributions
   "One ticket's actionable work: [{:ticket :stage :action :who :hint}].
-  An action toward a stage marked :stage/escape? carries :escape?.
+  An action toward a stage marked :stage/escape? carries :escape?, and
+  one toward a sticky stage with no downstream, a stage that settles the
+  ticket, carries :settles?.
   Also returns the roles the ticket waits on under :waits-on (see
   `waits-on`), waiting reasons under :waiting and the ticket's
   :settled? flag (dropped from the default inbox). The 7-arity takes the
@@ -155,6 +164,7 @@
                             :who (role->who role roles)}
                      (:stage/escape? (stage-def process stage))
                      (assoc :escape? true)
+                     (settling? process stage) (assoc :settles? true)
                      role (assoc :role role)
                      (seq overwrites) (assoc :overwrites overwrites)
                     ;; four-eyes is anyone's EXCEPT the person who asserted
@@ -239,9 +249,13 @@
                        :let [actions (filterv #(admits? % who) (:actions c))]
                        :when (seq actions)]
                    (-> c (dissoc :waiting) (assoc :actions actions)))
-        blocked? #(seq (:blocked-by %))]
-    {:tickets (vec (remove blocked? narrowed))
-     :blocked (filterv blocked? narrowed)
+        blocked? #(seq (:blocked-by %))
+        ;; a blocked ticket's settling actions are work now: settling a
+        ;; ticket never waits on its upstream
+        part (fn [pred] (fn [c] (let [as (filterv pred (:actions c))]
+                                  (when (seq as) (assoc c :actions as)))))]
+    {:tickets (vec (keep #(if (blocked? %) ((part :settles?) %) %) narrowed))
+     :blocked (vec (keep (part (complement :settles?)) (filter blocked? narrowed)))
      :settled (if include-settled? 0 (count (filter :settled? per-ticket)))}))
 
 (defn work
@@ -253,8 +267,11 @@
   `per-ticket` is a coll of `contributions` results; an entry may carry
   `:blocked-by`, the upstream tickets its `[:link :depends-on]` waits
   on, and any keys a caller adds for display, which pass through.
-  Settled tickets are dropped unless `include-settled?`. A blocked ticket
-  goes to :blocked instead of :tickets, because its work cannot start.
+  Settled tickets are dropped unless `include-settled?`. A blocked
+  ticket's actions toward a settling stage (`:settles?`) stay under
+  :tickets, the entry keeping :blocked-by, because settling never waits
+  on an upstream; its other actions go to :blocked, because that work
+  cannot start. A ticket with both kinds is in both lists.
 
   Returns {:tickets [entry with :actions narrowed, :waiting dropped]
            :blocked [the same, for blocked tickets]
@@ -330,8 +347,10 @@
 
   Settled tickets (sticky terminal reached) are dropped unless
   `include-settled?` — finished work's escape hatches are not next work.
-  A ticket carrying `:blocked-by` waits on an upstream ticket and is
-  left out, its waiting reasons too. The actions come from `work`.
+  A ticket carrying `:blocked-by` waits on an upstream ticket: it is
+  left out of :waiting-on and :waiting, and only its settling actions
+  (see `work`) appear, under :tickets and :items, with its :blocked-by
+  on the entry and on each unlock. The actions come from `work`.
 
   Items are grouped by action and sorted by how many tickets each
   unlocks. Items that would replace a settled fact (see `overwrites`)
@@ -339,9 +358,9 @@
   within their tier.
 
   Returns {:waiting-on [{:ticket :title? :roles #{} :stages [] :owes [step]}]
-           :tickets [{:ticket :title? :current #{} :owes [step]}]
+           :tickets [{:ticket :title? :blocked-by? :current #{} :owes [step]}]
            :items [{:action :who :overwrites? :escape?
-                    :unlocks [{:ticket :title? :stage :hint?
+                    :unlocks [{:ticket :title? :blocked-by? :stage :hint?
                                :overwrites {path value}?}]}]
            :waiting [{:ticket :stage :reason}]
            :settled <count of tickets hidden>},
@@ -351,12 +370,13 @@
   ([per-ticket actor opts]
    (contributions! per-ticket)
    (let [{:keys [include-settled? role]} (shape/plain-map :opts opts)
-         live (remove #(seq (:blocked-by %))
-                      (if include-settled?
-                        per-ticket
-                        (remove :settled? per-ticket)))
-         stale-of (into {} (map (juxt :ticket :stale-ms)) live)
-         title-of (into {} (keep #(when (:title %) [(:ticket %) (:title %)])) live)
+         pool (if include-settled? per-ticket (remove :settled? per-ticket))
+         live (remove #(seq (:blocked-by %)) pool)
+         stale-of (into {} (map (juxt :ticket :stale-ms)) pool)
+         title-of (into {} (keep #(when (:title %) [(:ticket %) (:title %)])) pool)
+         blocked-of (into {} (keep #(when (seq (:blocked-by %))
+                                      [(:ticket %) (vec (:blocked-by %))]))
+                          pool)
          ;; four-eyes excludes its :by from the actor view (they can't
          ;; break the tie); the unfiltered inbox (actor nil) still lists it
          narrowed (:tickets (work per-ticket (cond-> {:actor actor} role (assoc :role role))
@@ -366,7 +386,9 @@
                     (vec (sort-by (juxt #(- (or (stale-of (:ticket %)) 0))
                                         #(str (:ticket %)))
                                   entries)))
-         with-title (fn [m] (if-let [t (title-of (:ticket m))] (assoc m :title t) m))
+         with-title (fn [m] (cond-> m
+                              (title-of (:ticket m)) (assoc :title (title-of (:ticket m)))
+                              (blocked-of (:ticket m)) (assoc :blocked-by (blocked-of (:ticket m)))))
          waiting-on (by-quiet
                      (for [c live
                            :let [hits (filter #(waits-on-who? % actor role)

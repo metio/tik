@@ -330,7 +330,14 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   batch: definitions you have not published, and tickets whose next stage
   misses nothing but your signature on recorded facts plus the `k=v` you
   pass (`tik review review.verdict=approved`); under an `:or` guard the
-  first branch those complete is the one signed. Recorded values are
+  first branch those complete and the dry run accepts is the one signed.
+  A ticket with more than one distinct plan (an approval beside a
+  proposed abandon) is never signed by a plain batch: it is listed under
+  "needs a choice" with one `<ticket-id>@<heads>@<stage>` pin per plan,
+  and naming that pin signs that plan alone. A ticket whose
+  `depends-on` upstream is unsettled is offered only its settling plans,
+  the same exits `tik next` lists for it. `--list` also names what waits
+  on you by `tik next` yet cannot be batched, with the reasons. Recorded values are
   re-asserted exactly as they stand, and a ticket is offered only when a
   dry run lands the stage without losing one. `--list` signs nothing.
   `--batch [--registry ID]` signs one five-minute delegation scoping the
@@ -822,7 +829,8 @@ which admits exactly the actions its actor may take on a ticket right now.
   (freedesktop: dunst, GNOME, KDE) of what waits for an actor's review, as
   `tik review --list` derives it; a click runs a configured program on the
   pins of exactly the announced items (`:on-click :confirm`, the default,
-  opens a confirming review; `:sign` signs at once). It is the
+  opens a confirming review; `:sign` signs at once). A ticket that needs
+  a choice is announced but never signed by a click. It is the
   maintainer's surface: an agent never configures or clicks it.
 
 Facts take EDN values but you rarely need to know EDN: a bare word becomes a

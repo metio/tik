@@ -267,9 +267,11 @@
   (let [[root _] (store-with-key!)
         id (str/trim (first (str/split-lines (:out (run root "claude" "new" "change" "--title" "a change")))))
         _ (h/tik! {:root root :dir root :actor "claude"} "set" id "merge.commit=46db877")
-        out (:out (run root "seb" "review" "--list"))]
-    (is (str/includes? out "definition change"))
-    (is (not (str/includes? out (subs id 0 8))))))
+        out (:out (run root "seb" "review" "--list"))
+        [signable stuck] (str/split out #"waits on you, cannot be batched" 2)]
+    (is (str/includes? signable "definition change"))
+    (is (not (str/includes? signable (subs id 0 8))))
+    (is (str/includes? (str stuck) (subs id 0 8)) "it is named as waiting on the verdict")))
 
 (deftest publishing_a_definition_needs_a_key
   (let [[root _] (store-with-key!)
@@ -415,3 +417,195 @@
         r (run root "seb" "review" "review.verdict=approved" "--yes" "--batch" "--key" key)]
     (is (= 1 (:exit r)))
     (is (str/includes? (:err r) "identity-registry"))))
+
+;; ------------------------------------------------- more than one plan
+
+(def ^:private feature
+  "A process shaped like the store's feature: a recorded plan the
+  maintainer approves, and a proposed abandon the maintainer confirms,
+  with approval listed before the abandon."
+  {:process/id :feature :process/version 1
+   :process/roles {:maintainer {:members ["seb"]}}
+   :process/facts {[:plan :initial] [:string {:min 3}]
+                   [:abandoned :reason] [:string {:min 3}]
+                   [:abandoned :by] [:enum :maintainer :author]
+                   [:merge :commit] [:string {:min 7}]}
+   :process/stages
+   [{:stage/id :planned :guards [[:fact [:plan :initial]]]}
+    {:stage/id :approved :after [:planned] :stage/sticky? true
+     :guards [[:signed-by :maintainer [:plan :initial]]]}
+    {:stage/id :merged :after [:approved] :stage/sticky? true
+     :guards [[:fact [:merge :commit]]]}
+    {:stage/id :abandon-proposed :guards [[:fact [:abandoned :reason]]]}
+    {:stage/id :abandoned :after [:abandon-proposed] :stage/sticky? true
+     :guards [[:or [:fact= [:abandoned :by] :maintainer]
+               [:signed-by :maintainer [:abandoned :reason]]]]}]})
+
+(defn- feature-log
+  "A feature ticket's events: the create, then each [actor path value]."
+  [& steps]
+  (reduce (fn [evs [i [who path value]]]
+            (conj evs (event/assert-fact
+                       {:ticket tid :actor who :parents #{(:event/id (peek evs))}
+                        :at (Instant/parse (format "2026-11-19T10:%02d:00Z" (inc i)))
+                        :path path :value value})))
+          [(event/create-ticket {:ticket tid :actor "claude" :title "x"
+                                 :at (Instant/parse "2026-11-19T10:00:00Z")
+                                 :process :feature})]
+          (map-indexed vector steps)))
+
+(def ^:private beside-abandon
+  (feature-log ["claude" [:plan :initial] "sha256-plan"]
+               ["claude" [:abandoned :reason] "no longer needed"]))
+
+(deftest an_approval_beside_a_proposed_abandon_is_a_choice
+  (let [ps (review/plans feature beside-abandon t roles "seb" {})
+        groups (review/distinct-plans ps)]
+    (is (= #{:approved :abandoned} (set (map :stage ps))))
+    (is (= [:abandoned :approved] (map :stage groups)) "the settling plan comes first")
+    (is (= [true false] (map :settles? groups)))
+    (is (= [[[:abandoned :reason] "no longer needed"]] (:steps (first groups))))
+    (is (nil? (review/plan feature beside-abandon t roles "seb" {}))
+        "plan never picks one of two distinct plans")))
+
+(deftest twin_stages_one_signature_completes_are_one_plan
+  (let [proc (update feature :process/stages conj
+                     {:stage/id :approved-twin :after [:planned]
+                      :guards [[:signed-by :maintainer [:plan :initial]]]})
+        p (review/plan proc (feature-log ["claude" [:plan :initial] "sha256-plan"])
+                       t roles "seb" {})]
+    (is (= :approved (:stage p)))
+    (is (= [[[:plan :initial] "sha256-plan"]] (:steps p)))
+    (is (every? (:reaches p) [:approved :approved-twin]))))
+
+(deftest an_alternative_that_loses_a_stage_falls_back_to_the_next
+  (let [proc {:process/id :pick :process/version 1
+              :process/roles {:maintainer {:members ["seb"]}}
+              :process/facts {[:a] :string [:b] :string}
+              :process/stages
+              [{:stage/id :open :guards [[:fact [:a]] [:fact [:b]]]}
+               {:stage/id :quiet :after [:open]
+                :guards [[:not [:signed-by :maintainer [:a]]]]}
+               {:stage/id :done :after [:open]
+                :guards [[:or [:signed-by :maintainer [:a]]
+                          [:signed-by :maintainer [:b]]]]}]}
+        evs (reduce (fn [evs [i [path value]]]
+                      (conj evs (event/assert-fact
+                                 {:ticket tid :actor "claude" :parents #{(:event/id (peek evs))}
+                                  :at (Instant/parse (format "2026-11-19T10:%02d:00Z" (inc i)))
+                                  :path path :value value})))
+                    [(event/create-ticket {:ticket tid :actor "claude" :title "x"
+                                           :at (Instant/parse "2026-11-19T10:00:00Z")
+                                           :process :pick})]
+                    (map-indexed vector [[[:a] "x"] [[:b] "y"]]))]
+    (is (= {:stage :done :steps [[[:b] "y"]]}
+           (select-keys (review/plan proc evs t roles "seb" {}) [:stage :steps])))))
+
+(deftest a_choice_pin_round_trips_and_stays_pinned_to_its_heads
+  (let [item {:id "018f2f6e-7c1a-7000-8000-000000000001" :heads #{"sha256-2" "sha256-1"}}
+        p (review/pin (assoc item :choice :abandoned))]
+    (is (= "018f2f6e-7c1a-7000-8000-000000000001@sha256-1+sha256-2@abandoned" p))
+    (is (= #{:abandoned} ((review/chosen-fn [p]) item)))
+    (is ((review/wanted-fn [p]) item))
+    (testing "stale heads match nothing"
+      (let [moved (assoc item :heads #{"sha256-3"})]
+        (is (= #{} ((review/chosen-fn [p]) moved)))
+        (is (not ((review/wanted-fn [p]) moved)))))
+    (testing "a two-part pin matches as before and chooses nothing"
+      (is ((review/wanted-fn [(review/pin item)]) item))
+      (is (= #{} ((review/chosen-fn [(review/pin item)]) item))))))
+
+;; ------------------------------------------------- choices end to end
+
+(defn- store-with-feature!
+  "store-with-key! with the feature process beside the change process."
+  []
+  (let [[root k p] (store-with-key!)]
+    (spit (io/file root "processes" "feature.edn")
+          (pr-str (assoc feature :lint {:runbooks :off}
+                         :process/purpose "one feature, approved or abandoned")))
+    [root k p]))
+
+(defn- mint!
+  "Mint a ticket of `process` as claude and record `facts` (k=v strings)."
+  [root process & facts]
+  (let [id (str/trim (first (str/split-lines (:out (run root "claude" "new" process "--title" (str "a " process))))))]
+    (doseq [f facts] (h/tik! {:root root :dir root :actor "claude"} "set" id f))
+    id))
+
+(deftest a_bare_yes_never_signs_an_approval_beside_a_proposed_abandon
+  (let [[root key publisher] (store-with-feature!)
+        _ (run root "seb" "review" "--yes" "--key" publisher)
+        id (mint! root "feature" "plan.initial=sha256-plan" "abandoned.reason=no longer needed")
+        r (run root "seb" "review" "--yes" "--key" key)
+        listed (json/parse-string (:out (run root "seb" "review" "--list" "--format" "json")))
+        options (get-in listed ["choices" 0 "options"])
+        pin-of (fn [stage] (some #(when (= stage (get % "stage")) (get % "pin")) options))]
+    (testing "the ambiguous ticket is listed with both choice pins and signed nothing"
+      (is (zero? (:exit r)) (:err r))
+      (is (str/includes? (:out r) "needs a choice"))
+      (is (str/includes? (:out r) (str id "@")))
+      (is (str/includes? (:out r) "@abandoned"))
+      (is (str/includes? (:out r) "@approved"))
+      (is (str/includes? (:out (run root "seb" "status" id)) "stage:   abandon-proposed")))
+    (is (= [] (get listed "tickets")))
+    (is (= 2 (count options)))
+    (let [r (run root "seb" "review" (pin-of "abandoned") "--yes" "--key" key)
+          status (:out (run root "seb" "status" id))]
+      (is (zero? (:exit r)) (:err r))
+      (is (str/includes? (:out r) (str "approved feature " (subs id 0 8) " → abandoned")))
+      (is (str/includes? status "abandoned"))
+      (is (not (re-find #"reached:[^\n]*\bapproved\b" status)) status))))
+
+(deftest a_choice_naming_no_plan_signs_nothing
+  (let [[root key publisher] (store-with-feature!)
+        _ (run root "seb" "review" "--yes" "--key" publisher)
+        id (mint! root "feature" "plan.initial=sha256-plan" "abandoned.reason=no longer needed")
+        heads (review/heads-pin (dag/heads (store/events (fstore/file-store root) (parse-uuid id))))
+        r (run root "seb" "review" (str id "@" heads "@merged") "--yes" "--key" key)]
+    (is (str/includes? (:err r) "names no stage that waits only on seb") (:err r))
+    (is (str/includes? (:out (run root "seb" "status" id)) "stage:   abandon-proposed"))))
+
+(deftest list_names_what_waits_on_the_reviewer_but_cannot_be_batched
+  (let [[root _ publisher] (store-with-feature!)
+        _ (run root "seb" "review" "--yes" "--key" publisher)
+        id (mint! root "change" "merge.commit=46db877")
+        listed (json/parse-string (:out (run root "seb" "review" "--list" "--format" "json")))
+        row (first (filter #(= id (get % "id")) (get listed "unbatchable")))]
+    (is (some? row) (pr-str listed))
+    (is (some #(= ["review" "verdict"] (get % "path")) (get row "reasons")) (pr-str row))
+    (is (str/includes? (:out (run root "seb" "review" "--list"))
+                       "waits on you, cannot be batched"))))
+
+(deftest a_dependent_ticket_offers_only_its_settling_plan
+  (let [[root _ publisher] (store-with-feature!)
+        _ (run root "seb" "review" "--yes" "--key" publisher)
+        up (mint! root "change")
+        id (mint! root "feature" "plan.initial=sha256-plan" "abandoned.reason=no longer needed"
+                  (str "link.depends-on=" up))
+        listed (json/parse-string (:out (run root "seb" "review" "--list" "--format" "json")))
+        entry (first (filter #(= id (get % "id")) (get listed "tickets")))]
+    (is (= "abandoned" (get entry "stage")) (pr-str listed))
+    (is (empty? (get listed "choices")) "the forward plan waits on the upstream")
+    (testing "tik next offers the abandon on the blocked ticket"
+      (let [inbox (json/parse-string (:out (run root "seb" "next" "--actor" "seb" "--format" "json")))]
+        (is (some #(and (= id (get % "ticket")) (seq (get % "blocked-by"))) (get inbox "tickets"))
+            (pr-str inbox))))))
+
+(deftest a_batch_scopes_a_chosen_ticket_and_a_plain_one
+  (let [[root key publisher] (store-with-feature!)
+        registry (with-registry! root key)
+        _ (run root "seb" "review" "--yes" "--key" publisher)
+        plain (mint! root "change" "merge.commit=46db877")
+        chosen (mint! root "feature" "plan.initial=sha256-plan" "abandoned.reason=no longer needed")
+        fs (fstore/file-store root)
+        heads-of #(set (dag/heads (store/events fs (parse-uuid %))))
+        pin (review/pin {:id chosen :heads (heads-of chosen) :choice :abandoned})
+        expect (set (for [id [plain chosen] h (heads-of id)] [(parse-uuid id) h]))
+        r (run root "seb" "review" "review.verdict=approved" pin (subs plain 0 8)
+               "--yes" "--batch" "--registry" registry "--key" key)
+        [d] (d/delegations (vec (store/events (fstore/file-store (str root)) (parse-uuid registry))))]
+    (is (zero? (:exit r)) (:err r))
+    (is (= expect (set (:scope d))))
+    (is (str/includes? (:out (run root "seb" "status" plain)) "stage:   reviewed"))
+    (is (str/includes? (:out (run root "seb" "status" chosen)) "abandoned"))))

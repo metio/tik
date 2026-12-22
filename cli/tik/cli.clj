@@ -343,7 +343,12 @@
                                                 next stage needs only your signature on
                                                 recorded facts plus the k=v you pass;
                                                 a pin <process>@<hash> or <id>@<heads>
-                                                names one item only while it is unchanged
+                                                names one item only while it is unchanged;
+                                                a ticket with several plans (approve or
+                                                abandon) is signed only by the choice
+                                                <id>@<heads>@<stage> it lists; --list
+                                                also names what waits on you but cannot
+                                                be batched, and why
          [--batch [--touch-key K]]              --batch delegates the facts to a throwaway
                                                 key; --touch-key (or TIK_TOUCH_KEY) names
                                                 the security key that adds the touch a

@@ -502,3 +502,50 @@
     (is (= #{:supervisor :bridge}
            (set (keep :role (filter #(= [:set path] (:action %))
                                     (:actions contrib))))))))
+
+;; ------------------------------------------------- settling a blocked ticket
+
+(def ^:private t5 #uuid "018f2f6e-7c1a-7000-8000-000000000105")
+
+(def ^:private blocked-exit
+  "t5 waits on t3, and holds one forward action and one toward a stage
+  that settles it."
+  [{:ticket t5 :roles register :stale-ms 5 :blocked-by [t3]
+    :actions [{:ticket t5 :stage :handled :action [:set [:handling]] :who :anyone}
+              {:ticket t5 :stage :abandoned :action [:set [:abandoned :reason]] :who :anyone
+               :settles? true}]}])
+
+(deftest a-blocked-ticket-keeps-its-settling-actions-as-work
+  (let [{:keys [tickets blocked]} (next-lens/work blocked-exit {:actor "seb"})]
+    (is (= [[t5 [:abandoned]]] (for [c tickets] [(:ticket c) (mapv :stage (:actions c))]))
+        "only the settling action is work")
+    (is (= [t3] (:blocked-by (first tickets))))
+    (is (= [[t5 [:handled]]] (for [c blocked] [(:ticket c) (mapv :stage (:actions c))])))))
+
+(deftest the-inbox-offers-a-blocked-tickets-exit-with-its-upstream
+  (let [{:keys [tickets items waiting-on]} (next-lens/inbox blocked-exit "seb")]
+    (is (empty? waiting-on))
+    (is (= [t5] (map :ticket tickets)))
+    (is (= [t3] (:blocked-by (first tickets))))
+    (is (= [[:set [:abandoned :reason]]] (map :action items)))
+    (is (= [[t3]] (map :blocked-by (mapcat :unlocks items))))))
+
+(deftest role-index-counts-a-blocked-exit-once-as-work
+  (is (= {:tickets 1 :blocked 1}
+         (select-keys (get (next-lens/role-index
+                            [(update (first blocked-exit) :actions (partial mapv #(assoc % :role :handlers)))])
+                           :handlers)
+                      [:tickets :blocked]))))
+
+(deftest an-action-toward-a-settling-stage-says-so
+  (let [proc {:process/id :settle :process/version 1
+              :process/stages [{:stage/id :open :guards []}
+                               {:stage/id :closed :after [:open] :stage/sticky? true
+                                :guards [[:fact [:closed]]]}
+                               {:stage/id :worked :after [:open] :guards [[:fact [:work]]]}]}
+        tid #uuid "018f2f6e-7c1a-7000-8000-000000000106"
+        evs [(event/create-ticket {:ticket tid :actor "claude" :title "x"
+                                   :at (java.time.Instant/parse "2026-11-19T10:00:00Z") :process :settle})]
+        {:keys [actions]} (next-lens/contributions tid proc evs (java.time.Instant/parse "2026-11-19T11:00:00Z") {})]
+    (is (= {:closed true :worked nil}
+           (into {} (map (juxt :stage :settles?)) actions)))))

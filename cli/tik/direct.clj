@@ -669,10 +669,15 @@
 (defn- review-verb [c {:keys [opts] :as parsed}]
   (when (:batch opts)
     (fail! 1 "tik review --batch signs a delegation on the identity registry; it is not served in direct mode"))
+  ;; the served inbox names every ticket that waits on the actor and the
+  ;; upstreams each blocked one waits on, which the private store, holding
+  ;; only these tickets, could not resolve itself
   (let [inbox (:data (derived c "next"))
-        ts (vec (distinct (for [{:keys [unlocks]} (:items inbox) {:keys [ticket]} unlocks]
+        ts (vec (distinct (for [{:keys [ticket]} (concat (:waiting-on inbox) (:tickets inbox)
+                                                         (mapcat :unlocks (:items inbox)))]
                             (parse-uuid (str ticket)))))]
-    (run-locally! c (remove nil? ts) parsed review/cmd-review)))
+    (binding [review/*inbox* inbox]
+      (run-locally! c (remove nil? ts) parsed review/cmd-review))))
 
 (defn- sign-verb [c {:keys [pos] :as parsed}]
   (let [t (ticket-id c (or (first pos) (fail! 1 "usage: tik sign <id>")))]
