@@ -9,7 +9,6 @@
   argument checks. Pure over a definition; a leaf over tik.process (its
   schema and guard vocabulary), never the reverse."
   (:require [clojure.string :as str]
-            [clojure.walk :as walk]
             [tik.process :refer [eval-capable-schemas explain-process
                                  guard-operators guard-operators-v1
                                  schema-compiles? valid?]]))
@@ -17,11 +16,20 @@
 (defn- all-guards [stage]
   (vec (:guards stage [])))
 
-(defn- collect [pred guard]
-  (let [acc (volatile! [])]
-    (walk/postwalk (fn [x] (when-some [hit (pred x)] (vswap! acc conj hit)) x)
-                   guard)
-    @acc))
+(defn- guard-nodes
+  "`guard` and every guard inside it, found by descending only into
+  combinator argument positions: each argument of :and and :or, the
+  first of :not. A fact path, a :fact= value or a :malli schema is an
+  argument, never a guard, and is not visited. A value that is not a
+  vector yields nothing; arity errors are misshapen-guards' to report."
+  [guard]
+  (if (vector? guard)
+    (into [guard]
+          (case (first guard)
+            (:and :or) (mapcat guard-nodes (rest guard))
+            :not (guard-nodes (second guard))
+            nil))
+    []))
 
 (def ^:private guard-arity
   "How many arguments each operator takes after its head. :and and :or
@@ -60,61 +68,59 @@
         (= :not op) (unknown-operators allowed (second guard))
         :else []))))
 
-(defn- fact-refs [guard]
-  (collect #(when (vector? %)
-              (case (first %)
-                (:fact :fact=) [(second %)]
+(defn- fact-refs
+  "The fact paths each guard in the combinator positions of `guard` reads."
+  [guard]
+  (into [] (keep #(when (vector? %)
+                    (case (first %)
+                      (:fact :fact=) [(second %)]
                 ;; a :signed-by references the fact it ranges over; the
                 ;; pathless form is rejected by lint (a signature over
                 ;; nothing can never be satisfied), so here we read the
                 ;; over-path when present and contribute no ref otherwise
-                :signed-by (if-let [p (nth % 2 nil)] [p] [])
-                :different-person [(second %) (nth % 2 nil)]
-                nil))
-           guard))
+                      :signed-by (if-let [p (nth % 2 nil)] [p] [])
+                      :different-person [(second %) (nth % 2 nil)]
+                      nil))) (guard-nodes guard)))
 
 (defn- duration-args
-  "[op duration-string] pairs for the time operators in a guard tree."
+  "[op duration-string] pairs for the time operators in the combinator
+  positions of a guard (see guard-nodes)."
   [guard]
-  (collect #(when (vector? %)
-              (case (first %)
-                (:elapsed-since :attested-within)
-                [(first %) (nth % 2 nil)]
-                nil))
-           guard))
+  (into [] (keep #(when (vector? %)
+                    (case (first %)
+                      (:elapsed-since :attested-within)
+                      [(first %) (nth % 2 nil)]
+                      nil))) (guard-nodes guard)))
 
 ;; the clock anchors tik.guard/eval-elapsed knows how to resolve; any
 ;; other reference throws on every derivation (see the lint clause below)
 (def ^:private elapsed-since-refs #{:ticket/create})
 
 (defn- elapsed-refs [guard]
-  (collect #(when (and (vector? %) (= :elapsed-since (first %)))
-              (nth % 1 nil))
-           guard))
+  (into [] (keep #(when (and (vector? %) (= :elapsed-since (first %)))
+                    (nth % 1 nil))) (guard-nodes guard)))
 
 (defn- signed-by-forms
-  "The :signed-by guard vectors in a tree, verbatim — so lint can check
-  each carries an over-path (a pathless form can never be satisfied)."
+  "The :signed-by guard vectors in the combinator positions
+  of a guard, verbatim — so lint can check each carries an over-path (a pathless form can never be satisfied)."
   [guard]
-  (collect #(when (and (vector? %) (= :signed-by (first %))) %) guard))
+  (into [] (keep #(when (and (vector? %) (= :signed-by (first %))) %)) (guard-nodes guard)))
 
 (defn- artifact-prefixes [guard]
-  (collect #(when (and (vector? %) (= :artifact (first %))) (nth % 1 nil))
-           guard))
+  (into [] (keep #(when (and (vector? %) (= :artifact (first %))) (nth % 1 nil))) (guard-nodes guard)))
 
 (defn- artifact-forms [guard]
-  (collect #(when (and (vector? %) (= :artifact (first %))) %) guard))
+  (into [] (keep #(when (and (vector? %) (= :artifact (first %))) %)) (guard-nodes guard)))
 
 (defn- stage-refs [guard]
-  (collect #(when (and (vector? %) (= :stage-reached (first %)))
-              (second %))
-           guard))
+  (into [] (keep #(when (and (vector? %) (= :stage-reached (first %)))
+                    (second %))) (guard-nodes guard)))
 
 (defn- malli-schemas
-  "The schema argument of every `:malli` guard in a tree."
+  "The schema argument of every `:malli` guard in the combinator
+  positions of a guard."
   [guard]
-  (collect #(when (and (vector? %) (= :malli (first %))) [(nth % 1 nil)])
-           guard))
+  (into [] (keep #(when (and (vector? %) (= :malli (first %))) [(nth % 1 nil)])) (guard-nodes guard)))
 
 (defn- stage-ref-polarities
   "Every [:stage-reached X] in a guard as [X negated?], negated? true when

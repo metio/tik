@@ -265,3 +265,60 @@
     (is (empty? (warns (proc {:stage/id :waiting-on-supervisor :after [:open]
                               :waits-on :supervisor}))))
     (is (empty? (warns (proc {:stage/id :review :after [:open]}))))))
+
+(defn- staged
+  "A vocab-2 definition whose stage :g carries `guards`, with runbook
+  lint off so only the guards' own findings appear."
+  [facts guards]
+  {:process/id :p :process/version 1 :process/guard-vocab 2
+   :lint {:runbooks :off}
+   :process/roles {:r {:members ["a"]}}
+   :process/facts facts
+   :process/stages [{:stage/id :open :guards []}
+                    {:stage/id :g :after [:open] :guards guards}]})
+
+(deftest an-operator-shaped-fact-path-is-not-a-guard
+  (let [p {:process/id :p :process/version 1 :lint {:runbooks :off}
+           :process/facts {[:artifact :sbom] :string [:stage-reached :x] :string}
+           :process/stages [{:stage/id :a :guards [[:fact [:artifact :sbom]]]}
+                            {:stage/id :b :guards [[:fact [:stage-reached :x]]]}
+                            {:stage/id :c :guards [[:fact= [:artifact :sbom] "y"]]}]}]
+    (is (empty? (lint/lint p)))))
+
+(deftest an-operator-shaped-argument-is-data-for-every-operator
+  (doseq [op process/guard-operators
+          :let [path [op :x]
+                value [op :nope "bad"]
+                p (staged {path :string [:x] :any [:y] :string}
+                          [[:fact path]
+                           [:fact= path "v"]
+                           [:fact= [:x] value]
+                           [:signed-by :r path]
+                           [:different-person path [:y]]
+                           [:different-person [:y] path]
+                           [:attested-within value "PT1H"]
+                           [:malli [:map [op :int]]]])]]
+    (is (empty? (errors p)) (pr-str op))
+    (is (not-any? #(re-find #"not declared" (:msg %)) (warnings p)) (pr-str op))))
+
+(deftest every-extractor-sees-through-every-combinator
+  (doseq [[g level re] [[[:and [:artifact :x]] :error #"needs a string prefix"]
+                        [[:or [:artifact "review"]] :warning #"raw string prefix"]
+                        [[:not [:stage-reached :ghost]] :error #"unknown stage :ghost"]
+                        [[:and [:fact [:undeclared]]] :warning #"not declared"]
+                        [[:or [:elapsed-since :nope "bad"]] :error #"not ISO-8601"]
+                        [[:or [:elapsed-since :nope "bad"]] :error #"is unknown"]
+                        [[:and [:attested-within [:c] "bad"]] :error #"not ISO-8601"]
+                        [[:not [:signed-by :r]] :error #"over no fact"]
+                        [[:or [:malli [:fn "x"]]] :error #"not data"]
+                        [[:and [:or [:not [:stage-reached :ghost]]]] :error
+                         #"unknown stage :ghost"]]]
+    (let [found ((if (= :error level) errors warnings) (staged {[:c] :any} [g]))]
+      (is (some #(re-find re (:msg %)) found) (pr-str g)))))
+
+(deftest guard-findings-keep-their-order
+  (let [p (staged {} [[:and [:artifact :a] [:or [:artifact :b]] [:artifact :c]]])]
+    (is (= [":a" ":b" ":c"]
+           (->> (errors p)
+                (keep #(re-find #"guard \[:artifact (:\w)\] needs a string prefix" (:msg %)))
+                (map second))))))
