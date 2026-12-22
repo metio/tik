@@ -755,14 +755,17 @@
                                (notifier/notify-forever! c)))
                 _ (is (eventually #(answers? path)) "run 1 binds")
                 sub (client path)]
-            (send! sub {:op "subscribe" :store "s" :ttl_seconds 60})
-            (is (= "subscribed" (get (read-json sub) "op")))
-            (deliver go true)
-            (is (= "boom" (try @run1 nil (catch java.util.concurrent.ExecutionException e
-                                           (ex-message (.getCause e))))))
-            (is (nil? (read-json sub)) "the subscriber of the ended run sees end of stream")
-            (is (not (Files/exists (.toPath (io/file path)) (make-array LinkOption 0))) "the socket file is gone")
-            (is (eventually #(not (accept-thread-alive?))) "the accept thread ended"))))
+            (try
+              (send! sub {:op "subscribe" :store "s" :ttl_seconds 60})
+              (is (= "subscribed" (get (read-json sub) "op")))
+              (deliver go true)
+              (is (= "boom" (try (deref run1 10000 ::timeout)
+                                 (catch java.util.concurrent.ExecutionException e
+                                   (ex-message (.getCause e))))))
+              (is (nil? (read-json sub)) "the subscriber of the ended run sees end of stream")
+              (is (not (Files/exists (.toPath (io/file path)) (make-array LinkOption 0))) "the socket file is gone")
+              (is (eventually #(not (accept-thread-alive?))) "the accept thread ended")
+              (finally (deliver go true) (future-cancel run1))))))
       (let [run2 (future (binding [*out* quiet *err* quiet core/*exit-fn* throwing-exit]
                            (notifier/notify-forever! c)))]
         (try
@@ -803,7 +806,15 @@
       (let [err (quiet-tick! st c (at 1300))]
         (is (str/includes? err "written again") err)
         (is (= (:cursors @st) (#'notifier/read-cursor cursor))))
-      (finally (h/delete-tree! base)))))
+      (testing "a state directory that cannot be written logs once, though each attempt names its own staging file"
+        (Files/setPosixFilePermissions (.toPath blocker) (PosixFilePermissions/fromString "r-x------"))
+        (let [errs (vec (for [i (range 3)]
+                          (do (new-ticket! s (str "unwritten " i))
+                              (quiet-tick! st c (at (+ 1400 (* 100 i)))))))]
+          (is (= 1 (count (re-seq #"not written" (str/join errs)))) (str/join errs))))
+      (finally
+        (Files/setPosixFilePermissions (.toPath blocker) (PosixFilePermissions/fromString "rwx------"))
+        (h/delete-tree! base)))))
 
 (deftest a_failed_routing_pass_is_logged_and_the_next_round_routes
   (let [s (signed-store!)
@@ -813,6 +824,7 @@
         real-route! notifier/route!]
     (quiet-tick! st c (at 0))
     (let [id (new-ticket! s "routed later")
+          _ (quiet-tick! st c (at 100))
           once (atom true)
           err (with-redefs [notifier/route! (fn [& args]
                                               (if (compare-and-set! once true false)
@@ -820,8 +832,8 @@
                                                 (apply real-route! args)))]
                 (quiet-tick! st c (at 1200)))]
       (is (str/includes? err "routing failed: route boom") err)
-      (is (empty? @got))
-      (quiet-tick! st c (at 2400))
+      (is (empty? @got) "the hint was due when routing failed")
+      (quiet-tick! st c (at 1300))
       (is (= [id] (map :ticket @got))))))
 
 (deftest a_stopped_notifier_refuses_a_late_subscriber

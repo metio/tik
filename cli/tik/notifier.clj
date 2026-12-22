@@ -174,8 +174,8 @@
   subscribers, the rate-limit buckets and the newest selector row of every
   ticket with a pending hint. `:written` is the cursor last written to
   disk, so a cursor whose write failed is written on a later round;
-  `:cursor-error` is the reason the last write failed, logged once per
-  reason; `:stopped?` refuses registrations once the notifier ends."
+  `:cursor-error` holds whether the last write failed, so a state
+  directory that stays broken is logged once, when writing starts to fail; `:stopped?` refuses registrations once the notifier ends."
   [cursors]
   (atom {:cursors cursors :co {} :registry {} :sinks {} :buckets {} :rows {}
          :compiled {} :written cursors :cursor-error nil :stopped? false}))
@@ -276,7 +276,9 @@
 
 (defn- persist-cursor!
   "Write the cursor when it differs from the one last written. A failed
-  write is logged once per reason and tried again on the next round."
+  write is logged when writing starts to fail, not on every round that
+  still fails, because the message names a staging file that differs per
+  attempt; the write is tried again on the next round."
   [st cursor-file]
   (let [cursors (:cursors @st)]
     (when (not= cursors (:written @st))
@@ -284,10 +286,9 @@
            (when (:cursor-error @st) (log "cursor" cursor-file "written again"))
            (swap! st assoc :written cursors :cursor-error nil)
            (catch Exception e
-             (let [why (str (ex-message e))]
-               (when (not= why (:cursor-error @st))
-                 (log "cursor" cursor-file "not written:" why))
-               (swap! st assoc :cursor-error why)))))))
+             (when-not (:cursor-error @st)
+               (log "cursor" cursor-file "not written:" (ex-message e)))
+             (swap! st assoc :cursor-error true))))))
 
 (defn tick!
   "One round: poll every store, persist the cursor when it changed, route.
