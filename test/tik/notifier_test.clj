@@ -724,3 +724,117 @@
         (is (nil? r) "it ends like an expired subscription, without an exit code")
         (is (<= 1000 ms 10000)))
       (finally (future-cancel mute) (.close ss) (h/delete-tree! dir)))))
+
+(defn- eventually
+  "Poll `f` every 50 ms for up to ten seconds; its first truthy value, else nil."
+  [f]
+  (loop [n 200]
+    (or (f) (when (pos? n) (Thread/sleep 50) (recur (dec n))))))
+
+(defn- accept-thread-alive? []
+  (some #(and (.isAlive ^Thread %) (= "tik-notify-accept" (.getName ^Thread %)))
+        (keys (Thread/getAllStackTraces))))
+
+(defn- answers? [path]
+  (try (.close ^SocketChannel (:ch (client path))) true (catch Exception _ false)))
+
+(deftest a_notifier_ended_by_a_failed_round_frees_its_socket_and_a_second_one_serves
+  (let [s (signed-store!)
+        dir (short-dir!)
+        state (.toFile (Files/createTempDirectory "tn-state" (make-array java.nio.file.attribute.FileAttribute 0)))
+        path (str (io/file dir "n.sock"))
+        cursor (io/file state "cursor.edn")
+        c {:stores {"s" (str (:root s))} :socket path :cursor-file (str cursor)
+           :poll-ms 50 :window-ms 200 :rate {:per-ms 1000 :burst 10} :sinks []}
+        quiet (java.io.StringWriter.)
+        throwing-exit (fn [code] (throw (ex-info (str "tik exit " code) {:code code})))]
+    (try
+      (let [go (promise)]
+        (with-redefs [notifier/tick! (fn [& _] @go (throw (ex-info "boom" {})))]
+          (let [run1 (future (binding [*out* quiet *err* quiet core/*exit-fn* throwing-exit]
+                               (notifier/notify-forever! c)))
+                _ (is (eventually #(answers? path)) "run 1 binds")
+                sub (client path)]
+            (send! sub {:op "subscribe" :store "s" :ttl_seconds 60})
+            (is (= "subscribed" (get (read-json sub) "op")))
+            (deliver go true)
+            (is (= "boom" (try @run1 nil (catch java.util.concurrent.ExecutionException e
+                                           (ex-message (.getCause e))))))
+            (is (nil? (read-json sub)) "the subscriber of the ended run sees end of stream")
+            (is (not (Files/exists (.toPath (io/file path)) (make-array LinkOption 0))) "the socket file is gone")
+            (is (eventually #(not (accept-thread-alive?))) "the accept thread ended"))))
+      (let [run2 (future (binding [*out* quiet *err* quiet core/*exit-fn* throwing-exit]
+                           (notifier/notify-forever! c)))]
+        (try
+          (is (eventually #(.isFile cursor)) "run 2 binds and takes its baseline")
+          (let [sub (client path)]
+            (send! sub {:op "subscribe" :store "s" :ttl_seconds 60})
+            (is (= "subscribed" (get (read-json sub) "op")))
+            (let [id (new-ticket! s "after the restart")]
+              (is (= {"op" "hint" "store" "s" "ticket" id "title" "after the restart"
+                      "from" [] "to" ["open"] "actor" "seb"}
+                     (read-json sub))))
+            (future-cancel run2)
+            (is (nil? (read-json sub)) "cancelling run 2 ends its subscriber")
+            (is (eventually #(not (Files/exists (.toPath (io/file path)) (make-array LinkOption 0))))
+                "and frees its socket"))
+          (finally (future-cancel run2))))
+      (finally (h/delete-tree! dir) (h/delete-tree! state)))))
+
+(deftest a_cursor_that_cannot_be_written_neither_ends_the_loop_nor_is_forgotten
+  (let [s (signed-store!)
+        [got sink] (fake-sink)
+        st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
+        base (.toFile (Files/createTempDirectory "tn-cur" (make-array java.nio.file.attribute.FileAttribute 0)))
+        blocker (io/file base "state")
+        cursor (io/file blocker "cursor.edn")
+        c (assoc cfg :stores {"s" (str (:root s))} :cursor-file (str cursor))]
+    (try
+      (spit blocker "a regular file where the state directory should be")
+      (let [err (quiet-tick! st c (at 0))]
+        (is (str/includes? err "not written") err))
+      (let [id (new-ticket! s "routed anyway")
+            err (quiet-tick! st c (at 100))]
+        (is (not (str/includes? err "not written")) "the same reason is logged once")
+        (quiet-tick! st c (at 1200))
+        (is (= [id] (map :ticket @got)) "routing went on"))
+      (.delete blocker)
+      (.mkdirs blocker)
+      (let [err (quiet-tick! st c (at 1300))]
+        (is (str/includes? err "written again") err)
+        (is (= (:cursors @st) (#'notifier/read-cursor cursor))))
+      (finally (h/delete-tree! base)))))
+
+(deftest a_failed_routing_pass_is_logged_and_the_next_round_routes
+  (let [s (signed-store!)
+        [got sink] (fake-sink)
+        st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
+        c (assoc cfg :stores {"s" (str (:root s))})
+        real-route! notifier/route!]
+    (quiet-tick! st c (at 0))
+    (let [id (new-ticket! s "routed later")
+          once (atom true)
+          err (with-redefs [notifier/route! (fn [& args]
+                                              (if (compare-and-set! once true false)
+                                                (throw (ex-info "route boom" {}))
+                                                (apply real-route! args)))]
+                (quiet-tick! st c (at 1200)))]
+      (is (str/includes? err "routing failed: route boom") err)
+      (is (empty? @got))
+      (quiet-tick! st c (at 2400))
+      (is (= [id] (map :ticket @got))))))
+
+(deftest a_stopped_notifier_refuses_a_late_subscriber
+  (let [s (signed-store!)
+        dir (short-dir!)
+        path (str (io/file dir "n.sock"))
+        c (assoc cfg :stores {"s" (str (:root s))})
+        st (notifier/new-state {})
+        ss (notifier/open-socket! path)]
+    (try
+      (swap! st assoc :stopped? true)
+      (notifier/accept-loop! st c ss)
+      (let [sub (client path)]
+        (send! sub {:op "subscribe" :store "s"})
+        (is (= {"op" "refused" "reason" "the notifier stopped"} (read-json sub))))
+      (finally (.close ss) (h/delete-tree! dir)))))

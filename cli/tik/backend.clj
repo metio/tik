@@ -32,7 +32,7 @@
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
             [tik.backend-stores :as stores]
-            [tik.cli-core :refer [die now root]]
+            [tik.cli-core :refer [*exit-fn* die now root]]
             [tik.context :as context]
             [tik.pipeline-run :as run]
             [tik.quarantine :as quarantine]
@@ -230,20 +230,27 @@
 
 (defn- start-notifier!
   "Run the notifier over the backend's stores, restarted with backoff if
-  it ever ends. It derives each store under its own root and signs
-  nothing, so it runs outside every store context."
+  it ever ends, and return its thread. It derives each store under its
+  own root and signs nothing, so it runs outside every store context. A
+  bad configuration dies here, on the calling thread; on the notifier's
+  thread a die ends only that run, which the restart policy runs again."
   [notify-cfg opened]
   (let [cfg ((requiring-resolve 'tik.notifier/config-from)
              (assoc notify-cfg :stores (into {} (for [[n {:keys [ctx]}] opened] [n (:root ctx)])))
              {})
+        _ ((requiring-resolve 'tik.notifier/check-config!) cfg)
         notify! (requiring-resolve 'tik.notifier/notify-forever!)]
     (start-thread! "tik-backend-notify"
                    (fn []
-                     (backoff/supervise!
-                      #(try (notify! cfg)
-                            (catch Throwable e
-                              (binding [*out* *err*] (println "[notify] stopped:" (ex-message e)))))
-                      run/restart-policy)))))
+                     (binding [*exit-fn* (fn [code]
+                                           (throw (ex-info (str "tik exit " code)
+                                                           {:reason :tik/exit :code code})))]
+                       (backoff/supervise!
+                        #(try (notify! cfg)
+                              (catch InterruptedException e (throw e))
+                              (catch Throwable e
+                                (binding [*out* *err*] (println "[notify] stopped:" (ex-message e)))))
+                        run/restart-policy))))))
 
 (defn- self-of [cfg]
   (self/command! :cli (:exec cfg)))
