@@ -56,7 +56,10 @@ tik adopt processes/<name>.edn
 ```
 
 It brings the definition and its `:hint` runbooks along, so the how-to travels
-with the what. Then fill in your people — every role ships with `:members []`,
+with the what. A `:hint` names a file below the library's root: `tik adopt`
+refuses a definition whose hint is absolute, climbs with `..` or leads through
+a symbolic link, and never writes through a link in your store. Then fill in your
+people — every role ships with `:members []`,
 a template, not a hardcoded org chart:
 
 ```text

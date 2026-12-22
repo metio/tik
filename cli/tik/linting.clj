@@ -7,7 +7,8 @@
   vertical stage graph, optionally overlaying a ticket's progress.
   Porcelain over tik.cli-core, the linter (tik.lint), and the renderer
   (tik.draw)."
-  (:require [clojure.java.io :as io]
+  (:require [briko.fs :as bfs]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
             [tik.cli-core :refer [all-ticket-ctx die exit! load-process-arg load-ticket
@@ -146,12 +147,20 @@
               (die (str "no such file: " (first pos)
                         " — `tik lint` with no argument lints the store")))
           proc (read-edn-file f)
+          escapes? (fn [h]
+                     (try (bfs/relative-path h) false
+                          (catch clojure.lang.ExceptionInfo e
+                            (if (bfs/refusal? e) true (throw e)))))
           missing-runbooks (for [s (:process/stages proc)
                                  :let [h (:hint s)]
-                                 :when (and h (not (.exists (io/file h))))]
+                                 :when h
+                                 :let [out? (escapes? h)]
+                                 :when (or out? (not (.exists (io/file h))))]
                              {:level :warning
-                              :msg (str "stage " (:stage/id s) " :hint "
-                                        h " does not exist on disk")})
+                              :msg (str "stage " (:stage/id s) " :hint " h
+                                        (if out?
+                                          " leads outside the store (absolute or ..), so tik adopt refuses it"
+                                          " does not exist on disk"))})
           problems (concat (lint/lint proc) missing-runbooks)]
       (when (print-problems problems) (exit! 1))
       (when (empty? problems) (println "clean"))

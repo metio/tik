@@ -7,6 +7,7 @@
   --params — then expanded, linted, and written with its runbooks. The
   expanded EDN is authoritative; nothing runs the template as code."
   (:require [briko.edn :as bedn]
+            [briko.fs :as bfs]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
@@ -18,7 +19,8 @@
             [tik.template :as template]
             [tik.verify :as verify]
             [malli.core :as m])
-  (:import (java.io File)))
+  (:import (java.io File)
+           (java.nio.file Files LinkOption Path Paths)))
 (defn field-hint
   "A short type hint for prompting one template parameter."
   [child]
@@ -89,18 +91,82 @@
       (.getParentFile parent)
       parent)))
 
-(defn adopt-runbooks!
-  "Copy the runbooks a definition's stages :hint into this store, from
-  the bundle's source root. Returns how many were copied."
+(def ^:private no-follow (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
+
+(defn- as-path ^Path [s] (Paths/get (str s) (make-array String 0)))
+
+(defn- within
+  "{:path p} for `hint` below `root` as bfs/resolve-within finds it, or
+  {:refusal ex-info} when briko refuses. Any other exception propagates,
+  so this never hides a bug."
+  [root hint]
+  (try
+    {:path (as-path (bfs/resolve-within root hint))}
+    (catch clojure.lang.ExceptionInfo e
+      (if (bfs/refusal? e) {:refusal e} (throw e)))))
+
+(defn- judge-hint
+  "{:copy entry}, {:reason string} or nil for a quiet skip, for one
+  :hint. The source must be a regular file below src-root reached
+  through no symbolic link; a missing source is skipped. The
+  destination must lie below dest-root through no symbolic link; a
+  destination where anything already is, a dangling link included, is
+  skipped, so the store keeps its own and nothing is written through a
+  link."
+  [hint src-root dest-root]
+  (let [{src :path srefusal :refusal} (within src-root hint)]
+    (cond
+      (and srefusal (= ::bfs/no-directory (:type (ex-data srefusal)))) nil
+      srefusal {:reason (ex-message srefusal)}
+      (not (Files/exists src no-follow)) nil
+      (Files/isSymbolicLink src) {:reason "is a symbolic link in the library"}
+      (not (Files/isRegularFile src no-follow)) {:reason "is not a regular file in the library"}
+      :else
+      (let [{dest :path drefusal :refusal} (within dest-root hint)]
+        (cond
+          drefusal {:reason (ex-message drefusal)}
+          (Files/exists dest no-follow) nil
+          :else {:copy {:hint hint :source (str src) :dest (str dest)}})))))
+
+(defn runbook-plan
+  "Which runbooks a definition's stages :hint would bring into this
+  store, judged before anything is written: {:copy [{:hint :source
+  :dest}] :refused [{:hint :stage :reason}]}, in stage order, each hint
+  once. A hint that is absolute, climbs with .., leads through a
+  symbolic link or names something other than a regular file is
+  refused. Reads the file system, writes nothing."
   [definition ^File src-root dest-root]
-  (let [n (atom 0)]
-    (doseq [h (keep :hint (:process/stages definition))
-            :let [sf (io/file src-root h) df (io/file dest-root h)]
-            :when (and (.exists sf) (not (.exists df)))]
-      (io/make-parents df)
-      (io/copy sf df)
-      (swap! n inc))
-    @n))
+  (dissoc
+   (reduce (fn [acc {:keys [hint] :as s}]
+             (if (contains? (:seen acc) hint)
+               acc
+               (let [{:keys [copy reason]} (judge-hint hint src-root dest-root)
+                     acc (update acc :seen conj hint)]
+                 (cond
+                   copy (update acc :copy conj copy)
+                   reason (update acc :refused conj {:hint hint :stage (:stage/id s) :reason reason})
+                   :else acc))))
+           {:copy [] :refused [] :seen #{}}
+           (filter :hint (:process/stages definition)))
+   :seen))
+
+(defn adopt-runbooks!
+  "Copy the runbooks a `runbook-plan` admits into the store at
+  dest-root. Directories are created one at a time without entering a
+  symbolic link, and each file is created whole, never through anything
+  already at its path; one that appeared since the plan is skipped.
+  Returns how many were copied."
+  [plan dest-root]
+  (reduce (fn [n {:keys [hint source]}]
+            (let [dest (bfs/create-parents-within! dest-root hint)]
+              (try
+                (bfs/atomic-create! dest (Files/readAllBytes (as-path source))
+                                    {:mode "rw-r--r--"})
+                (inc n)
+                (catch clojure.lang.ExceptionInfo e
+                  (if (= ::bfs/exists (:type (ex-data e))) n (throw e))))))
+          0
+          (:copy plan)))
 
 (defn adopt-publication!
   "Bring the library's ARCHIVED definition and its publication signature
@@ -173,10 +239,20 @@
         _ (when (print-problems (lint/lint definition))
             (die "refusing to adopt a definition with lint errors"))
         pname (name (:process/id definition))
+        plan (runbook-plan definition (source-root srcf) (root))
+        _ (when (seq (:refused plan))
+            (die (str/join "\n" (for [{:keys [hint stage reason]} (:refused plan)]
+                                  (str "refusing to adopt: stage " stage " :hint "
+                                       (pr-str hint) " " reason)))))
         dest (io/file (root) "processes" (str pname ".edn"))]
     (io/make-parents dest)
     (spit dest (bedn/write-pretty definition {:width 72}))
-    (let [copied (adopt-runbooks! definition (source-root srcf) (root))
+    (let [copied (try
+                   (adopt-runbooks! plan (root))
+                   (catch clojure.lang.ExceptionInfo e
+                     (if (bfs/refusal? e)
+                       (die (str "refusing to copy a runbook: " (ex-message e)))
+                       (throw e))))
           pub (adopt-publication! definition (source-root srcf) (root))]
       (println (str "✓ " (if tmpl? "expanded" "adopted") " · lint clean → processes/"
                     pname ".edn"
