@@ -19,7 +19,8 @@
   schema a definition carries — a `:process/facts` entry, a `:malli`
   guard — compiles under tik.process/schema-registry, which holds
   malli's DATA schemas and none of the ones that can call a function;
-  `:schema/unsupported` is the reason a schema outside it earns.
+  `:schema/unsupported` is the reason a schema outside it earns, and
+  equally a schema whose `:re` matches ran past their fixed step budget.
 
   Vocabulary v2 — twelve operators: :fact :fact= :artifact :signed-by
   :stage-reached :elapsed-since :attested-within :different-person
@@ -68,7 +69,8 @@
   evaluation asks about the same (state, path) many times per sweep
   and per fixpoint, and conflict detection walks the DAG each time —
   the memo makes each pair cost one walk per EVALUATION, not one per
-  ask. Purely an evaluation-local cache: same inputs, same answer."
+  ask. Purely an evaluation-local cache: same inputs, same answer.
+  schema-answer keeps its answers in the same memo."
   [ctx path]
   (if-let [memo (:fact-memo ctx)]
     (or (get @memo path)
@@ -76,6 +78,30 @@
           (vswap! memo assoc path r)
           r))
     (red/fact-status (:state ctx) path)))
+
+(def ^:private schema-memo
+  "Marks the memo keys of schema-answer. An opaque object equals nothing
+  a definition can write, so no fact path reads a schema's answer."
+  #?(:clj (Object.) :cljs (js-obj)))
+
+(defn- schema-answer
+  "How `value` fares under `schema`, as {:holds true, false or
+  ::process/unsupported, :errors humanized when false}, through the ctx
+  memo when one rides along. `k` names the check within one evaluation,
+  where the value at a path and the fact map are fixed; a check can cost
+  a whole regex step budget, and every guard and sweep asks again."
+  [ctx k schema value]
+  (let [check #(let [holds (process/schema-holds? schema value)]
+                 (cond-> {:holds holds}
+                   (false? holds)
+                   (assoc :errors (process/schema-errors schema value))))
+        k [schema-memo k]]
+    (if-let [memo (:fact-memo ctx)]
+      (or (get @memo k)
+          (let [r (check)]
+            (vswap! memo assoc k r)
+            r))
+      (check))))
 
 (defn- unusable
   "The failure for a fact whose status `fs` is not :present, naming why:
@@ -102,13 +128,14 @@
       :present
       (if-not schema
         ok
-        (case (process/schema-holds? schema (:value fs))
-          true ok
-          ::process/unsupported (fail {:reason :schema/unsupported :path path
-                                       :schema schema})
-          (fail {:reason :fact/invalid :path path :value (:value fs)
-                 :schema schema
-                 :errors (process/schema-errors schema (:value fs))}))))))
+        (let [{:keys [holds errors]}
+              (schema-answer ctx [:fact path] schema (:value fs))]
+          (case holds
+            true ok
+            ::process/unsupported (fail {:reason :schema/unsupported :path path
+                                         :schema schema})
+            (fail {:reason :fact/invalid :path path :value (:value fs)
+                   :schema schema :errors errors})))))))
 
 (defn- eval-artifact
   "A RAW STRING prefix, not a path prefix: \"review\" accepts
@@ -151,13 +178,16 @@
       ok
       (fail {:reason :time/not-elapsed :since ref :duration dur-str :due due}))))
 
-(defn- eval-malli [[_ schema] {:keys [state]}]
-  (let [facts (fact-map state)]
-    (case (process/schema-holds? schema facts)
+(defn- eval-malli [[_ schema] {:keys [state] :as ctx}]
+  ;; keyed on the printed schema: a list equals the same vector, but only
+  ;; the vector compiles
+  (let [{:keys [holds errors]}
+        (schema-answer ctx [:malli (pr-str schema)] schema (fact-map state))]
+    (case holds
       true ok
       ::process/unsupported (fail {:reason :schema/unsupported :schema schema})
       (fail {:reason :schema/unsatisfied :schema schema
-             :errors (process/schema-errors schema facts)}))))
+             :errors errors}))))
 
 (defn- eval-fact=
   "Present AND equal, with exactly one reason per failure mode: absent

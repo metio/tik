@@ -2,7 +2,9 @@
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.process-test
   (:require [clojure.edn :as edn]
+            [clojure.string]
             [clojure.test :refer [deftest is testing]]
+            [malli.core :as m]
             [tik.lint :as lint]
             [tik.process :as process]))
 
@@ -322,3 +324,69 @@
            (->> (errors p)
                 (keep #(re-find #"guard \[:artifact (:\w)\] needs a string prefix" (:msg %)))
                 (map second))))))
+
+;; ------------------------------------------------- a regex runs under a bound
+
+(def ^:private backtracking [:re "^(.*a){12}$"])
+(def ^:private backtracking-value (str (clojure.string/join (repeat 40 \a)) "!"))
+
+(defmacro ^:private within-ms
+  "The value of `body`, asserting it took at most `ms` milliseconds; a
+  regression then fails slowly rather than hanging the suite."
+  [ms body]
+  `(let [t# (System/nanoTime)
+         v# ~body]
+     (is (< (/ (- (System/nanoTime) t#) 1e6) ~ms) "answered within the bound")
+     v#))
+
+(deftest a_backtracking_regex_answers_unsupported_rather_than_running_on
+  (is (= :tik.process/unsupported
+         (within-ms 10000 (process/schema-holds? backtracking backtracking-value))))
+  (is (nil? (within-ms 10000 (process/schema-errors backtracking backtracking-value))))
+  (testing "the exhausted bound crosses every composite around it"
+    (is (= :tik.process/unsupported
+           (within-ms 10000 (process/schema-holds? [:or backtracking :string]
+                                                   backtracking-value))))
+    (is (= :tik.process/unsupported
+           (within-ms 10000 (process/schema-holds? [:map-of :keyword backtracking]
+                                                   {:k backtracking-value}))))))
+
+(deftest the_matches_of_one_check_share_one_budget
+  ;; each element alone stays under the budget, so only a shared count
+  ;; stops the list before it has cost one budget per element
+  (let [schema [:vector [:or backtracking :string]]
+        value (vec (repeat 20 (str (clojure.string/join (repeat 17 \a)) "!")))]
+    (is (false? (process/schema-holds? backtracking (first value))))
+    (testing "and no spending carries over to the next check"
+      (dotimes [_ 2]
+        (is (= :tik.process/unsupported
+               (within-ms 10000 (process/schema-holds? schema value)))))
+      (is (true? (process/schema-holds? [:re "^x$"] "x"))))))
+
+(deftest a_check_on_an_interrupted_thread_throws_rather_than_answers
+  (doseq [check [process/schema-holds? process/schema-errors]]
+    (is (= :tik.process/cancelled
+           (try (.interrupt (Thread/currentThread))
+                (check [:or backtracking :string] backtracking-value)
+                (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))
+                (finally (Thread/interrupted)))))))
+
+(deftest an_ordinary_regex_answers_as_malli_does
+  (doseq [[pattern values] {"^[0-9a-f]{7,40}$" ["25d4522" "xyz" "" "25D4522"]
+                            "^sha256-[0-9a-f]{64}$" [(str "sha256-" (clojure.string/join (repeat 64 \a))) "sha256-"]
+                            "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                            ["38c618fe-15c0-42f2-875b-eebf7b89c55a" "38c618fe"]
+                            "^\\d{4}-\\d{2}-\\d{2}$" ["2026-12-22" "2026-1-2"]
+                            "b" ["abc" "xyz"]}
+          v values]
+    (is (= (m/validate [:re pattern] v) (process/schema-holds? [:re pattern] v))
+        (str pattern " on " (pr-str v))))
+  (is (= ["should match regex"] (process/schema-errors [:re "^x$"] "y")))
+  (is (= [:re "^x$"] (m/form (m/schema [:re "^x$"] {:registry process/schema-registry}))))
+  (testing "a value that is not a string does not match"
+    (is (false? (process/schema-holds? [:re "x"] 3))))
+  (testing "a malformed :re does not compile"
+    (doseq [s [[:re :kw] [:re] [:re "a" "b"] [:re "("]]]
+      (is (= :tik.process/unsupported (process/schema-holds? s "a")) (pr-str s))))
+  (is (true? (process/schema-compiles? [:re "^x$"])))
+  (is (false? (process/schema-compiles? #"x"))))
