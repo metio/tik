@@ -91,7 +91,9 @@ tik-server notify watch --store metio --where "fact:request.from=infra.run"
 Each line is one JSON hint naming the store, the ticket, its title, the
 stages it left and entered, and the actor of the event that moved it. A
 hint holds no fact values and is never evidence: Claude re-derives with
-`tik status` before acting on it.
+`tik status` before acting on it. A write lands its event before its
+signature, so a `waits for a signature` line in the notifier's log is a
+write in progress, not a failure: the hint follows once the signature lands.
 
 A wait on a fact that moves without moving a stage, such as a pull request
 leaving the merge queue, names the fact with `--facts`:

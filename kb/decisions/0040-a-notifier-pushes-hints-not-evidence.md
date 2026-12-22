@@ -45,7 +45,10 @@ and re-derives with `tik status` before acting.
    - the whole verify ladder over the ticket passes: L0 integrity, the
      DAG, every signature present, and the signature policy.
 
-   A ticket that fails sends nothing and logs why. Its cursor entry
+   A ticket that fails sends nothing and logs why. A new ticket whose
+   create event has no signature sidecar yet logs that it waits for
+   one, sends nothing, and is derived again when the sidecar's arrival
+   moves its fingerprint. Its cursor entry
    keeps the last verified stages, so the next verified change diffs
    against stages that were verified. Taking stage changes from a
    stream of incoming events was declined, because it would believe an
