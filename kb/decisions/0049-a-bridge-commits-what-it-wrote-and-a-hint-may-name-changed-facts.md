@@ -58,6 +58,13 @@ its sweep, exactly the files it wrote, under the store's flock, and with
    they do not, so `flock` stays the lock wherever it is installed. Threads
    of one process take turns before taking the file lock, which the JVM
    grants a process only once.
+   Amended on 2026-12-22 under ticket 0380cf64 of the metio store: the
+   holder runs `sh -c 'echo locked; while kill -0 "$1"; do sleep 1; done'`
+   with the bridge's own pid as `$1`, and ends within about two seconds
+   of the bridge ending. The death of the bridge did not end `sleep`,
+   which outlived a SIGKILL, OOM kill or halt for up to a day and kept
+   every later commit waiting for the lock. The bridge's pid is passed
+   because `$PPID` of the holder is `flock`, which outlives the bridge.
 3. **Nothing is lost, nothing blocks.** A lock not free in time, or a
    branch other than `:branch`, defers the commit; the paths go to a
    pending list beside the bridge cursors, outside the store, and the

@@ -17,9 +17,10 @@
   Everything runs under the store's lock on a file in the git directory,
   the one the store's own scripts take, so a bridge never races an
   agent's commit, fetch or rebase. Where the `flock` program exists the
-  lock is an flock(2) held by it; elsewhere, as on macOS, it is an
-  exclusive file lock this process holds itself (`store-lock`). A lock that is not free within
-  the timeout, a branch other than the configured one, or a working tree
+  lock is an flock(2) held by a child that ends with tik; elsewhere, as
+  on macOS, it is an exclusive file lock this process holds itself
+  (`store-lock`). Either lock ends with tik, however it ends. A lock that
+  is not free within the timeout, a branch other than the configured one, or a working tree
   with tracked changes defers the step and loses nothing: the files stay
   on disk, their paths stay pending, and a commit that could not be
   pushed waits on the branch for the next run."
@@ -31,6 +32,7 @@
             [tik.commit-plan :as plan]
             [tik.store.protocol :as store])
   (:import (java.io File IOException)
+           (java.lang ProcessHandle)
            (java.nio.channels FileChannel)
            (java.nio.file OpenOption StandardOpenOption)))
 
@@ -111,6 +113,14 @@
   [why]
   (throw (ex-info "lock unavailable" {::unavailable why})))
 
+(def ^:private holder-script
+  "The command flock runs while it holds the lock: it prints `locked`, then
+  waits as long as the process whose pid is its first argument lives. That
+  pid is this process, never $PPID, which is flock. So the lock ends
+  within about two seconds of this process ending, however it ends, a
+  SIGKILL among them, and at once when the holder is closed."
+  "echo locked; while kill -0 \"$1\" 2>/dev/null; do sleep 1; done")
+
 (defn flock-lock
   "A lock function over the file `lock-file`, held as flock(2) by the
   `flock` program for as long as the thunk it is given runs, so it
@@ -118,12 +128,14 @@
   `flock`. A JVM file lock would not: on Linux it is an fcntl lock, which
   flock(2) does not see. Returns the thunk's value, or
   {::unavailable reason} when the lock is not free within `timeout-s`
-  seconds or `flock` cannot run. The holder is a child process that
-  sleeps; closing it, or this process ending, releases the lock."
-  [^File lock-file timeout-s runner]
+  seconds or `program`, the flock program, cannot run. The holder is a
+  child process that watches this one (`holder-script`): closing it
+  releases the lock at once, and this process ending, however it ends,
+  releases it within about two seconds."
+  [^File lock-file timeout-s runner program]
   (fn [thunk]
-    (let [h (proc/start ["flock" "--exclusive" "--timeout" (str timeout-s) (str lock-file)
-                         "sh" "-c" "echo locked && exec sleep 86400"]
+    (let [h (proc/start [program "--exclusive" "--timeout" (str timeout-s) (str lock-file)
+                         "sh" "-c" holder-script "sh" (str (.pid (ProcessHandle/current)))]
                         (cond-> {} runner (assoc :runner runner)))]
       (try
         (proc/wait-ready h {:pattern #"locked" :timeout-ms (* 1000 (+ 10 (long timeout-s)))
@@ -220,11 +232,11 @@
   "The lock function over the store's lock file `lock-file`: `flock-lock`
   when `flock`, the flock program `flock-program` found, is set, so the
   store's shell scripts are excluded on Linux, and `file-lock` when it
-  is nil. `runner` is the briko.process Runner the flock program runs
-  through."
+  is nil. `flock-lock` runs the program `flock` names, through
+  `runner`, the briko.process Runner."
   [^File lock-file timeout-s runner flock]
   (if flock
-    (flock-lock lock-file timeout-s runner)
+    (flock-lock lock-file timeout-s runner flock)
     (file-lock lock-file timeout-s)))
 
 (defn- with-lock

@@ -60,8 +60,10 @@ facts without anybody committing them by hand:
   `flock .git/<name>`. Where it is not, as on macOS, the bridge holds a
   file lock itself; macOS makes flock(2) and that lock exclude each
   other, so a script holding `.git/<name>` through flock(2) is still
-  waited for. Either lock ends with the process that holds it, so a lock
-  file left behind by a process that died blocks nobody.
+  waited for. Either lock ends with the bridge: the file lock at once,
+  and the flock(2) holder, which watches the bridge's process, within
+  about two seconds, even after a SIGKILL. A lock file left behind by a
+  process that died blocks nobody.
 - With `:push true` the bridge fetches, rebases onto the remote branch
   and pushes whenever the branch holds commits the remote lacks. A
   working tree with tracked changes that are not the bridge's defers the
