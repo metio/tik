@@ -12,7 +12,8 @@
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.harness :as h]
-            [tik.store.file :as fstore])
+            [tik.store.file :as fstore]
+            [tik.store.lock :as lock])
   (:import (java.io File)))
 
 (use-fixtures :each (fn [f] (reset! core/cache-state {}) (f) (reset! core/cache-state {})))
@@ -137,3 +138,21 @@
       (is (= 1 reads) "a legacy pack name carries no hash, so the index names it")
       (is (string? fp))
       (is (shows? (ls root) done "done") "the legacy pack still derives"))))
+
+(deftest pack-skips-a-ticket-whose-lock-is-held
+  (let [{:keys [root done]} (packed-store!)
+        held (promise)
+        release (promise)
+        holder (future (lock/locked (fstore/ticket-lock-file root done) 0
+                                    #(throw (ex-info "the test could not take the lock" {}))
+                                    (fn [] (deliver held true) @release)))]
+    (is (deref held 10000 false))
+    (try
+      (let [r (run root "pack" done)]
+        (is (= 1 (:exit r)) "a ticket named on the command line fails")
+        (is (str/includes? (:err r) "skipped: another pack or quarantine holds its lock")))
+      (let [r (run root "pack")]
+        (is (zero? (:exit r)) (:err r))
+        (is (str/includes? (:out r) "skipped: another pack or quarantine holds its lock"))
+        (is (str/includes? (:out r) "1 ticket(s) skipped")))
+      (finally (deliver release true) @holder))))

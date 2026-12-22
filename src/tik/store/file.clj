@@ -12,22 +12,34 @@
   beside its name, forced to disk, renamed into place and its directory
   forced, so a reader sees the old file or the new one and a crash never
   loses a write the store reported. The writing steps go through a
-  briko.fs FileOps, the real one unless a test hands the store a fake."
+  briko.fs FileOps, the real one unless a test hands the store a fake.
+
+  Packing and quarantining a ticket rewrite its directory, and they
+  serialize under the ticket's lock in <root>/.locks (ADR 0063). They
+  install a pack, then rename its index into place, then delete loose
+  files, then delete superseded packs. Readers never take the lock and
+  read in the opposite order: loose files first, the index after. A
+  loose file that vanished after the listing is in the later index, and
+  a pack that vanished after its index was read is read once more
+  through the index that replaced it."
   (:require [briko.edn :as edn]
             [briko.fs :as bfs]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
+            [tik.store.lock :as lock]
             [tik.store.protocol :as p])
   (:import (java.io File)
-           (java.nio.file Files)))
+           (java.nio.file Files NoSuchFileException)))
 
 (defn- file-bytes
-  "The raw bytes of a file, or nil if absent — no charset round-trip, so
-  the bytes returned are exactly the bytes stored (ADR 0007), matching
-  the SQLite backend's raw BLOB."
+  "The raw bytes of a file, or nil if absent, also when it vanished while
+  being read — no charset round-trip, so the bytes returned are exactly
+  the bytes stored (ADR 0007), matching the SQLite backend's raw BLOB."
   ^bytes [^File f]
-  (when (.isFile f) (Files/readAllBytes (.toPath f))))
+  (when (.isFile f)
+    (try (Files/readAllBytes (.toPath f))
+         (catch NoSuchFileException _ nil))))
 
 (defn parse-event
   "The one byte->event parse every backend shares: stored text -> event
@@ -52,11 +64,25 @@
 
 (defn read-event
   "One loose event file: the id IS the filename and is attached on read;
-  `verify` recomputes it from the bytes."
+  `verify` recomputes it from the bytes. An absent file is an ex-info
+  with :reason :event/missing."
   [^File f]
-  (parse-event (String. (file-bytes f) "UTF-8")
-               (str/replace (.getName f) #"\.edn$" "")
-               {:file (str f)}))
+  (let [b (file-bytes f)]
+    (when-not b
+      (throw (ex-info "the event file is missing" {:reason :event/missing :file (str f)})))
+    (parse-event (String. b "UTF-8")
+                 (str/replace (.getName f) #"\.edn$" "")
+                 {:file (str f)})))
+
+(defn- read-loose-event
+  "The event in the loose file `f`, or nil when it vanished after the
+  listing that named it, which only a pack moving it does: the index a
+  reader reads after its listing holds it."
+  [^File f]
+  (when-let [b (file-bytes f)]
+    (parse-event (String. b "UTF-8")
+                 (str/replace (.getName f) #"\.edn$" "")
+                 {:file (str f)})))
 
 (defn- write-atomically!
   "Write `bytes` to `dest` whole through briko.fs/atomic-write!, its
@@ -211,6 +237,16 @@
   ^File [root ticket-id]
   (io/file root "tickets" (str ticket-id) "events"))
 
+(defn ticket-lock-file
+  "The lock file that packing and quarantining ticket `ticket-id` of the
+  file store at `root` hold: .locks/<id>.lock, outside tickets/, since
+  listings, exports, verify and the derivation cache read the ticket's
+  tree. Makes the .locks directory; the file stays empty and in place."
+  ^File [root ticket-id]
+  (let [f (io/file root ".locks" (str (check-ticket-id! ticket-id) ".lock"))]
+    (.mkdirs (.getParentFile f))
+    f))
+
 (defn- pack-index-file
   "The pack index of the events directory `dir`."
   ^File [^File dir] (io/file dir "events.pack.idx"))
@@ -240,17 +276,45 @@
 
 (defn read-pack-index
   "The pack's table of contents: {:entries [{:id :offset :length}]}.
-  nil when the directory holds no pack."
+  nil when the directory holds no pack, also when the index vanished
+  while being read."
   [^File dir]
   (let [idx (pack-index-file dir)]
     (when (.isFile idx)
-      ;; through the guarded parse, so a hostile index with pathological
-      ;; nesting is an ex-info here, not a reader stack overflow
-      (try (canonical/parse (slurp idx))
-           (catch Exception e
-             (throw (ex-info "unreadable pack index"
-                             {:reason :pack/unreadable :file (str idx)}
-                             e)))))))
+      (when-let [b (try (Files/readAllBytes (.toPath idx))
+                        (catch NoSuchFileException _ nil)
+                        (catch Exception e
+                          (throw (ex-info "unreadable pack index"
+                                          {:reason :pack/unreadable :file (str idx)}
+                                          e))))]
+        ;; through the guarded parse, so a hostile index with pathological
+        ;; nesting is an ex-info here, not a reader stack overflow
+        (try (canonical/parse (String. ^bytes b "UTF-8"))
+             (catch Exception e
+               (throw (ex-info "unreadable pack index"
+                               {:reason :pack/unreadable :file (str idx)}
+                               e))))))))
+
+(defn- with-current-pack
+  "(f index) over the pack index of `dir`, nil when there is none. When
+  `f` finds the pack unreadable (:pack/unreadable) and the index read
+  again names another pack, a repack replaced it after the read, and `f`
+  runs again over the new index. Every new run follows a finished repack,
+  so the reads end once the ticket's packing pauses; a failure over an
+  index that did not move stands."
+  [^File dir f]
+  (loop [index (read-pack-index dir)]
+    (let [r (try {:value (f index)}
+                 (catch clojure.lang.ExceptionInfo e
+                   (if (= :pack/unreadable (:reason (ex-data e)))
+                     (let [again (read-pack-index dir)]
+                       (if (= (:pack again) (:pack index))
+                         (throw e)
+                         {:again again}))
+                     (throw e))))]
+      (if (contains? r :value)
+        (:value r)
+        (recur (:again r))))))
 
 (defn pack-slice
   "The exact hashed byte region of one packed event, checked against its
@@ -280,13 +344,27 @@
 (defn- read-packed-events
   "The events the pack in `dir` holds, parsed from their slices; none without a pack."
   [^File dir]
-  (if-let [{:keys [entries] :as index} (read-pack-index dir)]
-    (mapv (fn [{:keys [id] :as entry}]
-            (parse-event (String. ^bytes (pack-slice dir index entry) "UTF-8")
-                         id
-                         {:file (str (pack-file-of dir index)) :id id}))
-          entries)
-    []))
+  (with-current-pack
+    dir
+    (fn [{:keys [entries] :as index}]
+      (if index
+        (mapv (fn [{:keys [id] :as entry}]
+                (parse-event (String. ^bytes (pack-slice dir index entry) "UTF-8")
+                             id
+                             {:file (str (pack-file-of dir index)) :id id}))
+              entries)
+        []))))
+
+(defn- loose-event-files
+  "The loose event files the listing of `dir` names."
+  [^File dir]
+  (when (.isDirectory dir)
+    (filter (fn [^File f]
+              (and (.isFile f)
+                   (str/ends-with? (.getName f) ".edn")))
+            (.listFiles dir))))
+
+(declare pack-held!)
 
 (defn pack!
   "Consolidate a ticket's loose event files into events.pack + index:
@@ -301,57 +379,73 @@
   takes :ops, the briko.fs FileOps the files are written through, and
   :exclude, a set of event ids the new pack leaves out; when that leaves
   no event, the pack and its index are removed. Only `quarantine-files!`
-  excludes, after it has kept a copy of each excluded event."
+  excludes, after it has kept a copy of each excluded event.
+
+  The whole run holds the ticket's lock (`ticket-lock-file`), so two runs,
+  or a run and a quarantine, never interleave. `opts` takes :wait-ms, how
+  long to wait for the lock (0 when absent); a lock still held then is an
+  ex-info with :reason :store/busy, and nothing is touched. A lock file
+  that cannot be opened is an ex-info with :reason :store/lock-failed."
   ([root ticket-id] (pack! root ticket-id nil))
-  ([root ticket-id {:keys [ops exclude]}]
-   (let [dir (ticket-dir root ticket-id)
-         packed (read-packed-events dir)
-         loose-files (when (.isDirectory dir)
-                       (filter (fn [^File f]
-                                 (and (.isFile f)
-                                      (str/ends-with? (.getName f) ".edn")))
-                               (.listFiles dir)))
-         loose (mapv read-event loose-files)
-         events (sort-by :event/id
-                         (remove #(contains? exclude (:event/id %))
-                                 (vals (into {}
-                                             (map (juxt :event/id identity))
-                                             (concat packed loose)))))]
-     (when (and (empty? events) (seq exclude))
-       (doseq [^File f loose-files] (.delete f))
-       (doseq [^File f (pack-files dir)] (.delete f))
-       (.delete (pack-index-file dir)))
-     (when (seq events)
-       (let [chunks (mapv #(.getBytes ^String
-                            (canonical/emit (dissoc % :event/id))
-                                      "UTF-8")
-                          events)
-             entries (loop [es events cs chunks off 0 acc []]
-                       (if (empty? es)
-                         acc
-                         (recur (rest es) (rest cs)
-                                (+ off (alength ^bytes (first cs)))
-                                (conj acc {:id (:event/id (first es))
-                                           :offset off
-                                           :length (alength
-                                                    ^bytes (first cs))}))))
-             ^bytes joined (byte-array (mapcat seq chunks))
-             address (canonical/address-of-bytes joined)
-             current (named-pack-file dir address)]
+  ([root ticket-id opts]
+   (let [lf (ticket-lock-file root ticket-id)]
+     (lock/locked lf (or (:wait-ms opts) 0)
+                  #(throw (ex-info "another pack or quarantine of this ticket holds its lock"
+                                   {:reason :store/busy :ticket (str ticket-id) :lock (str lf)}))
+                  #(pack-held! root ticket-id opts)))))
+
+(defn- pack-held!
+  "`pack!` for a caller that holds the ticket's lock; never locks again."
+  [root ticket-id {:keys [ops exclude]}]
+  (let [dir (ticket-dir root ticket-id)
+        ;; under the lock only append! changes the directory, and it only
+        ;; adds files: a listed file missing here was removed outside tik,
+        ;; and read-event fails the pack before it writes anything
+        loose-files (loose-event-files dir)
+        loose (mapv read-event loose-files)
+        packed (read-packed-events dir)
+        events (sort-by :event/id
+                        (remove #(contains? exclude (:event/id %))
+                                (vals (into {}
+                                            (map (juxt :event/id identity))
+                                            (concat packed loose)))))]
+    (when (and (empty? events) (seq exclude))
+      ;; the index leaves first, so a reader sees the old index over an
+      ;; intact pack or no index at all
+      (.delete (pack-index-file dir))
+      (doseq [^File f (pack-files dir)] (.delete f))
+      (doseq [^File f loose-files] (.delete f)))
+    (when (seq events)
+      (let [chunks (mapv #(.getBytes ^String
+                           (canonical/emit (dissoc % :event/id))
+                                     "UTF-8")
+                         events)
+            entries (loop [es events cs chunks off 0 acc []]
+                      (if (empty? es)
+                        acc
+                        (recur (rest es) (rest cs)
+                               (+ off (alength ^bytes (first cs)))
+                               (conj acc {:id (:event/id (first es))
+                                          :offset off
+                                          :length (alength
+                                                   ^bytes (first cs))}))))
+            ^bytes joined (byte-array (mapcat seq chunks))
+            address (canonical/address-of-bytes joined)
+            current (named-pack-file dir address)]
         ;; packing is all-or-nothing. The new pack lands under its own
         ;; content address beside the old one, so the index in place
         ;; keeps describing intact bytes until the new index replaces it
         ;; atomically; a write that does not happen throws before
         ;; anything is deleted
-         (write-atomically! current joined ops)
-         (write-atomically! (pack-index-file dir)
-                            (.getBytes ^String (edn/write-string {:pack address :entries entries}) "UTF-8")
-                            ops)
+        (write-atomically! current joined ops)
+        (write-atomically! (pack-index-file dir)
+                           (.getBytes ^String (edn/write-string {:pack address :entries entries}) "UTF-8")
+                           ops)
         ;; loose files and superseded packs leave only once the pack
         ;; AND its index are durable
-         (doseq [^File f loose-files] (.delete f))
-         (doseq [^File f (pack-files dir) :when (not= f current)] (.delete f))
-         {:packed (count events) :pack address})))))
+        (doseq [^File f loose-files] (.delete f))
+        (doseq [^File f (pack-files dir) :when (not= f current)] (.delete f))
+        {:packed (count events) :pack address}))))
 
 (defn- create-once!
   "Create `f` holding `b` through briko.fs/atomic-create!, which links the
@@ -386,22 +480,42 @@
 
 (declare sidecar-file-name? file-names)
 
+(def ^:private quarantine-wait-ms
+  "How long a quarantine waits for a pack of the same ticket: one takes
+  milliseconds to seconds."
+  30000)
+
+(declare quarantine-held!)
+
 (defn- quarantine-files!
   "p/quarantine! for the file store at `root`. Each event and each of its
   sidecars is first created in the quarantine with the store's bytes and
   checked there, and only then leaves the ticket's directory: a packed
   event by a new pack without it, a loose one and every sidecar by
   deletion. A run cut short leaves copies in both places, and the next
-  run finishes the move."
+  run finishes the move. The whole run holds the ticket's lock, so no pack
+  folds a loose event back in between the copy and the deletion; it waits
+  up to `quarantine-wait-ms` for the lock and then fails with
+  :store/busy."
+  [root ops ticket-id event-ids read-bytes]
+  (let [lf (ticket-lock-file root ticket-id)]
+    (lock/locked lf quarantine-wait-ms
+                 #(throw (ex-info "another pack or quarantine of this ticket holds its lock"
+                                  {:reason :store/busy :ticket (str ticket-id) :lock (str lf)}))
+                 #(quarantine-held! root ops ticket-id event-ids read-bytes))))
+
+(defn- quarantine-held!
+  "`quarantine-files!` for a caller that holds the ticket's lock."
   [root ops ticket-id event-ids read-bytes]
   (let [dir (ticket-dir root ticket-id)
+        names (file-names dir)
         packed (set (map :id (:entries (read-pack-index dir))))
         held (into packed (keep #(when (str/ends-with? % ".edn") (subs % 0 (- (count %) 4))))
-                   (file-names dir))
+                   names)
         ids (into (sorted-set) (filter held) event-ids)
         qdir (quarantine-dir root ticket-id)
         sidecars (filter #(and (sidecar-file-name? %) (contains? ids (p/sidecar-target %)))
-                         (file-names dir))]
+                         names)]
     (when (seq ids)
       (.mkdirs qdir)
       (doseq [id ids
@@ -417,7 +531,7 @@
         (when-not (java.util.Arrays/equals ^bytes b ^bytes (file-bytes f))
           (write-atomically! f b ops)))
       (when (seq (filter packed ids))
-        (pack! root ticket-id {:ops ops :exclude ids}))
+        (pack-held! root ticket-id {:ops ops :exclude ids}))
       (doseq [id ids] (.delete (io/file dir (str id ".edn"))))
       (doseq [n sidecars] (.delete (io/file dir n))))
     (vec ids)))
@@ -521,11 +635,9 @@
         ;; the claim, never the claim (ADR 0007). Packed and loose
         ;; events merge — loose wins ties (it cannot actually differ:
         ;; same id means same bytes)
-        (let [loose (mapv read-event
-                          (filter (fn [^File f]
-                                    (and (.isFile f)
-                                         (str/ends-with? (.getName f) ".edn")))
-                                  (.listFiles dir)))
+        ;; loose files before the index, the reverse of a pack's write
+        ;; order: a file that vanished after the listing is in the index
+        (let [loose (into [] (keep read-loose-event) (loose-event-files dir))
               loose-ids (into #{} (map :event/id) loose)]
           (into loose
                 (remove #(contains? loose-ids (:event/id %))
@@ -545,13 +657,14 @@
     ;; <id>.edn after folding it into events.pack, so a packed event's
     ;; bytes must come from its pack slice — else verify/sign/witness see
     ;; nil for a still-present event.
-    (let [dir (ticket-dir root ticket-id)
-          loose (io/file dir (str event-id ".edn"))]
-      (if (.isFile loose)
-        (file-bytes loose)
-        (some->> (:entries (read-pack-index dir))
-                 (some #(when (= event-id (:id %)) %))
-                 (pack-slice dir)))))
+    (let [dir (ticket-dir root ticket-id)]
+      (or (file-bytes (io/file dir (str event-id ".edn")))
+          (with-current-pack
+            dir
+            (fn [index]
+              (some->> (:entries index)
+                       (some #(when (= event-id (:id %)) %))
+                       (pack-slice dir index)))))))
   (put-sidecar! [this ticket-id name bytes]
     ;; a sidecar lives beside the event it endorses, so sha256sum(<id>.edn)
     ;; stays auditable with the .csig./.sig./.pqsig./.witness./.pqwitness./.cwitness. file
@@ -655,14 +768,16 @@
   (if (instance? FileStore (p/backing-store s))
     (let [dir (ticket-dir (:root (p/backing-store s)) ticket-id)]
       (if (.isDirectory dir)
-        (into (read-packed-events dir)
-              (keep (fn [^File f]
-                      (when (str/ends-with? (.getName f) ".edn")
-                        (when-let [text (loose-text f)]
-                          (when (str/includes? text create-marker)
-                            (parse-event text
-                                         (str/replace (.getName f) #"\.edn$" "")
-                                         {:file (str f)}))))))
-              (.listFiles dir))
+        ;; loose files before the index, as `events` reads them
+        (let [loose (into []
+                          (keep (fn [^File f]
+                                  (when (str/ends-with? (.getName f) ".edn")
+                                    (when-let [text (loose-text f)]
+                                      (when (str/includes? text create-marker)
+                                        (parse-event text
+                                                     (str/replace (.getName f) #"\.edn$" "")
+                                                     {:file (str f)}))))))
+                          (.listFiles dir))]
+          (into (read-packed-events dir) loose))
         []))
     (p/events s ticket-id)))

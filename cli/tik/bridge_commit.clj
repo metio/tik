@@ -29,10 +29,9 @@
             [clojure.string :as str]
             [tik.bridge-cursor :as cursor]
             [tik.commit-plan :as plan]
+            [tik.store.lock :as lock]
             [tik.store.protocol :as store])
-  (:import (java.io File IOException)
-           (java.nio.channels FileChannel)
-           (java.nio.file OpenOption StandardOpenOption)))
+  (:import (java.io File)))
 
 ;; ------------------------------------------------------------ recording
 
@@ -134,77 +133,32 @@
                              timeout-s " s (" (ex-message e) ")"))))
       (try (thunk) (finally (proc/close h))))))
 
-(defonce ^{:private true
-           :doc "The canonical paths of the lock files a thread of this
-  process holds through `file-lock`. The operating system's lock belongs
-  to the process, and the JVM refuses a second lock on a file the
-  process already holds, so threads take turns here first."}
-  claimed
-  (atom #{}))
-
-(defn- claim!
-  "Whether this call claimed `path` for its thread; false while another
-  thread of the process holds it."
-  [path]
-  (let [[before _] (swap-vals! claimed conj path)]
-    (not (contains? before path))))
-
-(defn- try-file-lock
-  "An open channel on `f` holding an exclusive lock over the whole file,
-  or nil when another process holds a lock on it. Closing the channel
-  releases the lock, and so does this process ending, however it ends.
-  Creates `f` when it is missing; its contents are never touched."
-  ^FileChannel [^File f]
-  (let [ch (FileChannel/open (.toPath f)
-                             ^"[Ljava.nio.file.OpenOption;"
-                             (into-array OpenOption [StandardOpenOption/CREATE
-                                                     StandardOpenOption/WRITE]))]
-    (try
-      (if (.tryLock ch)
-        ch
-        (do (.close ch) nil))
-      (catch Throwable t
-        (.close ch)
-        (throw t)))))
-
 (defn file-lock
   "A lock function over the file `lock-file`, held by this process as an
   exclusive lock on the whole file for as long as the thunk it is given
-  runs, so it excludes every other process taking the same lock this
-  way, and the threads of this one. The operating system releases it
-  when this process ends, however it ends, so a lock file left behind
-  by a process that died holds nothing. On macOS it also excludes
-  flock(2) holders, since there both calls take the same lock; on Linux
-  it does not, which is why `store-lock` prefers `flock-lock` where the
-  `flock` program exists. Returns the thunk's value, or
-  {::unavailable reason} when the lock is not free within `timeout-s`
-  seconds or the file cannot be opened."
+  runs (tik.store.lock/locked), so it excludes every other process taking
+  the same lock this way, and the threads of this one. The operating
+  system releases it when this process ends, however it ends, so a lock
+  file left behind by a process that died holds nothing. On macOS it
+  also excludes flock(2) holders, since there both calls take the same
+  lock; on Linux it does not, which is why `store-lock` prefers
+  `flock-lock` where the `flock` program exists. Returns the thunk's
+  value, or {::unavailable reason} when the lock is not free within
+  `timeout-s` seconds or the file cannot be opened."
   [^File lock-file timeout-s]
   (fn [thunk]
-    (let [f (.getAbsoluteFile lock-file)
-          path (try (.getCanonicalPath f)
-                    (catch IOException e
-                      (unavailable! (str "the lock " lock-file " cannot be resolved ("
-                                         (ex-message e) ")"))))
-          deadline (+ (System/currentTimeMillis) (* 1000 (long timeout-s)))
-          acquire (fn []
-                    (when (claim! path)
-                      (or (try (try-file-lock f)
-                               (catch Throwable t
-                                 (swap! claimed disj path)
-                                 (unavailable! (str "the lock " lock-file " cannot be taken ("
-                                                    (or (ex-message t) (.getName (class t))) ")"))))
-                          (do (swap! claimed disj path) nil))))
-          ch (loop []
-               (or (acquire)
-                   (if (< (System/currentTimeMillis) deadline)
-                     (do (Thread/sleep 50) (recur))
-                     (unavailable! (str "the lock " lock-file " was not free within "
-                                        timeout-s " s")))))]
-      (try (thunk)
-           (finally
-             (.close ^FileChannel ch)
-             (swap! claimed disj path))))))
+    (try
+      (lock/locked lock-file (* 1000 (long timeout-s))
+                   #(unavailable! (str "the lock " lock-file " was not free within "
+                                       timeout-s " s"))
+                   thunk)
+      (catch clojure.lang.ExceptionInfo e
+        (let [{:keys [reason kind]} (ex-data e)]
+          (if (= :store/lock-failed reason)
+            (let [c (ex-cause e)]
+              (unavailable! (str "the lock " lock-file " " kind " ("
+                                 (or (ex-message c) (.getName (class c))) ")")))
+            (throw e)))))))
 
 (defn flock-program
   "The `flock` program on the search path `path` (a PATH value), or nil

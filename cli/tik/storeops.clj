@@ -944,7 +944,10 @@
   event against its id — as a slice. Appends after packing land loose
   and merge on read; re-packing folds them in. Fewer inodes, fewer
   git objects, and the board fingerprints a packed ticket by the pack's
-  content-addressed name in the listing it reads anyway."
+  content-addressed name in the listing it reads anyway. Packing and
+  quarantine of a ticket exclude each other through .locks/<id>.lock;
+  the sweep skips a ticket whose lock is held and says so, and a given
+  id whose lock is held fails."
   [{:keys [pos]}]
   (when (db-path)
     (die "pack is for the file store — the SQLite backend is already one file"))
@@ -955,14 +958,26 @@
               (for [{:keys [id events process roles]} (all-ticket-ctx s)
                     :when (next-lens/settled? process events t roles)]
                 id))
-        packed (atom 0)]
+        packed (atom 0)
+        skipped (atom 0)]
     (doseq [id ids
-            :let [r (fstore/pack! (root) id)]
+            :let [r (try (fstore/pack! (root) id)
+                         (catch clojure.lang.ExceptionInfo e
+                           (if (= :store/busy (:reason (ex-data e)))
+                             (let [why (str (sid id) " skipped: another pack or quarantine holds its lock "
+                                            (:lock (ex-data e)))]
+                               (when (seq pos) (die why))
+                               (println why)
+                               (swap! skipped inc)
+                               nil)
+                             (throw e))))]
             :when r]
       (swap! packed inc)
       (println (str (sid id) " packed " (:packed r)
                     " event(s) -> " (shash (:pack r)) "…")))
     (println (str @packed " ticket(s) packed"))
+    (when (pos? @skipped)
+      (println (str @skipped " ticket(s) skipped")))
     (cache-flush!)))
 
 (defn cmd-gc

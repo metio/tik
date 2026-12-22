@@ -27,3 +27,4 @@ board.html
 /.derived-cache.edn
 /.verdict-cache
 /target-split/
+/.locks/

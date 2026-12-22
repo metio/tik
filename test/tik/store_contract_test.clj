@@ -457,3 +457,38 @@
                    (str "." sidecar ".briko-" (str/join (repeat 32 "a")) ".tmp"))
           "torn")
     (is (= [sidecar] (store/sidecar-names store tid)))))
+
+(deftest vanished-files-fail-well
+  (let [root (tmp "tik-vanished")
+        store (fstore/file-store root)
+        events (ge/ops->events [[:assert "seb" [:a] 1 10]])
+        tid (:event/ticket (first events))
+        dir (io/file root "tickets" (str tid) "events")]
+    (testing "read-event on a missing file"
+      (let [e (try (fstore/read-event (io/file dir "sha256-none.edn")) nil
+                   (catch clojure.lang.ExceptionInfo e e))]
+        (is (= :event/missing (:reason (ex-data e))))))
+    (testing "read-pack-index without an index"
+      (is (nil? (fstore/read-pack-index dir))))
+    (testing "a pack gone from under an index that names it stays a failure"
+      (doseq [e events] (store/append! store e))
+      (fstore/pack! root tid)
+      (let [index (fstore/read-pack-index dir)]
+        (.delete (fstore/pack-file-of dir index))
+        (let [e (try (store/events store tid) nil
+                     (catch clojure.lang.ExceptionInfo e e))]
+          (is (= :pack/unreadable (:reason (ex-data e)))))
+        (is (= index (fstore/read-pack-index dir)))))))
+
+(deftest the-ticket-lock-lives-outside-the-ticket
+  (let [root (tmp "tik-lock-place")
+        store (fstore/file-store root)
+        events (ge/ops->events [[:assert "seb" [:a] 1 10]])
+        tid (:event/ticket (first events))]
+    (doseq [e events] (store/append! store e))
+    (fstore/pack! root tid)
+    (is (.isFile (io/file root ".locks" (str tid ".lock"))))
+    (is (= (io/file root ".locks" (str tid ".lock")) (fstore/ticket-lock-file root tid)))
+    (is (not-any? #(str/ends-with? % ".lock")
+                  (map #(.getName ^java.io.File %)
+                       (.listFiles (io/file root "tickets" (str tid) "events")))))))
