@@ -127,7 +127,7 @@
         fresh-b (ticket 2)
         half (ticket 3 (assert-step [:category] :technical))
         {:keys [items]} (next-lens/inbox (map contribs [fresh-a fresh-b half]))
-        by-action (into {} (map (juxt :action identity)) items)]
+        by-action (into {} (map (juxt :action identity)) (remove :revises? items))]
     (testing "severity is missing on all three tickets and ranks first"
       (is (= [:set [:severity]] (:action (first items))))
       (is (= 3 (count (:unlocks (first items))))))
@@ -183,6 +183,8 @@
   ;; sound: every item's unlock corresponds to a frontier stage whose
   ;; explain block contains a reason this action satisfies.
   ;; complete: every actionable explain reason appears under some item.
+  ;; A re-signature (:revises?) is sound when it comes from a :revisable
+  ;; entry of its stage's block, and every such entry surfaces.
   (prop/for-all [events ge/gen-events
                  t ge/gen-now]
     (let [tid (:event/ticket (first events))
@@ -203,15 +205,27 @@
                                     nil)]
                           :when a]
                       [a stage]))
-          actual (set (for [{:keys [action unlocks]} items
+          revisable (set (for [{:keys [stage revisable]} blocks
+                               {:keys [path]} revisable]
+                           [[:set path] stage]))
+          actual (set (for [{:keys [action unlocks revises?]} items
+                            :when (not revises?)
                             u unlocks]
-                        [action (:stage u)]))]
+                        [action (:stage u)]))
+          revised (set (for [{:keys [action unlocks revises?]} items
+                             :when revises?
+                             u unlocks]
+                         [action (:stage u)]))
+          tier (juxt :escape? :revises? :overwrites?)]
       ;; :alternatives expands in the lens but not in `expected`, so the
       ;; lens may offer MORE (each branch of an :or); it must offer at
       ;; least everything directly actionable, and unlock counts are
       ;; ordered.
       (and (every? actual expected)
-           (apply >= (map #(count (:unlocks %)) items))))))
+           (= revisable revised)
+           (apply <= 0 (map #(if (:revises? %) 1 0) (remove :escape? items)))
+           (every? (fn [[_ in-tier]] (apply >= (map #(count (:unlocks %)) in-tier)))
+                   (group-by tier items))))))
 
 (defspec who-filter-is-monotone 40
   ;; filtering by actor only ever removes unlocks, never adds or invents
@@ -502,3 +516,18 @@
     (is (= #{:supervisor :bridge}
            (set (keep :role (filter #(= [:set path] (:action %))
                                     (:actions contrib))))))))
+
+(deftest a-re-signature-ranks-after-an-overwrite-and-a-plain-step
+  (let [tid #uuid "018f2f6e-7c1a-7000-8000-000000000099"
+        act (fn [path & {:as more}]
+              (merge {:ticket tid :stage :s :action [:set path] :who :anyone} more))
+        per [{:ticket tid :current #{} :stale-ms 0 :settled? false :waits-on [] :waiting []
+              :actions [(act [:c] :revises true :role :r :who #{"a"})
+                        (act [:b] :overwrites {[:b] 1})
+                        (act [:a])]}]
+        {:keys [items tickets]} (next-lens/inbox per)]
+    (is (= [[:set [:a]] [:set [:b]] [:set [:c]]] (mapv :action items)))
+    (is (= [false false true] (mapv (comp boolean :revises?) items)))
+    (is (= [:set [:c]] (:action (last (:owes (first tickets)))))
+        "a ticket's owed steps put the re-signature last")
+    (is (:revises? (last (:owes (first tickets)))))))

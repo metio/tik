@@ -8,7 +8,11 @@
 
   Derivation only: every item is a rendering of explain's structured
   reasons, so the soundness law is mechanical — an action appears here
-  iff some ticket's explain lists a reason it would satisfy. Reasons
+  iff some block of a ticket's explain lists a missing reason it would
+  satisfy or a :revisable entry it re-signs. A re-signature carries
+  :revises and ranks after every other step of its tier: it corrects a
+  fact a stage already counts, which is work only once the value is
+  wrong. Reasons
   that no actor can act on (time not elapsed, upstream stage not
   reached, must-not-hold) are WAITING, not actionable, and are counted
   rather than listed."
@@ -116,12 +120,7 @@
   "settled? over an already-derived reached set — the stage fixpoint is
   the expensive part, so a caller that holds one never re-derives it."
   [process reached]
-  (shape/process process)
-  (shape/plain-set :reached reached)
-  (boolean (some #(and (:stage/sticky? %)
-                       (contains? reached (:stage/id %))
-                       (empty? (stage/downstream process (:stage/id %))))
-                 (:process/stages process))))
+  (stage/settled? process reached))
 
 (defn settled?
   "Has this ticket reached a sticky terminal stage (a milestone with no
@@ -161,10 +160,23 @@
                     ;; both facts — carry that exclusion for the inbox filter
                      (= :role/same-person (:reason r))
                      (assoc :not-actor (:by r))
-                     hint (assoc :hint hint)))]
+                     hint (assoc :hint hint)))
+         revisions (for [{:keys [stage revisable hint]} blocks
+                         {:keys [path role by] :as e} revisable]
+                     (cond-> {:ticket ticket-id
+                              :stage stage
+                              :action [:set path]
+                              :who (if (contains? e :by)
+                                     #{by}
+                                     (role->who role roles))
+                              :role role
+                              :revises true}
+                       (:stage/escape? (stage-def process stage))
+                       (assoc :escape? true)
+                       hint (assoc :hint hint)))]
      {:ticket ticket-id
       :current (stage/current-stages process reached)
-      :actions (vec (distinct actions))
+      :actions (vec (distinct (concat actions revisions)))
      ;; attention debt: how long this ticket has sat untouched. Events
      ;; are points; the inbox uses the last one as "someone last looked
      ;; here" and lets silence accumulate weight.
@@ -300,17 +312,20 @@
 
 (defn- owed
   "The actions of one narrowed ticket as owed steps
-  [{:action :stage :hint? :overwrites?}], main-path steps before escape
-  hatches and, within each, the steps restricted to one of the roles
+  [{:action :stage :hint? :overwrites? :revises?}], main-path steps
+  before escape hatches, re-signatures after the other steps of each,
+  and within those the steps restricted to one of the roles
   `first-roles` first, each action once per stage."
   [actions first-roles]
   (vec (distinct
         (for [a (sort-by (juxt (comp boolean :escape?)
+                               (comp boolean :revises)
                                #(not (contains? first-roles (:role %))))
                          actions)]
           (cond-> (select-keys a [:action :stage :hint])
             (:escape? a) (assoc :escape? true)
-            (seq (:overwrites a)) (assoc :overwrites? true))))))
+            (seq (:overwrites a)) (assoc :overwrites? true)
+            (:revises a) (assoc :revises? true))))))
 
 (defn inbox
   "Group contributions from many tickets into the inbox, optionally
@@ -336,16 +351,17 @@
   Items are grouped by action and sorted by how many tickets each
   unlocks. Items that would replace a settled fact (see `overwrites`)
   carry :overwrites? and sort after every item that only adds evidence
-  within their tier.
+  within their tier. Items that re-sign a fact a stage already counts
+  (a :revisable entry of explain) carry :revises? and sort after those.
 
   Returns {:waiting-on [{:ticket :title? :roles #{} :stages [] :owes [step]}]
            :tickets [{:ticket :title? :current #{} :owes [step]}]
-           :items [{:action :who :overwrites? :escape?
+           :items [{:action :who :overwrites? :revises? :escape?
                     :unlocks [{:ticket :title? :stage :hint?
                                :overwrites {path value}?}]}]
            :waiting [{:ticket :stage :reason}]
            :settled <count of tickets hidden>},
-  where a step is {:action :stage :hint? :escape? :overwrites?}."
+  where a step is {:action :stage :hint? :escape? :overwrites? :revises?}."
   ([per-ticket] (inbox per-ticket nil nil))
   ([per-ticket actor] (inbox per-ticket actor nil))
   ([per-ticket actor opts]
@@ -389,12 +405,14 @@
          ;; an action that adds evidence on one ticket and replaces a
          ;; settled fact on another is two items, so neither reads as
          ;; the other
-         items (for [[[action overwrites? escape?] contribs]
+         items (for [[[action overwrites? revises? escape?] contribs]
                      (group-by (juxt :action (comp boolean :overwrites)
+                                     (comp boolean :revises)
                                      (comp boolean :escape?))
                                (mapcat :actions narrowed))]
                  {:action action
                   :overwrites? overwrites?
+                  :revises? revises?
                   :escape? escape?
                   ;; the quietest ticket this action unlocks — silence
                   ;; is debt, and debt breaks unlock-count ties
@@ -413,6 +431,7 @@
      {:waiting-on waiting-on
       :tickets tickets
       :items (vec (sort-by (juxt :escape?
+                                 :revises?
                                  :overwrites?
                                  #(- (count (:unlocks %)))
                                  #(- (:stale-ms %))

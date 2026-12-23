@@ -91,7 +91,9 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   a settled fact)` would replace a value already set (`replacing
   [:decision] = :accepted`), the branch the ticket did not take; it
   ranks after the forward steps of its section and is rarely the next
-  work. `--edn` returns the same tiers as `:waiting-on`, `:tickets` and
+  work. An item marked `(re-signs a held fact)` gives a new value to a
+  fact the role already signed, which a stage still to come reads (a
+  new head to review), and ranks after both. `--edn` returns the same tiers as `:waiting-on`, `:tickets` and
   `:items` (each item with `:escape?`). `tik ls --where waits-on=A` (or
   `waits-on=:role`) selects the waiting tickets, and `tik notify watch
   --where waits-on=A` wakes A when one arrives, whatever its process.
@@ -125,6 +127,10 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   stage headed `(unreachable)` mean waiting is pointless: an empty role,
   a negation over a sticky stage already reached, or a prerequisite that
   is itself dead. Fix the definition or the register — do not wait.
+  A line `↻ may revise fact <path> — by …` names a fact already signed
+  that the stage still reads through `[:signed-by]`: the actors it names
+  may record a new value (`--edn` carries them as `:revisable`), the
+  signer alone when a `[:different-person]` guard reads the path.
 - `tik status <id>` — derived stage, facts, links, what's next.
 - `tik retract <id> <k>` / `tik dispute <id> <k>` — withdraw or reject a
   fact; the stage **regresses by derivation** (no manual rollback). A
