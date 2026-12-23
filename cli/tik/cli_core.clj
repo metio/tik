@@ -1260,6 +1260,28 @@
    :links []
    :haystack (str/lower-case (str id " " (ex-message e)))})
 
+(defn selector-fields
+  "The fields of ticket `id`'s row that tik.select predicates read (its
+  ns names the shape), from the ticket's `ticket-ctx` and its reached
+  set. The one definition of them: the row a one-shot `--where` derives
+  and the warm record a server answers from both take them from here, so
+  a selector picks the same tickets on either."
+  [s id {:keys [events state process roles]} reached]
+  (let [facts (guard/fact-map state)
+        some-fact? (fn [status]
+                     (boolean (some #(= status (:status (red/fact-status state %)))
+                                    (keys (:facts state)))))
+        signed (signed-event-ids s id)]
+    {:facts facts
+     :process (:process state)
+     :actors (into #{} (map :event/actor) events)
+     :waits-on (next-lens/waits-on process reached roles)
+     :derived-from (into #{} (keep #(get-in % [:event/body :artifact/derived-from])) events)
+     :haystack (str/lower-case (str (display-title state) " " (pr-str facts)))
+     :disputed? (some-fact? :disputed)
+     :conflicted? (some-fact? :conflicted)
+     :unsigned? (boolean (some #(not (contains? signed (:event/id %))) events))}))
+
 (defn time-durations
   "Every duration a time guard of `process` names, parsed; nil when one
   does not parse, which makes a record uncacheable rather than guessed."

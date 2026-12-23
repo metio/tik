@@ -11,16 +11,14 @@
             [tik.args :refer [parse-value]]
             [tik.cli-core :refer [all-ticket-ctx cache-flush! die display-title
                                   link-facts link-lines now open-ticket-rows
-                                  resolve-id-soft signed-event-ids store-established?
+                                  resolve-id-soft selector-fields store-established?
                                   the-store ticket-ctx ticket-row]]
             [tik.derivation-cache :as dc]
             [tik.dupe :as dupe]
             [tik.explain :as explain]
-            [tik.guard :as guard]
             [tik.next :as next-lens]
             [tik.plan :as plan]
             [tik.process :as process]
-            [tik.reduce :as red]
             [tik.render :refer [emit-data paint-stage sid tint]]
             [tik.select :as select]
             [tik.stage :as stage]
@@ -214,35 +212,20 @@
 
 (defn selector-row
   "A ticket's row for both selection and listing: the display fields plus
-  every field a tik.select predicate reads (see that ns's row shape).
-  One fold per ticket — the slow path a `--where` selector takes."
-  [t {:keys [id events state process roles store]}]
+  every field a tik.select predicate reads (core/selector-fields).
+  One fold per ticket — the slow path a one-shot `--where` takes."
+  [t {:keys [id events state process roles store] :as ctx}]
   (let [reached (stage/effective-reached process events t roles)
-        facts (guard/fact-map state)
-        fstatus #(:status (red/fact-status state %))
-        fkeys (keys (:facts state))]
-    {:id id
-     :title (display-title state)
-     :current (stage/current-stages process reached)
-     :reached reached
-     :describe (some facts [[:description] [:summary] [:statement]])
-     :links (vec (link-facts state))
-     :state state
-     :settled? (next-lens/settled-reached? process reached)
-     ;; --- fields tik.select predicates read ---
-     :facts facts
-     :actors (into #{} (map :event/actor) events)
-     :waits-on (next-lens/waits-on process reached roles)
-     :process (:process state)
-     :derived-from (into #{} (keep #(get-in % [:event/body
-                                               :artifact/derived-from]))
-                         events)
-     :haystack (str/lower-case (str (display-title state) " " (pr-str facts)))
-     :disputed? (boolean (some #(= :disputed (fstatus %)) fkeys))
-     :conflicted? (boolean (some #(= :conflicted (fstatus %)) fkeys))
-     :unsigned? (let [signed (signed-event-ids store id)]
-                  (boolean (some #(not (contains? signed (:event/id %)))
-                                 events)))}))
+        {:keys [facts] :as fields} (selector-fields store id ctx reached)]
+    (merge fields
+           {:id id
+            :title (display-title state)
+            :current (stage/current-stages process reached)
+            :reached reached
+            :describe (some facts [[:description] [:summary] [:statement]])
+            :links (vec (link-facts state))
+            :state state
+            :settled? (next-lens/settled-reached? process reached)})))
 
 (defn compiled-selector
   "Compile a `--where` value into a row predicate, dying with the usage
@@ -253,26 +236,49 @@
   (try (select/compile (or expr ""))
        (catch clojure.lang.ExceptionInfo e (die (ex-message e)))))
 
+(defn- skipping!
+  "Name on stderr a ticket a listing leaves out, and why."
+  [id message]
+  (binding [*out* *err*]
+    (println (str "skipping " (sid id) ": " message))))
+
 (defn selector-rows
-  "A selector-row per ticket, over the already-isolated whole-store
-  opener; a ticket whose DEEPER derivation (the stage fixpoint, facts)
-  throws is skipped and named too, so one poison never hides a `--where`
-  match. (ticket-ctx failures are already isolated by all-ticket-ctx.)"
+  "A selector-row per ticket (of `ids`, when given), over the
+  already-isolated whole-store opener; a ticket whose DEEPER derivation
+  (the stage fixpoint, facts) throws is skipped and named too, so one
+  poison never hides a `--where` match. (ticket-ctx failures are already
+  isolated by all-ticket-ctx.)"
+  ([s t] (selector-rows s t (store/ticket-ids s)))
+  ([s t ids]
+   (keep (fn [ctx]
+           (try (selector-row t ctx)
+                (catch clojure.lang.ExceptionInfo e
+                  (skipping! (:id ctx) (ex-message e))
+                  nil)))
+         (all-ticket-ctx s ids))))
+
+(defn- warm-selector-rows
+  "The rows of `selector-rows` from the request's warm records, which
+  carry the same fields. An error record carries none: it may stand for a
+  failure in a part of the record no selector reads, so its ticket goes
+  through selector-rows itself, which answers it or skips and names it.
+  No failure of one ticket ends the listing."
   [s t]
-  (keep (fn [ctx]
-          (try (selector-row t ctx)
-               (catch clojure.lang.ExceptionInfo e
-                 (binding [*out* *err*]
-                   (println (str "skipping " (sid (:id ctx)) ": " (ex-message e))))
-                 nil)))
-        (all-ticket-ctx s)))
+  (mapcat (fn [{:keys [id error] :as row}]
+            (if error
+              (try (vec (selector-rows s t [id]))
+                   (catch Exception _ (skipping! id error)))
+              [row]))
+          (:rows (dc/warm-records s t))))
 
 (defn cmd-ls
   "Open tickets by default; settled ones (sticky terminal reached —
   :landed, :closed, :validated, :killed) hide behind --all. `--where`
   takes a selector (tik.select) — stage, facts, actors, disputes, text,
-  composed — and reads every ticket's log; without it the cached fast
-  path lists open tickets with zero event reads."
+  composed. A server answers every selector from its warm records
+  (ADR 0052); a one-shot command holds none and reads every ticket's log
+  for one. Without a selector the cached fast path lists open tickets
+  with zero event reads."
   [{:keys [opts]}]
   (let [s (the-store)
         t (now)
@@ -289,7 +295,7 @@
                         :stale-ms (max 0 (- (inst-ms t)
                                             (:last-event-ms row 0)))))
                (filter (compiled-selector (:where opts))
-                       (selector-rows s t)))
+                       ((if dc/*warm* warm-selector-rows selector-rows) s t)))
         visible (if (:all opts) rows (remove :settled? rows))]
     (when-not (emit-data opts
                          (mapv #(select-keys % [:id :title :current :describe :settled?])

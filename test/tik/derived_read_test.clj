@@ -23,6 +23,7 @@
             [tik.sync-wire :as wire]
             [tik.verify :as verify])
   (:import (java.io InputStream)
+           (java.net URLEncoder)
            (java.time Duration Instant)))
 
 (def ^:private url "http://127.0.0.1:7777/s/t")
@@ -103,6 +104,12 @@
     (is (= (cli-out srv "ls" "--edn" "--all") (get-in (ask srv "alice" "tickets?all=true") [:body "edn"])))
     (is (= (cli-out srv "ls" "--edn" "--where" "fact:owner=alice")
            (get-in (ask srv "alice" "tickets?where=fact%3Aowner%3Dalice") [:body "edn"])))
+    (doseq [where ["stage=:open" "actor=alice" "~note" "not fact:owner" "waits-on=alice or" "unsigned"]
+            :let [{:strs [edn receipts]} (:body (ask srv "alice" (str "tickets?where=" (URLEncoder/encode ^String where "UTF-8"))))]]
+      (is (= (cli-out srv "ls" "--edn" "--where" where) edn) where)
+      (is (= (sort (map (comp str :id) (edn/read-string {:default (fn [_ v] v)} edn)))
+             (map #(get % "ticket") receipts))
+          where))
     (is (= (quiet (cli-out srv "next" "--edn" "--actor" "alice")) (quiet (get-in (ask srv "alice" "next") [:body "edn"])))
         "the inbox of the actor the assertion proved")))
 
