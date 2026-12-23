@@ -282,7 +282,10 @@
   reads `path` through such a leaf and the leaf holds, a member of `role`
   may assert a new value of `path`. Eval-signed-by asks only that the
   current signer be a member, so the re-signature leaves every
-  [:signed-by role path] with the outcome it had. A negated leaf, a bare
+  [:signed-by role path] of that same role with the outcome it had. A
+  guard of another role over the path can flip: when the current signer
+  holds two roles, a member of one who re-signs takes the path from the
+  other. A negated leaf, a bare
   [:fact path] or a :fact= never re-admits: the first would let a signer
   disable the stage, the others would open the path to any actor."
   [guard]

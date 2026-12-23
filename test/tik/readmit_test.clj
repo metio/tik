@@ -14,6 +14,8 @@
             [clojure.test :refer [deftest is testing]]
             [tik.admit :as admit]
             [tik.canonical :as canonical]
+            [tik.cli-core :as core]
+            [tik.compose :as compose]
             [tik.event :as event]
             [tik.explain :as explain]
             [tik.next :as next-lens]
@@ -90,6 +92,20 @@
           ["probe-mini" [:repo :class] :tooling]
           [V2 [:plan :initial] plan-hash]])))
 
+(defn- changes-stale-steps
+  "Through proposed and a :changes round to a new head the bridge
+  reports stale."
+  [v]
+  (concat (approved-steps v)
+          [[W [:pr :url] "https://github.com/metio/tik/pull/309"]
+           [W [:pr :head] "1111111"]
+           [V [:result :verdict] :changes]
+           [V [:result :findings] "the review found a missing test"]
+           [V [:result :head] "1111111"]
+           [B [:result :standing] :current]
+           [W [:pr :head] "2222222"]
+           [B [:result :standing] :stale]]))
+
 (defn- review-stale-steps
   "Through proposed, a :changes round and an :accepted round, to a new
   head the bridge reports stale."
@@ -131,11 +147,16 @@
                               events e)))
 
 (defn- offered?
-  "Whether the contributions offer `actor` the set of `path`, as
-  compose/admissible projects them for prepare and tik agent."
+  "Whether compose/admissible, the check prepare and tik agent make,
+  offers `actor` the set of `path`, over the ticket `events` hold."
   [v events actor path]
-  (boolean (some #(and (= [:set path] (:action %)) (next-lens/admissible? % actor))
-                 (:actions (derive* v events)))))
+  (let [proc (definition v)]
+    (with-redefs [core/ticket-ctx (fn [_ _] {:events events :process proc
+                                             :roles (roles-of proc)})
+                  core/the-store (constantly nil)
+                  core/now (constantly (at (inc (count events))))]
+      (boolean (some #(= [:set path] (:action %))
+                     (compose/admissible tid actor))))))
 
 (defn- revises?
   "Whether the contributions offer `actor` a re-signature of `path`."
@@ -164,11 +185,6 @@
         (is (not (contains? (:reached (derive* v evs)) :result-reviewed)))
         (testing "the verifier may sign the new head"
           (is (admitted? v evs V [:result :head] "8effdac")))
-        (testing "and the round derives result-reviewed"
-          (let [done (append evs [[V [:result :head] "8effdac"]
-                                  [B [:result :standing] :current]
-                                  [V [:result :verdict] :accepted]])]
-            (is (contains? (:reached (derive* v done)) :result-reviewed))))
         (testing "the worker may sign neither the head nor the verdict"
           (is (not (admitted? v evs W [:result :head] "8effdac")))
           (is (not (admitted? v evs W [:result :verdict] :accepted))))
@@ -181,6 +197,46 @@
           (is (admitted? v evs V [:idea :review] "the first reviewer's correction")))
         (testing "a bare [:fact] reader re-admits nothing"
           (is (not (admitted? v evs W [:merge :commit] "abcdef0"))))))))
+
+(deftest after-changes-the-new-head-derives-result-reviewed-only-with-a-new-verdict
+  (doseq [v [:v1 :v2]]
+    (testing (name v)
+      (let [evs (ticket v (changes-stale-steps v))
+            _ (is (admitted? v evs V [:result :head] "2222222"))
+            head (append evs [[V [:result :head] "2222222"]
+                              [B [:result :standing] :current]])]
+        (is (not (contains? (:reached (derive* v head)) :result-reviewed))
+            "the :changes verdict of the old head still stands")
+        (is (contains? (:reached (derive* v (append head [[V [:result :verdict] :accepted]])))
+                       :result-reviewed))))))
+
+(deftest after-an-accepted-round-the-verdict-carries-over-to-a-new-head
+  ;; The verifier must sign the verdict before the head: result-reviewed
+  ;; reads only that a verifier signed both and that the standing is
+  ;; current, so an :accepted verdict of the old head counts for a new
+  ;; head the moment its result.head is signed and the bridge records
+  ;; current. This test pins that carry-over.
+  (doseq [v [:v1 :v2]]
+    (testing (name v)
+      (let [evs (append (ticket v (review-stale-steps v))
+                        [[V [:result :head] "8effdac"]
+                         [B [:result :standing] :current]])]
+        (is (contains? (:reached (derive* v evs)) :result-reviewed))))))
+
+(deftest a-bare-fact-reader-of-an-unreached-stage-re-admits-nothing
+  ;; result-reviewed is reached and review-stale is not, and review-stale
+  ;; reads [:fact [:result :verdict]]: a rule that re-admitted bare
+  ;; readers would offer the verdict to the worker here.
+  (doseq [v [:v1 :v2]]
+    (testing (name v)
+      (let [evs (append (ticket v (review-stale-steps v))
+                        [[V [:result :head] "8effdac"]
+                         [B [:result :standing] :current]])
+            {:keys [reached]} (derive* v evs)]
+        (is (contains? reached :result-reviewed))
+        (is (not (contains? reached :review-stale)))
+        (is (not (admitted? v evs W [:result :verdict] :changes)))
+        (is (not (admitted? v evs W [:result :verdict] :accepted)))))))
 
 (deftest a-path-read-only-by-reached-stages-stays-closed
   (doseq [v [:v1 :v2]]

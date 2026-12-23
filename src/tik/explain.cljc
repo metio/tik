@@ -15,8 +15,9 @@
                 positive [:signed-by role path], each {:path :role
                 :members}, plus :by when a [:different-person] of the
                 definition reads the path: an actor this entry names may
-                assert a new value of :path, and every :signed-by over
-                :path keeps its outcome. Present only when non-empty and
+                assert a new value of :path, and every :signed-by of
+                that role over :path keeps its outcome (one of another
+                role can flip when the current signer holds both). Present only when non-empty and
                 never on a settled ticket; the guards it comes from are
                 already in :satisfied, so :missing stays the complete
                 account of what the stage still needs.
