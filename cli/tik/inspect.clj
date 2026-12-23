@@ -357,9 +357,10 @@
 
 (defn- step-line
   "One owed step: the action, the stage it reaches and its runbook."
-  [{:keys [action stage hint overwrites?]}]
+  [{:keys [action stage hint overwrites? revises?]}]
   (str (name (first action)) " " (pr-str (second action)) " -> " stage
        (when overwrites? (tint "31" "  (overrides a settled fact)"))
+       (when revises? (tint "2" "  (re-signs a held fact)"))
        (when hint (tint "2" (str "  (see: " hint ")")))))
 
 (defn- ticket-head
@@ -378,9 +379,9 @@
   "The inbox items grouped by action, each with the first tickets it
   unlocks."
   [items]
-  (doseq [{:keys [action who unlocks stale-ms overwrites?]} items
+  (doseq [{:keys [action who unlocks stale-ms overwrites? revises?]} items
           :let [days (quot (or stale-ms 0) 86400000)]]
-    (println (format "%-42s unlocks %d%s%s"
+    (println (format "%-42s unlocks %d%s%s%s"
                      (str (tint "1" (str (name (first action)) " "
                                          (pr-str (second action))))
                           (when (not= :anyone who)
@@ -393,6 +394,9 @@
                        "")
                      (if overwrites?
                        (tint "31" "  (overrides a settled fact)")
+                       "")
+                     (if revises?
+                       (tint "2" "  (re-signs a held fact)")
                        "")))
     (print-capped "    " unlocks
                   (fn [{:keys [ticket title stage hint overwrites]}]

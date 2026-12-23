@@ -666,7 +666,11 @@ vocabulary.
 **MCP lens**: the process definition is, for an agent, four things at
 once — its **authorization boundary** (offered exactly the
 fact-assertions and artifact-attachments the frontier admits for its
-role, nothing else), its **plan** (the frontier is the todo list), its
+role, nothing else; a fact already signed stays admitted to a member of
+the signing role while a stage that reads it through a positive
+`[:signed-by]` is unreached, to its signer alone when a
+`[:different-person]` reads it, and never once the ticket is settled),
+its **plan** (the frontier is the todo list), its
 **acceptance criteria** (the guards, verbatim), and — with §13 — its
 **audit log**: what it was allowed to do, what it did, what it cost,
 and the transcript hash to prove it. That is considerably richer than

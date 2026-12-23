@@ -269,3 +269,46 @@
     (catch #?(:clj Exception :cljs :default) e
       (throw (ex-info "malformed guard" {:reason :guard/malformed
                                          :guard guard} e)))))
+
+(defn positive-signatures
+  "Every [:signed-by role path] of `guard` read positively, as a vector of
+  [role path]. The walk descends only through combinator positions (each
+  argument of :and and :or, the operand of :not) and keeps a leaf under an
+  even number of :not. A fact path is an argument, never a guard, so
+  [:signed-by r [:not :x]] yields [r [:not :x]]. A value that is not a
+  vector, or a :signed-by short of its two arguments, yields nothing.
+
+  This is the re-admission rule's reader: while a stage that is unreached
+  reads `path` through such a leaf and the leaf holds, a member of `role`
+  may assert a new value of `path`. Eval-signed-by asks only that the
+  current signer be a member, so the re-signature leaves every
+  [:signed-by role path] of that same role with the outcome it had. A
+  guard of another role over the path can flip: when the current signer
+  holds two roles, a member of one who re-signs takes the path from the
+  other. A negated leaf, a bare
+  [:fact path] or a :fact= never re-admits: the first would let a signer
+  disable the stage, the others would open the path to any actor."
+  [guard]
+  (letfn [(walk [g negated?]
+            (when (vector? g)
+              (case (first g)
+                :signed-by (when (and (not negated?) (<= 3 (count g)))
+                             [[(nth g 1) (nth g 2)]])
+                :not (walk (second g) (not negated?))
+                (:and :or) (mapcat #(walk % negated?) (rest g))
+                nil)))]
+    (vec (walk guard false))))
+
+(defn different-person-paths
+  "Every path a [:different-person a b] of `guard` reads, in either
+  polarity, found through combinator positions as positive-signatures
+  walks them."
+  [guard]
+  (letfn [(walk [g]
+            (when (vector? g)
+              (case (first g)
+                :different-person (take 2 (rest g))
+                :not (walk (second g))
+                (:and :or) (mapcat walk (rest g))
+                nil)))]
+    (set (walk guard))))

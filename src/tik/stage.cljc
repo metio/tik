@@ -255,3 +255,15 @@
   (shape/plain-set :reached reached)
   (let [dominated (into #{} (mapcat #(ancestor-closure process %)) reached)]
     (set/difference reached dominated)))
+
+(defn settled?
+  "Whether `reached` holds a sticky terminal stage of `process` (a
+  milestone with no downstream, such as :closed or :landed). A settled
+  ticket's remaining frontier is escape hatches, not work."
+  [process reached]
+  (shape/process process)
+  (shape/plain-set :reached reached)
+  (boolean (some #(and (:stage/sticky? %)
+                       (contains? reached (:stage/id %))
+                       (empty? (downstream process (:stage/id %))))
+                 (:process/stages process))))
