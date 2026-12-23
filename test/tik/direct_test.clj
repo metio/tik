@@ -19,7 +19,8 @@
             [tik.store-registry :as registry]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
-            [tik.sync-wire :as wire])
+            [tik.sync-wire :as wire]
+            [tik.verify :as verify])
   (:import (java.io ByteArrayInputStream InputStream)
            (java.net URI)))
 
@@ -344,3 +345,84 @@
         (is (str/includes? (:err r) "mallory"))))
     (testing "another verb still refuses a foreign --actor"
       (is (= 1 (:exit (tik "status" t "--actor" "bob")))))))
+
+;; ------------------------------------------------------------ registries
+
+(defn- recording-host
+  "`host` of `srv` for alice whose transport records every hop as
+  {:path :query :body} in :hops and lets `answer` replace the server's
+  answer: (answer path) is a hop answer, or nil to ask the server."
+  [srv answer]
+  (let [hops (atom [])
+        transport (fake/transport
+                   [[(constantly true)
+                     (fn [{:keys [body] :as hop}]
+                       (let [{:keys [uri query-string] :as r} (ring-request hop)]
+                         (swap! hops conj {:path (str/replace uri #"^/s/t/v1/" "") :query query-string
+                                           :body (when body (wire/decode body))})
+                         (or (answer (str/replace uri #"^/s/t/v1/" ""))
+                             (hop-answer ((:router srv) r)))))]])
+        run cli/run-argv
+        {:keys [tik]} (host srv "alice")]
+    {:hops hops
+     :tik (fn [& argv]
+            (reset! hops [])
+            (with-redefs [cli/run-argv (fn [argv & _] (run argv {:transport transport}))]
+              (apply tik argv)))}))
+
+(defn- registry-ticket!
+  "Mint an identity-registry ticket on `srv`; its id."
+  [srv]
+  (io/copy (io/file "processes/identity-registry.edn")
+           (io/file (:root srv) "processes" "identity-registry.edn"))
+  (binding [core/*root* (:root srv)]
+    (first (str/split-lines (:out (cli/run-argv ["new" "identity-registry" "--no-repo" "--title" "keys"
+                                                 "--actor" "alice" "--key" (get-in srv [:keys "alice"])]))))))
+
+(defn- wanted [hops]
+  (set (for [{:keys [path body]} hops :when (= "want" path)
+             {:strs [ticket]} (get body "tickets")]
+         ticket)))
+
+(defn- listings [hops]
+  (keep #(when (= "tickets" (:path %)) (:query %)) hops))
+
+(deftest the-registry-tickets-are-fetched-without-listing-the-store
+  (let [srv (server)
+        t (:ticket srv)
+        registry (registry-ticket! srv)
+        {:keys [tik hops]} (recording-host srv (constantly nil))]
+    (is (= #{registry} (set (map (comp str first) (verify/registry-tickets (fstore/file-store (:root srv)))))))
+    (is (zero? (:exit (tik "set" t "repo=dev"))))
+    (doseq [argv [["verify" t] ["witness" t "--key" (get-in srv [:keys "witness"])]
+                  ["sign" t] ["probe" t "--command" "echo severity=low"]
+                  ["review" "--yes"]]
+            :let [r (apply tik argv)]]
+      (is (zero? (:exit r)) (str argv "\n" (:out r) (:err r)))
+      (is (some #(= "registries" (:path %)) @hops) (str argv))
+      (is (empty? (listings @hops)) (str argv))
+      (is (contains? (wanted @hops) registry) (str argv)))))
+
+(deftest a-server-without-the-registries-route-is-asked-through-the-listing
+  (let [srv (server)
+        t (:ticket srv)
+        registry (registry-ticket! srv)
+        absent {:status 404 :headers {"content-type" wire/content-type}
+                :body (wire/encode {"error" "sync/not-found"})}
+        {:keys [tik hops]} (recording-host srv #(when (= "registries" %) absent))
+        r (tik "verify" t)]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (= ["where=process%3Didentity-registry&all=true"] (listings @hops)))
+    (is (= #{(str t) registry} (wanted @hops)))))
+
+(deftest a-malformed-registries-answer-ends-the-command-before-any-fetch
+  (let [srv (server)]
+    (doseq [garbage [{"registries" "x"} {"registries" ["x"]} {"registries" [1]} {}]
+            :let [{:keys [tik hops]} (recording-host
+                                      srv #(when (= "registries" %)
+                                             {:status 200 :headers {"content-type" wire/content-type}
+                                              :body (wire/encode garbage)}))
+                  r (tik "verify" (:ticket srv))]]
+      (is (= 69 (:exit r)) (str garbage (:out r) (:err r)))
+      (is (str/includes? (:err r) "registries") (str garbage))
+      (is (empty? (wanted @hops)) (str garbage)))))

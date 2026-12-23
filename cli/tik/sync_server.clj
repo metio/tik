@@ -20,6 +20,8 @@
                                   actor the connection proved; per entry
                                   stored, present or refused with a reason
     GET  v1/trust                 the trust inputs, each with its digest
+    GET  v1/registries            the ids of the identity-registry tickets,
+                                  from the warm records
     GET  v1/definitions           the named process definitions, the
                                   archived ones and the signatures that
                                   publish them (ADR 0054)
@@ -370,6 +372,17 @@
   (let [inputs (trust-inputs s)]
     (answer 200 {"digest" (wire/trust-digest inputs) "inputs" inputs})))
 
+(defn- registries
+  "The ids of the identity-registry tickets of store `s`, sorted: the
+  ones tik.verify/registry-tickets finds, settled or not, read off the
+  warm records. A ticket that does not derive has no record to ask, so
+  its own create events decide, and a registry never drops out of the
+  answer because a lens cannot render it."
+  [s]
+  (answer 200 {"registries" (vec (sort (for [{:keys [id error registry?]} (:rows (dc/warm-records s (core/now)))
+                                             :when (if error (verify/registry-ticket s id) registry?)]
+                                         (str id))))}))
+
 (defn- put-blob!
   "Store blob `h` of ticket `tid` within the store's blob quota: a blob
   the ticket already lists costs nothing, any other is reserved first and
@@ -518,6 +531,7 @@
       (and (= :get request-method) (= path "heads")) (heads s)
       (and (= :get request-method) (= path "changes")) (changes s request)
       (and (= :get request-method) (= path "trust")) (trust s)
+      (and (= :get request-method) (= path "registries")) (registries s)
       (and (= :get request-method) (= path "definitions"))
       (let [defs (definition-files)]
         (answer 200 (assoc defs "digest" (definitions-digest defs) "probes" (probe-files))))

@@ -99,7 +99,7 @@
   settled?, parked?, facts, what blocks each next stage, links, heads),
   from the warm derivation cache."
   [rows]
-  (mapv #(dissoc % :haystack) rows))
+  (mapv #(dissoc % :haystack :registry?) rows))
 
 (defn loopback-guard
   "The request guard of a server bound to `host` on `port`: a function of

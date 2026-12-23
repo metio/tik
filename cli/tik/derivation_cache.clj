@@ -43,7 +43,8 @@
             [tik.next :as next-lens]
             [tik.reduce :as red]
             [tik.stage :as stage]
-            [tik.store.protocol :as store])
+            [tik.store.protocol :as store]
+            [tik.verify :as verify])
   (:import (java.io File)
            (java.nio.file Files)
            (java.time Instant)))
@@ -202,9 +203,12 @@
 
 (defn- derive-record
   "The full derived record of ticket `id` at `t`: what the board and the
-  listing render, with no event kept."
+  listing render, with no event kept. :registry? says whether the ticket
+  is part of the trust base; it is read off the whole log, because
+  tik.verify/registry-tickets counts a create event whether or not the
+  fold keeps it."
   [s t id ctx-opts]
-  (let [{:keys [events state process roles heads missing-parents credit-registry?]}
+  (let [{:keys [events log state process roles heads missing-parents credit-registry?]}
         (core/ticket-ctx s id ctx-opts)
         reached (stage/effective-reached process events t roles)
         current (stage/current-stages process reached)
@@ -231,6 +235,7 @@
                       :contributions (next-lens/contributions id process events t roles reached blocks)
                       :links (vec (core/link-facts state))
                       :heads (vec (sort (map str heads)))
+                      :registry? (boolean (some verify/identity-registry-create? log))
                       :last-event-ms (reduce (fn [acc e] (max acc (inst-ms (:event/at e)))) 0 events)
                       :haystack (str/lower-case
                                  (str title " " (str/join " " (map (comp str :value)

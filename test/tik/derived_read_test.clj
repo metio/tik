@@ -13,13 +13,15 @@
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.dag :as dag]
+            [tik.derivation-cache :as dc]
             [tik.event :as event]
             [tik.harness :as h]
             [tik.mcp-auth :as auth]
             [tik.serve :as serve]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
-            [tik.sync-wire :as wire])
+            [tik.sync-wire :as wire]
+            [tik.verify :as verify])
   (:import (java.io InputStream)
            (java.time Duration Instant)))
 
@@ -124,3 +126,54 @@
     (is (= 404 (:status (ask srv "alice" "status/"))))
     (let [{:keys [status body]} (ask srv "alice" "tickets?where=stage%3D%3Adone%20not")]
       (is (= 400 status) (pr-str body)))))
+
+;; ------------------------------------------------------------ registries
+
+(defn- registry-server
+  "`server` whose store also holds registry tickets: two plain ones, one
+  whose create event nobody signed, so nothing derives, and one with a
+  second, later create event that names another process, so the fold
+  drops the first. :registries holds their ids, :tickets the others."
+  []
+  (let [{:keys [root] :as srv} (server)
+        s (fstore/file-store root)
+        [_ _ _ shadowed :as registries] (vec (repeatedly 4 random-uuid))
+        at #(Instant/parse (str "2026-12-0" % "T00:00:00Z"))
+        seed! #(h/seed-ticket! s (merge {:at (at 1) :title "keys" :process :identity-registry} %))]
+    (io/copy (io/file "processes/identity-registry.edn")
+             (io/file (doto (io/file root "processes") (.mkdirs)) "identity-registry.edn"))
+    (doseq [[t sign?] (map vector registries [true true false true])]
+      (seed! {:ticket t :sign? sign?}))
+    (h/seed-ticket! s {:ticket shadowed :at (at 2) :title "shadow"})
+    (assoc srv :registries registries)))
+
+(defn- registries-of [srv]
+  (let [{:keys [status body]} (ask srv "alice" "registries")]
+    (is (= 200 status) (pr-str body))
+    (get body "registries")))
+
+(deftest registries-names-exactly-the-tickets-the-trust-scan-finds
+  (let [srv (registry-server)
+        s (fstore/file-store (:root srv))
+        scanned #(sort (map (comp str first) (verify/registry-tickets s)))]
+    (is (= (sort (map str (:registries srv))) (scanned)) "the scan finds every fixture registry")
+    (is (= (scanned) (registries-of srv)) "derived now")
+    (is (= (scanned) (registries-of srv)) "answered warm")
+    (testing "a registry minted after the records were warm"
+      (h/seed-ticket! s {:at (Instant/parse "2026-12-07T00:00:00Z") :process :identity-registry})
+      (is (= 5 (count (scanned))))
+      (is (= (scanned) (registries-of srv))))))
+
+(deftest a-registry-that-does-not-derive-stays-in-the-answer
+  (let [srv (registry-server)
+        real @#'dc/derive-record
+        broken #{(first (:registries srv)) (first (:tickets srv))}]
+    (dc/clear!)
+    (with-redefs-fn {#'dc/derive-record (fn [s t id opts]
+                                          (if (broken id) (throw (RuntimeException. "no")) (real s t id opts)))}
+      #(is (= (sort (map str (:registries srv))) (registries-of srv))))))
+
+(deftest registries-of-a-store-without-one-is-empty-and-needs-an-assertion
+  (let [srv (server)]
+    (is (= [] (registries-of srv)))
+    (is (= 401 (:status (ask srv nil "registries"))))))

@@ -469,6 +469,19 @@
                         [(java.nio.file.attribute.PosixFilePermissions/asFileAttribute
                           (java.nio.file.attribute.PosixFilePermissions/fromString "rwx------"))]))))
 
+(defn- registry-ids
+  "The ids of the server's identity-registry tickets. A server without
+  GET registries answers it 404 and is asked through the ticket listing
+  instead, whose :where derives every ticket of its store."
+  [c]
+  (let [[status _ :as r] (request c :get "registries")]
+    (if (= 404 status)
+      (map str (keep :id (:data (derived c "tickets" {"where" "process=identity-registry" "all" "true"}))))
+      (let [ids (get (answer! c "registries" r) "registries")]
+        (when-not (and (vector? ids) (every? #(and (string? %) (parse-uuid %)) ids))
+          (unavailable! c "it answered registries with a malformed message"))
+        ids))))
+
 (defn- fetched
   "The tickets `ts`, the identity-registry tickets and the trust inputs
   and definitions they need, as the server serves them now:
@@ -483,8 +496,7 @@
                   :when (not (and (string? name) (bytes? bytes)
                                   (= digest (canonical/address-of-bytes bytes))))]
             (unavailable! c (str "its trust input " name " does not hash to the digest it states")))
-        registry (keep :id (:data (derived c "tickets" {"where" "process=identity-registry" "all" "true"})))
-        ids (distinct (concat (map str ts) (map str registry)))
+        ids (distinct (concat (map str ts) (registry-ids c)))
         msg (post! c "want" {"tickets" (vec (for [i ids] {"ticket" i "have" [] "sidecars" []}))})
         defs (get! c "definitions")]
     {:trust inputs :tickets (get msg "tickets") :definitions (get msg "definitions")
