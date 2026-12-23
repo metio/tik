@@ -36,6 +36,10 @@
     GET  v1/log/<id>              tik log <id> --edn
     GET  v1/tickets?where=&all=   tik ls --edn [--where s] [--all]
     GET  v1/next?all=             tik next --edn --actor <the proven actor>
+    GET  v1/next?waiting=self     the tickets that may wait on the proven
+         &paths=&filters=         actor alone, for tik review: paths are the
+                                  fact paths it passes values for, filters
+                                  its positional filters, both EDN vectors
     GET  v1/actions/<id>          tik agent actions <id> --actor <the proven actor>
 
   explain takes any actor the store's actors file registers, so a
@@ -82,7 +86,8 @@
             [tik.query :as query]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire]
-            [tik.verify :as verify])
+            [tik.verify :as verify]
+            [tik.waiting :as waiting])
   (:import (java.io ByteArrayInputStream InputStream)
            (java.net URLDecoder)
            (java.time Instant)
@@ -495,6 +500,33 @@
   (let [f (io/file (str (root)) "actors")]
     (set (keep :actor (:keys (ck/read-actors (when (.isFile f) (slurp f))))))))
 
+(defn- edn-param
+  "The EDN vector query parameter `k` of `request` holds, every element of
+  which satisfies `ok?`; [] without the parameter, nil when it is
+  anything else."
+  [request k ok?]
+  (if-let [text (query-param request k)]
+    (let [v (try (canonical/parse text) (catch Exception _ nil))]
+      (when (and (vector? v) (every? ok? v)) v))
+    []))
+
+(defn- waiting-on-self
+  "GET next?waiting=self: {:waiting :self :actor :tickets [{:id :heads}]},
+  the tickets of store `s` that may wait on `actor` alone
+  (tik.waiting/candidates). :waiting says that the parameter was read: a
+  server that does not know it answers the inbox."
+  [s actor request]
+  (let [paths (edn-param request "paths" #(and (vector? %) (seq %) (every? keyword? %)))
+        filters (edn-param request "filters" string?)]
+    (if (and paths filters)
+      (derived s (fn [_]
+                   (prn {:waiting :self :actor actor
+                         :tickets (waiting/candidates (:rows (dc/warm-records s (core/now)))
+                                                     actor (set paths) filters)}))
+               {} #(map :id (:tickets %)))
+      (refusal 400 "read/malformed"
+               "next?waiting=self takes paths, an EDN vector of keyword vectors, and filters, an EDN vector of strings"))))
+
 (defn- derived-read
   "The derived read `path` names for `actor`, or nil when it names none."
   [s actor path request]
@@ -520,6 +552,8 @@
       (derived s query/cmd-ls {:opts (cond-> {:edn true :all (= "true" (query-param request "all"))}
                                        (query-param request "where") (assoc :where (query-param request "where")))}
                #(keep :id %))
+      (and (= path "next") (= "self" (query-param request "waiting")))
+      (waiting-on-self s actor request)
       (= path "next")
       (derived s inspect/cmd-next {:opts {:edn true :actor actor :all (= "true" (query-param request "all"))}}
                (fn [_] (map :id (remove :error (:rows (dc/warm-records s (core/now))))))))))

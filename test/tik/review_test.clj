@@ -10,14 +10,23 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [clojure.test.check.clojure-test :refer [defspec]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
             [tik.dag :as dag]
             [tik.delegation :as d]
             [tik.event :as event]
+            [tik.explain :as explain]
+            [tik.gen-events :as ge]
+            [tik.guard :as guard]
             [tik.harness :as h]
             [tik.pq-keys :as pq-keys]
+            [tik.reduce :as red]
             [tik.review :as review]
+            [tik.stage :as stage]
             [tik.store.file :as fstore]
-            [tik.store.protocol :as store])
+            [tik.store.protocol :as store]
+            [tik.waiting :as waiting])
   (:import (java.time Instant)))
 
 (def ^:private t (Instant/parse "2026-11-19T12:00:00Z"))
@@ -157,6 +166,78 @@
                                        (assoc verdict [:amount :net] "1713.45"))]
       (is (some #{[[:amount :net] "1713.45"]} steps)))))
 
+;; ------------------------------------------------------------ candidates
+
+(defn- record
+  "What a derived record of the ticket holds for `waiting/may-plan?`."
+  [process events at roles]
+  (let [state (red/ticket-state events)
+        reached (stage/effective-reached process events at roles)]
+    {:blocks (explain/explain process events at roles reached state)
+     :facts (guard/fact-map state)
+     :roles roles}))
+
+(deftest may_plan_admits_every_ticket_plan_offers
+  (doseq [[process events] [[change merged] [change (log)]
+                            [change (log ["claude" :set [:merge :commit] "46db877"]
+                                         ["seb" :set [:merge :commit] "46db877"]
+                                         ["seb" :set [:review :verdict] :approved])]
+                            [booking (declared :advance)] [booking (declared :expense)] [booking (declared :settlement)]]
+          given [{} verdict (assoc verdict [:amount :net] "1713.45") {[:invoice :link] "inv-2"}
+                 (assoc verdict [:invoice :link] "inv-2")]
+          who ["seb" "claude"]
+          :when (review/plan process events t roles who given)]
+    (is (waiting/may-plan? (record process events t roles) who (set (keys given)))
+        (pr-str (:process/id process) who given)))
+  (testing "a signature needed under one :or branch counts, recorded or passed"
+    (doseq [events [(declared :advance) (vec (remove #(= [:invoice :link] (get-in % [:event/body :fact/path]))
+                                                     (declared :advance)))]
+            :let [given (assoc verdict [:invoice :link] "inv-2")]]
+      (is (review/plan booking events t roles "seb" given))
+      (is (waiting/may-plan? (record booking events t roles) "seb" (set (keys given)))))))
+
+(def ^:private countersigned
+  "A process over gen-events' fact paths whose stages wait on signatures,
+  values and alternatives."
+  {:process/id :countersigned :process/version 1
+   :process/facts {[:category] :any [:severity] :any [:resolution :ref] :any [:customer :ack] :any}
+   :process/stages
+   [{:stage/id :sorted :guards [[:signed-by :lead [:category]]]}
+    {:stage/id :rated :after [:sorted]
+     :guards [[:or [:signed-by :lead [:severity]] [:and [:fact= [:severity] :low] [:signed-by :desk [:category]]]]]}
+    {:stage/id :closed :after [:rated] :stage/sticky? true
+     :guards [[:fact [:resolution :ref]] [:not [:fact= [:customer :ack] false]]
+              [:or [:signed-by :desk [:customer :ack]] [:signed-by :lead [:resolution :ref]]]]}]})
+
+(def ^:private countersigners {:lead {:members ["seb"]} :desk {:members ["billing" "seb"]}})
+
+(defspec may_plan_is_implied_by_plan 300
+  (prop/for-all [events ge/gen-events
+                 who (gen/elements ge/actors)
+                 given (gen/map (gen/elements ge/known-paths) ge/gen-value {:max-elements 3})]
+    (every? (fn [[process roles]]
+              (let [at (ge/at-sec 700)]
+                (or (nil? (review/plan process events at roles who given))
+                    (waiting/may-plan? (record process events at roles) who (set (keys given))))))
+            [[ge/process ge/roles] [countersigned countersigners]])))
+
+(deftest may_plan_follows_alternatives_membership_and_presence
+  (let [needs (fn [& reasons] {:blocks [{:stage :s :missing (vec reasons)}] :roles roles :facts {[:held] 1}})
+        sig (fn [path] {:reason :role/unsatisfied :role :maintainer :path path})
+        yes? (fn [r who & paths] (waiting/may-plan? r who (set paths)))]
+    (is (yes? (needs (sig [:held])) "seb"))
+    (is (not (yes? (needs (sig [:held])) "claude")) "outside the role")
+    (is (not (yes? (needs (sig [:absent])) "seb")) "nothing on record to sign")
+    (is (yes? (needs (sig [:absent])) "seb" [:absent]))
+    (is (not (yes? (needs (sig [:absent])) "claude" [:absent])))
+    (is (yes? (needs {:reason :alternatives :options [[{:reason :fact/missing :path [:x]}] [(sig [:held])]]}) "seb")
+        "the second option is the reviewer's")
+    (is (yes? (needs {:reason :fact/mismatch :path [:x] :expected 1 :actual 2}) "seb" [:x]) "no value is compared")
+    (doseq [reason [:attestation/missing :fact/disputed :fact/conflicted]]
+      (is (not (yes? (needs {:reason reason :path [:x]}) "seb" [:x])) (str reason)))
+    (is (not (yes? (needs (sig [:held]) {:reason :fact/missing :path [:x]}) "seb")) "every reason counts")
+    (is (not (yes? (needs) "seb")) "a block that misses nothing offers nothing")))
+
 ;; ------------------------------------------------------------ end to end
 
 (defn- store-with-key!
@@ -242,7 +323,7 @@
                  id))
         a (mint "first change")
         b (mint "second change")
-        pin-of (fn [id] (str id "@" (review/heads-pin (dag/heads (store/events (fstore/file-store root) id)))))
+        pin-of (fn [id] (str id "@" (waiting/heads-pin (dag/heads (store/events (fstore/file-store root) id)))))
         def-pin (fn [] (let [listed (json/parse-string (:out (run root "seb" "review" "--list" "--format" "json")))]
                          (review/pin {:process "change"
                                       :hash (get-in listed ["definitions" 0 "hash"])})))

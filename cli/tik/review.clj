@@ -47,16 +47,12 @@
             [tik.render :refer [emit-data shash]]
             [tik.sign :as sign]
             [tik.stage :as stage]
-            [tik.store.protocol :as store])
+            [tik.store.protocol :as store]
+            [tik.waiting :as waiting])
   (:import (java.nio.file Files Path)
            (java.nio.file.attribute FileAttribute PosixFilePermissions)))
 
 ;; ------------------------------------------------------------------ plan
-
-(def ^:private settable
-  "Reasons a fact the reviewer passes discharges. A disputed or conflicted
-  path needs a judgment about the other claim, so it never qualifies."
-  #{:fact/missing :fact/mismatch :fact/invalid :role/unsatisfied})
 
 (declare reasons-steps)
 
@@ -74,7 +70,7 @@
       (= :alternatives reason)
       (some #(reasons-steps % state roles who given) options)
 
-      (and path (contains? given path) (contains? settable reason)
+      (and path (contains? given path) (contains? waiting/settable reason)
            (or (not (contains? r :expected)) (= (:expected r) (get given path)))
            (or (not= :role/unsatisfied reason) member?))
       [[path (get given path)]]
@@ -165,6 +161,15 @@
   "The name of the process definition `proc`."
   [proc] (some-> (:process/id proc) name))
 
+(defn ^:dynamic *blocked-by*
+  "What a ticket's upstream dependencies still hold it back for, as
+  tik.inspect/unmet-deps answers it: (f s t id state) is empty when the
+  ticket is ready. A caller whose store holds only some tickets, so that
+  an upstream may be missing from it, binds this to what the holder of
+  the whole store judged."
+  [s t id state]
+  (inspect/unmet-deps s t id state))
+
 (defn waiting-tickets
   "Every open ticket with a plan for `who`, as {:id :title :process
   :stage :steps :heads}. A ticket whose log lacks ancestors, or whose
@@ -180,7 +185,7 @@
                pname (process-name process)]
          :when (and (empty? missing-parents)
                     (wanted? {:process pname :id (str id) :heads (set (dag/heads events))})
-                    (empty? (inspect/unmet-deps s t id state)))
+                    (empty? (*blocked-by* s t id state)))
          :let [given (into {} (for [[k v] given-raw
                                     :let [path (parse-key k)]
                                     :when (contains? (:process/facts process) path)]
@@ -339,45 +344,23 @@
 
 ;; --------------------------------------------------------------- command
 
-(defn heads-pin
-  "A ticket's heads as the text a pin names: the event ids, sorted, joined
-  by `+`."
-  [heads]
-  (str/join "+" (sort (map str heads))))
-
 (defn pin
   "The pin naming `item` exactly as it is now: `NAME@HASH` for a
   definition {:process :hash}, `ID@HEADS` for a ticket {:id :heads}."
   [{:keys [process hash id heads]}]
   (if id
-    (str id "@" (heads-pin heads))
+    (str id "@" (waiting/heads-pin heads))
     (str process "@" hash)))
 
-(defn- pinned?
-  "Does the item {:process :hash} or {:id :heads} match the pin `left@right`?
-  A definition matches its name and the hash it has now, a ticket its full
-  id and the heads it has now, so a pin never names what changed or
-  arrived after it was written."
-  [[left right] {:keys [process hash id heads]}]
-  (if id
-    (and (= left id) (= right (heads-pin heads)))
-    (and (= left process) (= right (str hash)))))
+(defn given-pairs
+  "The [key value] of every `k=v` among the positionals `pos`."
+  [pos]
+  (for [kv pos :when (str/includes? kv "=")] (str/split kv #"=" 2)))
 
-(defn wanted-fn
-  "Positional filters as a predicate over an item, {:process :hash} for a
-  definition or {:process :id :heads} for a ticket. A process name selects
-  its definition and its tickets, a prefix of a ticket id that ticket, and
-  a pin `NAME@HASH` or `ID@HEADS` exactly that definition or ticket while
-  it is unchanged. No filters means everything."
-  [filters]
-  (if (empty? filters)
-    (constantly true)
-    (let [pins (keep #(when (str/includes? % "@") (str/split % #"@" 2)) filters)
-          plain (remove #(str/includes? % "@") filters)]
-      (fn [{:keys [process id] :as item}]
-        (boolean (or (some #(pinned? % item) pins)
-                     (some #(or (= % process) (and id (str/starts-with? id %)))
-                           plain)))))))
+(defn filters
+  "The positionals of `pos` that select definitions and tickets."
+  [pos]
+  (vec (remove #(str/includes? % "=") pos)))
 
 (defn- show-path
   "The fact path `path` written with dots."
@@ -409,9 +392,8 @@
   (let [s (the-store)
         t (now)
         who (actor opts)
-        {given true filters false} (group-by #(str/includes? % "=") pos)
-        given (for [kv given] (str/split kv #"=" 2))
-        wanted? (wanted-fn filters)
+        given (given-pairs pos)
+        wanted? (waiting/wanted-fn (filters pos))
         definitions (unsigned-definitions who wanted?)
         tickets (waiting-tickets s t who given wanted?)
         total (+ (count definitions) (count tickets))]

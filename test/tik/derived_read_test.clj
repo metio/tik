@@ -184,3 +184,15 @@
   (let [srv (server)]
     (is (= [] (registries-of srv)))
     (is (= 401 (:status (ask srv nil "registries"))))))
+
+(deftest next-waiting-on-self-refuses-malformed-parameters
+  (let [srv (server)]
+    (doseq [q ["paths=foo" "paths=%5B%3Aa%5D" "paths=%5B%5B%5D%5D" "paths=%5B" "filters=%5B%3Aa%5D" "filters=%7B%7D"]
+            :let [{:keys [status body]} (ask srv "alice" (str "next?waiting=self&" q))]]
+      (is (= 400 status) q)
+      (is (= "read/malformed" (get body "error")) q))
+    (let [{:keys [status body]} (ask srv "alice" "next?waiting=self")]
+      (is (= 200 status))
+      (is (= {:waiting :self :actor "alice" :tickets []} (edn/read-string (get body "edn"))))
+      (is (= [] (get body "receipts"))))
+    (is (= 401 (:status (ask srv nil "next?waiting=self"))))))

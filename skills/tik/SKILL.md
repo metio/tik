@@ -661,7 +661,8 @@ which admits exactly the actions its actor may take on a ticket right now.
   repository of the ticket's name below the working directory, a
   definition's `probes/<name>` only as the script the server serves
   beside the definitions, refused when it is not served or its bytes do
-  not hash to the digest the server states, and
+  not hash to the digest the server states;
+  `review` fetches only the tickets the server says may wait on you, and
   `review --batch` is refused). A
   command that cannot reach the server or authenticate exits 69 and
   names the server; a refusal exits 3 with its reason. Nothing is
@@ -684,7 +685,11 @@ which admits exactly the actions its actor may take on a ticket right now.
   API: `GET status/<id>`, `explain/<id>` (with `?actor=A`, the frontier
   for A, any actor `actors` registers; another name is a `400`), `log/<id>`,
   `tickets?where=<selector>&all=true` and `next` (your own inbox, for
-  the actor the assertion proves). Each answers `{"edn" … "receipts"
+  the actor the assertion proves). `next?waiting=self&paths=[[:k]]&filters=["ID"]`
+  names instead, as `{:waiting :self :tickets [{:id :heads}]}`, the
+  tickets that may wait on you alone once you pass values for those fact
+  paths: a superset of what `tik review` lists, since neither the values
+  nor the dry run are judged. Each answers `{"edn" … "receipts"
   … "trust" …}`: `edn` is exactly what `tik status <id> --edn`, `tik
   explain --edn`, `tik log --edn`, `tik ls --edn` or `tik next --edn`
   print against the server's store, and each receipt names the
