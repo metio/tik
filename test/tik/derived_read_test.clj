@@ -113,6 +113,30 @@
     (is (= (quiet (cli-out srv "next" "--edn" "--actor" "alice")) (quiet (get-in (ask srv "alice" "next") [:body "edn"])))
         "the inbox of the actor the assertion proved")))
 
+(deftest a-served-listing-names-the-roles-each-ticket-waits-on
+  (let [srv (server)
+        s (fstore/file-store (:root srv))
+        rows (fn [path]
+               (into {} (map (juxt :id :waits-on))
+                     (edn/read-string {:default (fn [_ v] v)} (get-in (ask srv "alice" path) [:body "edn"]))))
+        proc {:process/id :asking :process/version 1 :process/guard-vocab 2
+              :process/roles {:verifier {:members ["alice"]}}
+              :process/facts {[:done] :any}
+              :process/stages [{:stage/id :open :waits-on :verifier}
+                               {:stage/id :done :after [:open] :stage/sticky? true :guards [[:fact [:done]]]}]}
+        hash (binding [core/*root* (:root srv)] (core/archive-process! proc))
+        [open settled] (repeatedly 2 random-uuid)
+        at (Instant/parse "2026-12-06T00:00:00Z")]
+    (doseq [t [open settled]]
+      (h/sign-event! s (store/append! s (event/create-ticket {:ticket t :actor "alice" :at at :title "asks"
+                                                              :process :asking :process-hash hash}))))
+    (h/sign-event! s (store/append! s (event/assert-fact {:ticket settled :actor "alice" :at at :path [:done] :value true
+                                                          :parents (dag/heads (store/events s settled))})))
+    (is (= (cli-out srv "ls" "--edn" "--all") (get-in (ask srv "alice" "tickets?all=true") [:body "edn"])))
+    (is (= {open [:verifier] settled []} (select-keys (rows "tickets?all=true") [open settled])))
+    (is (= {open [:verifier]} (rows "tickets?where=waits-on%3D%3Averifier")))
+    (is (= [[]] (distinct (vals (dissoc (rows "tickets") open)))) "a :track ticket waits on nobody")))
+
 (deftest a-receipt-names-the-heads-and-definition-it-derived-from
   (let [srv (server)
         s (fstore/file-store (:root srv))

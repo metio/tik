@@ -239,6 +239,36 @@
       (in-store (h/credited-copy! d)
                 (fn [_] (is (= [] (disagreements (core/now) (every-way term-classes)))))))))
 
+(defn- role-lists
+  "Per role of `roles`, the ids `ls --where waits-on=:ROLE` lists, asked of
+  `list-with` (`listing` or `warm-listing`) one role at a time."
+  [list-with t roles]
+  (into {} (for [r roles]
+             [r (mapv :id (edn/read-string {:default (fn [_ v] v)}
+                                           (:out (list-with t {:edn true :where (str "waits-on=" r)}))))])))
+
+(defn- roles-of-one-listing
+  "The same map, read off the :waits-on of a single `ls` without a selector."
+  [list-with t roles]
+  (let [rows (edn/read-string {:default (fn [_ v] v)} (:out (list-with t {:edn true})))]
+    (into {} (for [r roles] [r (vec (keep #(when (some #{r} (:waits-on %)) (:id %)) rows))]))))
+
+(defspec one_listing_replaces_the_list_of_every_role 30
+  (prop/for-all [tickets (gen/vector gen-ticket 1 6)
+                 secs (gen/choose 0 3000)]
+    (let [{:keys [root]} (store-of! tickets)
+          roles [:dev :boss :nobody]
+          t (plus-s base secs)]
+      (in-store
+       root
+       (fn [_]
+         (let [per-role (role-lists listing t roles)]
+           (and (= per-role (role-lists warm-listing t roles))
+                ;; derived, then from the disk cache the first one wrote
+                (= per-role (roles-of-one-listing listing t roles))
+                (= per-role (roles-of-one-listing listing t roles))
+                (= per-role (roles-of-one-listing warm-listing t roles)))))))))
+
 (deftest warm-records-carry-every-field-a-selector-reads
   (let [fields (conj dc/selector-only-keys :current :facts :process)]
     (in-store

@@ -12,7 +12,7 @@
             [tik.cli-core :refer [all-ticket-ctx cache-flush! die display-title
                                   link-facts link-lines now open-ticket-rows
                                   resolve-id-soft selector-fields store-established?
-                                  the-store ticket-ctx ticket-row]]
+                                  the-store ticket-ctx ticket-row waits-on-roles]]
             [tik.derivation-cache :as dc]
             [tik.dupe :as dupe]
             [tik.explain :as explain]
@@ -271,6 +271,15 @@
               [row]))
           (:rows (dc/warm-records s t))))
 
+(defn- listing-row
+  "A row as `ls` emits it as data. :waits-on names the roles its current
+  stages wait on (tik.cli-core/waits-on-roles): a row of the disk cache
+  holds the names, a selector row and a warm record the entries they come
+  from. It is [] for a ticket that waits on nobody, an error row included."
+  [{:keys [waits-on settled?] :as row}]
+  (assoc (select-keys row [:id :title :current :describe :settled?])
+         :waits-on (or (:waits-on-roles row) (waits-on-roles waits-on settled?))))
+
 (defn cmd-ls
   "Open tickets by default; settled ones (sticky terminal reached —
   :landed, :closed, :validated, :killed) hide behind --all. `--where`
@@ -278,7 +287,9 @@
   composed. A server answers every selector from its warm records
   (ADR 0052); a one-shot command holds none and reads every ticket's log
   for one. Without a selector the cached fast path lists open tickets
-  with zero event reads."
+  with zero event reads. As data a row also names the roles the ticket
+  waits on (`listing-row`), so one listing answers for every role what
+  `--where waits-on=:ROLE` answers for one."
   [{:keys [opts]}]
   (let [s (the-store)
         t (now)
@@ -298,8 +309,7 @@
                        ((if dc/*warm* warm-selector-rows selector-rows) s t)))
         visible (if (:all opts) rows (remove :settled? rows))]
     (when-not (emit-data opts
-                         (mapv #(select-keys % [:id :title :current :describe :settled?])
-                               visible))
+                         (mapv listing-row visible))
       (doseq [{:keys [id current title describe settled? links error]} visible]
         (println (tint "2" (sid id))
                  (if error

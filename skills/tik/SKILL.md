@@ -95,7 +95,11 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   fact the role already signed, which a stage still to come reads (a
   new head to review), and ranks after both. `--edn` returns the same tiers as `:waiting-on`, `:tickets` and
   `:items` (each item with `:escape?`). `tik ls --where waits-on=A` (or
-  `waits-on=:role`) selects the waiting tickets, and `tik notify watch
+  `waits-on=:role`) selects the waiting tickets. Every row of `tik ls
+  --format json` (or `--edn`) names the roles its ticket waits on as
+  `waits-on`, sorted, `[]` when settled or waiting on nobody, so one
+  listing answers for every role; a row without the key comes from a
+  server too old to send it. `tik notify watch
   --where waits-on=A` wakes A when one arrives, whatever its process.
 - `tik new <process> --title "…"` — mint a ticket against a process
   (pins the process definition's hash). In a store whose `actors`
