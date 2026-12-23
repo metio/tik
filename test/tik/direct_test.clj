@@ -19,7 +19,8 @@
             [tik.store-registry :as registry]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
-            [tik.sync-wire :as wire])
+            [tik.sync-wire :as wire]
+            [tik.verify :as verify])
   (:import (java.io ByteArrayInputStream InputStream)
            (java.net URI)))
 
@@ -344,3 +345,206 @@
         (is (str/includes? (:err r) "mallory"))))
     (testing "another verb still refuses a foreign --actor"
       (is (= 1 (:exit (tik "status" t "--actor" "bob")))))))
+
+;; ------------------------------------------------------------ registries
+
+(defn- recording-host
+  "`host` of `srv` for alice whose transport records every hop as
+  {:path :query :body} in :hops and lets `answer` replace the server's
+  answer: (answer path) is a hop answer, or nil to ask the server, which
+  sees the request as `rewrite` leaves it."
+  [srv answer & [rewrite]]
+  (let [hops (atom [])
+        transport (fake/transport
+                   [[(constantly true)
+                     (fn [{:keys [body] :as hop}]
+                       (let [{:keys [uri query-string] :as r} (ring-request hop)]
+                         (swap! hops conj {:path (str/replace uri #"^/s/t/v1/" "") :query query-string
+                                           :body (when body (wire/decode body))})
+                         (or (answer (str/replace uri #"^/s/t/v1/" ""))
+                             (hop-answer ((:router srv) ((or rewrite identity) r))))))]])
+        run cli/run-argv
+        {:keys [tik]} (host srv "alice")]
+    {:hops hops
+     :tik (fn [& argv]
+            (reset! hops [])
+            (with-redefs [cli/run-argv (fn [argv & _] (run argv {:transport transport}))]
+              (apply tik argv)))}))
+
+(defn- registry-ticket!
+  "Mint an identity-registry ticket on `srv`; its id."
+  [srv]
+  (io/copy (io/file "processes/identity-registry.edn")
+           (io/file (:root srv) "processes" "identity-registry.edn"))
+  (binding [core/*root* (:root srv)]
+    (first (str/split-lines (:out (cli/run-argv ["new" "identity-registry" "--no-repo" "--title" "keys"
+                                                 "--actor" "alice" "--key" (get-in srv [:keys "alice"])]))))))
+
+(defn- wanted [hops]
+  (set (for [{:keys [path body]} hops :when (= "want" path)
+             {:strs [ticket]} (get body "tickets")]
+         ticket)))
+
+(defn- listings [hops]
+  (keep #(when (= "tickets" (:path %)) (:query %)) hops))
+
+(deftest the-registry-tickets-are-fetched-without-listing-the-store
+  (let [srv (server)
+        t (:ticket srv)
+        registry (registry-ticket! srv)
+        {:keys [tik hops]} (recording-host srv (constantly nil))]
+    (is (= #{registry} (set (map (comp str first) (verify/registry-tickets (fstore/file-store (:root srv)))))))
+    (is (zero? (:exit (tik "set" t "repo=dev"))))
+    (doseq [argv [["verify" t] ["witness" t "--key" (get-in srv [:keys "witness"])]
+                  ["sign" t] ["probe" t "--command" "echo severity=low"]
+                  ["review" "--yes"]]
+            :let [r (apply tik argv)]]
+      (is (zero? (:exit r)) (str argv "\n" (:out r) (:err r)))
+      (is (some #(= "registries" (:path %)) @hops) (str argv))
+      (is (empty? (listings @hops)) (str argv))
+      (is (contains? (wanted @hops) registry) (str argv)))))
+
+(deftest a-server-without-the-registries-route-is-asked-through-the-listing
+  (let [srv (server)
+        t (:ticket srv)
+        registry (registry-ticket! srv)
+        absent {:status 404 :headers {"content-type" wire/content-type}
+                :body (wire/encode {"error" "sync/not-found"})}
+        {:keys [tik hops]} (recording-host srv #(when (= "registries" %) absent))
+        r (tik "verify" t)]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (= ["where=process%3Didentity-registry&all=true"] (listings @hops)))
+    (is (= #{(str t) registry} (wanted @hops)))))
+
+(deftest a-malformed-registries-answer-ends-the-command-before-any-fetch
+  (let [srv (server)]
+    (doseq [garbage [{"registries" "x"} {"registries" ["x"]} {"registries" [1]} {}]
+            :let [{:keys [tik hops]} (recording-host
+                                      srv #(when (= "registries" %)
+                                             {:status 200 :headers {"content-type" wire/content-type}
+                                              :body (wire/encode garbage)}))
+                  r (tik "verify" (:ticket srv))]]
+      (is (= 69 (:exit r)) (str garbage (:out r) (:err r)))
+      (is (str/includes? (:err r) "registries") (str garbage))
+      (is (empty? (wanted @hops)) (str garbage)))))
+
+;; ------------------------------------------------------------ review
+
+(def ^:private depends-process
+  "A ticket alice approves with [:ok] true, that may wait on an upstream
+  and may miss a value somebody else holds."
+  {:process/id :depends :process/version 1 :process/guard-vocab 1 :lint {:runbooks :off}
+   :process/roles {:approver {:members ["alice"]}}
+   :process/facts {[:ok] :boolean [:other] :string [:link :depends-on] :string}
+   :process/stages [{:stage/id :opened :guards []}
+                    {:stage/id :approved :after [:opened] :stage/sticky? true
+                     :guards [[:fact= [:ok] true] [:signed-by :approver [:ok]]]}]})
+
+(def ^:private stuck-process
+  "A ticket whose next stage needs a value no review here passes."
+  {:process/id :stuck :process/version 1 :process/guard-vocab 1 :lint {:runbooks :off}
+   :process/facts {[:other] :string}
+   :process/stages [{:stage/id :opened :guards []}
+                    {:stage/id :told :after [:opened] :stage/sticky? true :guards [[:fact [:other]]]}]})
+
+(defn- on-server!
+  "tik `argv` run against the store of `srv` where it lies, as alice."
+  [srv & argv]
+  (let [r (binding [core/*root* (:root srv)]
+            (cli/run-argv (into (mapv str argv) ["--actor" "alice" "--key" (get-in srv [:keys "alice"])])))]
+    (is (zero? (:exit r)) (str argv (:out r) (:err r)))
+    (:out r)))
+
+(defn- review-server
+  "`server` with a registry and one ticket per case: :ready, :after-done
+  (its upstream :done settled, named by prefix), :after-open (its upstream
+  :ready is not settled), :dangling (its upstream names nothing), :stuck,
+  which alice's inbox unlocks and no review plans, and :recorded, whose
+  [:ok] bob asserted and alice has to sign."
+  []
+  (let [srv (server)
+        registry (registry-ticket! srv)]
+    (doseq [p [depends-process stuck-process]]
+      (spit (io/file (:root srv) "processes" (str (name (:process/id p)) ".edn")) (pr-str p)))
+    (let [mint! (fn [process title]
+                  (first (str/split-lines (on-server! srv "new" process "--no-repo" "--title" title))))
+          ids (into {} (for [k [:ready :done :after-done :after-open :dangling :recorded]]
+                         [k (mint! "depends" (name k))]))]
+      (on-server! srv "set" (:done ids) "ok=true")
+      (on-server! srv "set" (:after-done ids) (str "link.depends-on=" (subs (:done ids) 0 8)))
+      (on-server! srv "set" (:after-open ids) (str "link.depends-on=" (:ready ids)))
+      (on-server! srv "set" (:dangling ids) "link.depends-on=deadbeef-0000-0000-0000-000000000000")
+      (binding [core/*root* (:root srv)]
+        (cli/run-argv ["set" (:recorded ids) "ok=true" "--actor" "bob" "--key" (get-in srv [:keys "bob"])]))
+      (assoc srv :registry registry :ids (assoc ids :stuck (mint! "stuck" "stuck"))))))
+
+(defn- listed
+  "The tickets a `review … --list --edn` answer prints."
+  [out]
+  (:tickets (edn/read-string {:default (fn [_ v] v)} out)))
+
+(defn- forget-waiting
+  "The request `r` as a server that knows no waiting parameter reads it."
+  [r]
+  (update r :query-string #(some-> % (str/replace #"waiting=self" ""))))
+
+(deftest review-lists-what-it-lists-beside-the-store-and-fetches-only-candidates
+  (let [srv (review-server)
+        {:keys [ids registry]} srv
+        {:keys [tik hops]} (recording-host srv (constantly nil))
+        named (fn [& ks] (set (map ids ks)))]
+    (doseq [[argv lists fetches]
+            [[["ok=true"] (named :ready :after-done :recorded) (named :ready :after-done :recorded)]
+             [[] (named :recorded) (named :recorded)]
+             ;; the server judges no value, so the client's dry run drops these
+             [["ok=false"] #{} (named :ready :after-done :recorded)]
+             [["ok=true" (subs (:after-done ids) 0 8)] (named :after-done) (named :after-done)]
+             [["ok=true" "depends"] (named :ready :after-done :recorded) (named :ready :after-done :recorded)]
+             [["ok=true" "stuck"] #{} #{}]
+             [["ok=true" (str (:ready ids) "@sha256-stale")] #{} (named :ready)]
+             [["ok=true" "a b=1" "=x"] (named :ready :after-done :recorded) (named :ready :after-done :recorded)]]
+            :let [r (apply tik "review" (concat argv ["--list" "--edn"]))
+                  want (wanted @hops)
+                  beside (listed (apply on-server! srv "review" (concat argv ["--list" "--edn"])))]]
+      (is (zero? (:exit r)) (str argv (:out r) (:err r)))
+      (is (= beside (listed (:out r))) (str argv " lists what the store's holder lists"))
+      (is (= lists (set (map (comp str :id) (listed (:out r))))) (str argv))
+      (is (= (conj fetches registry) want) (str argv)))))
+
+(deftest a-review-by-pin-signs-a-ticket-with-a-settled-upstream
+  (let [srv (review-server)
+        {:keys [ids]} srv
+        {:keys [tik]} (host srv "alice")
+        id (:after-done ids)
+        [{:keys [heads]}] (listed (:out (tik "review" "ok=true" "--list" "--edn" id)))
+        r (tik "review" "ok=true" "--yes" (str id "@" (str/join "+" (sort heads))))]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (str/includes? (:out r) (str "approved depends " (subs id 0 8))))
+    (is (= #{:ready :recorded}
+           (set (for [[k v] ids :when (some #(= v (str (:id %))) (listed (:out (tik "review" "ok=true" "--list" "--edn"))))] k)))
+        "only the pinned ticket was signed")))
+
+(deftest a-review-against-a-server-that-ignores-waiting-reads-its-inbox
+  (let [srv (review-server)
+        {:keys [ids registry]} srv
+        {:keys [tik hops]} (recording-host srv (constantly nil) forget-waiting)
+        r (tik "review" "ok=true" "--list" "--edn")]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (= (set (map ids [:ready :recorded])) (set (map (comp str :id) (listed (:out r)))))
+        "the tickets without an upstream, which the private store lacks")
+    (is (contains? (wanted @hops) (:stuck ids)) "every unlocked ticket is fetched")
+    (is (contains? (wanted @hops) registry))))
+
+(deftest an-answer-that-is-neither-ends-the-review
+  (let [srv (review-server)]
+    (doseq [x [{} [] nil {:waiting :self} {:waiting :self :tickets [{:id "x"}]}
+               {:waiting :self :tickets nil :items []} {:tickets []} {:items nil}]
+            :let [{:keys [tik hops]} (recording-host
+                                      srv #(when (= "next" %)
+                                             {:status 200 :headers {"content-type" wire/content-type}
+                                              :body (wire/encode {"edn" (pr-str x) "receipts" [] "trust" "t"})}))
+                  r (tik "review" "ok=true" "--list")]]
+      (is (= 69 (:exit r)) (pr-str x))
+      (is (str/includes? (:err r) "waiting=self") (pr-str x))
+      (is (not (str/includes? (:out r) "nothing waits")) (pr-str x))
+      (is (empty? (wanted @hops)) (pr-str x)))))

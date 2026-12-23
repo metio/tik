@@ -10,7 +10,8 @@
             [tik.cli-core :as core]
             [tik.desktop :as d]
             [tik.desktop-notifier :as dn]
-            [tik.review :as review]))
+            [tik.review :as review]
+            [tik.waiting :as waiting]))
 
 (def ^:private waiting
   {:definitions [{:process "change" :hash "sha256-aaaa"}]
@@ -27,8 +28,8 @@
   (is (every? d/valid-pin? (map :pin items))))
 
 (deftest a_pin_matches_only_the_unchanged_item
-  (let [wanted? (review/wanted-fn ["change@sha256-aaaa"
-                                   "018f2f6e-7c1a-7000-8000-000000000001@sha256-1+sha256-2"])]
+  (let [wanted? (waiting/wanted-fn ["change@sha256-aaaa"
+                                    "018f2f6e-7c1a-7000-8000-000000000001@sha256-1+sha256-2"])]
     (testing "the pinned definition and ticket"
       (is (wanted? {:process "change" :hash "sha256-aaaa"}))
       (is (wanted? {:process "change" :id "018f2f6e-7c1a-7000-8000-000000000001"

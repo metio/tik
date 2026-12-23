@@ -32,18 +32,23 @@
   the events a composite signature or the migration anchor covers
   (ADR 0055 point 6), and every input of that verdict is in the key
   except the identity registry's delegations, so a record whose credit
-  rests on one is never cached."
+  rests on one is never cached.
+
+  A record also carries every field a tik.select predicate reads
+  (`selector-only-keys`, beside :facts, :process and :current), so a
+  server answers any selector from it. The sidecar names behind
+  :unsigned? are part of the event set's token."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.cli-core :as core]
             [tik.credit :as credit]
             [tik.explain :as explain]
-            [tik.guard :as guard]
             [tik.next :as next-lens]
             [tik.reduce :as red]
             [tik.stage :as stage]
-            [tik.store.protocol :as store])
+            [tik.store.protocol :as store]
+            [tik.verify :as verify])
   (:import (java.io File)
            (java.nio.file Files)
            (java.time Instant)))
@@ -200,41 +205,46 @@
             (swap! state assoc-in [rk :definitions path] [stamp proc])
             proc))))))
 
+(def selector-only-keys
+  "The keys of a record that only a selector reads (tik.select): no board
+  or data body renders them."
+  #{:haystack :actors :waits-on :derived-from :disputed? :conflicted? :unsigned?})
+
 (defn- derive-record
   "The full derived record of ticket `id` at `t`: what the board and the
-  listing render, with no event kept."
+  listing render, with no event kept. :registry? says whether the ticket
+  is part of the trust base; it is read off the whole log, because
+  tik.verify/registry-tickets counts a create event whether or not the
+  fold keeps it."
   [s t id ctx-opts]
-  (let [{:keys [events state process roles heads missing-parents credit-registry?]}
+  (let [{:keys [events log state process roles heads missing-parents credit-registry?] :as ctx}
         (core/ticket-ctx s id ctx-opts)
         reached (stage/effective-reached process events t roles)
         current (stage/current-stages process reached)
-        fm (guard/fact-map state)
-        title (core/display-title state)
+        {:keys [facts] :as fields} (core/selector-fields s id ctx reached)
         blocks (vec (explain/explain process events t roles reached state))]
-    {:record (cond-> {:id id
-                      :title title
-                      :process (:process state)
-                      :process-id (or (:process/id process) (:process state))
-                      :process-hash (:process-hash state)
-                      :current (set current)
-                      :reached (set reached)
-                      :settled? (next-lens/settled-reached? process reached)
-                      :parked? (contains? (set current) :parked)
-                      :depth (if (seq current)
-                               (apply min (map #(count (stage/ancestor-closure process %)) current))
-                               -1)
-                      :repo (red/fact-value state [:repo])
-                      :describe (some fm [[:description] [:summary] [:statement]])
-                      :facts fm
-                      :blocks blocks
-                      :roles roles
-                      :contributions (next-lens/contributions id process events t roles reached blocks)
-                      :links (vec (core/link-facts state))
-                      :heads (vec (sort (map str heads)))
-                      :last-event-ms (reduce (fn [acc e] (max acc (inst-ms (:event/at e)))) 0 events)
-                      :haystack (str/lower-case
-                                 (str title " " (str/join " " (map (comp str :value)
-                                                                   (vals (:facts state))))))}
+    {:record (cond-> (merge
+                       fields
+                       {:id id
+                        :title (core/display-title state)
+                        :process-id (or (:process/id process) (:process state))
+                        :process-hash (:process-hash state)
+                        :current (set current)
+                        :reached (set reached)
+                        :settled? (next-lens/settled-reached? process reached)
+                        :parked? (contains? (set current) :parked)
+                        :depth (if (seq current)
+                                 (apply min (map #(count (stage/ancestor-closure process %)) current))
+                                 -1)
+                        :repo (red/fact-value state [:repo])
+                        :describe (some facts [[:description] [:summary] [:statement]])
+                        :blocks blocks
+                        :roles roles
+                        :contributions (next-lens/contributions id process events t roles reached blocks)
+                        :links (vec (core/link-facts state))
+                        :heads (vec (sort (map str heads)))
+                        :registry? (boolean (some verify/identity-registry-create? log))
+                        :last-event-ms (reduce (fn [acc e] (max acc (inst-ms (:event/at e)))) 0 events)})
                (seq missing-parents) (assoc :missing-parents missing-parents))
      :until (core/horizon process events t)
      :uncacheable? (boolean credit-registry?)}))

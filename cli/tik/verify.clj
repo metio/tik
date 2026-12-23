@@ -58,6 +58,14 @@
          (and (or (keyword? p) (string? p))
               (= "identity-registry" (name p))))))
 
+(defn registry-ticket
+  "[id events] when ticket `id` of store `s` is an identity-registry
+  ticket whose log can be read, else nil (see `registry-tickets`)."
+  [s id]
+  (try (when (some identity-registry-create? (fstore/create-candidates s id))
+         [id (store/events s id)])
+       (catch Exception _ nil)))
+
 (defn registry-tickets
   "Every identity-registry ticket in store `s` with its whole log, as
   [id events] pairs in the store's ticket order.
@@ -76,10 +84,7 @@
   revocations as well as its grants."
   [s]
   (into []
-        (keep (fn [id]
-                (try (when (some identity-registry-create? (fstore/create-candidates s id))
-                       [id (store/events s id)])
-                     (catch Exception _ nil))))
+        (keep #(registry-ticket s %))
         (store/ticket-ids s)))
 
 (defn registry-events

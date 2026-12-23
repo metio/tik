@@ -970,6 +970,12 @@
          (when (some #(= "events.pack" (first %)) packs)
            (str "\n" (:pack (fstore/read-pack-index dir)))))))
 
+(def cache-row-keys
+  "The keys of a `compute-row` :row. event-ids-fingerprint digests them,
+  so a cached row of a build whose rows hold other keys is a miss."
+  [:current :depth :describe :haystack :last-event-ms :links :process-id
+   :reached :repo :settled? :title :waits-on-roles])
+
 (defn event-ids-fingerprint
   "sha256 over the ticket's sorted file names, signature sidecars
   included, its pack files, the store's role register and the token of
@@ -982,7 +988,8 @@
   another register is stale. The kernel digest of this build names the
   derivation itself, so a row another build of tik derived, such as the
   one a running server started from before an update replaced it on
-  disk, is a miss (ADR 0048). The definition is the other input; a
+  disk, is a miss (ADR 0048); the row's keys (`cache-row-keys`) say the
+  same of its shape, which that digest does not cover. The definition is the other input; a
   pinned hash names it immutably, and compute-row refuses to cache a
   row whose pin fell back to the mutable named file, and one whose credit
   rests on the identity registry's delegations, which no listing here
@@ -995,6 +1002,7 @@
       (let [files (.listFiles d)]
         (canonical/sha256-hex
          (str (:kernel (build-info/build-identity)) "\n"
+              (pr-str cache-row-keys) "\n"
               (pack-token d files) "\n"
               (if (.isFile roles)
                 (canonical/sha256-hex-bytes (java.nio.file.Files/readAllBytes (.toPath roles)))
@@ -1260,6 +1268,35 @@
    :links []
    :haystack (str/lower-case (str id " " (ex-message e)))})
 
+(defn waits-on-roles
+  "The role names a listing shows for a ticket: the distinct :role of the
+  next-lens/waits-on entries `waits-on`, sorted, or [] for a settled
+  ticket, which waits on nobody."
+  [waits-on settled?]
+  (if settled? [] (vec (sort-by str (distinct (keep :role waits-on))))))
+
+(defn selector-fields
+  "The fields of ticket `id`'s row that tik.select predicates read (its
+  ns names the shape), from the ticket's `ticket-ctx` and its reached
+  set. The one definition of them: the row a one-shot `--where` derives
+  and the warm record a server answers from both take them from here, so
+  a selector picks the same tickets on either."
+  [s id {:keys [events state process roles]} reached]
+  (let [facts (guard/fact-map state)
+        some-fact? (fn [status]
+                     (boolean (some #(= status (:status (red/fact-status state %)))
+                                    (keys (:facts state)))))
+        signed (signed-event-ids s id)]
+    {:facts facts
+     :process (:process state)
+     :actors (into #{} (map :event/actor) events)
+     :waits-on (next-lens/waits-on process reached roles)
+     :derived-from (into #{} (keep #(get-in % [:event/body :artifact/derived-from])) events)
+     :haystack (str/lower-case (str (display-title state) " " (pr-str facts)))
+     :disputed? (some-fact? :disputed)
+     :conflicted? (some-fact? :conflicted)
+     :unsigned? (boolean (some #(not (contains? signed (:event/id %))) events))}))
+
 (defn time-durations
   "Every duration a time guard of `process` names, parsed; nil when one
   does not parse, which makes a record uncacheable rather than guessed."
@@ -1316,6 +1353,7 @@
   (let [{:keys [events state process roles credit-registry?]} (ticket-ctx s id)
         reached (stage/effective-reached process events t roles)
         current (stage/current-stages process reached)
+        settled? (next-lens/settled-reached? process reached)
         ops (guard-ops process)
         fm (guard/fact-map state)]
     {:valid-until (cond
@@ -1343,7 +1381,8 @@
            :describe (some fm [[:description] [:summary] [:statement]])
            :current (vec (sort-by str current))
            :reached (vec (sort-by str reached))
-           :settled? (next-lens/settled-reached? process reached)
+           :settled? settled?
+           :waits-on-roles (waits-on-roles (next-lens/waits-on process reached roles) settled?)
            :last-event-ms (reduce (fn [acc e]
                                     (max acc (inst-ms (:event/at e))))
                                   0 events)

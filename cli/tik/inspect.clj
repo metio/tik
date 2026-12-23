@@ -64,6 +64,17 @@
               (let [hits (into [] (comp (filter #(str/starts-with? % p)) (take 2)) ids)]
                 (when (= 1 (count hits)) (get full (first hits))))))))))
 
+(defn warm-blocked-by
+  "A function from one of the derived `rows` of a whole store to what its
+  ticket waits on: per `[:link :depends-on]` upstream that is not settled,
+  its id, or the reference itself when it names no ticket. Readiness is
+  read off the same rows, so nothing is derived for it."
+  [rows]
+  (let [resolve-target (rows-resolver rows)
+        settled (into #{} (comp (filter :settled?) (map :id)) rows)]
+    (fn [{:keys [links]}]
+      (mapv #(or (:tid %) (:target %)) (unmet-links links resolve-target settled)))))
+
 (defn- status*
   "cmd-status once the row cache is bound for its instant."
   [{:keys [pos opts]}]
@@ -312,11 +323,9 @@
   [s t include-settled?]
   (let [rows (:rows (dc/warm-records s t))
         live (filter #(and (nil? (:error %)) (or include-settled? (not (:settled? %)))) rows)
-        resolve-target (rows-resolver rows)
-        settled (into #{} (comp (filter :settled?) (map :id)) rows)]
-    {:per-ticket (vec (for [{:keys [title roles contributions links last-event-ms]} live
-                            :let [blocked-by (mapv #(or (:tid %) (:target %))
-                                                   (unmet-links links resolve-target settled))]]
+        blocked-by-of (warm-blocked-by rows)]
+    {:per-ticket (vec (for [{:keys [title roles contributions last-event-ms] :as row} live
+                            :let [blocked-by (blocked-by-of row)]]
                         ;; a record outlives the instant it was derived
                         ;; at, so how long its ticket has been quiet is
                         ;; measured again at `t`

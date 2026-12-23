@@ -13,14 +13,17 @@
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.dag :as dag]
+            [tik.derivation-cache :as dc]
             [tik.event :as event]
             [tik.harness :as h]
             [tik.mcp-auth :as auth]
             [tik.serve :as serve]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
-            [tik.sync-wire :as wire])
+            [tik.sync-wire :as wire]
+            [tik.verify :as verify])
   (:import (java.io InputStream)
+           (java.net URLEncoder)
            (java.time Duration Instant)))
 
 (def ^:private url "http://127.0.0.1:7777/s/t")
@@ -101,8 +104,38 @@
     (is (= (cli-out srv "ls" "--edn" "--all") (get-in (ask srv "alice" "tickets?all=true") [:body "edn"])))
     (is (= (cli-out srv "ls" "--edn" "--where" "fact:owner=alice")
            (get-in (ask srv "alice" "tickets?where=fact%3Aowner%3Dalice") [:body "edn"])))
+    (doseq [where ["stage=:open" "actor=alice" "~note" "not fact:owner" "waits-on=alice or" "unsigned"]
+            :let [{:strs [edn receipts]} (:body (ask srv "alice" (str "tickets?where=" (URLEncoder/encode ^String where "UTF-8"))))]]
+      (is (= (cli-out srv "ls" "--edn" "--where" where) edn) where)
+      (is (= (sort (map (comp str :id) (edn/read-string {:default (fn [_ v] v)} edn)))
+             (map #(get % "ticket") receipts))
+          where))
     (is (= (quiet (cli-out srv "next" "--edn" "--actor" "alice")) (quiet (get-in (ask srv "alice" "next") [:body "edn"])))
         "the inbox of the actor the assertion proved")))
+
+(deftest a-served-listing-names-the-roles-each-ticket-waits-on
+  (let [srv (server)
+        s (fstore/file-store (:root srv))
+        rows (fn [path]
+               (into {} (map (juxt :id :waits-on))
+                     (edn/read-string {:default (fn [_ v] v)} (get-in (ask srv "alice" path) [:body "edn"]))))
+        proc {:process/id :asking :process/version 1 :process/guard-vocab 2
+              :process/roles {:verifier {:members ["alice"]}}
+              :process/facts {[:done] :any}
+              :process/stages [{:stage/id :open :waits-on :verifier}
+                               {:stage/id :done :after [:open] :stage/sticky? true :guards [[:fact [:done]]]}]}
+        hash (binding [core/*root* (:root srv)] (core/archive-process! proc))
+        [open settled] (repeatedly 2 random-uuid)
+        at (Instant/parse "2026-12-06T00:00:00Z")]
+    (doseq [t [open settled]]
+      (h/sign-event! s (store/append! s (event/create-ticket {:ticket t :actor "alice" :at at :title "asks"
+                                                              :process :asking :process-hash hash}))))
+    (h/sign-event! s (store/append! s (event/assert-fact {:ticket settled :actor "alice" :at at :path [:done] :value true
+                                                          :parents (dag/heads (store/events s settled))})))
+    (is (= (cli-out srv "ls" "--edn" "--all") (get-in (ask srv "alice" "tickets?all=true") [:body "edn"])))
+    (is (= {open [:verifier] settled []} (select-keys (rows "tickets?all=true") [open settled])))
+    (is (= {open [:verifier]} (rows "tickets?where=waits-on%3D%3Averifier")))
+    (is (= [[]] (distinct (vals (dissoc (rows "tickets") open)))) "a :track ticket waits on nobody")))
 
 (deftest a-receipt-names-the-heads-and-definition-it-derived-from
   (let [srv (server)
@@ -124,3 +157,66 @@
     (is (= 404 (:status (ask srv "alice" "status/"))))
     (let [{:keys [status body]} (ask srv "alice" "tickets?where=stage%3D%3Adone%20not")]
       (is (= 400 status) (pr-str body)))))
+
+;; ------------------------------------------------------------ registries
+
+(defn- registry-server
+  "`server` whose store also holds registry tickets: two plain ones, one
+  whose create event nobody signed, so nothing derives, and one with a
+  second, later create event that names another process, so the fold
+  drops the first. :registries holds their ids, :tickets the others."
+  []
+  (let [{:keys [root] :as srv} (server)
+        s (fstore/file-store root)
+        [_ _ _ shadowed :as registries] (vec (repeatedly 4 random-uuid))
+        at #(Instant/parse (str "2026-12-0" % "T00:00:00Z"))
+        seed! #(h/seed-ticket! s (merge {:at (at 1) :title "keys" :process :identity-registry} %))]
+    (io/copy (io/file "processes/identity-registry.edn")
+             (io/file (doto (io/file root "processes") (.mkdirs)) "identity-registry.edn"))
+    (doseq [[t sign?] (map vector registries [true true false true])]
+      (seed! {:ticket t :sign? sign?}))
+    (h/seed-ticket! s {:ticket shadowed :at (at 2) :title "shadow"})
+    (assoc srv :registries registries)))
+
+(defn- registries-of [srv]
+  (let [{:keys [status body]} (ask srv "alice" "registries")]
+    (is (= 200 status) (pr-str body))
+    (get body "registries")))
+
+(deftest registries-names-exactly-the-tickets-the-trust-scan-finds
+  (let [srv (registry-server)
+        s (fstore/file-store (:root srv))
+        scanned #(sort (map (comp str first) (verify/registry-tickets s)))]
+    (is (= (sort (map str (:registries srv))) (scanned)) "the scan finds every fixture registry")
+    (is (= (scanned) (registries-of srv)) "derived now")
+    (is (= (scanned) (registries-of srv)) "answered warm")
+    (testing "a registry minted after the records were warm"
+      (h/seed-ticket! s {:at (Instant/parse "2026-12-07T00:00:00Z") :process :identity-registry})
+      (is (= 5 (count (scanned))))
+      (is (= (scanned) (registries-of srv))))))
+
+(deftest a-registry-that-does-not-derive-stays-in-the-answer
+  (let [srv (registry-server)
+        real @#'dc/derive-record
+        broken #{(first (:registries srv)) (first (:tickets srv))}]
+    (dc/clear!)
+    (with-redefs-fn {#'dc/derive-record (fn [s t id opts]
+                                          (if (broken id) (throw (RuntimeException. "no")) (real s t id opts)))}
+      #(is (= (sort (map str (:registries srv))) (registries-of srv))))))
+
+(deftest registries-of-a-store-without-one-is-empty-and-needs-an-assertion
+  (let [srv (server)]
+    (is (= [] (registries-of srv)))
+    (is (= 401 (:status (ask srv nil "registries"))))))
+
+(deftest next-waiting-on-self-refuses-malformed-parameters
+  (let [srv (server)]
+    (doseq [q ["paths=foo" "paths=%5B%3Aa%5D" "paths=%5B%5B%5D%5D" "paths=%5B" "filters=%5B%3Aa%5D" "filters=%7B%7D"]
+            :let [{:keys [status body]} (ask srv "alice" (str "next?waiting=self&" q))]]
+      (is (= 400 status) q)
+      (is (= "read/malformed" (get body "error")) q))
+    (let [{:keys [status body]} (ask srv "alice" "next?waiting=self")]
+      (is (= 200 status))
+      (is (= {:waiting :self :actor "alice" :tickets []} (edn/read-string (get body "edn"))))
+      (is (= [] (get body "receipts"))))
+    (is (= 401 (:status (ask srv nil "next?waiting=self"))))))
