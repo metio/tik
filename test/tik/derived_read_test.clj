@@ -148,7 +148,7 @@
                                     (if (#{a b} id) (throw (ex-info "cannot read" {})) (apply real s id more)))]
       (let [{:strs [edn skipped]} (listing)]
         (is (= (sort-by #(get % "ticket") [{"ticket" (str a) "error" "cannot read"}
-                                         {"ticket" (str b) "error" "cannot read"}])
+                                           {"ticket" (str b) "error" "cannot read"}])
                skipped))
         (is (not-any? #{a b} (map :id (edn/read-string {:default (fn [_ v] v)} edn))))))))
 
