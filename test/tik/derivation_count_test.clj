@@ -14,6 +14,7 @@
             [tik.harness :as h]
             [tik.inspect :as inspect]
             [tik.reduce :as red]
+            [tik.serve :as serve]
             [tik.stage :as stage]
             [tik.store.file :as file]
             [tik.store.protocol :as store])
@@ -154,3 +155,62 @@
             "every fold is the fold of a log read")
         (is (= (get counts 'tik.cli-core/ticket-ctx) (get counts 'tik.stage/effective-reached))
             "and one stage evolution per read, for a live ticket's contributions")))))
+
+(defn- get!
+  "GET `uri` from the server's request handler over the store at `root`."
+  [root uri]
+  (binding [core/*root* (str root)]
+    ((serve/request-handler {:host "127.0.0.1" :port 7777 :board? true})
+     {:uri uri :request-method :get :headers {"host" "127.0.0.1:7777"}})))
+
+(def ^:private no-derivation
+  {'tik.cli-core/ticket-ctx 0 'tik.reduce/ticket-state 0
+   'tik.stage/effective-reached 0 'tik.store.file/parse-event 0})
+
+(deftest a-warm-status-reads-no-log
+  (let [{:keys [root down up]} (dependency-store!)
+        status #(binding [core/*root* (str root)
+                          dc/*warm* (dc/request-scope)]
+                  (with-out-str (inspect/cmd-status {:pos [down] :opts {:edn true}})))
+        first-answer (status)]
+    (is (= (tik! root "status" down "--edn") first-answer) "what the one-shot command prints")
+    (let [[warm counts] (tally derivation-vars status)]
+      (is (= first-answer warm))
+      (is (= no-derivation counts) "neither its own log nor its upstream's is read"))
+    (testing "an event on the upstream derives the upstream alone"
+      (tik! root "set" up "result=shipped" "--actor" "seb")
+      (let [[after counts] (tally derivation-vars status)]
+        (is (str/includes? after ":blocked []") "the upstream is settled")
+        (is (= 1 (get counts 'tik.cli-core/ticket-ctx)))
+        (is (= 1 (reads-of counts up)))))))
+
+(deftest a-warm-lens-prints-what-the-one-shot-command-prints
+  (let [{:keys [root down done]} (dependency-store!)
+        warm (fn [lens id opts]
+               (binding [core/*root* (str root)
+                         dc/*warm* (dc/request-scope)]
+                 (with-out-str (lens {:pos [id] :opts opts}))))]
+    (doseq [id [down done]
+            round ["derived for the request" "answered from the warm record"]]
+      (testing (str id ", " round)
+        (is (= (tik! root "status" id) (warm inspect/cmd-status id {})))
+        (is (= (tik! root "explain" id) (warm inspect/cmd-explain id {})))
+        (is (= (tik! root "status" id "--format=json") (warm inspect/cmd-status id {:format "json"})))))))
+
+(deftest a-warm-explain-page-derives-nothing
+  (let [{:keys [root down up]} (dependency-store!)
+        uri (str "/explain/" down)
+        cold (get! root uri)]
+    (is (= 200 (:status cold)))
+    (is (str/includes? (str (:body cold)) "<h1>down</h1>") "the title comes with the explanation")
+    (let [[warm counts] (tally derivation-vars #(get! root uri))]
+      (is (= (:body cold) (:body warm)))
+      (is (= no-derivation counts)
+          "the page and its title are read off the warm record"))
+    (testing "an event makes the page derive its ticket once"
+      (tik! root "set" down "result=shipped" "--actor" "seb")
+      (let [[r counts] (tally derivation-vars #(get! root uri))]
+        (is (= 200 (:status r)))
+        (is (= 1 (get counts 'tik.cli-core/ticket-ctx)))
+        (is (= 1 (reads-of counts down)))
+        (is (zero? (reads-of counts up)))))))
