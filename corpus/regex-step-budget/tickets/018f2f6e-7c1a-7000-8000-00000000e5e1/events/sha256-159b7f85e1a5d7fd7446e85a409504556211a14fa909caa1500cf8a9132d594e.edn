@@ -1,0 +1,1 @@
+{:event/actor "seb" :event/at #inst "2026-07-08T10:01:00Z" :event/body {:fact/path [:x] :fact/value "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"} :event/parents #{"sha256-c007206866093d2378c75311b3fc9d84addd9793662846d20771f233cad5ce32"} :event/ticket #uuid "018f2f6e-7c1a-7000-8000-00000000e5e1" :event/type :fact/assert}

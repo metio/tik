@@ -58,12 +58,84 @@
   "The malli schemas that turn definition DATA into CODE. Both compile a
   child through `m/eval`, which on a runtime carrying sci evaluates a
   string or s-expression written in the definition — so `[:fn \"(fn [_]
-  …)\"]` would run whatever it says, inside derivation."
+  …)\"]` would run whatever it says, inside derivation.
+
+  `:re` stays, bounded instead: a definition's pattern is data, but
+  `java.util.regex` backtracks, so a pattern such as `^(.*a){12}$` can
+  run for hours on a short value. The `:re` matches of one schema check
+  therefore share `re-step-budget` character reads and, past it, the
+  schema answers
+  `::unsupported`, the same as a schema that names `:fn`."
   #{:fn :multi})
+
+(def ^:private re-step-budget
+  "Character reads the `:re` matches of one schema check may make
+  together, however many patterns the schema names or strings the value
+  holds. The count is a pure function of schema, value and the regex
+  engine, so every replica on the same engine gets the same answer,
+  which a wall-clock deadline would not give. It is large enough that
+  anchored, linear patterns reach it only on a value of about a
+  megabyte.
+
+  Limits: (a) the count belongs to the engine, so a JDK whose
+  `java.util.regex` reads a different number of characters can flip a
+  value within a few percent of the bound between a match answer and
+  `::unsupported`; (b) backtracking that reads no character escapes the
+  count, although Java's loop nodes cut zero-width repetition; (c) the
+  bound is per check, so a derivation of a large definition over many
+  events costs up to that many budgets, and a caller that must answer
+  in time interrupts the deriving thread."
+  1000000)
+
+#?(:clj
+   (defn- budgeted-chars
+     "`s` as a CharSequence whose reads draw on `reads`, a one-element
+  counter shared by the sub-sequences the engine takes of it. A read on
+  an interrupted thread throws `::cancelled`, so whoever runs a
+  derivation can abandon it; the flag stays set, and the next match on
+  the thread stops as well."
+     ^CharSequence [^CharSequence s ^longs reads]
+     (reify CharSequence
+       (length [_] (.length s))
+       (charAt [_ i]
+         (when (.isInterrupted (Thread/currentThread))
+           (throw (ex-info "schema check cancelled" {:type ::cancelled})))
+         (let [n (inc (aget reads 0))]
+           (aset reads 0 n)
+           (when (> n (long re-step-budget))
+             (throw (ex-info "regex step budget exhausted"
+                             {:type ::re-budget-exhausted
+                              :budget re-step-budget})))
+           (.charAt s i)))
+       (subSequence [_ start end]
+         (budgeted-chars (.subSequence s start end) reads))
+       (toString [_] (str s)))))
+
+#?(:clj
+   (def ^:private budgeted-re
+     "`:re` whose reads draw on the counter the compile options carry under
+  `::re-reads`, or on one of its own per match without it. Built on
+  `m/-simple-schema` rather than malli's own `:re`, whose validator and
+  explainer catch every exception and would turn the exhausted budget
+  into a plain mismatch."
+     (m/-simple-schema
+      {:type :re
+       :min 1
+       :max 1
+       :from-ast m/-from-value-ast
+       :to-ast m/-to-value-ast
+       :compile
+       (fn [_ [child] options]
+         (let [re (re-pattern child)
+               shared (::re-reads options)]
+           {:pred (fn [x]
+                    (boolean
+                     (and (instance? CharSequence x)
+                          (re-find re (budgeted-chars x (or shared (long-array 1)))))))}))})))
 
 (def schema-registry
   "The registry every schema in a definition compiles under: malli's data
-  schemas, minus the ones that can call something.
+  schemas, minus the ones that can call something, with `:re` bounded.
 
   A definition travels. It is pinned by hash, shipped in evidence
   bundles, and re-derived by whoever holds one — so its schemas are read
@@ -71,10 +143,34 @@
   is not data, it is a program, and evaluating one would make derivation
   neither offline nor reproducible even where nobody meant harm. The
   kernel therefore cannot compile one at all, rather than leaving every
-  reader to have linted first."
-  (apply dissoc (m/default-schemas) eval-capable-schemas))
+  reader to have linted first. A regex is data, but an unbounded one lets
+  the same stranger hold derivation forever, so its reads are counted.
+
+  The `java.util.regex.Pattern` key goes too: no definition can carry a
+  Pattern, since EDN has no regex literal, and keeping it would leave
+  malli's unbounded `:re` reachable. On cljs, where RegExp reads no
+  CharSequence, `:re` keeps malli's form."
+  #?(:clj (-> (apply dissoc (m/default-schemas) java.util.regex.Pattern
+                     eval-capable-schemas)
+              (assoc :re budgeted-re))
+     :cljs (apply dissoc (m/default-schemas) eval-capable-schemas)))
 
 (def ^:private schema-opts {:registry schema-registry})
+
+(defn- check-opts
+  "The malli options of one schema check: the registry and a fresh read
+  counter, which malli hands to every node it compiles. The counter dies
+  with the check, so an answer depends on schema and value alone."
+  []
+  #?(:clj (assoc schema-opts ::re-reads (long-array 1))
+     :cljs schema-opts))
+
+(defn- unless-cancelled
+  "`answer`, unless `e` says the check was cancelled, which is rethrown:
+  an abandoned check has no answer, and any value here would enter the
+  derivation as one."
+  [e answer]
+  (if (= ::cancelled (:type (ex-data e))) (throw e) answer))
 
 (defn schema-compiles?
   "Does `schema` compile as data? False for a schema naming something
@@ -88,16 +184,22 @@
   "Does `value` satisfy `schema`, compiled as data? `::unsupported` when
   the schema does not compile — a distinct answer from `false`, because
   'this schema may not be evaluated' and 'this value does not match' are
-  different things to report."
+  different things to report. Also `::unsupported` when its `:re` matches
+  together run past `re-step-budget`: the whole schema may then not be
+  evaluated, however its other nodes would answer. Throws `::cancelled`
+  when a match runs on an interrupted thread."
   [schema value]
-  (try (m/validate schema value schema-opts)
-       (catch #?(:clj Exception :cljs :default) _ ::unsupported)))
+  (try (m/validate schema value (check-opts))
+       (catch #?(:clj Exception :cljs :default) e
+         (unless-cancelled e ::unsupported))))
 
 (defn schema-errors
-  "Humanized errors for a schema that compiles, else nil."
+  "Humanized errors for a schema that compiles, else nil. Bounded and
+  cancelled as `schema-holds?` is."
   [schema value]
-  (try (me/humanize (m/explain schema value schema-opts))
-       (catch #?(:clj Exception :cljs :default) _ nil)))
+  (try (me/humanize (m/explain schema value (check-opts)))
+       (catch #?(:clj Exception :cljs :default) e
+         (unless-cancelled e nil))))
 
 (defn process-hash
   "Content address of the definition — the identity tickets pin."
