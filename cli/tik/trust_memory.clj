@@ -14,18 +14,24 @@
   The stamp of a file is its name, size, modification time, change time
   and inode. The change time moves on every write, chmod and rename, also
   when a writer restores the modification time, and an atomic
-  replacement is a new inode. A file store whose file system reports all
-  of them is remembered; any other store reads its inputs on every call."
+  replacement is a new inode. A store that keeps its trust inputs as
+  files below its root (the file store, a replica over one, and the
+  SQLite store, whose inputs lie beside tik.db) is remembered when the
+  file system reports all of them; any other store reads its inputs on
+  every call."
   (:require [clojure.java.io :as io]
             [tik.canonical :as canonical]
             [tik.cli-core :as core]
             [tik.derivation-cache :as dc]
             [tik.event-signature :as event-signature]
+            [tik.store.file]
             [tik.store.protocol :as store]
+            [tik.store.sqlite]
             [tik.sync-wire :as wire])
   (:import (java.nio.file Files LinkOption)
            (java.nio.file.attribute FileTime)
-           (tik.store.file FileStore)))
+           (tik.store.file FileStore)
+           (tik.store.sqlite SqliteStore)))
 
 (set! *warn-on-reflection* true)
 
@@ -48,13 +54,22 @@
                                 ^"[Ljava.nio.file.LinkOption;" (make-array LinkOption 0))]
     [n (get a "size") (get a "lastModifiedTime") (get a "ctime") (get a "ino")]))
 
+(defn- files-below-root?
+  "Whether store `s` keeps its trust inputs as files below `root`: the
+  store its reads go to (`store/backing-store`, so a replica answers
+  for its file store) is a file store or a SQLite store rooted there."
+  [s root]
+  (let [inner (store/backing-store s)]
+    (and (or (instance? FileStore inner) (instance? SqliteStore inner))
+         (= root (str (.getCanonicalFile (io/file (str (:root inner)))))))))
+
 (defn- stamps
   "The stamp of every trust input in `names`, or nil when the store keeps
-  its inputs where no stamp can vouch for them: a store that is no file
-  store, a file system without the attributes, or a file that left
-  between the listing and the look at it."
+  its inputs where no stamp can vouch for them: a store whose inputs are
+  no files below `root`, a file system without the attributes, or a file
+  that left between the listing and the look at it."
   [s root names]
-  (when (instance? FileStore s)
+  (when (files-below-root? s root)
     (try (mapv #(stamp-of root %) names)
          (catch UnsupportedOperationException _ nil)
          (catch IllegalArgumentException _ nil)

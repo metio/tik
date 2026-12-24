@@ -9,6 +9,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
+            [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.dag :as dag]
             [tik.derivation-cache :as dc]
@@ -117,24 +118,41 @@
                   event-signature/registry (fn [& args] (swap! n inc) (apply registry args))]
       [(f) @n])))
 
+(defn- on-sqlite
+  "`srv` after its store moved into a SQLite database beside its trust
+  inputs."
+  [srv]
+  (let [r (h/with-cli-root (:root srv) #(cli/run-argv ["store" "migrate" "--to" "sqlite"]))]
+    (is (zero? (:exit r)) (:err r))
+    (is (.isFile (io/file (:root srv) "tik.db")))
+    srv))
+
+(defn- reads-unchanged-trust-inputs-once
+  "The assertions that server `srv` reads its trust inputs once while
+  their files stay the same."
+  [srv]
+  (call-remembering
+   (fn []
+     (let [paths ["trust" "heads" (str "status/" (:up srv)) (str "explain/" (:up srv))]]
+       ;; the first answer of each also derives, and derivation credit
+       ;; reads `actors` once for itself
+       (doseq [path paths]
+         (is (= 200 (:status (ask srv "alice" path))) path))
+       (doseq [path paths]
+         (let [[{:keys [status]} n] (trust-reads #(ask srv "alice" path))]
+           (is (= 200 status) path)
+           (is (zero? n) (str path " reads no trust input again")))))))
+  (testing "an input younger than the racy window is read again"
+    (is (= 200 (:status (ask srv "alice" "trust"))))
+    (spit (io/file (:root srv) "pq-signers") "\n")
+    (let [[_ n] (trust-reads #(do (ask srv "alice" "trust") (ask srv "alice" "trust")))]
+      (is (pos? n)))))
+
 (deftest unchanged-trust-inputs-are-read-once
-  (let [srv (server)]
-    (call-remembering
-     (fn []
-       (let [paths ["trust" "heads" (str "status/" (:up srv)) (str "explain/" (:up srv))]]
-         ;; the first answer of each also derives, and derivation credit
-         ;; reads `actors` once for itself
-         (doseq [path paths]
-           (is (= 200 (:status (ask srv "alice" path))) path))
-         (doseq [path paths]
-           (let [[{:keys [status]} n] (trust-reads #(ask srv "alice" path))]
-             (is (= 200 status) path)
-             (is (zero? n) (str path " reads no trust input again")))))))
-    (testing "an input younger than the racy window is read again"
-      (is (= 200 (:status (ask srv "alice" "trust"))))
-      (spit (io/file (:root srv) "pq-signers") "\n")
-      (let [[_ n] (trust-reads #(do (ask srv "alice" "trust") (ask srv "alice" "trust")))]
-        (is (pos? n))))))
+  (reads-unchanged-trust-inputs-once (server)))
+
+(deftest unchanged-trust-inputs-are-read-once-on-a-sqlite-store
+  (reads-unchanged-trust-inputs-once (on-sqlite (server))))
 
 (deftest a-key-removed-from-actors-is-refused-at-the-next-request
   (let [srv (server)
