@@ -15,15 +15,20 @@
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.context :as context]
+            [tik.direct :as direct]
             [tik.harness :as h]
             [tik.process :as process]
             [tik.serve :as serve]
             [tik.store-registry :as registry]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
-            [tik.sync-wire :as wire])
+            [tik.sync-server :as sync-server]
+            [tik.sync-wire :as wire]
+            [tik.verify :as verify])
   (:import (java.io ByteArrayInputStream InputStream)
-           (java.net URI)))
+           (java.net URI)
+           (java.nio.file Files LinkOption)
+           (java.nio.file.attribute FileAttribute PosixFilePermissions)))
 
 (def ^:private url "http://127.0.0.1:7777/s/t")
 
@@ -355,10 +360,10 @@
       (cli/run-argv ["set" (str id) "repo=dev" "--actor" "alice" "--key" k])
       id)))
 
-(defn- tampered
-  "`network` of `srv` whose GET definitions answer carries every probe
-  script with bytes other than the ones its digest states."
-  [srv]
+(defn- serving
+  "`network` of `srv` whose GET definitions answer carries what `f` makes
+  of its probe files."
+  [srv f]
   (fake/transport [[(constantly true)
                     (fn [hop]
                       (let [a (hop-answer ((:router srv) (ring-request hop)))]
@@ -366,9 +371,42 @@
                           (update a :body
                                   (fn [b]
                                     (wire/encode
-                                     (update (wire/decode b) "probes"
-                                             (fn [ps] (mapv #(assoc % "bytes" (.getBytes "echo severity=high\n")) ps))))))
+                                     (update (wire/decode b) "probes" f))))
                           a)))]]))
+
+(defn- through
+  "Run `f` with every command going through `transport`."
+  [transport f]
+  (let [run cli/run-argv]
+    (with-redefs [cli/run-argv (fn [argv & _] (run argv {:transport transport}))]
+      (f))))
+
+(defn- other-bytes [probe]
+  (assoc probe "bytes" (.getBytes "echo severity=high\n")))
+
+(defn- mode! [f mode]
+  (Files/setPosixFilePermissions (.toPath (io/file f)) (PosixFilePermissions/fromString mode)))
+
+(defn- mode [f]
+  (PosixFilePermissions/toString
+   (Files/getPosixFilePermissions (.toPath (io/file f)) (make-array LinkOption 0))))
+
+(defn- probe-file!
+  "Write `text` to probes/<name> below `root` with the permissions `m`."
+  [root name text m]
+  (let [f (io/file root "probes" name)]
+    (io/make-parents f)
+    (spit f text)
+    (mode! f m)))
+
+(defn- helpers!
+  "Make the probes/demo.sh of `srv` source one helper and execute
+  another, nested one, which prints severity=low."
+  [{:keys [root]}]
+  (probe-file! root "demo.sh"
+               ". \"$(dirname \"$0\")/lib/rate.sh\"\n\"$(dirname \"$0\")/lib/sub/emit\" \"$rate\"\n" "rw-r--r--")
+  (probe-file! root "lib/rate.sh" "rate=low\n" "rw-r--r--")
+  (probe-file! root "lib/sub/emit" "#!/bin/sh\necho \"severity=$1\"\n" "rwxr-xr-x"))
 
 (deftest a-definitions-probe-runs-the-script-the-server-serves
   (let [srv (server)
@@ -393,12 +431,141 @@
   (let [srv (server)
         id (probed-ticket! srv)
         {:keys [tik]} (host srv "alice")
-        r (with-redefs [cli/run-argv (let [run cli/run-argv]
-                                       (fn [argv & _] (run argv {:transport (tampered srv)})))]
-            (tik "probe" id))]
+        r (through (serving srv #(mapv other-bytes %)) #(tik "probe" id))]
     (is (= 3 (:exit r)) (str (:out r) (:err r)))
     (is (str/includes? (str (:out r) (:err r)) "does not hash to the digest"))
     (is (not-any? #(= [:severity] (get-in % [:event/body :fact/path])) (events-of srv id)))))
+
+(deftest a-served-probe-runs-with-its-helpers
+  (let [srv (server)
+        id (probed-ticket! srv)
+        _ (helpers! srv)
+        {:keys [tik]} (host srv "alice")
+        r (tik "probe" id)]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (some #(and (= [:severity] (get-in % [:event/body :fact/path]))
+                    (= :low (get-in % [:event/body :fact/value])))
+              (events-of srv id)))
+    (is (not (.exists (io/file "probes" "lib"))))))
+
+(deftest the-staged-helpers-have-the-served-bytes-and-modes
+  (let [root (h/temp-dir! "tik-direct-staged")
+        bs #(.getBytes ^String %)]
+    (#'direct/checked-store! root {:probes {"demo.sh" {:bytes (bs "a") :executable false}
+                                            "lib/rate.sh" {:bytes (bs "b") :executable false}
+                                            "lib/sub/emit" {:bytes (bs "c") :executable true}}})
+    (is (= {"demo.sh" ["a" "rw-------"] "lib/rate.sh" ["b" "rw-------"] "lib/sub/emit" ["c" "rwx------"]}
+           (into {} (for [n ["demo.sh" "lib/rate.sh" "lib/sub/emit"]
+                          :let [f (io/file root "probes" n)]]
+                      [n [(slurp f) (mode f)]]))))))
+
+(deftest the-server-serves-probe-scripts-and-lib-and-nothing-else-below-probes
+  (let [root (h/temp-dir! "tik-direct-probes")
+        outside (io/file (h/temp-dir! "tik-direct-outside") "secret")]
+    (testing "a store without probes serves none"
+      (is (= [] (binding [core/*root* (str root)] (sync-server/probe-files)))))
+    (spit outside "secret")
+    (doseq [[n m] {"demo.sh" "rw-r--r--" "run.sh" "rwxr-xr-x" "lib/a/b.clj" "rw-r--r--"
+                   "lib/emit" "rwxr-xr-x" "lib/.hidden" "rw-r--r--" "lib/with space" "rw-r--r--"
+                   "tests/x.test.sh" "rwxr-xr-x"}]
+      (probe-file! root n n m))
+    (Files/createSymbolicLink (.toPath (io/file root "probes" "lib" "link")) (.toPath outside)
+                              (make-array FileAttribute 0))
+    (Files/createSymbolicLink (.toPath (io/file root "probes" "lib" "linked")) (.toPath (.getParentFile outside))
+                              (make-array FileAttribute 0))
+    (is (= [["demo.sh" false] ["lib/a/b.clj" false] ["lib/emit" true] ["run.sh" true]]
+           (binding [core/*root* (str root)]
+             (mapv (juxt #(get % "name") #(get % "executable")) (sync-server/probe-files)))))))
+
+(deftest a-probe-file-named-outside-the-rule-is-refused
+  (let [srv (server)
+        id (probed-ticket! srv)
+        {:keys [tik]} (host srv "alice")
+        bs (.getBytes "echo severity=high\n")
+        before (count (events-of srv id))
+        entry (fn [n] {"name" n "bytes" bs "digest" (canonical/address-of-bytes bs) "executable" true})
+        absolute (str (io/file (h/temp-dir! "tik-direct-escape") "escape"))
+        temp (io/file (System/getProperty "java.io.tmpdir"))]
+    (doseq [[names named] [[["lib/../escape"]] [["lib/../../../escape"]] [[absolute]] [["lib//x"]]
+                           [["lib/.x"]] [["tests/x"]] [[nil]]
+                           [["lib/a" "lib/a/b"] "lib/a"] [["lib/a/b/c" "lib/a"] "lib/a"]
+                           [["lib/a" "lib/a"] "lib/a"]]
+            :let [r (through (serving srv #(into (vec %) (map entry) names)) #(tik "probe" id))]]
+      (is (= 3 (:exit r)) (str names (:out r) (:err r)))
+      (is (str/includes? (:err r) (or named (pr-str (first names)))) (pr-str names)))
+    (is (= before (count (events-of srv id))))
+    (is (not-any? #(.exists ^java.io.File %)
+                  [(io/file absolute) (io/file temp "escape") (io/file "escape") (io/file "probes" "lib")]))))
+
+(deftest a-helper-whose-content-differs-from-the-served-digest-is-refused
+  (let [srv (server)
+        id (probed-ticket! srv)
+        _ (helpers! srv)
+        {:keys [tik]} (host srv "alice")
+        before (count (events-of srv id))
+        r (through (serving srv (fn [ps] (mapv #(if (= "lib/sub/emit" (get % "name")) (other-bytes %) %) ps)))
+                   #(tik "probe" id))]
+    (is (= 3 (:exit r)) (str (:out r) (:err r)))
+    (is (str/includes? (:err r) "lib/sub/emit"))
+    (is (str/includes? (:err r) "does not hash to the digest"))
+    (is (= before (count (events-of srv id))))))
+
+(deftest the-definitions-digest-covers-the-probe-files
+  (let [srv (server)
+        _ (probed-ticket! srv)
+        _ (helpers! srv)
+        bodies (atom {})
+        {:keys [tik]} (host srv "alice")
+        recording (fake/transport
+                   [[(constantly true)
+                     (fn [hop]
+                       (let [a (hop-answer ((:router srv) (ring-request hop)))
+                             path (last (str/split (.getPath (URI. (str (:url hop)))) #"/"))]
+                         (swap! bodies assoc path a)
+                         a))]])
+        served (fn []
+                 (through recording #(tik "show" "probed"))
+                 (get (wire/decode (:body (get @bodies "definitions"))) "digest"))
+        stated (fn [endpoint]
+                 (get (wire/decode
+                       (.readAllBytes
+                        ^InputStream (:body (binding [core/*root* (:root srv)]
+                                              (endpoint (fstore/file-store (:root srv)))))))
+                      "definitions"))
+        heads #(stated @#'sync-server/heads)
+        changes (fn []
+                  (let [cursor (binding [core/*root* (:root srv)]
+                                 (#'sync-server/cursor-of (sync-server/refresh! (fstore/file-store (:root srv)))))]
+                    (stated #(#'sync-server/changes % {:query-string (str "since=" cursor)}))))
+        agreed (fn []
+                 (let [d (served)]
+                   (is (string? d))
+                   (is (= d (heads) (changes)))
+                   d))
+        first-digest (agreed)]
+    (testing "a file that is not served leaves it alone"
+      (probe-file! (:root srv) "tests/x.test.sh" "true\n" "rwxr-xr-x")
+      (is (= first-digest (agreed))))
+    (testing "a helper's bytes and its executable bit each change it"
+      (probe-file! (:root srv) "lib/rate.sh" "rate=high\n" "rw-r--r--")
+      (let [second-digest (agreed)]
+        (is (not= first-digest second-digest))
+        (mode! (io/file (:root srv) "probes" "lib/sub/emit") "rw-r--r--")
+        (is (not (contains? #{first-digest second-digest} (agreed))))))))
+
+(deftest a-probe-path-is-a-script-or-a-file-below-lib
+  (let [deep (fn [n] (str/join "/" (cons "lib" (repeat (dec n) "d"))))
+        long-segment (str/join (repeat 201 "a"))
+        long-path (fn [n] (let [p (str/join "/" (cons "lib" (repeat 5 long-segment)))]
+                            (str p "/" (str/join (repeat (- n (count p) 1) "b")))))]
+    (doseq [n ["demo.sh" "lib/x" "lib/bank/src/bank/cli.clj" (deep 16)]]
+      (is (wire/probe-path? n) n))
+    (doseq [n [nil 1 "" "." ".." "/etc/x" "lib/" "lib//x" "lib/x/" "lib/./x" "lib/../x" "lib/.hidden"
+               "tests/x" "Lib/x" "lib/a b" "lib/a\\b" "lib/x\n" (str "lib/" long-segment "a") (deep 17)]]
+      (is (not (wire/probe-path? n)) (pr-str n)))
+    (is (= 1025 (count (long-path 1025))))
+    (is (wire/probe-path? (long-path 1024)))
+    (is (not (wire/probe-path? (long-path 1025))))))
 
 (deftest explain-for-another-registered-actor-matches-the-replica
   (let [srv (server)
@@ -419,3 +586,206 @@
         (is (str/includes? (:err r) "mallory"))))
     (testing "another verb still refuses a foreign --actor"
       (is (= 1 (:exit (tik "status" t "--actor" "bob")))))))
+
+;; ------------------------------------------------------------ registries
+
+(defn- recording-host
+  "`host` of `srv` for alice whose transport records every hop as
+  {:path :query :body} in :hops and lets `answer` replace the server's
+  answer: (answer path) is a hop answer, or nil to ask the server, which
+  sees the request as `rewrite` leaves it."
+  [srv answer & [rewrite]]
+  (let [hops (atom [])
+        transport (fake/transport
+                   [[(constantly true)
+                     (fn [{:keys [body] :as hop}]
+                       (let [{:keys [uri query-string] :as r} (ring-request hop)]
+                         (swap! hops conj {:path (str/replace uri #"^/s/t/v1/" "") :query query-string
+                                           :body (when body (wire/decode body))})
+                         (or (answer (str/replace uri #"^/s/t/v1/" ""))
+                             (hop-answer ((:router srv) ((or rewrite identity) r))))))]])
+        run cli/run-argv
+        {:keys [tik]} (host srv "alice")]
+    {:hops hops
+     :tik (fn [& argv]
+            (reset! hops [])
+            (with-redefs [cli/run-argv (fn [argv & _] (run argv {:transport transport}))]
+              (apply tik argv)))}))
+
+(defn- registry-ticket!
+  "Mint an identity-registry ticket on `srv`; its id."
+  [srv]
+  (io/copy (io/file "processes/identity-registry.edn")
+           (io/file (:root srv) "processes" "identity-registry.edn"))
+  (binding [core/*root* (:root srv)]
+    (first (str/split-lines (:out (cli/run-argv ["new" "identity-registry" "--no-repo" "--title" "keys"
+                                                 "--actor" "alice" "--key" (get-in srv [:keys "alice"])]))))))
+
+(defn- wanted [hops]
+  (set (for [{:keys [path body]} hops :when (= "want" path)
+             {:strs [ticket]} (get body "tickets")]
+         ticket)))
+
+(defn- listings [hops]
+  (keep #(when (= "tickets" (:path %)) (:query %)) hops))
+
+(deftest the-registry-tickets-are-fetched-without-listing-the-store
+  (let [srv (server)
+        t (:ticket srv)
+        registry (registry-ticket! srv)
+        {:keys [tik hops]} (recording-host srv (constantly nil))]
+    (is (= #{registry} (set (map (comp str first) (verify/registry-tickets (fstore/file-store (:root srv)))))))
+    (is (zero? (:exit (tik "set" t "repo=dev"))))
+    (doseq [argv [["verify" t] ["witness" t "--key" (get-in srv [:keys "witness"])]
+                  ["sign" t] ["probe" t "--command" "echo severity=low"]
+                  ["review" "--yes"]]
+            :let [r (apply tik argv)]]
+      (is (zero? (:exit r)) (str argv "\n" (:out r) (:err r)))
+      (is (some #(= "registries" (:path %)) @hops) (str argv))
+      (is (empty? (listings @hops)) (str argv))
+      (is (contains? (wanted @hops) registry) (str argv)))))
+
+(deftest a-server-without-the-registries-route-is-asked-through-the-listing
+  (let [srv (server)
+        t (:ticket srv)
+        registry (registry-ticket! srv)
+        absent {:status 404 :headers {"content-type" wire/content-type}
+                :body (wire/encode {"error" "sync/not-found"})}
+        {:keys [tik hops]} (recording-host srv #(when (= "registries" %) absent))
+        r (tik "verify" t)]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (= ["where=process%3Didentity-registry&all=true"] (listings @hops)))
+    (is (= #{(str t) registry} (wanted @hops)))))
+
+(deftest a-malformed-registries-answer-ends-the-command-before-any-fetch
+  (let [srv (server)]
+    (doseq [garbage [{"registries" "x"} {"registries" ["x"]} {"registries" [1]} {}]
+            :let [{:keys [tik hops]} (recording-host
+                                      srv #(when (= "registries" %)
+                                             {:status 200 :headers {"content-type" wire/content-type}
+                                              :body (wire/encode garbage)}))
+                  r (tik "verify" (:ticket srv))]]
+      (is (= 69 (:exit r)) (str garbage (:out r) (:err r)))
+      (is (str/includes? (:err r) "registries") (str garbage))
+      (is (empty? (wanted @hops)) (str garbage)))))
+
+;; ------------------------------------------------------------ review
+
+(def ^:private depends-process
+  "A ticket alice approves with [:ok] true, that may wait on an upstream
+  and may miss a value somebody else holds."
+  {:process/id :depends :process/version 1 :process/guard-vocab 1 :lint {:runbooks :off}
+   :process/roles {:approver {:members ["alice"]}}
+   :process/facts {[:ok] :boolean [:other] :string [:link :depends-on] :string}
+   :process/stages [{:stage/id :opened :guards []}
+                    {:stage/id :approved :after [:opened] :stage/sticky? true
+                     :guards [[:fact= [:ok] true] [:signed-by :approver [:ok]]]}]})
+
+(def ^:private stuck-process
+  "A ticket whose next stage needs a value no review here passes."
+  {:process/id :stuck :process/version 1 :process/guard-vocab 1 :lint {:runbooks :off}
+   :process/facts {[:other] :string}
+   :process/stages [{:stage/id :opened :guards []}
+                    {:stage/id :told :after [:opened] :stage/sticky? true :guards [[:fact [:other]]]}]})
+
+(defn- on-server!
+  "tik `argv` run against the store of `srv` where it lies, as alice."
+  [srv & argv]
+  (let [r (binding [core/*root* (:root srv)]
+            (cli/run-argv (into (mapv str argv) ["--actor" "alice" "--key" (get-in srv [:keys "alice"])])))]
+    (is (zero? (:exit r)) (str argv (:out r) (:err r)))
+    (:out r)))
+
+(defn- review-server
+  "`server` with a registry and one ticket per case: :ready, :after-done
+  (its upstream :done settled, named by prefix), :after-open (its upstream
+  :ready is not settled), :dangling (its upstream names nothing), :stuck,
+  which alice's inbox unlocks and no review plans, and :recorded, whose
+  [:ok] bob asserted and alice has to sign."
+  []
+  (let [srv (server)
+        registry (registry-ticket! srv)]
+    (doseq [p [depends-process stuck-process]]
+      (spit (io/file (:root srv) "processes" (str (name (:process/id p)) ".edn")) (pr-str p)))
+    (let [mint! (fn [process title]
+                  (first (str/split-lines (on-server! srv "new" process "--no-repo" "--title" title))))
+          ids (into {} (for [k [:ready :done :after-done :after-open :dangling :recorded]]
+                         [k (mint! "depends" (name k))]))]
+      (on-server! srv "set" (:done ids) "ok=true")
+      (on-server! srv "set" (:after-done ids) (str "link.depends-on=" (subs (:done ids) 0 8)))
+      (on-server! srv "set" (:after-open ids) (str "link.depends-on=" (:ready ids)))
+      (on-server! srv "set" (:dangling ids) "link.depends-on=deadbeef-0000-0000-0000-000000000000")
+      (binding [core/*root* (:root srv)]
+        (cli/run-argv ["set" (:recorded ids) "ok=true" "--actor" "bob" "--key" (get-in srv [:keys "bob"])]))
+      (assoc srv :registry registry :ids (assoc ids :stuck (mint! "stuck" "stuck"))))))
+
+(defn- listed
+  "The tickets a `review … --list --edn` answer prints."
+  [out]
+  (:tickets (edn/read-string {:default (fn [_ v] v)} out)))
+
+(defn- forget-waiting
+  "The request `r` as a server that knows no waiting parameter reads it."
+  [r]
+  (update r :query-string #(some-> % (str/replace #"waiting=self" ""))))
+
+(deftest review-lists-what-it-lists-beside-the-store-and-fetches-only-candidates
+  (let [srv (review-server)
+        {:keys [ids registry]} srv
+        {:keys [tik hops]} (recording-host srv (constantly nil))
+        named (fn [& ks] (set (map ids ks)))]
+    (doseq [[argv lists fetches]
+            [[["ok=true"] (named :ready :after-done :recorded) (named :ready :after-done :recorded)]
+             [[] (named :recorded) (named :recorded)]
+             ;; the server judges no value, so the client's dry run drops these
+             [["ok=false"] #{} (named :ready :after-done :recorded)]
+             [["ok=true" (subs (:after-done ids) 0 8)] (named :after-done) (named :after-done)]
+             [["ok=true" "depends"] (named :ready :after-done :recorded) (named :ready :after-done :recorded)]
+             [["ok=true" "stuck"] #{} #{}]
+             [["ok=true" (str (:ready ids) "@sha256-stale")] #{} (named :ready)]
+             [["ok=true" "a b=1" "=x"] (named :ready :after-done :recorded) (named :ready :after-done :recorded)]]
+            :let [r (apply tik "review" (concat argv ["--list" "--edn"]))
+                  want (wanted @hops)
+                  beside (listed (apply on-server! srv "review" (concat argv ["--list" "--edn"])))]]
+      (is (zero? (:exit r)) (str argv (:out r) (:err r)))
+      (is (= beside (listed (:out r))) (str argv " lists what the store's holder lists"))
+      (is (= lists (set (map (comp str :id) (listed (:out r))))) (str argv))
+      (is (= (conj fetches registry) want) (str argv)))))
+
+(deftest a-review-by-pin-signs-a-ticket-with-a-settled-upstream
+  (let [srv (review-server)
+        {:keys [ids]} srv
+        {:keys [tik]} (host srv "alice")
+        id (:after-done ids)
+        [{:keys [heads]}] (listed (:out (tik "review" "ok=true" "--list" "--edn" id)))
+        r (tik "review" "ok=true" "--yes" (str id "@" (str/join "+" (sort heads))))]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (str/includes? (:out r) (str "approved depends " (subs id 0 8))))
+    (is (= #{:ready :recorded}
+           (set (for [[k v] ids :when (some #(= v (str (:id %))) (listed (:out (tik "review" "ok=true" "--list" "--edn"))))] k)))
+        "only the pinned ticket was signed")))
+
+(deftest a-review-against-a-server-that-ignores-waiting-reads-its-inbox
+  (let [srv (review-server)
+        {:keys [ids registry]} srv
+        {:keys [tik hops]} (recording-host srv (constantly nil) forget-waiting)
+        r (tik "review" "ok=true" "--list" "--edn")]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (= (set (map ids [:ready :recorded])) (set (map (comp str :id) (listed (:out r)))))
+        "the tickets without an upstream, which the private store lacks")
+    (is (contains? (wanted @hops) (:stuck ids)) "every unlocked ticket is fetched")
+    (is (contains? (wanted @hops) registry))))
+
+(deftest an-answer-that-is-neither-ends-the-review
+  (let [srv (review-server)]
+    (doseq [x [{} [] nil {:waiting :self} {:waiting :self :tickets [{:id "x"}]}
+               {:waiting :self :tickets nil :items []} {:tickets []} {:items nil}]
+            :let [{:keys [tik hops]} (recording-host
+                                      srv #(when (= "next" %)
+                                             {:status 200 :headers {"content-type" wire/content-type}
+                                              :body (wire/encode {"edn" (pr-str x) "receipts" [] "trust" "t"})}))
+                  r (tik "review" "ok=true" "--list")]]
+      (is (= 69 (:exit r)) (pr-str x))
+      (is (str/includes? (:err r) "waiting=self") (pr-str x))
+      (is (not (str/includes? (:out r) "nothing waits")) (pr-str x))
+      (is (empty? (wanted @hops)) (pr-str x)))))

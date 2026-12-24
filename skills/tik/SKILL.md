@@ -91,9 +91,15 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   a settled fact)` would replace a value already set (`replacing
   [:decision] = :accepted`), the branch the ticket did not take; it
   ranks after the forward steps of its section and is rarely the next
-  work. `--edn` returns the same tiers as `:waiting-on`, `:tickets` and
+  work. An item marked `(re-signs a held fact)` gives a new value to a
+  fact the role already signed, which a stage still to come reads (a
+  new head to review), and ranks after both. `--edn` returns the same tiers as `:waiting-on`, `:tickets` and
   `:items` (each item with `:escape?`). `tik ls --where waits-on=A` (or
-  `waits-on=:role`) selects the waiting tickets, and `tik notify watch
+  `waits-on=:role`) selects the waiting tickets. Every row of `tik ls
+  --format json` (or `--edn`) names the roles its ticket waits on as
+  `waits-on`, sorted, `[]` when settled or waiting on nobody, so one
+  listing answers for every role; a row without the key comes from a
+  server too old to send it. `tik notify watch
   --where waits-on=A` wakes A when one arrives, whatever its process.
 - `tik new <process> --title "…"` — mint a ticket against a process
   (pins the process definition's hash). In a store whose `actors`
@@ -125,6 +131,10 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   stage headed `(unreachable)` mean waiting is pointless: an empty role,
   a negation over a sticky stage already reached, or a prerequisite that
   is itself dead. Fix the definition or the register — do not wait.
+  A line `↻ may revise fact <path> — by …` names a fact already signed
+  that the stage still reads through `[:signed-by]`: the actors it names
+  may record a new value (`--edn` carries them as `:revisable`), the
+  signer alone when a `[:different-person]` guard reads the path.
 - `tik status <id>` — derived stage, facts, links, what's next.
 - `tik retract <id> <k>` / `tik dispute <id> <k>` — withdraw or reject a
   fact; the stage **regresses by derivation** (no manual rollback). A
@@ -655,7 +665,12 @@ which admits exactly the actions its actor may take on a ticket right now.
   repository of the ticket's name below the working directory, a
   definition's `probes/<name>` only as the script the server serves
   beside the definitions, refused when it is not served or its bytes do
-  not hash to the digest the server states, and
+  not hash to the digest the server states; every file below
+  `probes/lib/` is served, checked and placed beside the script the same
+  way, with its executable bit, so `"$(dirname "$0")/lib/<helper>"`
+  resolves, while nothing else below `probes/`, such as `probes/tests/`,
+  is served, and an answer naming a file outside that rule is refused;
+  `review` fetches only the tickets the server says may wait on you, and
   `review --batch` is refused). A
   command that cannot reach the server or authenticate exits 69 and
   names the server; a refusal exits 3 with its reason. Nothing is
@@ -678,7 +693,11 @@ which admits exactly the actions its actor may take on a ticket right now.
   API: `GET status/<id>`, `explain/<id>` (with `?actor=A`, the frontier
   for A, any actor `actors` registers; another name is a `400`), `log/<id>`,
   `tickets?where=<selector>&all=true` and `next` (your own inbox, for
-  the actor the assertion proves). Each answers `{"edn" … "receipts"
+  the actor the assertion proves). `next?waiting=self&paths=[[:k]]&filters=["ID"]`
+  names instead, as `{:waiting :self :tickets [{:id :heads}]}`, the
+  tickets that may wait on you alone once you pass values for those fact
+  paths: a superset of what `tik review` lists, since neither the values
+  nor the dry run are judged. Each answers `{"edn" … "receipts"
   … "trust" …}`: `edn` is exactly what `tik status <id> --edn`, `tik
   explain --edn`, `tik log --edn`, `tik ls --edn` or `tik next --edn`
   print against the server's store, and each receipt names the
@@ -968,3 +987,6 @@ for it when a command's flags, a guard's exact semantics, or a runbook a
 - Do not write a `:malli` guard or fact schema that names `:fn` or `:multi` —
   those compile a child through `m/eval`, so they are code rather than data.
   Derivation refuses them (`:schema/unsupported`) and `tik lint` errors.
+- Do not write a `:re` pattern with nested quantifiers. The matches of one
+  schema check may read 1,000,000 characters together; a check past that
+  derives `:schema/unsupported`. Keep patterns anchored and linear.

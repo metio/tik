@@ -21,7 +21,9 @@
   - `probe`, `review` and `sign` fetch the tickets they act on the same
     way, run the local verb over them in that private store and submit
     the events and sidecars it wrote, which the server's admission gate
-    judges as it judges a prepared event (`review --batch` is refused).
+    judges as it judges a prepared event (`review --batch` is refused);
+    `review` fetches only the tickets the server names as possibly
+    waiting on the caller alone.
 
   The client keeps no events, sidecars, definitions, outbox or cache. A
   verb that cannot reach the server, cannot authenticate, or is answered
@@ -266,18 +268,32 @@
 
 (defn- definitions [c] (definitions-of (get! c "definitions")))
 
-(defn- probe-scripts
-  "The probe scripts of the GET definitions answer `msg`: {name bytes},
-  each checked against the digest the server states for it, so the
-  script a probe runs is the one the server holds beside the
-  definitions."
+(defn- probe-files
+  "The probe scripts and their helpers of the GET definitions answer
+  `msg`: {name {:bytes bytes :executable boolean}}, each checked against
+  the digest the server states for it, so a probe runs with the files the
+  server holds beside the definitions. An answer with a name outside
+  wire/probe-path?, or whose names do not form one tree of files, is
+  refused whole."
   [c msg]
-  (into {} (for [{:strs [name bytes digest]} (get msg "probes")
-                 :when (and (string? name) (re-matches wire/probe-script-re name))]
-             (if (and (bytes? bytes) (= digest (canonical/address-of-bytes bytes)))
-               [name bytes]
-               (fail! refused (:url c) " serves the probe script " name
-                      " with content that does not hash to the digest it states")))))
+  (let [entries (get msg "probes")
+        names (map #(get % "name") entries)
+        _ (doseq [n names :when (not (wire/probe-path? n))]
+            (fail! refused (:url c) " serves a probe file under the name " (pr-str n)
+                   ", which is not a plain path below probes/"))
+        directories (set (for [n names
+                               parent (rest (take-while some? (iterate #(second (re-matches #"(.+)/[^/]+" %)) n)))]
+                           parent))]
+    (doseq [[n times] (frequencies names)]
+      (when (< 1 (long times))
+        (fail! refused (:url c) " serves the probe file " n " more than once"))
+      (when (directories n)
+        (fail! refused (:url c) " serves the probe file " n " as a directory of other probe files too")))
+    (into {} (for [{:strs [name bytes digest executable]} entries]
+               (if (and (bytes? bytes) (= digest (canonical/address-of-bytes bytes)))
+                 [name {:bytes bytes :executable (true? executable)}]
+                 (fail! refused (:url c) " serves the probe file " name
+                        " with content that does not hash to the digest it states"))))))
 
 (defn- named-definition
   "The definition the server serves as processes/<n>.edn, or a definition
@@ -469,27 +485,54 @@
                         [(java.nio.file.attribute.PosixFilePermissions/asFileAttribute
                           (java.nio.file.attribute.PosixFilePermissions/fromString "rwx------"))]))))
 
+(defn- registry-ids
+  "The ids of the server's identity-registry tickets. A server without
+  GET registries answers it 404 and is asked through the ticket listing
+  instead, whose :where derives every ticket of its store."
+  [c]
+  (let [[status _ :as r] (request c :get "registries")]
+    (if (= 404 status)
+      (map str (keep :id (:data (derived c "tickets" {"where" "process=identity-registry" "all" "true"}))))
+      (let [ids (get (answer! c "registries" r) "registries")]
+        (when-not (and (vector? ids) (every? #(and (string? %) (parse-uuid %)) ids))
+          (unavailable! c "it answered registries with a malformed message"))
+        ids))))
+
 (defn- fetched
   "The tickets `ts`, the identity-registry tickets and the trust inputs
   and definitions they need, as the server serves them now:
   {:trust [{name bytes}] :tickets [want rows] :definitions [{hash bytes}]
-  :files {[dir name] bytes} :probes {name bytes}}, :files being the
-  definitions it serves by name and by hash with their publishing
-  signatures, :probes the probe scripts it serves. Every trust input
-  must hash to the digest the server states for it."
+  :files {[dir name] bytes} :probes {name {:bytes :executable}}}, :files
+  being the definitions it serves by name and by hash with their
+  publishing signatures, :probes the probe scripts and the helpers below
+  probes/lib/ it serves. Every trust input must hash to the digest the
+  server states for it."
   [c ts]
   (let [inputs (get (get! c "trust") "inputs")
         _ (doseq [{:strs [name bytes digest]} inputs
                   :when (not (and (string? name) (bytes? bytes)
                                   (= digest (canonical/address-of-bytes bytes))))]
             (unavailable! c (str "its trust input " name " does not hash to the digest it states")))
-        registry (keep :id (:data (derived c "tickets" {"where" "process=identity-registry" "all" "true"})))
-        ids (distinct (concat (map str ts) (map str registry)))
+        ids (distinct (concat (map str ts) (registry-ids c)))
         msg (post! c "want" {"tickets" (vec (for [i ids] {"ticket" i "have" [] "sidecars" []}))})
         defs (get! c "definitions")]
     {:trust inputs :tickets (get msg "tickets") :definitions (get msg "definitions")
-     :files (definitions-of defs) :probes (probe-scripts c defs)}))
+     :files (definitions-of defs) :probes (probe-files c defs)}))
 
+(defn- stage-probe!
+  "Write one served probe file to probes/<name> below `root`, for its
+  owner alone and executable when the server's is."
+  [root name {:keys [bytes executable]}]
+  (let [dir (.normalize (.toPath (io/file root "probes")))
+        target (.normalize (.toPath (io/file root "probes" (str name))))]
+    (when-not #_{:splint/disable [style/prefer-clj-string]} (.startsWith target dir)
+      (fail! refused "the probe file " (pr-str name) " is not a plain path below probes/"))
+    (java.nio.file.Files/createDirectories (.getParent target)
+                                           (make-array java.nio.file.attribute.FileAttribute 0))
+    (java.nio.file.Files/write target ^bytes bytes
+                               ^"[Ljava.nio.file.OpenOption;" (make-array java.nio.file.OpenOption 0))
+    (java.nio.file.Files/setPosixFilePermissions
+     target (java.nio.file.attribute.PosixFilePermissions/fromString (if executable "rwx------" "rw-------")))))
 
 (defn- checked-store!
   "Admit what `fetched` served into a fresh store at `root` by the steps
@@ -497,10 +540,7 @@
   the refusals, an empty vector when everything passed."
   [root {:keys [trust tickets definitions files probes]}]
   (let [s (fstore/file-store (str root))]
-    (doseq [[n bs] probes]
-      (let [dir (doto (io/file root "probes") (.mkdirs))]
-        (java.nio.file.Files/write (.toPath (io/file dir n)) ^bytes bs
-                                   ^"[Ljava.nio.file.OpenOption;" (make-array java.nio.file.OpenOption 0))))
+    (doseq [[n file] probes] (stage-probe! root n file))
     (doseq [[[k n] bs] files
             :when (re-matches #"[A-Za-z0-9._-]+" n)
             :let [dir (if (= "named" k) (io/file root "processes") (io/file root "processes" "by-hash"))]]
@@ -666,13 +706,42 @@
                        (cond-> (assoc p :pos (mapv str (take 1 pos)))
                          (first pos) (update :opts dissoc :where))))))))
 
-(defn- review-verb [c {:keys [opts] :as parsed}]
+(defn- review-candidates
+  "The tickets a review with the positionals `pos` has to look at, as
+  {:ids [uuid] :judged? bool}. A server that reads waiting=self names the
+  ones that may wait on the caller alone, judged over its whole store,
+  their upstream dependencies included. One that does not answers the
+  caller's inbox instead, whose every unlocked ticket may wait. A key EDN
+  cannot carry names no fact any definition declares, so it is not sent."
+  [c pos]
+  (let [readable? #(= % (try (read-edn (pr-str %)) (catch Exception _ nil)))
+        paths (filterv readable? (distinct (map (comp parse-key first) (review/given-pairs pos))))
+        data (:data (derived c "next" {"waiting" "self" "paths" (pr-str paths)
+                                       "filters" (pr-str (review/filters pos))}))
+        {:keys [waiting tickets items]} (when (map? data) data)]
+    (cond
+      (and (= :self waiting) (vector? tickets) (every? #(and (map? %) (uuid? (:id %))) tickets))
+      {:ids (mapv :id tickets) :judged? true}
+
+      (and (not= :self waiting) (vector? items))
+      {:ids (vec (distinct (for [{:keys [unlocks]} items {:keys [ticket]} unlocks
+                                 :let [id (parse-uuid (str ticket))]
+                                 :when id]
+                             id)))}
+
+      :else (unavailable! c "it answered next?waiting=self with neither the waiting tickets nor an inbox"))))
+
+(defn- review-verb [c {:keys [pos opts] :as parsed}]
   (when (:batch opts)
     (fail! 1 "tik review --batch signs a delegation on the identity registry; it is not served in direct mode"))
-  (let [inbox (:data (derived c "next"))
-        ts (vec (distinct (for [{:keys [unlocks]} (:items inbox) {:keys [ticket]} unlocks]
-                            (parse-uuid (str ticket)))))]
-    (run-locally! c (remove nil? ts) parsed review/cmd-review)))
+  (let [{:keys [ids judged?]} (review-candidates c pos)
+        named (set ids)]
+    (binding [review/*blocked-by* (if judged?
+                                    ;; no upstream lies in the private store;
+                                    ;; the server named only ready tickets
+                                    (fn [_ _ id _] (when-not (named id) [{:target (str id) :tid nil}]))
+                                    review/*blocked-by*)]
+      (run-locally! c ids parsed review/cmd-review))))
 
 (defn- sign-verb [c {:keys [pos] :as parsed}]
   (let [t (ticket-id c (or (first pos) (fail! 1 "usage: tik sign <id>")))]

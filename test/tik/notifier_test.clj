@@ -94,13 +94,108 @@
       (is (= ["open"] (:from (last @got))))
       (is (= 2 (count @got))))))
 
+(defn- csig-names
+  "The names of the composite signature sidecars of ticket `id`."
+  [root id]
+  (into #{} (comp (map #(.getName ^java.io.File %)) (filter #(str/includes? % ".csig.")))
+        (.listFiles (h/events-dir root id))))
+
+(defn- move-sidecars!
+  "Move the files `names` of ticket `id`'s event directory to `to`, a
+  directory, and return a function that moves them back: a signature
+  that lands after its event."
+  [root id names ^java.io.File to]
+  (let [dir (h/events-dir root id)]
+    (doseq [n names]
+      (Files/move (.toPath (io/file dir n)) (.toPath (io/file to n))
+                  (make-array java.nio.file.CopyOption 0)))
+    (fn []
+      (doseq [n names]
+        (Files/move (.toPath (io/file to n)) (.toPath (io/file dir n))
+                    (make-array java.nio.file.CopyOption 0))))))
+
+(defn- aside-dir! []
+  (.toFile (Files/createTempDirectory "tik-aside" (make-array java.nio.file.attribute.FileAttribute 0))))
+
+(deftest a_signature_landing_a_poll_late_on_an_existing_ticket_yields_one_hint
+  (let [s (signed-store!)
+        [got sink] (fake-sink)
+        st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
+        c (assoc cfg :stores {"s" (str (:root s))})]
+    (quiet-tick! st c (at 0))
+    (let [id (new-ticket! s "late signature")]
+      (quiet-tick! st c (at 100))
+      (quiet-tick! st c (at 1200))
+      (reset! got [])
+      (let [before (csig-names (:root s) id)
+            _ (tik! s "set" id "outcome=\"shipped it\"")
+            back! (move-sidecars! (:root s) id (remove before (csig-names (:root s) id)) (aside-dir!))
+            err (str (quiet-tick! st c (at 1300)) (quiet-tick! st c (at 2400)))]
+        (is (not (str/includes? err id)) err)
+        (is (empty? @got) "the unsigned event is not credited, so nothing moved")
+        (back!)
+        (let [err (str (quiet-tick! st c (at 2500)) (quiet-tick! st c (at 3600)))]
+          (is (not (str/includes? err id)) err))
+        (is (= [{:store "s" :ticket id :title "late signature" :from ["open"] :to ["done"] :actor "seb"}]
+               @got))))))
+
+(deftest a_new_ticket_whose_signature_lands_a_poll_late_waits_then_yields_one_hint
+  (let [s (signed-store!)
+        [got sink] (fake-sink)
+        st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
+        c (assoc cfg :stores {"s" (str (:root s))})]
+    (quiet-tick! st c (at 0))
+    (let [id (new-ticket! s "signed late")
+          back! (move-sidecars! (:root s) id (csig-names (:root s) id) (aside-dir!))
+          err (quiet-tick! st c (at 100))]
+      (is (str/includes? err id) err)
+      (is (str/includes? err "waits for a signature") err)
+      (is (not (str/includes? err "sends nothing")) err)
+      (is (not (str/includes? err "cannot derive")) err)
+      (quiet-tick! st c (at 1200))
+      (is (empty? @got))
+      (back!)
+      (let [err (str (quiet-tick! st c (at 1300)) (quiet-tick! st c (at 2400)))]
+        (is (not (str/includes? err id)) err))
+      (is (= [{:store "s" :ticket id :title "signed late" :from [] :to ["open"] :actor "seb"}]
+             @got)))))
+
+(deftest a_create_that_cannot_gain_its_signature_sends_nothing
+  (let [s (signed-store!)
+        [got sink] (fake-sink)
+        st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
+        c (assoc cfg :stores {"s" (str (:root s))})]
+    (quiet-tick! st c (at 0))
+    (testing "a ticket already announced whose create loses its signature"
+      (let [id (new-ticket! s "announced")]
+        (quiet-tick! st c (at 100))
+        (quiet-tick! st c (at 1200))
+        (is (= 1 (count @got)))
+        (move-sidecars! (:root s) id (csig-names (:root s) id) (aside-dir!))
+        (let [err (quiet-tick! st c (at 1300))]
+          (is (str/includes? err id) err)
+          (is (str/includes? err "sends nothing") err)
+          (is (not (str/includes? err "waits for a signature")) err))))
+    (testing "a new create that carries only a legacy signature"
+      (let [id (new-ticket! s "legacy only")
+            names (csig-names (:root s) id)
+            create (first (str/split (first names) #"\.csig\." 2))
+            _ (move-sidecars! (:root s) id names (aside-dir!))
+            _ (spit (io/file (h/events-dir (:root s) id) (str create ".sig.seb")) "legacy")
+            err (quiet-tick! st c (at 1400))]
+        (is (str/includes? err id) err)
+        (is (str/includes? err "sends nothing") err)
+        (is (not (str/includes? err "waits for a signature")) err)))
+    (quiet-tick! st c (at 5000))
+    (is (= 1 (count @got)) "neither ticket sends a hint")))
+
 (deftest a_failed_verification_sends_nothing_and_says_why
   (let [s (signed-store!)
         [got sink] (fake-sink)
         st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
         c (assoc cfg :stores {"s" (str (:root s))})]
     (quiet-tick! st c (at 0))
-    (testing "an unsigned event"
+    (testing "an unsigned create waits and sends nothing"
       (let [id (new-ticket! s "nobody vouches")
             _ (doseq [^java.io.File f (.listFiles (h/events-dir (:root s) id))
                       :when (str/includes? (.getName f) ".csig.")]
@@ -111,7 +206,11 @@
         (is (str/includes? err id))
         ;; derivation credits the unsigned create nothing, so the ticket
         ;; cannot derive before verification is reached
-        (is (str/includes? err "carries no composite signature") err)))
+        (is (str/includes? err "carries no composite signature") err)
+        ;; at one poll a missing signature on a new ticket cannot be told
+        ;; apart from one that is still being written
+        (is (str/includes? err "waits for a signature") err)
+        (is (not (str/includes? err "sends nothing")) err)))
     (testing "a signature that does not verify"
       (let [id (new-ticket! s "forged")
             dir (h/events-dir (:root s) id)
@@ -724,3 +823,129 @@
         (is (nil? r) "it ends like an expired subscription, without an exit code")
         (is (<= 1000 ms 10000)))
       (finally (future-cancel mute) (.close ss) (h/delete-tree! dir)))))
+
+(defn- eventually
+  "Poll `f` every 50 ms for up to ten seconds; its first truthy value, else nil."
+  [f]
+  (loop [n 200]
+    (or (f) (when (pos? n) (Thread/sleep 50) (recur (dec n))))))
+
+(defn- accept-thread-alive? []
+  (some #(and (.isAlive ^Thread %) (= "tik-notify-accept" (.getName ^Thread %)))
+        (keys (Thread/getAllStackTraces))))
+
+(defn- answers? [path]
+  (try (.close ^SocketChannel (:ch (client path))) true (catch Exception _ false)))
+
+(deftest a_notifier_ended_by_a_failed_round_frees_its_socket_and_a_second_one_serves
+  (let [s (signed-store!)
+        dir (short-dir!)
+        state (.toFile (Files/createTempDirectory "tn-state" (make-array java.nio.file.attribute.FileAttribute 0)))
+        path (str (io/file dir "n.sock"))
+        cursor (io/file state "cursor.edn")
+        c {:stores {"s" (str (:root s))} :socket path :cursor-file (str cursor)
+           :poll-ms 50 :window-ms 200 :rate {:per-ms 1000 :burst 10} :sinks []}
+        quiet (java.io.StringWriter.)
+        throwing-exit (fn [code] (throw (ex-info (str "tik exit " code) {:code code})))]
+    (try
+      (let [go (promise)]
+        (with-redefs [notifier/tick! (fn [& _] @go (throw (ex-info "boom" {})))]
+          (let [run1 (future (binding [*out* quiet *err* quiet core/*exit-fn* throwing-exit]
+                               (notifier/notify-forever! c)))
+                _ (is (eventually #(answers? path)) "run 1 binds")
+                sub (client path)]
+            (try
+              (send! sub {:op "subscribe" :store "s" :ttl_seconds 60})
+              (is (= "subscribed" (get (read-json sub) "op")))
+              (deliver go true)
+              (is (= "boom" (try (deref run1 10000 ::timeout)
+                                 (catch java.util.concurrent.ExecutionException e
+                                   (ex-message (.getCause e))))))
+              (is (nil? (read-json sub)) "the subscriber of the ended run sees end of stream")
+              (is (not (Files/exists (.toPath (io/file path)) (make-array LinkOption 0))) "the socket file is gone")
+              (is (eventually #(not (accept-thread-alive?))) "the accept thread ended")
+              (finally (deliver go true) (future-cancel run1))))))
+      (let [run2 (future (binding [*out* quiet *err* quiet core/*exit-fn* throwing-exit]
+                           (notifier/notify-forever! c)))]
+        (try
+          (is (eventually #(.isFile cursor)) "run 2 binds and takes its baseline")
+          (let [sub (client path)]
+            (send! sub {:op "subscribe" :store "s" :ttl_seconds 60})
+            (is (= "subscribed" (get (read-json sub) "op")))
+            (let [id (new-ticket! s "after the restart")]
+              (is (= {"op" "hint" "store" "s" "ticket" id "title" "after the restart"
+                      "from" [] "to" ["open"] "actor" "seb"}
+                     (read-json sub))))
+            (future-cancel run2)
+            (is (nil? (read-json sub)) "cancelling run 2 ends its subscriber")
+            (is (eventually #(not (Files/exists (.toPath (io/file path)) (make-array LinkOption 0))))
+                "and frees its socket"))
+          (finally (future-cancel run2))))
+      (finally (h/delete-tree! dir) (h/delete-tree! state)))))
+
+(deftest a_cursor_that_cannot_be_written_neither_ends_the_loop_nor_is_forgotten
+  (let [s (signed-store!)
+        [got sink] (fake-sink)
+        st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
+        base (.toFile (Files/createTempDirectory "tn-cur" (make-array java.nio.file.attribute.FileAttribute 0)))
+        blocker (io/file base "state")
+        cursor (io/file blocker "cursor.edn")
+        c (assoc cfg :stores {"s" (str (:root s))} :cursor-file (str cursor))]
+    (try
+      (spit blocker "a regular file where the state directory should be")
+      (let [err (quiet-tick! st c (at 0))]
+        (is (str/includes? err "not written") err))
+      (let [id (new-ticket! s "routed anyway")
+            err (quiet-tick! st c (at 100))]
+        (is (not (str/includes? err "not written")) "the same reason is logged once")
+        (quiet-tick! st c (at 1200))
+        (is (= [id] (map :ticket @got)) "routing went on"))
+      (.delete blocker)
+      (.mkdirs blocker)
+      (let [err (quiet-tick! st c (at 1300))]
+        (is (str/includes? err "written again") err)
+        (is (= (:cursors @st) (#'notifier/read-cursor cursor))))
+      (testing "a state directory that cannot be written logs once, though each attempt names its own staging file"
+        (Files/setPosixFilePermissions (.toPath blocker) (PosixFilePermissions/fromString "r-x------"))
+        (let [errs (vec (for [i (range 3)]
+                          (do (new-ticket! s (str "unwritten " i))
+                              (quiet-tick! st c (at (+ 1400 (* 100 i)))))))]
+          (is (= 1 (count (re-seq #"not written" (str/join errs)))) (str/join errs))))
+      (finally
+        (Files/setPosixFilePermissions (.toPath blocker) (PosixFilePermissions/fromString "rwx------"))
+        (h/delete-tree! base)))))
+
+(deftest a_failed_routing_pass_is_logged_and_the_next_round_routes
+  (let [s (signed-store!)
+        [got sink] (fake-sink)
+        st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
+        c (assoc cfg :stores {"s" (str (:root s))})
+        real-route! notifier/route!]
+    (quiet-tick! st c (at 0))
+    (let [id (new-ticket! s "routed later")
+          _ (quiet-tick! st c (at 100))
+          once (atom true)
+          err (with-redefs [notifier/route! (fn [& args]
+                                              (if (compare-and-set! once true false)
+                                                (throw (ex-info "route boom" {}))
+                                                (apply real-route! args)))]
+                (quiet-tick! st c (at 1200)))]
+      (is (str/includes? err "routing failed: route boom") err)
+      (is (empty? @got) "the hint was due when routing failed")
+      (quiet-tick! st c (at 1300))
+      (is (= [id] (map :ticket @got))))))
+
+(deftest a_stopped_notifier_refuses_a_late_subscriber
+  (let [s (signed-store!)
+        dir (short-dir!)
+        path (str (io/file dir "n.sock"))
+        c (assoc cfg :stores {"s" (str (:root s))})
+        st (notifier/new-state {})
+        ss (notifier/open-socket! path)]
+    (try
+      (swap! st assoc :stopped? true)
+      (notifier/accept-loop! st c ss)
+      (let [sub (client path)]
+        (send! sub {:op "subscribe" :store "s"})
+        (is (= {"op" "refused" "reason" "the notifier stopped"} (read-json sub))))
+      (finally (.close ss) (h/delete-tree! dir)))))

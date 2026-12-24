@@ -19,7 +19,8 @@
   schema a definition carries — a `:process/facts` entry, a `:malli`
   guard — compiles under tik.process/schema-registry, which holds
   malli's DATA schemas and none of the ones that can call a function;
-  `:schema/unsupported` is the reason a schema outside it earns.
+  `:schema/unsupported` is the reason a schema outside it earns, and
+  equally a schema whose `:re` matches ran past their fixed step budget.
 
   Vocabulary v2 — twelve operators: :fact :fact= :artifact :signed-by
   :stage-reached :elapsed-since :attested-within :different-person
@@ -68,7 +69,8 @@
   evaluation asks about the same (state, path) many times per sweep
   and per fixpoint, and conflict detection walks the DAG each time —
   the memo makes each pair cost one walk per EVALUATION, not one per
-  ask. Purely an evaluation-local cache: same inputs, same answer."
+  ask. Purely an evaluation-local cache: same inputs, same answer.
+  schema-answer keeps its answers in the same memo."
   [ctx path]
   (if-let [memo (:fact-memo ctx)]
     (or (get @memo path)
@@ -76,6 +78,30 @@
           (vswap! memo assoc path r)
           r))
     (red/fact-status (:state ctx) path)))
+
+(def ^:private schema-memo
+  "Marks the memo keys of schema-answer. An opaque object equals nothing
+  a definition can write, so no fact path reads a schema's answer."
+  #?(:clj (Object.) :cljs (js-obj)))
+
+(defn- schema-answer
+  "How `value` fares under `schema`, as {:holds true, false or
+  ::process/unsupported, :errors humanized when false}, through the ctx
+  memo when one rides along. `k` names the check within one evaluation,
+  where the value at a path and the fact map are fixed; a check can cost
+  a whole regex step budget, and every guard and sweep asks again."
+  [ctx k schema value]
+  (let [check #(let [holds (process/schema-holds? schema value)]
+                 (cond-> {:holds holds}
+                   (false? holds)
+                   (assoc :errors (process/schema-errors schema value))))
+        k [schema-memo k]]
+    (if-let [memo (:fact-memo ctx)]
+      (or (get @memo k)
+          (let [r (check)]
+            (vswap! memo assoc k r)
+            r))
+      (check))))
 
 (defn- unusable
   "The failure for a fact whose status `fs` is not :present, naming why:
@@ -102,13 +128,14 @@
       :present
       (if-not schema
         ok
-        (case (process/schema-holds? schema (:value fs))
-          true ok
-          ::process/unsupported (fail {:reason :schema/unsupported :path path
-                                       :schema schema})
-          (fail {:reason :fact/invalid :path path :value (:value fs)
-                 :schema schema
-                 :errors (process/schema-errors schema (:value fs))}))))))
+        (let [{:keys [holds errors]}
+              (schema-answer ctx [:fact path] schema (:value fs))]
+          (case holds
+            true ok
+            ::process/unsupported (fail {:reason :schema/unsupported :path path
+                                         :schema schema})
+            (fail {:reason :fact/invalid :path path :value (:value fs)
+                   :schema schema :errors errors})))))))
 
 (defn- eval-artifact
   "A RAW STRING prefix, not a path prefix: \"review\" accepts
@@ -151,13 +178,16 @@
       ok
       (fail {:reason :time/not-elapsed :since ref :duration dur-str :due due}))))
 
-(defn- eval-malli [[_ schema] {:keys [state]}]
-  (let [facts (fact-map state)]
-    (case (process/schema-holds? schema facts)
+(defn- eval-malli [[_ schema] {:keys [state] :as ctx}]
+  ;; keyed on the printed schema: a list equals the same vector, but only
+  ;; the vector compiles
+  (let [{:keys [holds errors]}
+        (schema-answer ctx [:malli (pr-str schema)] schema (fact-map state))]
+    (case holds
       true ok
       ::process/unsupported (fail {:reason :schema/unsupported :schema schema})
       (fail {:reason :schema/unsatisfied :schema schema
-             :errors (process/schema-errors schema facts)}))))
+             :errors errors}))))
 
 (defn- eval-fact=
   "Present AND equal, with exactly one reason per failure mode: absent
@@ -269,3 +299,46 @@
     (catch #?(:clj Exception :cljs :default) e
       (throw (ex-info "malformed guard" {:reason :guard/malformed
                                          :guard guard} e)))))
+
+(defn positive-signatures
+  "Every [:signed-by role path] of `guard` read positively, as a vector of
+  [role path]. The walk descends only through combinator positions (each
+  argument of :and and :or, the operand of :not) and keeps a leaf under an
+  even number of :not. A fact path is an argument, never a guard, so
+  [:signed-by r [:not :x]] yields [r [:not :x]]. A value that is not a
+  vector, or a :signed-by short of its two arguments, yields nothing.
+
+  This is the re-admission rule's reader: while a stage that is unreached
+  reads `path` through such a leaf and the leaf holds, a member of `role`
+  may assert a new value of `path`. Eval-signed-by asks only that the
+  current signer be a member, so the re-signature leaves every
+  [:signed-by role path] of that same role with the outcome it had. A
+  guard of another role over the path can flip: when the current signer
+  holds two roles, a member of one who re-signs takes the path from the
+  other. A negated leaf, a bare
+  [:fact path] or a :fact= never re-admits: the first would let a signer
+  disable the stage, the others would open the path to any actor."
+  [guard]
+  (letfn [(walk [g negated?]
+            (when (vector? g)
+              (case (first g)
+                :signed-by (when (and (not negated?) (<= 3 (count g)))
+                             [[(nth g 1) (nth g 2)]])
+                :not (walk (second g) (not negated?))
+                (:and :or) (mapcat #(walk % negated?) (rest g))
+                nil)))]
+    (vec (walk guard false))))
+
+(defn different-person-paths
+  "Every path a [:different-person a b] of `guard` reads, in either
+  polarity, found through combinator positions as positive-signatures
+  walks them."
+  [guard]
+  (letfn [(walk [g]
+            (when (vector? g)
+              (case (first g)
+                :different-person (take 2 (rest g))
+                :not (walk (second g))
+                (:and :or) (mapcat walk (rest g))
+                nil)))]
+    (set (walk guard))))

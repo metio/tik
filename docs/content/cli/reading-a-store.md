@@ -69,6 +69,16 @@ A selector is space-separated terms, all ANDed, each optionally negated:
 drives `search`, `stats --where`, `notify watch --where` and
 `probe --where`, and `tik dupes` reports near-title lookalikes.
 
+`tik ls --format json` prints the board as data, and each row names the roles
+its current stages wait on, so one call answers for every role at once:
+
+```sh
+tik ls --format json | jq '.[] | select(.["waits-on"] | index("supervisor"))'
+```
+
+`waits-on` is sorted, and empty for a settled ticket or one that waits on
+nobody.
+
 ## One ticket
 
 ```sh

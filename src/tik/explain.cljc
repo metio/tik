@@ -11,6 +11,16 @@
                 :role/unsatisfied; disputes/conflicts carry :by and :note)
     :blocks     downstream stages unreachable until this stage lands
     :hint       authored knowledge link (OKF bundle), if declared
+    :revisable  facts already signed that the stage still reads through a
+                positive [:signed-by role path], each {:path :role
+                :members}, plus :by when a [:different-person] of the
+                definition reads the path: an actor this entry names may
+                assert a new value of :path, and every :signed-by of
+                that role over :path keeps its outcome (one of another
+                role can flip when the current signer holds both). Present only when non-empty and
+                never on a settled ticket; the guards it comes from are
+                already in :satisfied, so :missing stays the complete
+                account of what the stage still needs.
 
   The same data renders as CLI text (here), web forms (from the schemas in
   the reasons), and MCP task specs whose acceptance criteria ARE the
@@ -141,6 +151,37 @@
                           (:stage/id s)))]
         (if (= dead' dead) dead (recur dead'))))))
 
+(defn- reason-paths
+  "Every fact path a reason names, through :path, :paths and the
+  branches of an :alternatives."
+  [r]
+  (let [{:keys [path paths reason options]} r]
+    (concat (when path [path])
+            (when (shape/plain-coll? paths) paths)
+            (when (= :alternatives reason)
+              (mapcat reason-paths (apply concat (options-of options)))))))
+
+(defn- revisable
+  "The :revisable entries of frontier stage `s`: each positive
+  [:signed-by role path] of its guards that holds now and whose path no
+  missing reason already offers. A path in `dp-paths` carries the :by of
+  its current value, since a new signer could flip a [:different-person]
+  that reads it."
+  [s missing dp-paths roles ctx]
+  (let [offered (set (mapcat reason-paths missing))]
+    (->> (mapcat guard/positive-signatures (:guards s []))
+         (distinct)
+         (remove (fn [[_ path]] (contains? offered path)))
+         (filter (fn [[role path]]
+                   (:satisfied? (guard/eval-guard [:signed-by role path] ctx))))
+         (map (fn [[role path]]
+                (cond-> {:path path :role role
+                         :members (role-members roles role)}
+                  (contains? dp-paths path)
+                  (assoc :by (:by (red/fact-status (:state ctx) path))))))
+         (sort-by pr-str)
+         (vec))))
+
 (defn explain
   "[{:stage :satisfied :missing :blocks :hint?} ...] for the frontier.
   :missing is sorted by `actionability`. The 5-arity accepts an
@@ -162,7 +203,11 @@
               :roles roles :reached reached :fact-memo (volatile! {})}
          pctx {:roles roles
                :sticky (set/intersection reached (stage/sticky-ids process))
-               :dead (dead-stages process reached roles ctx)}]
+               :dead (dead-stages process reached roles ctx)}
+         settled (stage/settled? process reached)
+         dp-paths (into #{} (comp (mapcat :guards)
+                                  (mapcat guard/different-person-paths))
+                        (:process/stages process))]
      (vec
       (for [s (frontier process reached ctx)
             :let [evaluated (map (fn [g] [g (guard/eval-guard g ctx)])
@@ -183,7 +228,9 @@
                                                        (:role %)
                                                        (assoc :members (role-members roles (:role %))))))
                                          evaluated)))]
-            :when (seq missing)]
+            :when (seq missing)
+            :let [rev (when-not settled
+                        (revisable s missing dp-paths roles ctx))]]
         (cond-> {:stage (:stage/id s)
                  :satisfied satisfied
                  :missing missing
@@ -191,7 +238,8 @@
           ;; every missing reason must be discharged for the stage to
           ;; land, so one permanent reason settles the whole stage.
           (some :permanent? missing) (assoc :impossible? true)
-          (:hint s) (assoc :hint (:hint s))))))))
+          (:hint s) (assoc :hint (:hint s))
+          (seq rev) (assoc :revisable rev)))))))
 
 (defn actionable-by?
   "Can this actor act on this reason right now? Role-bound reasons
@@ -239,12 +287,21 @@
       (shape/reject :hidden :number (:hidden b))))
   blocks)
 
+(defn- may-revise?
+  "Whether `actor` may re-sign a :revisable entry: a member of its role,
+  and its current signer when the entry carries :by."
+  [{:keys [role by] :as entry} roles actor]
+  (and (contains? (set (get-in roles [role :members])) actor)
+       (or (not (contains? entry :by)) (= by actor))))
+
 (defn for-actor
   "The capability view of explain: each block's :missing filtered to
   what `actor` can act on, with :hidden counting what was filtered so
   no renderer can silently pretend the rest does not exist, and
   :waiting-on naming the roles (with their members) whose assertions
-  the hidden steps wait for."
+  the hidden steps wait for. :revisable keeps the entries `actor` may
+  re-sign and is dropped when none remain; :hidden counts missing steps
+  only."
   [blocks roles actor]
   (shape/roles roles)
   (vec (for [b (blocks! blocks)
@@ -252,6 +309,12 @@
                    (group-by #(boolean (actionable-by? % roles actor)) (:missing b))
                    waiting (into (sorted-set) (keep :role) theirs)]]
          (cond-> (assoc b :missing (vec mine) :hidden (count theirs))
+           (contains? b :revisable)
+           (as-> b' (let [rev (filterv #(may-revise? % roles actor)
+                                       (shape/maps :revisable (:revisable b)))]
+                      (if (seq rev)
+                        (assoc b' :revisable rev)
+                        (dissoc b' :revisable))))
            (seq waiting)
            (assoc :waiting-on (vec (for [r waiting]
                                      {:role r :members (role-members roles r)})))))))
@@ -305,8 +368,9 @@
       :schema/unsatisfied (str "facts do not satisfy schema: " (pr-str errors))
       :schema/unsupported (str "the definition's schema " (pr-str schema)
                                (when path (str " for " path))
-                               " is not data — a schema that can call a"
-                               " function never evaluates")
+                               " may not be evaluated — it names a schema"
+                               " that can call a function, or a pattern"
+                               " in it ran past its step bound")
       :alternatives (str "one of: "
                          (str/join " | " (map #(str/join " + "
                                                          (map reason->text %))
@@ -328,7 +392,7 @@
     "Nothing to provide right now."
     (->> explanations
          (map (fn [{:keys [stage satisfied missing blocks hint hidden
-                           waiting-on impossible?]}]
+                           waiting-on impossible? revisable]}]
                 (str "To reach " stage
                      (when impossible? " (unreachable)") ":\n"
                      (str/join (map #(str "  ✓ " (pr-str %) "\n") satisfied))
@@ -338,6 +402,13 @@
                                             " — nobody can ever do this")
                                           "\n")
                                     missing))
+                     (str/join (map (fn [{:keys [path members by] :as e}]
+                                      (str "  ↻ may revise fact " path " — by "
+                                           (if (contains? e :by)
+                                             by
+                                             (str/join ", " members))
+                                           "\n"))
+                                    revisable))
                      (when (and hidden (pos? hidden))
                        (str "  … " hidden " step(s) waiting on "
                             (if (seq waiting-on)

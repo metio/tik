@@ -44,7 +44,7 @@
            (java.net StandardProtocolFamily UnixDomainSocketAddress)
            (java.nio.channels Channels ServerSocketChannel SocketChannel)
            (java.nio.file Files LinkOption Path)
-           (java.nio.file.attribute FileAttribute PosixFilePermissions)
+           (java.nio.file.attribute BasicFileAttributes FileAttribute PosixFilePermissions)
            (java.time Duration)))
 
 ;; Lines on the socket are read within briko's default bounds; a
@@ -97,6 +97,24 @@
                                  (catch Exception _ (pr-str [status value])))]]
              [(n/fact-path-name path) (subs (canonical/sha256-hex text) 0 16)])))
 
+(defn- signature-pending
+  "The reason a ticket that could not derive is waiting for a signature,
+  or nil when its refusal stands: the ticket is new to the cursor (its
+  create is not among the `seen` event ids) and its create event is
+  uncredited only because neither a composite `.csig.` nor an SSHSIG
+  `.sig.` sidecar names it yet, the state of a write that appended the
+  event and has not put its signature. A create the cursor already saw
+  verified, one with a sidecar that does not credit, and one with only a
+  legacy `.sig.` that will never gain a composite one are refused."
+  [s id seen ^Exception e]
+  (let [{:keys [reason uncredited]} (ex-data e)
+        create (first (filter #(= :ticket/create (:type %)) uncredited))]
+    (when (and (= :credit/create-uncredited reason)
+               (= :credit/unsigned (:reason create))
+               (not (contains? (set seen) (str (:event create))))
+               (not (contains? (core/signed-event-ids s id) (str (:event create)))))
+      (ex-message e))))
+
 (defn observe
   "One ticket's observation for tik.notify/advance, plus its selector row
   under :row for routing. Derivation reads the signed log afresh; nothing
@@ -112,7 +130,9 @@
        :facts (fact-digests (:state ctx))
        :verified? ok? :why why :row row})
     (catch Exception e
-      {:fp fp :verified? false :why (str "cannot derive: " (ex-message e))})))
+      (if-let [why (signature-pending s id seen e)]
+        {:fp fp :verified? false :waiting? true :why why}
+        {:fp fp :verified? false :why (str "cannot derive: " (ex-message e))}))))
 
 ;; ------------------------------------------------------------ cursor
 
@@ -172,10 +192,13 @@
   "The notifier's mutable state, in one atom: the cursor of every store,
   the coalescer, the subscription registry, the sinks of the registry's
   subscribers, the rate-limit buckets and the newest selector row of every
-  ticket with a pending hint."
+  ticket with a pending hint. `:written` is the cursor last written to
+  disk, so a cursor whose write failed is written on a later round;
+  `:cursor-error` holds whether the last write failed, so a state
+  directory that stays broken is logged once, when writing starts to fail; `:stopped?` refuses registrations once the notifier ends."
   [cursors]
   (atom {:cursors cursors :co {} :registry {} :sinks {} :buckets {} :rows {}
-         :compiled {}}))
+         :compiled {} :written cursors :cursor-error nil :stopped? false}))
 
 (defn swap-with!
   "Swap atom `a` with `f`, which takes its value and returns [new-value
@@ -214,8 +237,8 @@
                                [id (observe s id (get fps id) (get-in cursor [id :events]) t)]))
                 {:keys [cursor diffs refused]} (n/advance cursor obs baseline?)
                 now-ms (.toEpochMilli ^java.time.Instant t)]
-            (doseq [{:keys [ticket why]} refused]
-              (log store-name ticket "sends nothing:" why))
+            (doseq [{:keys [ticket why waiting?]} refused]
+              (log store-name ticket (if waiting? "waits for a signature:" "sends nothing:") why))
             (swap! st (fn [m]
                         (as-> m m
                           (assoc-in m [:cursors store-name] cursor)
@@ -271,18 +294,35 @@
                                       (update :sinks dissoc id))))))))))
     (swap! st update :rows #(select-keys % (keys (:pending (:co @st)))))))
 
+(defn- persist-cursor!
+  "Write the cursor when it differs from the one last written. A failed
+  write is logged when writing starts to fail, not on every round that
+  still fails, because the message names a staging file that differs per
+  attempt; the write is tried again on the next round."
+  [st cursor-file]
+  (let [cursors (:cursors @st)]
+    (when (not= cursors (:written @st))
+      (try (write-cursor! (io/file cursor-file) cursors)
+           (when (:cursor-error @st) (log "cursor" cursor-file "written again"))
+           (swap! st assoc :written cursors :cursor-error nil)
+           (catch Exception e
+             (when-not (:cursor-error @st)
+               (log "cursor" cursor-file "not written:" (ex-message e)))
+             (swap! st assoc :cursor-error true))))))
+
 (defn tick!
-  "One round: poll every store, persist the cursor when it moved, route."
+  "One round: poll every store, persist the cursor when it changed, route.
+  A failed poll, cursor write or routing pass is logged and the next round
+  goes on; an Error still escapes."
   [st {:keys [stores cursor-file] :as cfg} ^java.time.Instant t]
-  (let [moved (doall (for [[store-name root] (sort-by key stores)]
-                       (try (binding [core/*root* (str root)]
-                              (poll-store! st store-name t))
-                            (catch Exception e
-                              (log store-name "poll failed:" (ex-message e))
-                              false))))]
-    (when (and cursor-file (some true? moved))
-      (write-cursor! (io/file cursor-file) (:cursors @st)))
-    (route! st cfg (.toEpochMilli t))))
+  (doseq [[store-name root] (sort-by key stores)]
+    (try (binding [core/*root* (str root)]
+           (poll-store! st store-name t))
+         (catch Exception e
+           (log store-name "poll failed:" (ex-message e)))))
+  (when cursor-file (persist-cursor! st cursor-file))
+  (try (route! st cfg (.toEpochMilli t))
+       (catch Exception e (log "routing failed:" (ex-message e)))))
 
 ;; ------------------------------------------------------------ the socket
 
@@ -396,9 +436,11 @@
                     ;; then, so a concurrent registration or expiry pass is
                     ;; never overwritten by a copy read before it
                     [sub why] (swap-with! st (fn [m]
-                                               (let [[registry why] (n/subscribe (:registry m) id
+                                               (let [[registry why] (if (:stopped? m)
+                                                                      [nil "the notifier stopped"]
+                                                                      (n/subscribe (:registry m) id
                                                                                  (assoc request :principal user)
-                                                                                 readable now)]
+                                                                                 readable now))]
                                                  (if why
                                                    [m [nil why]]
                                                    [(-> m (assoc :registry registry)
@@ -728,23 +770,64 @@
 
 ;; ------------------------------------------------------------ the verb
 
+(defn- socket-key
+  "The file key of the socket file at `path`, or nil when there is none."
+  [path]
+  (try (.fileKey (Files/readAttributes (path-of path) BasicFileAttributes ^"[Ljava.nio.file.LinkOption;" no-follow))
+       (catch Exception _ nil)))
+
+(defn- stop-notifier!
+  "End a notifier run: delete its socket file while it is still the one
+  this run bound, close the server channel, which ends the accept loop,
+  and end every subscriber. Idempotent; each step runs on its own so one
+  failure stops none of the others."
+  [st ^ServerSocketChannel ss socket-path bound-key]
+  (try (let [k (socket-key socket-path)]
+         (when (and k bound-key (= k bound-key))
+           (Files/deleteIfExists (path-of socket-path))))
+       (catch Exception _ nil))
+  (try (.close ss) (catch Exception _ nil))
+  (try (let [sinks (swap-with! st (fn [m]
+                                    [(-> m (assoc :stopped? true :sinks {})
+                                         (assoc-in [:registry :subs] {}))
+                                     (vals (:sinks m))]))]
+         (doseq [sink sinks :when (instance? SocketSink sink)]
+           (try (.close ^SocketChannel (:ch sink)) (catch Exception _ nil))))
+       (catch Exception _ nil)))
+
+(defn check-config!
+  "Die on a configured sink the notifier would refuse, on the calling thread."
+  [cfg]
+  (add-configured-sinks! (new-state {}) cfg)
+  nil)
+
 (defn notify-forever!
-  "Notify for the stores of `cfg` (see config-from) until the process ends."
+  "Notify for the stores of `cfg` (see config-from) until the process
+  ends or the run fails. However the run ends, it frees its socket and
+  ends its subscribers, so a restart binds again."
   [cfg]
   (let [st (new-state (read-cursor (io/file (:cursor-file cfg))))
         _ (add-configured-sinks! st cfg)
-        ss (open-socket! (:socket cfg))]
-    (accept-loop! st cfg ss)
-    (.addShutdownHook (Runtime/getRuntime)
-                      (Thread. ^Runnable #(do (.close ss)
-                                              (Files/deleteIfExists (path-of (:socket cfg))))))
-    (println (str "tik notifies on " (:socket cfg) " for "
-                  (str/join ", " (sort (keys (:stores cfg)))) "; ctrl-c stops"))
-    (flush)
-    (loop []
-      (tick! st cfg (java.time.Instant/now))
-      (Thread/sleep (long (:poll-ms cfg)))
-      (recur))))
+        ss (open-socket! (:socket cfg))
+        bound-key (socket-key (:socket cfg))
+        stop! #(stop-notifier! st ss (:socket cfg) bound-key)
+        hook (Thread. ^Runnable stop!)]
+    ;; the try opens only once this run has bound, so a run that finds
+    ;; another notifier answering never touches that notifier's socket
+    (try
+      (accept-loop! st cfg ss)
+      (.addShutdownHook (Runtime/getRuntime) hook)
+      (println (str "tik notifies on " (:socket cfg) " for "
+                    (str/join ", " (sort (keys (:stores cfg)))) "; ctrl-c stops"))
+      (flush)
+      (loop []
+        (tick! st cfg (java.time.Instant/now))
+        (Thread/sleep (long (:poll-ms cfg)))
+        (recur))
+      (finally
+        (stop!)
+        (try (.removeShutdownHook (Runtime/getRuntime) hook)
+             (catch IllegalStateException _ nil))))))
 
 (defn cmd-run
   "notify run: notify for the configured stores until the process ends,

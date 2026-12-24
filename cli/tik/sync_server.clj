@@ -20,9 +20,12 @@
                                   actor the connection proved; per entry
                                   stored, present or refused with a reason
     GET  v1/trust                 the trust inputs, each with its digest
+    GET  v1/registries            the ids of the identity-registry tickets,
+                                  from the warm records
     GET  v1/definitions           the named process definitions, the
                                   archived ones and the signatures that
-                                  publish them (ADR 0054)
+                                  publish them (ADR 0054), and the probe
+                                  scripts with the helpers below probes/lib/
     GET  v1/blob/<ticket>/<hash>  one blob
     PUT  v1/blob/<ticket>/<hash>  one blob, checked against its hash
 
@@ -34,6 +37,10 @@
     GET  v1/log/<id>              tik log <id> --edn
     GET  v1/tickets?where=&all=   tik ls --edn [--where s] [--all]
     GET  v1/next?all=             tik next --edn --actor <the proven actor>
+    GET  v1/next?waiting=self     the tickets that may wait on the proven
+         &paths=&filters=         actor alone, for tik review: paths are the
+                                  fact paths it passes values for, filters
+                                  its positional filters, both EDN vectors
     GET  v1/actions/<id>          tik agent actions <id> --actor <the proven actor>
 
   explain takes any actor the store's actors file registers, so a
@@ -80,9 +87,12 @@
             [tik.query :as query]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire]
-            [tik.verify :as verify])
+            [tik.verify :as verify]
+            [tik.waiting :as waiting])
   (:import (java.io ByteArrayInputStream InputStream)
            (java.net URLDecoder)
+           (java.nio.file FileVisitOption Files LinkOption Path)
+           (java.nio.file.attribute PosixFilePermission)
            (java.time Instant)
            (java.util UUID)
            (tik.store.file FileStore)))
@@ -207,22 +217,60 @@
      "archived" (mapv entry (concat (files-in (io/file dir "by-hash") #"sha256-[0-9a-f]{64}\.edn")
                                      (files-in (io/file dir "by-hash") wire/archived-sidecar-re)))}))
 
+(def ^:private no-follow
+  (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
+
+(defn- executable?
+  "Whether the owner may execute `p`; false where the file system keeps
+  no POSIX permissions."
+  [^Path p]
+  (try (contains? (Files/getPosixFilePermissions p no-follow) PosixFilePermission/OWNER_EXECUTE)
+       (catch UnsupportedOperationException _ false)))
+
+(defn- helper-files
+  "The regular files at any depth below `lib`, as [name path] with the
+  name relative to the directory above `lib`. Symbolic links are neither
+  followed nor listed, so nothing outside the root is served."
+  [^Path lib]
+  (when (Files/isDirectory lib no-follow)
+    (with-open [paths (Files/walk lib (make-array FileVisitOption 0))]
+      (vec (for [^Path p (iterator-seq (.iterator paths))
+                 :let [n (str/join "/" (.relativize (.getParent lib) p))]
+                 :when (and (Files/isRegularFile p no-follow) (wire/probe-path? n))]
+             [n p])))))
+
 (defn probe-files
-  "The probe scripts below the root, probes/<name>, that a definition's
-  :probe names: [{name bytes digest}]. A client in direct mode keeps no
-  checkout of the store, so it runs the script as the server serves it
-  and checks it against the digest stated here."
+  "The files a probe runs with, below the root: the scripts
+  probes/<name> that a definition's :probe names, and the helpers below
+  probes/lib/ they load: [{name bytes digest executable}], sorted by
+  name, a helper named by its path relative to probes/. A client in
+  direct mode keeps no checkout of the store, so it runs the script as
+  the server serves it and checks every file against the digest stated
+  here."
   []
-  (vec (for [^java.io.File f (files-in (io/file (str (root)) "probes") wire/probe-script-re)
-             :let [bs (java.nio.file.Files/readAllBytes (.toPath f))]]
-         {"name" (.getName f) "bytes" bs "digest" (canonical/address-of-bytes bs)})))
+  (let [dir (io/file (str (root)) "probes")]
+    (vec (for [[n ^Path p] (sort-by first
+                                    (concat (for [^java.io.File f (files-in dir wire/probe-script-re)]
+                                              [(.getName f) (.toPath f)])
+                                            (helper-files (.toPath (io/file dir "lib")))))
+               :let [bs (Files/readAllBytes p)]]
+           {"name" n "bytes" bs "digest" (canonical/address-of-bytes bs) "executable" (executable? p)}))))
+
+(defn- served-definitions
+  "Everything GET definitions serves, and what its digest covers:
+  `definition-files` with the `probe-files` under \"probes\"."
+  []
+  (assoc (definition-files) "probes" (probe-files)))
 
 (defn definitions-digest
-  "One digest over every file `definition-files` would serve."
-  [defs]
+  "One digest over every file of `served`, as `served-definitions` gives
+  it: names and contents, and for a probe file whether it is executable."
+  [served]
   (canonical/address-of-bytes
-   (.getBytes (str/join "\n" (for [k ["named" "archived"] {:strs [name bytes]} (get defs k)]
-                                (str k "/" name " " (canonical/address-of-bytes bytes))))
+   (.getBytes (str/join "\n" (concat (for [k ["named" "archived"] {:strs [name bytes]} (get served k)]
+                                        (str k "/" name " " (canonical/address-of-bytes bytes)))
+                                      (for [{:strs [name digest executable]} (get served "probes")]
+                                        (str "probes/" name " " digest (when executable " x")))))
               "UTF-8")))
 
 (defn- row [t {:keys [heads sidecars]}]
@@ -234,7 +282,7 @@
   (let [idx (refresh! s)]
     (answer 200 {"cursor" (cursor-of idx)
                  "trust" (wire/trust-digest (trust-inputs s))
-                 "definitions" (definitions-digest (definition-files))
+                 "definitions" (definitions-digest (served-definitions))
                  "tickets" (mapv (fn [[t e]] (row t e)) (sort-by (comp str key) (:tickets idx)))})))
 
 (defn- changes [s request]
@@ -244,7 +292,7 @@
     (if (and epoch (= epoch (:epoch idx)) (<= (long n) (long (:seq idx))))
       (answer 200 {"cursor" (cursor-of idx)
                    "trust" (wire/trust-digest (trust-inputs s))
-                   "definitions" (definitions-digest (definition-files))
+                   "definitions" (definitions-digest (served-definitions))
                    "tickets" (vec (for [[t e] (sort-by (comp str key) (:tickets idx))
                                         :when (> (long (:seq e)) (long n))]
                                     (row t e)))})
@@ -370,6 +418,17 @@
   (let [inputs (trust-inputs s)]
     (answer 200 {"digest" (wire/trust-digest inputs) "inputs" inputs})))
 
+(defn- registries
+  "The ids of the identity-registry tickets of store `s`, sorted: the
+  ones tik.verify/registry-tickets finds, settled or not, read off the
+  warm records. A ticket that does not derive has no record to ask, so
+  its own create events decide, and a registry never drops out of the
+  answer because a lens cannot render it."
+  [s]
+  (answer 200 {"registries" (vec (sort (for [{:keys [id error registry?]} (:rows (dc/warm-records s (core/now)))
+                                             :when (if error (verify/registry-ticket s id) registry?)]
+                                         (str id))))}))
+
 (defn- put-blob!
   "Store blob `h` of ticket `tid` within the store's blob quota: a blob
   the ticket already lists costs nothing, any other is reserved first and
@@ -482,6 +541,33 @@
   (let [f (io/file (str (root)) "actors")]
     (set (keep :actor (:keys (ck/read-actors (when (.isFile f) (slurp f))))))))
 
+(defn- edn-param
+  "The EDN vector query parameter `k` of `request` holds, every element of
+  which satisfies `ok?`; [] without the parameter, nil when it is
+  anything else."
+  [request k ok?]
+  (if-let [text (query-param request k)]
+    (let [v (try (canonical/parse text) (catch Exception _ nil))]
+      (when (and (vector? v) (every? ok? v)) v))
+    []))
+
+(defn- waiting-on-self
+  "GET next?waiting=self: {:waiting :self :actor :tickets [{:id :heads}]},
+  the tickets of store `s` that may wait on `actor` alone
+  (tik.waiting/candidates). :waiting says that the parameter was read: a
+  server that does not know it answers the inbox."
+  [s actor request]
+  (let [paths (edn-param request "paths" #(and (vector? %) (seq %) (every? keyword? %)))
+        filters (edn-param request "filters" string?)]
+    (if (and paths filters)
+      (derived s (fn [_]
+                   (prn {:waiting :self :actor actor
+                         :tickets (waiting/candidates (:rows (dc/warm-records s (core/now)))
+                                                     actor (set paths) filters)}))
+               {} #(map :id (:tickets %)))
+      (refusal 400 "read/malformed"
+               "next?waiting=self takes paths, an EDN vector of keyword vectors, and filters, an EDN vector of strings"))))
+
 (defn- derived-read
   "The derived read `path` names for `actor`, or nil when it names none."
   [s actor path request]
@@ -507,6 +593,8 @@
       (derived s query/cmd-ls {:opts (cond-> {:edn true :all (= "true" (query-param request "all"))}
                                        (query-param request "where") (assoc :where (query-param request "where")))}
                #(keep :id %))
+      (and (= path "next") (= "self" (query-param request "waiting")))
+      (waiting-on-self s actor request)
       (= path "next")
       (derived s inspect/cmd-next {:opts {:edn true :actor actor :all (= "true" (query-param request "all"))}}
                (fn [_] (map :id (remove :error (:rows (dc/warm-records s (core/now))))))))))
@@ -518,9 +606,10 @@
       (and (= :get request-method) (= path "heads")) (heads s)
       (and (= :get request-method) (= path "changes")) (changes s request)
       (and (= :get request-method) (= path "trust")) (trust s)
+      (and (= :get request-method) (= path "registries")) (registries s)
       (and (= :get request-method) (= path "definitions"))
-      (let [defs (definition-files)]
-        (answer 200 (assoc defs "digest" (definitions-digest defs) "probes" (probe-files))))
+      (let [served (served-definitions)]
+        (answer 200 (assoc served "digest" (definitions-digest served))))
       (and (#{:get :put} request-method) (re-matches #"blob/[^/]+/[^/]+" path))
       (let [[_ t h] (re-matches #"blob/([^/]+)/([^/]+)" path)]
         (blob s request-method t h request actor l))

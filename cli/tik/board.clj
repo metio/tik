@@ -72,9 +72,15 @@
            :title title
            :current (vec (sort-by str current))
            :stale-ms (or stale-ms 0)
-           :actions (vec (for [a actions]
+           ;; sort-by is stable, so each tier keeps the order of
+           ;; contributions
+           :actions (vec (for [a (sort-by (juxt (comp boolean :escape?)
+                                                (comp boolean :revises)
+                                                (comp boolean :overwrites))
+                                          actions)]
                            (cond-> (select-keys a [:action :stage :role :hint])
-                             (:overwrites a) (assoc :overwrites? true))))}
+                             (:overwrites a) (assoc :overwrites? true)
+                             (:revises a) (assoc :revises? true))))}
     (seq blocked-by) (assoc :blocked-by (vec blocked-by))))
 
 (defn view
@@ -283,12 +289,13 @@
                 ", which has not settled.</p>"))
          "<ul class=\"actions\" aria-label=\"Actions\">"
          (str/join
-          (for [{:keys [action stage role hint overwrites?]} actions]
+          (for [{:keys [action stage role hint overwrites? revises?]} actions]
             (str "<li><code>" (html-escape (action-text action)) "</code>"
                  "<span class=\"unlocks\">for " (html-escape (name stage)) "</span>"
                  (when (and role (not= :role (:kind sel)))
                    (str "<span class=\"role\">" (html-escape (role-name role)) "</span>"))
                  (when overwrites? "<span class=\"warn\">replaces a settled fact</span>")
+                 (when revises? "<span class=\"hint\">re-signs a held fact</span>")
                  (when hint (str "<span class=\"hint\">" (html-escape hint) "</span>"))
                  "</li>")))
          "</ul></article></li>")))

@@ -45,7 +45,10 @@ and re-derives with `tik status` before acting.
    - the whole verify ladder over the ticket passes: L0 integrity, the
      DAG, every signature present, and the signature policy.
 
-   A ticket that fails sends nothing and logs why. Its cursor entry
+   A ticket that fails sends nothing and logs why. A new ticket whose
+   create event has no `.csig.` or `.sig.` sidecar yet logs that it waits for
+   one, sends nothing, and is derived again when the sidecar's arrival
+   moves its fingerprint. Its cursor entry
    keeps the last verified stages, so the next verified change diffs
    against stages that were verified. Taking stage changes from a
    stream of incoming events was declined, because it would believe an
@@ -95,6 +98,11 @@ and re-derives with `tik status` before acting.
    stores without reporting them. Delivery is therefore at most once.
    That is the right failure for a hint, where ADR 0019's effects choose
    at least once for messages that must arrive.
+   A cursor write that fails is logged and tried again on later rounds
+   until it lands, and an exception in a round never ends the notifier.
+   A notifier that ends for any reason, an Error included, removes its
+   socket file, closes its socket and ends its subscriptions, so a
+   restart binds again.
 
 7. **Pluggable delivery.** A sink is one protocol method,
    `deliver!`, returning whether it is still there. Three sinks ship:

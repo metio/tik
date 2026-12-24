@@ -6,7 +6,8 @@
   the malli spec, and the result contains no markers. The closed,
   two-marker language is what keeps this a pure data transform rather
   than an evaluator."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string]
+            [clojure.test :refer [deftest is testing]]
             [clojure.walk :as walk]
             [tik.lint]
             [tik.process]
@@ -118,3 +119,13 @@
     (is (= :template/bad-schema
            (try (tmpl/params-schema t) nil
                 (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))))
+
+(deftest a-backtracking-param-regex-is-refused-promptly
+  (let [t {:tik/params [:map [:x [:re "^(.*a){12}$"]]]
+           :tik/template {:process/id :t :process/version 1
+                          :process/stages [{:stage/id :a :guards []}]}}
+        start (System/nanoTime)]
+    (is (= :template/bad-schema
+           (try (tmpl/expand t {:x (str (clojure.string/join (repeat 40 \a)) "!")}) nil
+                (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))
+    (is (< (/ (- (System/nanoTime) start) 1e6) 10000))))

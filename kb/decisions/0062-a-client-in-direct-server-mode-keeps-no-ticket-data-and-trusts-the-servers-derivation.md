@@ -153,7 +153,7 @@ The table names the endpoint each verb uses below `/s/<store>/v1/`.
 | `set`, `agent set`, `attest`, `agent attest`, `comment`, `attach` | **new** `POST prepare`, then `POST submit` | the event bytes to sign; then the event and its sidecars; a blob goes first through `PUT blob/<ticket>/<hash>` |
 | `new <process>` | **new** `POST prepare` with `:create`, then `POST submit` | as above, the create event pinning a published definition (ADR 0054) |
 | `probe <id>` | `GET status/<id>` and `GET definitions`, then `prepare`/`submit` per changed fact | the probe command runs on the client, in the client's checkout of the ticket's repository |
-| `review` | **new** `GET next?waiting=self`, then `prepare`/`submit` per event | what waits on the caller alone, then one signed batch |
+| `review` | **new** `GET next?waiting=self&paths=&filters=`, then `POST want` of the named tickets and `POST submit` | what may wait on the caller alone, planned again and signed on the client |
 | `sign` (the caller's own unsigned events) | **new** `GET unsigned?actor=self`, then `POST submit` of sidecars | the bytes of the caller's events missing a sidecar for this key |
 | `witness <id>` | `POST want` with no heads, then `POST submit` of the witness sidecars | the ticket's bytes, verified in memory before countersigning (part 4) |
 | `verify <id>` | `POST want` with no heads, `GET trust` | the ticket's bytes, verified in memory and discarded (part 4) |

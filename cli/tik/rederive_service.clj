@@ -17,7 +17,12 @@
   unsatisfied by the same bytes later, so a derivation is a function of
   two inputs and may only be memoized on both. Keyed on both, an entry
   cannot go stale: its inputs are immutable, and the whole cache can be
-  dropped at any moment with nothing lost but time."
+  dropped at any moment with nothing lost but time.
+
+  A derivation runs under a deadline, because a stranger chooses both the
+  definition and the facts: the kernel bounds one schema check, and a
+  bundle may ask for many. Past the deadline the request is refused, and
+  nothing is cached."
   (:require [briko.http.server :as server]
             [briko.lru :as lru]
             [clojure.java.io :as io]
@@ -31,6 +36,7 @@
            (java.nio.charset StandardCharsets)
            (java.security MessageDigest)
            (java.util Base64)
+           (java.util.concurrent ExecutionException)
            (java.time Instant)))
 
 ;; --------------------------------------------------------------- caching
@@ -80,11 +86,32 @@
 
 ;; ---------------------------------------------------------- the HTTP face
 
+(def ^:private derivation-deadline-ms
+  "How long one derivation may take before the service refuses it."
+  30000)
+
+(defn- within-deadline
+  "`(f)`, run on a thread of its own and given `ms` milliseconds. Past
+  them the thread is interrupted, which stops a regex match at its next
+  read, and the refusal is thrown. A throw of `f` arrives as itself."
+  [ms f]
+  (let [running (future (f))
+        r (try (deref running ms ::late)
+               (catch ExecutionException e (throw (or (ex-cause e) e)))
+               (finally (future-cancel running)))]
+    (if (= ::late r)
+      (throw (ex-info (str "deriving this bundle ran past the service's bound of "
+                           ms " ms; `tik rederive` derives it locally without one")
+                      {:reason :rederive/deadline :deadline-ms ms}))
+      r)))
+
 (defn- derivation-for
-  "The derivation of one submitted bundle, cached on content and minute."
-  [^File f t]
+  "The derivation of one submitted bundle, cached on content and minute.
+  The deadline lies inside the cached function, so every request waiting
+  on one derivation gets its refusal and none is stored."
+  [^File f t deadline-ms]
   (let [d (bundle/digest f)]
-    (cached d t #(bundle/read-bundle f t))))
+    (cached d t (fn [] (within-deadline deadline-ms #(bundle/read-bundle f t))))))
 
 (def ^:private index-html
   (str "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -134,10 +161,10 @@
   the service down for everyone — so refusals answer with words and a
   status. Every answer carries X-Content-Type-Options nosniff,
   Referrer-Policy no-referrer and `page-csp`
-  (briko.http.server/wrap-security-headers). `fetch-opts` go to
-  `fetch!`: the briko.http :transport and the briko.net :resolver, for
-  tests."
-  [fetch-opts]
+  (briko.http.server/wrap-security-headers). `opts` are for tests: the
+  briko.http :transport and the briko.net :resolver go to `fetch!`, and
+  :deadline-ms replaces `derivation-deadline-ms`."
+  [{:keys [deadline-ms] :or {deadline-ms derivation-deadline-ms} :as opts}]
   (server/wrap-security-headers
    (fn [{:keys [uri request-method body query-string]}]
      (try
@@ -145,14 +172,14 @@
              params (server/parse-query query-string)
              from-url (fn [render content-type]
                         (if-let [u (peek (get params "bundle"))]
-                          (let [f (rederive/fetch! u fetch-opts)]
+                          (let [f (rederive/fetch! u (dissoc opts :deadline-ms))]
                          (try {:status 200
                                :headers {"Content-Type" content-type
                                          ;; a minute, matching the cache: a
                                          ;; badge nobody re-derives is a
                                          ;; badge that has stopped being one
                                          "Cache-Control" "public, max-age=60"}
-                               :body (render (derivation-for f t) {:source u})}
+                               :body (render (derivation-for f t deadline-ms) {:source u})}
                               (finally (.delete ^File f))))
                        (html 400 "<p>pass ?bundle=&lt;https url&gt;</p>")))]
       (case [request-method uri]
@@ -171,7 +198,7 @@
             (try (io/copy body f)
                  {:status 200
                   :headers {"Content-Type" "application/edn"}
-                  :body (pr-str (derivation-for f t))}
+                  :body (pr-str (derivation-for f t deadline-ms))}
                  (finally (.delete f)))))
 
         {:status 404 :headers {"Content-Type" "text/plain; charset=utf-8"}
