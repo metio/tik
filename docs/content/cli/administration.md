@@ -380,7 +380,9 @@ rules judged the ticket when.
 The target is a file or the hash of a definition the store has archived
 in `processes/by-hash/`. A client in direct server mode names it by hash,
 since a file on that host is a definition the server never received:
-publish it first with `tik process sign`, then name the hash it prints.
+publish it first with `tik process sign <file.edn>`, then name the hash it
+prints. The path matters: in direct mode a bare name signs the definition
+the server already serves under that name, not the edited file.
 The dry run and the re-pin run on the client over the ticket the server
 serves, and the server's admission gate judges the re-pin it submits.
 

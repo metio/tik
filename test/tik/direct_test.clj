@@ -302,7 +302,8 @@
             path (tik "reprocess" t "processes/support-request.edn" "--apply")
             unknown (tik "reprocess" t (str "sha256-" (str/join (repeat 64 "0"))) "--apply")]
         (is (= 1 (:exit path)) (str (:out path) (:err path)))
-        (is (str/includes? (:err path) "tik process sign"))
+        (is (str/includes? (:err path) "tik process sign <file.edn>")
+            "a bare name would publish the definition the server already serves")
         (is (= 1 (:exit unknown)) (str (:out unknown) (:err unknown)))
         (is (str/includes? (str (:out unknown) (:err unknown)) "tik process sign"))
         (is (= before (count (events-of srv t))))))

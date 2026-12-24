@@ -754,7 +754,7 @@
         t (ticket-id c (or ref (fail! 1 "usage: tik reprocess <id> <sha256-…> [--reason R] [--apply]")))]
     (when-not (store/address? target)
       (fail! 1 "tik reprocess in direct mode names the definition by its hash: "
-             "publish the file with tik process sign <name>, then name the hash it prints"))
+             "publish the file with tik process sign <file.edn>, then name the hash it prints"))
     (run-locally! c [t] (assoc parsed :pos [(str t) target]) admin/cmd-reprocess)))
 
 ;; ------------------------------------------------------------ dispatch
