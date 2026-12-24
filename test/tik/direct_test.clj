@@ -166,6 +166,62 @@
     (testing "nothing of the store lies under the state home afterwards"
       (is (empty? (files-under (io/file state "tik")))))))
 
+(defn- counting-host
+  "A direct-mode host for `actor` on store t of `srv` whose transport
+  records the path of every request: {:tik f :paths atom}."
+  [srv actor]
+  (let [cfg (h/temp-dir! "tik-direct-registry")
+        state (h/temp-dir! "tik-direct-state")
+        f (io/file cfg "stores.edn")
+        paths (atom [])
+        net (fake/transport [[(constantly true)
+                              (fn [hop]
+                                (swap! paths conj (.getRawPath (URI. (:url hop))))
+                                (hop-answer ((:router srv) (ring-request hop))))]])]
+    (spit f (pr-str {:stores {:t {:url url :mode :direct :org "o" :actor actor
+                                  :key (get-in srv [:keys actor])}}}))
+    {:paths paths
+     :tik (fn [& argv]
+            (reset! paths [])
+            (with-redefs [registry/path (constantly (str f))
+                          paths/state-home (constantly (str state))]
+              (binding [core/*root* nil]
+                (cli/run-argv (into ["--store" "t"] (map str) argv) {:transport net}))))}))
+
+(deftest a-read-by-prefix-asks-the-server-once-and-prints-what-the-full-id-prints
+  (let [srv (server)
+        t (:ticket srv)
+        prefix (subs (str t) 0 8)
+        {:keys [tik paths]} (counting-host srv "alice")]
+    (doseq [argv [["status"] ["status" "--edn"] ["explain"] ["explain" "--edn"]
+                  ["explain" "--edn" "--actor" "bob"] ["log"] ["log" "--edn"]
+                  ["agent" "actions"]]
+            :let [with (fn [ref] (if (= "agent" (first argv))
+                                   (into [(first argv) (second argv) ref] (drop 2 argv))
+                                   (into [(first argv) ref] (rest argv))))]]
+      (testing (pr-str argv)
+        (let [full (apply tik (with t))
+              short (apply tik (with prefix))]
+          (is (zero? (:exit short)) (str (:out short) (:err short)))
+          (is (= 1 (count @paths)) (pr-str @paths))
+          (is (= (:out full) (:out short))))))
+    (testing "show reads the ticket's status once"
+      (let [r (tik "show" "support-request" prefix)]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (= 1 (count (filter #(str/includes? % "/v1/status/") @paths))) (pr-str @paths))))
+    (testing "a prefix that names no ticket is refused once, in the words of a status read"
+      (doseq [verb ["status" "explain" "log"]]
+        (let [r (tik verb "00000000")]
+          (is (= 3 (:exit r)) (str verb (:out r) (:err r)))
+          (is (= 1 (count @paths)) (pr-str @paths))
+          (is (str/includes? (str (:out r) (:err r)) "refused status/00000000 (404)")
+              (str (:out r) (:err r))))))
+    (testing "a reference that is no id is refused before any request"
+      (let [r (tik "status" "not-an-id")]
+        (is (= 1 (:exit r)))
+        (is (empty? @paths))
+        (is (str/includes? (str (:out r) (:err r)) "is no ticket id or prefix"))))))
+
 (deftest a-gated-write-the-frontier-does-not-admit-is-refused-with-exit-3
   (let [srv (server)
         t (:ticket srv)
