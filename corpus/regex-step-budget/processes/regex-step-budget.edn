@@ -1,0 +1,19 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+;;
+;; A fact schema whose pattern backtracks: `^(.*a){12}$` against forty
+;; `a`s and a `!` takes exponential time in a backtracking engine. Every
+;; :re match runs under a fixed step budget, so the guard on :matched
+;; answers :schema/unsupported and derivation terminates with #{:open}.
+;; An implementation that runs the match unbounded never answers this
+;; case.
+{:process/id :regex-step-budget
+ :process/version 1
+ :process/guard-vocab 1
+ :lint {:runbooks :off}
+
+ :process/facts {[:x] [:re "^(.*a){12}$"]}
+
+ :process/stages
+ [{:stage/id :open :guards []}
+  {:stage/id :matched :after [:open] :guards [[:fact [:x]]]}]}

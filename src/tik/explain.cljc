@@ -368,8 +368,9 @@
       :schema/unsatisfied (str "facts do not satisfy schema: " (pr-str errors))
       :schema/unsupported (str "the definition's schema " (pr-str schema)
                                (when path (str " for " path))
-                               " is not data — a schema that can call a"
-                               " function never evaluates")
+                               " may not be evaluated — it names a schema"
+                               " that can call a function, or a pattern"
+                               " in it ran past its step bound")
       :alternatives (str "one of: "
                          (str/join " | " (map #(str/join " + "
                                                          (map reason->text %))

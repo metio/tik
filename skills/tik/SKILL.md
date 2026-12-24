@@ -987,3 +987,6 @@ for it when a command's flags, a guard's exact semantics, or a runbook a
 - Do not write a `:malli` guard or fact schema that names `:fn` or `:multi` —
   those compile a child through `m/eval`, so they are code rather than data.
   Derivation refuses them (`:schema/unsupported`) and `tik lint` errors.
+- Do not write a `:re` pattern with nested quantifiers. The matches of one
+  schema check may read 1,000,000 characters together; a check past that
+  derives `:schema/unsupported`. Keep patterns anchored and linear.

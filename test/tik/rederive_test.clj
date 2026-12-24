@@ -786,3 +786,53 @@
     (is (= 400 (:status r)))
     (is (re-find #"resolves inside a private network" (:body r)))
     (is (empty? (fake/calls transport)) "nothing is requested")))
+
+(deftest a_backtracking_regex_in_a_bundle_does_not_hold_the_service
+  ;; the definition arrived with the bundle, so its pattern is a
+  ;; stranger's; past the step bound the guard reports the schema
+  ;; unsupported and the service still answers
+  (doseq [[schema value]
+          [[[:re "^(.*a){12}$"] (str (str/join (repeat 40 \a)) "!")]
+           ;; many strings, each under the bound alone
+           [[:vector [:or [:re "^(.*a){12}$"] :string]]
+            (vec (repeat 20 (str (str/join (repeat 17 \a)) "!")))]]
+          :let [store (signed-store-on!
+                       :evil
+                       (pr-str {:process/id :evil :process/version 1 :lint {:runbooks :off}
+                                :process/facts {[:x] schema}
+                                :process/stages
+                                [{:stage/id :open :guards []}
+                                 {:stage/id :matched :after [:open]
+                                  :guards [[:fact [:x]]]}]})
+                       [(str "x=" (pr-str value))])
+                tgz (bundle! store)
+                start (System/nanoTime)
+                r (service/handler {:request-method :post :uri "/rederive"
+                                    :body (io/input-stream tgz)})]]
+    (is (< (/ (- (System/nanoTime) start) 1e6) 30000))
+    (is (= 200 (:status r)) (str (:body r)))
+    (let [body (canonical/parse (:body r))]
+      (is (contains? (:reached body) ":open") (pr-str body))
+      (is (not (contains? (:reached body) ":matched")))
+      (is (str/includes? (:body r) "schema/unsupported") (:body r)))))
+
+(deftest a_derivation_past_the_deadline_is_refused_and_not_cached
+  (let [runs (atom 0)
+        handler (service/make-handler {:deadline-ms 200})
+        bytes (.getBytes (str "not a bundle " (random-uuid)))
+        post #(handler {:request-method :post :uri "/rederive"
+                        :body (io/input-stream bytes)})
+        refused? #(and (= 400 (:status %))
+                       (str/includes? (:body %) "bound of 200 ms"))
+        start (System/nanoTime)]
+    (with-redefs [bundle/read-bundle (fn [& _] (swap! runs inc) (Thread/sleep 10000))]
+      (let [waiting [(future (post)) (future (post))]]
+        (is (every? refused? (map deref waiting))
+            "every request waiting on the derivation is refused"))
+      (let [before @runs]
+        (is (refused? (post)))
+        (is (= (inc before) @runs) "a refusal is not cached")))
+    (is (< (/ (- (System/nanoTime) start) 1e6) 8000))
+    (testing "a failing derivation is refused in its own words"
+      (with-redefs [bundle/read-bundle (fn [& _] (throw (ex-info "broken bundle" {})))]
+        (is (= "tik: broken bundle\n" (:body (post))))))))
