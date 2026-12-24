@@ -1,14 +1,14 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 {:paths ["src" "cli" "skills"]
- :deps {org.clojure/clojure {:mvn/version "1.12.7"}
-        metosin/malli {:mvn/version "0.20.3"}
+ :deps {org.clojure/clojure {:mvn/version "1.12.8"}
+        metosin/malli {:mvn/version "0.20.4"}
         ;; briko reads JSON strictly within bounds (briko.json) and makes
         ;; HTTP requests with deadlines and body limits (briko.http); it
         ;; brings babashka.fs and babashka.process for the JVM, which bb
         ;; carries itself
-        io.github.metio/briko {:git/tag "2026.12.5170227"
-                               :git/sha "ed3b173c9a1619930452d459de17d8e88142c155"}
+        io.github.metio/briko {:git/tag "2026.12.24123615"
+                               :git/sha "bdf06992d8cf5cc9f508f1ab65438f953dbf66d8"}
         ;; bb ships cheshire built-in; the JVM needs it declared. The
         ;; OIDC bridge and MCP server reach it via requiring-resolve so
         ;; the kernel never loads JSON machinery.
@@ -18,12 +18,12 @@
         ;; and this pin is declared directly so the newer version wins
         ;; the resolution — drop it once cheshire ships one at or above
         ;; that.
-        com.fasterxml.jackson.core/jackson-core {:mvn/version "2.23.0"}
+        com.fasterxml.jackson.core/jackson-core {:mvn/version "2.23.1"}
         ;; the SQLite backend embeds the driver (bundled native lib,
         ;; version-pinned) so the shipped binary carries its own SQLite —
         ;; no external sqlite3 on PATH. bb.edn omits it: bb is the dev
         ;; harness (file store), the native binary is where SQLite runs.
-        org.xerial/sqlite-jdbc {:mvn/version "3.54.1.0"}
+        org.xerial/sqlite-jdbc {:mvn/version "3.55.0.0"}
         ;; bridge pimdir verifies every body against its BLAKE3 name;
         ;; commons-codec's Blake3 and Base32 are pure Java, with no
         ;; reflection or native code for the native image to close over
@@ -65,7 +65,7 @@
                       ;; an in-process real IMAP/POP3/SMTP server for the mail
                       ;; ingestion end-to-end tests (JVM suite only; never in
                       ;; the native binary or babashka)
-                      com.icegreen/greenmail {:mvn/version "2.1.15"}}
+                      com.icegreen/greenmail {:mvn/version "2.1.18"}}
          :main-opts ["-m" "kaocha.runner"]}
   :bench {:extra-paths ["dev"]
           :extra-deps {criterium/criterium {:mvn/version "0.4.6"}}
@@ -83,11 +83,11 @@
                           org.eclipse.jetty/jetty-server {:mvn/version "12.1.16"}
                           ;; eastwood analyze+evals the test sources, so the mail
                           ;; e2e test's GreenMail must resolve on its classpath
-                          com.icegreen/greenmail {:mvn/version "2.1.15"}
+                          com.icegreen/greenmail {:mvn/version "2.1.18"}
                           com.github.clj-easy/graal-build-time {:mvn/version "1.0.6"}}
              :main-opts ["-m" "eastwood.lint"
                          "{:source-paths [\"src\" \"cli\"] :test-paths [\"test\"]}"]}
-  :splint {:extra-deps {io.github.noahtheduke/splint {:mvn/version "1.25.0"}}
+  :splint {:extra-deps {io.github.noahtheduke/splint {:mvn/version "1.26.0"}}
            :main-opts ["-m" "noahtheduke.splint" "src" "cli" "test"]}
   :cljfmt {:extra-deps {dev.weavejester/cljfmt {:mvn/version "0.16.6"}}
            :main-opts ["-m" "cljfmt.main"]}
