@@ -87,6 +87,7 @@
             [tik.query :as query]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire]
+            [tik.trust-memory :as trust-memory]
             [tik.verify :as verify]
             [tik.waiting :as waiting])
   (:import (java.io ByteArrayInputStream InputStream)
@@ -191,10 +192,7 @@
 (defn trust-inputs
   "The store's trust inputs: [{name bytes digest}], sorted by name."
   [s]
-  (vec (for [n (sort (store/trust-input-names s))
-             :let [b (store/trust-input-bytes s n)]
-             :when b]
-         {"name" n "bytes" b "digest" (canonical/address-of-bytes b)})))
+  (:inputs (trust-memory/current s)))
 
 ;; ------------------------------------------------------------ definitions
 
@@ -281,7 +279,7 @@
 (defn- heads [s]
   (let [idx (refresh! s)]
     (answer 200 {"cursor" (cursor-of idx)
-                 "trust" (wire/trust-digest (trust-inputs s))
+                 "trust" (:digest (trust-memory/current s))
                  "definitions" (definitions-digest (served-definitions))
                  "tickets" (mapv (fn [[t e]] (row t e)) (sort-by (comp str key) (:tickets idx)))})))
 
@@ -291,7 +289,7 @@
         idx (refresh! s)]
     (if (and epoch (= epoch (:epoch idx)) (<= (long n) (long (:seq idx))))
       (answer 200 {"cursor" (cursor-of idx)
-                   "trust" (wire/trust-digest (trust-inputs s))
+                   "trust" (:digest (trust-memory/current s))
                    "definitions" (definitions-digest (served-definitions))
                    "tickets" (vec (for [[t e] (sort-by (comp str key) (:tickets idx))
                                         :when (> (long (:seq e)) (long n))]
@@ -415,8 +413,8 @@
                      "sidecars" (mapv verdict-row (:sidecars result))})))))
 
 (defn- trust [s]
-  (let [inputs (trust-inputs s)]
-    (answer 200 {"digest" (wire/trust-digest inputs) "inputs" inputs})))
+  (let [{:keys [digest inputs]} (trust-memory/current s)]
+    (answer 200 {"digest" digest "inputs" inputs})))
 
 (defn- registries
   "The ids of the identity-registry tickets of store `s`, sorted: the
@@ -528,7 +526,7 @@
       (refusal 400 "read/refused" (str/trim (str err)))
       (answer 200 {"edn" text
                    "receipts" (receipts s (ids-of (edn/read-string {:default (fn [_ v] v)} text)))
-                   "trust" (wire/trust-digest (trust-inputs s))}))))
+                   "trust" (:digest (trust-memory/current s))}))))
 
 (defn- one-ticket [s lens prefix extra-opts]
   (if-let [id (core/resolve-id-soft s prefix)]
@@ -634,11 +632,12 @@
 
 (defn- authenticate
   "tik.mcp-auth/check of `request`'s assertion against the composite
-  keys of the store's `actors`."
-  [request origin]
+  keys of the `actors` of store `s`, as tik.trust-memory holds them: a
+  key that left the file is refused at the next request."
+  [s request origin]
   (auth/check (get-in request [:headers "authorization"])
               {:origin origin :now (Instant/now)
-               :registry (verify/composite-registry (root))}))
+               :registry (:registry (trust-memory/current s))}))
 
 (defn sync-uri?
   "Whether `uri` is one the sync API answers."
@@ -666,7 +665,7 @@
    (let [l (limits/store-limiter policy store-name #(blob-usage (the-store)))]
      (fn [request]
        (let [s (the-store)
-             verdict (authenticate request origin)]
+             verdict (authenticate s request origin)]
          (if-let [reason (:refused verdict)]
            (assoc-in (refusal 401 reason) [:headers "WWW-Authenticate"] auth/scheme)
            (or (limits/actor-request-refusal l (:actor verdict))
