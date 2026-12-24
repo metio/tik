@@ -204,7 +204,7 @@
     (store/append! s (event/assert-fact {:ticket uncredited :actor "alice" :at (at 2) :parents (heads uncredited)
                                          :path [:note] :value "nobody signed this"}))
     (write! (event/assert-fact {:ticket incomplete :actor "alice" :at (at 2)
-                                :parents (conj (set (heads incomplete)) (str "sha256-" (apply str (repeat 64 "0"))))
+                                :parents (conj (set (heads incomplete)) (str "sha256-" (str/join (repeat 64 "0"))))
                                 :path [:owner] :value "alice"}))
     (write! (event/create-ticket {:ticket roled :actor "alice" :at (at 0) :title "roled"
                                   :process :reviewed :process-hash hash}))
