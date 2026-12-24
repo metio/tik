@@ -140,6 +140,21 @@
   "The name of a probe script the server serves, probes/<name>."
   #"[A-Za-z0-9][A-Za-z0-9._-]{0,200}")
 
+(defn probe-path?
+  "Whether `name` names a file the server serves below probes/: a probe
+  script, or a helper at any depth of probes/lib/ under its path relative
+  to probes/, such as lib/bank/cli.clj. Server and client both apply this
+  one rule, and since every segment starts with a letter or a digit, no
+  name it admits is absolute, hidden or leaves probes/."
+  [name]
+  (boolean
+   (and (string? name)
+        (<= (count name) 1024)
+        (let [segments (str/split name #"/" -1)]
+          (and (every? #(re-matches probe-script-re %) segments)
+               (or (= 1 (count segments))
+                   (and (= "lib" (first segments)) (<= (count segments) 16))))))))
+
 (def archived-sidecar-re
   "The name of a signature beside an archived definition: the hash it
   signs, its kind and the signer's fingerprint."

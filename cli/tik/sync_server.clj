@@ -24,7 +24,8 @@
                                   from the warm records
     GET  v1/definitions           the named process definitions, the
                                   archived ones and the signatures that
-                                  publish them (ADR 0054)
+                                  publish them (ADR 0054), and the probe
+                                  scripts with the helpers below probes/lib/
     GET  v1/blob/<ticket>/<hash>  one blob
     PUT  v1/blob/<ticket>/<hash>  one blob, checked against its hash
 
@@ -90,6 +91,8 @@
             [tik.waiting :as waiting])
   (:import (java.io ByteArrayInputStream InputStream)
            (java.net URLDecoder)
+           (java.nio.file FileVisitOption Files LinkOption Path)
+           (java.nio.file.attribute PosixFilePermission)
            (java.time Instant)
            (java.util UUID)
            (tik.store.file FileStore)))
@@ -214,22 +217,60 @@
      "archived" (mapv entry (concat (files-in (io/file dir "by-hash") #"sha256-[0-9a-f]{64}\.edn")
                                      (files-in (io/file dir "by-hash") wire/archived-sidecar-re)))}))
 
+(def ^:private no-follow
+  (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
+
+(defn- executable?
+  "Whether the owner may execute `p`; false where the file system keeps
+  no POSIX permissions."
+  [^Path p]
+  (try (contains? (Files/getPosixFilePermissions p no-follow) PosixFilePermission/OWNER_EXECUTE)
+       (catch UnsupportedOperationException _ false)))
+
+(defn- helper-files
+  "The regular files at any depth below `lib`, as [name path] with the
+  name relative to the directory above `lib`. Symbolic links are neither
+  followed nor listed, so nothing outside the root is served."
+  [^Path lib]
+  (when (Files/isDirectory lib no-follow)
+    (with-open [paths (Files/walk lib (make-array FileVisitOption 0))]
+      (vec (for [^Path p (iterator-seq (.iterator paths))
+                 :let [n (str/join "/" (.relativize (.getParent lib) p))]
+                 :when (and (Files/isRegularFile p no-follow) (wire/probe-path? n))]
+             [n p])))))
+
 (defn probe-files
-  "The probe scripts below the root, probes/<name>, that a definition's
-  :probe names: [{name bytes digest}]. A client in direct mode keeps no
-  checkout of the store, so it runs the script as the server serves it
-  and checks it against the digest stated here."
+  "The files a probe runs with, below the root: the scripts
+  probes/<name> that a definition's :probe names, and the helpers below
+  probes/lib/ they load: [{name bytes digest executable}], sorted by
+  name, a helper named by its path relative to probes/. A client in
+  direct mode keeps no checkout of the store, so it runs the script as
+  the server serves it and checks every file against the digest stated
+  here."
   []
-  (vec (for [^java.io.File f (files-in (io/file (str (root)) "probes") wire/probe-script-re)
-             :let [bs (java.nio.file.Files/readAllBytes (.toPath f))]]
-         {"name" (.getName f) "bytes" bs "digest" (canonical/address-of-bytes bs)})))
+  (let [dir (io/file (str (root)) "probes")]
+    (vec (for [[n ^Path p] (sort-by first
+                                    (concat (for [^java.io.File f (files-in dir wire/probe-script-re)]
+                                              [(.getName f) (.toPath f)])
+                                            (helper-files (.toPath (io/file dir "lib")))))
+               :let [bs (Files/readAllBytes p)]]
+           {"name" n "bytes" bs "digest" (canonical/address-of-bytes bs) "executable" (executable? p)}))))
+
+(defn- served-definitions
+  "Everything GET definitions serves, and what its digest covers:
+  `definition-files` with the `probe-files` under \"probes\"."
+  []
+  (assoc (definition-files) "probes" (probe-files)))
 
 (defn definitions-digest
-  "One digest over every file `definition-files` would serve."
-  [defs]
+  "One digest over every file of `served`, as `served-definitions` gives
+  it: names and contents, and for a probe file whether it is executable."
+  [served]
   (canonical/address-of-bytes
-   (.getBytes (str/join "\n" (for [k ["named" "archived"] {:strs [name bytes]} (get defs k)]
-                                (str k "/" name " " (canonical/address-of-bytes bytes))))
+   (.getBytes (str/join "\n" (concat (for [k ["named" "archived"] {:strs [name bytes]} (get served k)]
+                                        (str k "/" name " " (canonical/address-of-bytes bytes)))
+                                      (for [{:strs [name digest executable]} (get served "probes")]
+                                        (str "probes/" name " " digest (when executable " x")))))
               "UTF-8")))
 
 (defn- row [t {:keys [heads sidecars]}]
@@ -241,7 +282,7 @@
   (let [idx (refresh! s)]
     (answer 200 {"cursor" (cursor-of idx)
                  "trust" (wire/trust-digest (trust-inputs s))
-                 "definitions" (definitions-digest (definition-files))
+                 "definitions" (definitions-digest (served-definitions))
                  "tickets" (mapv (fn [[t e]] (row t e)) (sort-by (comp str key) (:tickets idx)))})))
 
 (defn- changes [s request]
@@ -251,7 +292,7 @@
     (if (and epoch (= epoch (:epoch idx)) (<= (long n) (long (:seq idx))))
       (answer 200 {"cursor" (cursor-of idx)
                    "trust" (wire/trust-digest (trust-inputs s))
-                   "definitions" (definitions-digest (definition-files))
+                   "definitions" (definitions-digest (served-definitions))
                    "tickets" (vec (for [[t e] (sort-by (comp str key) (:tickets idx))
                                         :when (> (long (:seq e)) (long n))]
                                     (row t e)))})
@@ -567,8 +608,8 @@
       (and (= :get request-method) (= path "trust")) (trust s)
       (and (= :get request-method) (= path "registries")) (registries s)
       (and (= :get request-method) (= path "definitions"))
-      (let [defs (definition-files)]
-        (answer 200 (assoc defs "digest" (definitions-digest defs) "probes" (probe-files))))
+      (let [served (served-definitions)]
+        (answer 200 (assoc served "digest" (definitions-digest served))))
       (and (#{:get :put} request-method) (re-matches #"blob/[^/]+/[^/]+" path))
       (let [[_ t h] (re-matches #"blob/([^/]+)/([^/]+)" path)]
         (blob s request-method t h request actor l))

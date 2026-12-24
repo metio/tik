@@ -11,18 +11,23 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [tik.canonical :as canonical]
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.context :as context]
+            [tik.direct :as direct]
             [tik.harness :as h]
             [tik.serve :as serve]
             [tik.store-registry :as registry]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
+            [tik.sync-server :as sync-server]
             [tik.sync-wire :as wire]
             [tik.verify :as verify])
   (:import (java.io ByteArrayInputStream InputStream)
-           (java.net URI)))
+           (java.net URI)
+           (java.nio.file Files LinkOption)
+           (java.nio.file.attribute FileAttribute PosixFilePermissions)))
 
 (def ^:private url "http://127.0.0.1:7777/s/t")
 
@@ -281,10 +286,10 @@
       (cli/run-argv ["set" (str id) "repo=dev" "--actor" "alice" "--key" k])
       id)))
 
-(defn- tampered
-  "`network` of `srv` whose GET definitions answer carries every probe
-  script with bytes other than the ones its digest states."
-  [srv]
+(defn- serving
+  "`network` of `srv` whose GET definitions answer carries what `f` makes
+  of its probe files."
+  [srv f]
   (fake/transport [[(constantly true)
                     (fn [hop]
                       (let [a (hop-answer ((:router srv) (ring-request hop)))]
@@ -292,9 +297,42 @@
                           (update a :body
                                   (fn [b]
                                     (wire/encode
-                                     (update (wire/decode b) "probes"
-                                             (fn [ps] (mapv #(assoc % "bytes" (.getBytes "echo severity=high\n")) ps))))))
+                                     (update (wire/decode b) "probes" f))))
                           a)))]]))
+
+(defn- through
+  "Run `f` with every command going through `transport`."
+  [transport f]
+  (let [run cli/run-argv]
+    (with-redefs [cli/run-argv (fn [argv & _] (run argv {:transport transport}))]
+      (f))))
+
+(defn- other-bytes [probe]
+  (assoc probe "bytes" (.getBytes "echo severity=high\n")))
+
+(defn- mode! [f mode]
+  (Files/setPosixFilePermissions (.toPath (io/file f)) (PosixFilePermissions/fromString mode)))
+
+(defn- mode [f]
+  (PosixFilePermissions/toString
+   (Files/getPosixFilePermissions (.toPath (io/file f)) (make-array LinkOption 0))))
+
+(defn- probe-file!
+  "Write `text` to probes/<name> below `root` with the permissions `m`."
+  [root name text m]
+  (let [f (io/file root "probes" name)]
+    (io/make-parents f)
+    (spit f text)
+    (mode! f m)))
+
+(defn- helpers!
+  "Make the probes/demo.sh of `srv` source one helper and execute
+  another, nested one, which prints severity=low."
+  [{:keys [root]}]
+  (probe-file! root "demo.sh"
+               ". \"$(dirname \"$0\")/lib/rate.sh\"\n\"$(dirname \"$0\")/lib/sub/emit\" \"$rate\"\n" "rw-r--r--")
+  (probe-file! root "lib/rate.sh" "rate=low\n" "rw-r--r--")
+  (probe-file! root "lib/sub/emit" "#!/bin/sh\necho \"severity=$1\"\n" "rwxr-xr-x"))
 
 (deftest a-definitions-probe-runs-the-script-the-server-serves
   (let [srv (server)
@@ -319,12 +357,141 @@
   (let [srv (server)
         id (probed-ticket! srv)
         {:keys [tik]} (host srv "alice")
-        r (with-redefs [cli/run-argv (let [run cli/run-argv]
-                                       (fn [argv & _] (run argv {:transport (tampered srv)})))]
-            (tik "probe" id))]
+        r (through (serving srv #(mapv other-bytes %)) #(tik "probe" id))]
     (is (= 3 (:exit r)) (str (:out r) (:err r)))
     (is (str/includes? (str (:out r) (:err r)) "does not hash to the digest"))
     (is (not-any? #(= [:severity] (get-in % [:event/body :fact/path])) (events-of srv id)))))
+
+(deftest a-served-probe-runs-with-its-helpers
+  (let [srv (server)
+        id (probed-ticket! srv)
+        _ (helpers! srv)
+        {:keys [tik]} (host srv "alice")
+        r (tik "probe" id)]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (some #(and (= [:severity] (get-in % [:event/body :fact/path]))
+                    (= :low (get-in % [:event/body :fact/value])))
+              (events-of srv id)))
+    (is (not (.exists (io/file "probes" "lib"))))))
+
+(deftest the-staged-helpers-have-the-served-bytes-and-modes
+  (let [root (h/temp-dir! "tik-direct-staged")
+        bs #(.getBytes ^String %)]
+    (#'direct/checked-store! root {:probes {"demo.sh" {:bytes (bs "a") :executable false}
+                                            "lib/rate.sh" {:bytes (bs "b") :executable false}
+                                            "lib/sub/emit" {:bytes (bs "c") :executable true}}})
+    (is (= {"demo.sh" ["a" "rw-------"] "lib/rate.sh" ["b" "rw-------"] "lib/sub/emit" ["c" "rwx------"]}
+           (into {} (for [n ["demo.sh" "lib/rate.sh" "lib/sub/emit"]
+                          :let [f (io/file root "probes" n)]]
+                      [n [(slurp f) (mode f)]]))))))
+
+(deftest the-server-serves-probe-scripts-and-lib-and-nothing-else-below-probes
+  (let [root (h/temp-dir! "tik-direct-probes")
+        outside (io/file (h/temp-dir! "tik-direct-outside") "secret")]
+    (testing "a store without probes serves none"
+      (is (= [] (binding [core/*root* (str root)] (sync-server/probe-files)))))
+    (spit outside "secret")
+    (doseq [[n m] {"demo.sh" "rw-r--r--" "run.sh" "rwxr-xr-x" "lib/a/b.clj" "rw-r--r--"
+                   "lib/emit" "rwxr-xr-x" "lib/.hidden" "rw-r--r--" "lib/with space" "rw-r--r--"
+                   "tests/x.test.sh" "rwxr-xr-x"}]
+      (probe-file! root n n m))
+    (Files/createSymbolicLink (.toPath (io/file root "probes" "lib" "link")) (.toPath outside)
+                              (make-array FileAttribute 0))
+    (Files/createSymbolicLink (.toPath (io/file root "probes" "lib" "linked")) (.toPath (.getParentFile outside))
+                              (make-array FileAttribute 0))
+    (is (= [["demo.sh" false] ["lib/a/b.clj" false] ["lib/emit" true] ["run.sh" true]]
+           (binding [core/*root* (str root)]
+             (mapv (juxt #(get % "name") #(get % "executable")) (sync-server/probe-files)))))))
+
+(deftest a-probe-file-named-outside-the-rule-is-refused
+  (let [srv (server)
+        id (probed-ticket! srv)
+        {:keys [tik]} (host srv "alice")
+        bs (.getBytes "echo severity=high\n")
+        before (count (events-of srv id))
+        entry (fn [n] {"name" n "bytes" bs "digest" (canonical/address-of-bytes bs) "executable" true})
+        absolute (str (io/file (h/temp-dir! "tik-direct-escape") "escape"))
+        temp (io/file (System/getProperty "java.io.tmpdir"))]
+    (doseq [[names named] [[["lib/../escape"]] [["lib/../../../escape"]] [[absolute]] [["lib//x"]]
+                           [["lib/.x"]] [["tests/x"]] [[nil]]
+                           [["lib/a" "lib/a/b"] "lib/a"] [["lib/a/b/c" "lib/a"] "lib/a"]
+                           [["lib/a" "lib/a"] "lib/a"]]
+            :let [r (through (serving srv #(into (vec %) (map entry) names)) #(tik "probe" id))]]
+      (is (= 3 (:exit r)) (str names (:out r) (:err r)))
+      (is (str/includes? (:err r) (or named (pr-str (first names)))) (pr-str names)))
+    (is (= before (count (events-of srv id))))
+    (is (not-any? #(.exists ^java.io.File %)
+                  [(io/file absolute) (io/file temp "escape") (io/file "escape") (io/file "probes" "lib")]))))
+
+(deftest a-helper-whose-content-differs-from-the-served-digest-is-refused
+  (let [srv (server)
+        id (probed-ticket! srv)
+        _ (helpers! srv)
+        {:keys [tik]} (host srv "alice")
+        before (count (events-of srv id))
+        r (through (serving srv (fn [ps] (mapv #(if (= "lib/sub/emit" (get % "name")) (other-bytes %) %) ps)))
+                   #(tik "probe" id))]
+    (is (= 3 (:exit r)) (str (:out r) (:err r)))
+    (is (str/includes? (:err r) "lib/sub/emit"))
+    (is (str/includes? (:err r) "does not hash to the digest"))
+    (is (= before (count (events-of srv id))))))
+
+(deftest the-definitions-digest-covers-the-probe-files
+  (let [srv (server)
+        _ (probed-ticket! srv)
+        _ (helpers! srv)
+        bodies (atom {})
+        {:keys [tik]} (host srv "alice")
+        recording (fake/transport
+                   [[(constantly true)
+                     (fn [hop]
+                       (let [a (hop-answer ((:router srv) (ring-request hop)))
+                             path (last (str/split (.getPath (URI. (str (:url hop)))) #"/"))]
+                         (swap! bodies assoc path a)
+                         a))]])
+        served (fn []
+                 (through recording #(tik "show" "probed"))
+                 (get (wire/decode (:body (get @bodies "definitions"))) "digest"))
+        stated (fn [endpoint]
+                 (get (wire/decode
+                       (.readAllBytes
+                        ^InputStream (:body (binding [core/*root* (:root srv)]
+                                              (endpoint (fstore/file-store (:root srv)))))))
+                      "definitions"))
+        heads #(stated @#'sync-server/heads)
+        changes (fn []
+                  (let [cursor (binding [core/*root* (:root srv)]
+                                 (#'sync-server/cursor-of (sync-server/refresh! (fstore/file-store (:root srv)))))]
+                    (stated #(#'sync-server/changes % {:query-string (str "since=" cursor)}))))
+        agreed (fn []
+                 (let [d (served)]
+                   (is (string? d))
+                   (is (= d (heads) (changes)))
+                   d))
+        first-digest (agreed)]
+    (testing "a file that is not served leaves it alone"
+      (probe-file! (:root srv) "tests/x.test.sh" "true\n" "rwxr-xr-x")
+      (is (= first-digest (agreed))))
+    (testing "a helper's bytes and its executable bit each change it"
+      (probe-file! (:root srv) "lib/rate.sh" "rate=high\n" "rw-r--r--")
+      (let [second-digest (agreed)]
+        (is (not= first-digest second-digest))
+        (mode! (io/file (:root srv) "probes" "lib/sub/emit") "rw-r--r--")
+        (is (not (contains? #{first-digest second-digest} (agreed))))))))
+
+(deftest a-probe-path-is-a-script-or-a-file-below-lib
+  (let [deep (fn [n] (str/join "/" (cons "lib" (repeat (dec n) "d"))))
+        long-segment (str/join (repeat 201 "a"))
+        long-path (fn [n] (let [p (str/join "/" (cons "lib" (repeat 5 long-segment)))]
+                            (str p "/" (str/join (repeat (- n (count p) 1) "b")))))]
+    (doseq [n ["demo.sh" "lib/x" "lib/bank/src/bank/cli.clj" (deep 16)]]
+      (is (wire/probe-path? n) n))
+    (doseq [n [nil 1 "" "." ".." "/etc/x" "lib/" "lib//x" "lib/x/" "lib/./x" "lib/../x" "lib/.hidden"
+               "tests/x" "Lib/x" "lib/a b" "lib/a\\b" "lib/x\n" (str "lib/" long-segment "a") (deep 17)]]
+      (is (not (wire/probe-path? n)) (pr-str n)))
+    (is (= 1025 (count (long-path 1025))))
+    (is (wire/probe-path? (long-path 1024)))
+    (is (not (wire/probe-path? (long-path 1025))))))
 
 (deftest explain-for-another-registered-actor-matches-the-replica
   (let [srv (server)

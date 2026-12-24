@@ -665,7 +665,11 @@ which admits exactly the actions its actor may take on a ticket right now.
   repository of the ticket's name below the working directory, a
   definition's `probes/<name>` only as the script the server serves
   beside the definitions, refused when it is not served or its bytes do
-  not hash to the digest the server states;
+  not hash to the digest the server states; every file below
+  `probes/lib/` is served, checked and placed beside the script the same
+  way, with its executable bit, so `"$(dirname "$0")/lib/<helper>"`
+  resolves, while nothing else below `probes/`, such as `probes/tests/`,
+  is served, and an answer naming a file outside that rule is refused;
   `review` fetches only the tickets the server says may wait on you, and
   `review --batch` is refused). A
   command that cannot reach the server or authenticate exits 69 and
