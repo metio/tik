@@ -178,6 +178,11 @@ What the server must add:
   `verify <id>` and a doubting reader a precise target: the same heads,
   fetched and derived locally, must give the same stage. It is a
   receipt, not authoritative state; a client never stores it.
+- **A listing names what it left out.** A ticket the server could not
+  derive for `tickets` is absent from the rows and listed under
+  `skipped` as `{"ticket", "error"}`, and the client prints each as
+  `skipping <id>: <reason>` on stderr, the line a local listing prints.
+  The field is absent when nothing was left out.
 - **`prepare` for every write verb.** `tik prepare` composes gated
   intents only (`set` and `attest`, `cli/tik/submit.clj`); direct mode
   needs it for `new`, `comment`, `attach`, links and the open writes of

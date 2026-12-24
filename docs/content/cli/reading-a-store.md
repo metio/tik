@@ -64,6 +64,9 @@ A selector is space-separated terms, all ANDed, each optionally negated:
 `stage=:blocked`, `fact:severity`, `fact:severity=:high`, `actor=seb`,
 `waits-on=seb` (a current stage waits on a role seb holds) or
 `waits-on=:supervisor` (on that role),
+`acts-next=:verifier` (a role that can move the ticket now, declared by a
+stage or derived from the facts the next stage still needs) or
+`acts-next=seb` (a role seb holds),
 `process=change` (the process the ticket was minted against), `disputed`,
 `conflicted`, `unsigned`, `derived-from=<hash>`, `~text`. The same grammar
 drives `search`, `stats --where`, `notify watch --where` and
@@ -78,6 +81,37 @@ tik ls --format json | jq '.[] | select(.["waits-on"] | index("supervisor"))'
 
 `waits-on` is sorted, and empty for a settled ticket or one that waits on
 nobody.
+
+`waits-on` reads only what a stage declares. A stage that names no role
+still has somebody who can move its ticket, and each row says who under
+`acts-next`:
+
+| `kind` | Meaning |
+|---|---|
+| `settled` | The ticket is finished. |
+| `declared` | A current stage names the roles in `:waits-on`; `steps` lists them. |
+| `derived` | No current stage names a role. `steps` lists, per next stage on the way to settling, the roles whose signature it still needs. |
+| `nobody` | No role can act. `waits-for` says why: `time` (a duration has not elapsed), `stage` (another stage has to be reached), `other`, `off-path` or `no-frontier`. |
+| `unknown` | The answer could not be derived; `error` holds the reason. |
+
+A step is `{stage, roles, vacant, anyone?}`. `vacant` names the roles of
+the step that have no member, so nobody can take it until one is added.
+`anyone?` is true when an action open to every actor leads to the stage.
+Escape stages such as an abandon never appear as a step, and neither does
+re-signing a fact that is already held.
+
+Each row also lists under `blocked-by` the tickets it `link.depends-on`
+that are not settled yet. One call therefore answers which tickets a role
+can work on now:
+
+```sh
+tik ls --format json | jq '.[]
+  | select(.["blocked-by"] == [])
+  | select(.["acts-next"].steps // [] | any(.roles | index("verifier")))'
+```
+
+Against a server, a ticket the listing could not derive is named on
+stderr as `skipping <id>: <reason>`, as a local listing names it.
 
 ## One ticket
 

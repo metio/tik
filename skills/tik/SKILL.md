@@ -101,6 +101,17 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   listing answers for every role; a row without the key comes from a
   server too old to send it. `tik notify watch
   --where waits-on=A` wakes A when one arrives, whatever its process.
+  A row also says who can move its ticket as `acts-next`, for every
+  ticket and not only where a stage declares `:waits-on`: `{kind:
+  settled}`, `{kind: declared, steps}`, `{kind: derived, steps}` (the
+  roles whose signature the next stage on the way to settling needs),
+  `{kind: nobody, waits-for}` (`time`, `stage`, `other`, `off-path`,
+  `no-frontier`) or `{kind: unknown, error}`. A step is `{stage, roles,
+  vacant, anyone?}`; `vacant` lists roles without a member. `blocked-by`
+  lists the unsettled tickets the row `link.depends-on`. A role loop
+  picks its work with `tik ls --where acts-next=:ROLE --format json` and
+  skips rows whose `blocked-by` is not empty, with no `status` call per
+  ticket. `acts-next=A` selects by a role A holds.
 - `tik new <process> --title "…"` — mint a ticket against a process
   (pins the process definition's hash). In a store whose `actors`
   file registers an actor, the definition must be **published** first: a registered actor
