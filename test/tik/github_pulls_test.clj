@@ -157,25 +157,58 @@
                    "https://github.com/metio/tik/pull/4")
         snap (pulls/snapshot open-pr)
         snaps (into {} (for [n [1 2 3]] [(pulls/snapshot-key "metio" "tik" n) snap]))
-        fp (pulls/fingerprint snap)]
+        fp (pulls/fingerprint snap)
+        plan (fn [cursor & {:as more}]
+               (pulls/plan (merge {:watch w :snapshots snaps :cursor cursor :attempted {} :max-probes 10
+                                   :events (zipmap ["id0" "id1" "id2" "id3"] (repeat "seen"))}
+                                  more)))
+        same (pulls/cursor-key fp "seen")
+        due (fn [p] (into {} (map (juxt :id :due)) (:probe p)))]
     (testing "a ticket the cursor does not know is due"
-      (let [p (pulls/plan w snaps {} 10)]
+      (let [p (plan {})]
         (is (= ["id0" "id1" "id2"] (map :id (:probe p))))
-        (is (every? #(= fp (:fingerprint %)) (:probe p)))))
-    (testing "an unchanged fingerprint is not probed; a pull request that was not read never is"
-      (let [p (pulls/plan w snaps {"id0" fp "id1" "stale"} 10)]
-        (is (= ["id1" "id2"] (map :id (:probe p))))
+        (is (every? #(= [fp "seen" #{:new}] ((juxt :fingerprint :events :due) %)) (:probe p)))))
+    (testing "a ticket is unchanged only when its pull request and its events both are"
+      (let [p (plan {"id0" same
+                     "id1" (pulls/cursor-key "stale" "seen")
+                     "id2" (pulls/cursor-key fp "earlier")})]
+        (is (= {"id1" #{:pull} "id2" #{:events}} (due p)))
         (is (= ["id0"] (:unchanged p)))))
+    (testing "both halves are named when both moved"
+      (is (= #{:pull :events} (get (due (plan {"id0" (pulls/cursor-key "stale" "earlier")})) "id0"))))
+    (testing "an entry that holds a fingerprint alone is due"
+      (is (= #{:events} (get (due (plan {"id0" fp})) "id0"))))
+    (testing "a pull request that was not read is never due, whatever the ticket's events"
+      (let [p (plan {"id3" (pulls/cursor-key fp "earlier")})]
+        (is (not-any? #{"id3"} (concat (map :id (:probe p)) (:deferred p) (:unchanged p))))))
     (testing "past :max-probes the rest waits for the next sweep"
-      (let [p (pulls/plan w snaps {} 2)]
+      (let [p (plan {} :max-probes 2)]
         (is (= ["id0" "id1"] (map :id (:probe p))))
-        (is (= ["id2"] (:deferred p)))))))
+        (is (= ["id2"] (:deferred p)))))
+    (testing "never attempted goes first, then the oldest attempt, then the id"
+      (let [at #(java.time.Instant/parse %)
+            order (fn [attempted] (map :id (:probe (plan {} :attempted attempted))))]
+        (is (= ["id2" "id1" "id0"] (order {"id0" (at "2026-12-01T12:10:00Z")
+                                           "id1" (at "2026-12-01T12:00:00Z")})))
+        (is (= ["id2" "id0" "id1"] (order {"id0" (at "2026-12-01T12:00:00Z")
+                                           "id1" (at "2026-12-01T12:00:00Z")})))
+        (is (= ["id1" "id2"] (:deferred (plan {} :max-probes 1
+                                              :attempted {"id1" (at "2026-12-01T12:00:00Z")
+                                                          "id2" (at "2026-12-01T12:10:00Z")}))))))))
+
+(deftest the_events_digest_names_a_set_of_ids
+  (is (= (pulls/events-digest ["a" "b"]) (pulls/events-digest ["b" "a" "b"])))
+  (is (not= (pulls/events-digest ["a" "b"]) (pulls/events-digest ["a" "b" "c"])))
+  (is (not= (pulls/events-digest []) (pulls/events-digest ["a"]))))
 
 (deftest the_cursor_keeps_only_watched_tickets_and_only_finished_probes
   (let [w (watched "https://github.com/metio/tik/pull/1" "https://github.com/metio/tik/pull/2")]
     (is (= {"id0" "new" "id1" "kept"}
            (pulls/next-cursor {"id0" "old" "id1" "kept" "settled" "gone"} w {"id0" "new"})))
-    (is (= {} (pulls/next-cursor {"settled" "gone"} [] {})))))
+    (is (= {} (pulls/next-cursor {"settled" "gone"} [] {})))
+    (testing "attempts are kept the same way"
+      (is (= {"id0" :now "id1" :earlier}
+             (pulls/next-attempted {"id0" :earlier "id1" :earlier "settled" :earlier} w ["id0"] :now))))))
 
 (deftest rested_reads_the_last_sweep_against_the_interval
   (let [t (java.time.Instant/parse "2026-12-01T12:00:00Z")

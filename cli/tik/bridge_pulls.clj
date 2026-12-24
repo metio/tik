@@ -3,8 +3,9 @@
 (ns tik.bridge-pulls
   "The `:pulls` source of `tik bridge github`: every unsettled ticket with
   a github.com [:pr :url] is watched, one GraphQL query per repository
-  reads its pull request, and a pull request that changed since the last
-  sweep re-runs the ticket's own process probe (tik.storeops/probe-ticket!).
+  reads its pull request, and a ticket whose pull request or whose own
+  events changed since its last probe has its process probe run again
+  (tik.storeops/probe-ticket!).
   The probe asserts what it reads as facts signed by the bridge actor, so
   the ticket's stages move without anybody polling GitHub, and `tik
   notify` hints the change to whoever waits on it.
@@ -88,28 +89,45 @@
   ^File [root]
   (cursor/cursor-file root "pulls"))
 
+(defn- instant-or-nil
+  "The Instant `x` spells, or nil."
+  [x]
+  (try (some-> x str Instant/parse)
+       (catch Exception _ nil)))
+
+(defn- read-attempted
+  "The :attempted map of a cursor with its times as Instants, or {} when
+  any part of it is malformed: it only orders the due tickets."
+  [m]
+  (let [parsed (when (map? m) (update-vals m instant-or-nil))]
+    (if (and (every? string? (keys parsed)) (every? some? (vals parsed)))
+      (or parsed {})
+      {})))
+
 (defn read-cursor
-  "The cursor kept in `f`: {:tickets {ticket-id fingerprint} :swept-at
-  Instant-or-nil}, the latter the start of the last sweep that read
-  GitHub. A missing or unreadable cursor reads as empty; losing it costs
-  one probe per watched ticket and lets the next sweep read GitHub at
-  once."
+  "The cursor kept in `f`: {:tickets {ticket-id cursor-key} :attempted
+  {ticket-id Instant} :swept-at Instant-or-nil}. :attempted holds the
+  start of the last sweep that began each ticket's probe, :swept-at that
+  of the last sweep that read GitHub. A missing or unreadable cursor
+  reads as empty; losing it costs one probe per watched ticket and lets
+  the next sweep read GitHub at once."
   [^File f]
   (let [c (cursor/read-cursor f "probing every watched ticket")
         t (:tickets c)]
     (if (and (= 1 (:tik/pulls-cursor c)) (map? t)
              (every? string? (keys t)) (every? string? (vals t)))
       {:tickets t
-       :swept-at (try (some-> (:swept-at c) str Instant/parse)
-                      (catch Exception _ nil))}
-      {:tickets {} :swept-at nil})))
+       :attempted (read-attempted (:attempted c))
+       :swept-at (instant-or-nil (:swept-at c))}
+      {:tickets {} :attempted {} :swept-at nil})))
 
 (defn- write-cursor!
   "Write the cursor through tik.bridge-cursor, so a crash leaves the old
   cursor or the new one."
-  [^File f tickets ^Instant swept-at]
+  [^File f tickets attempted ^Instant swept-at]
   (cursor/write-cursor! f (cond-> {:tik/pulls-cursor 1
-                                   :tickets (into (sorted-map) tickets)}
+                                   :tickets (into (sorted-map) tickets)
+                                   :attempted (into (sorted-map) (update-vals attempted str))}
                             swept-at (assoc :swept-at (str swept-at)))))
 
 ;; ---------------------------------------------------------------- sweep
@@ -145,12 +163,22 @@
       (report (str owner "/" name) e)
       nil)))
 
+(defn- log-ids
+  "The ids of every event in the log of the ticket context `ctx`."
+  [ctx]
+  (map :event/id (:log ctx)))
+
 (defn- read-and-probe!
   "The part of a sweep that reads GitHub, one query per batch, runs the
   due probes until :max-probes or the :budget, and writes the cursor with
-  `t0`, the sweep's start, as :swept-at."
+  `t0`, the sweep's start, as :swept-at.
+
+  A probed ticket's cursor entry covers the log the sweep read plus the
+  events the probe appended. The probe's own facts therefore do not make
+  the ticket due again, while an event that somebody else stored in the
+  meantime does; reading the log again after the probe would hide it."
   [{:keys [post-for probe! now cursor-file bump report]} pcfg
-   {:keys [batches watch cursor by-id ^Instant t0]}]
+   {:keys [batches watch cursor attempted by-id ^Instant t0]}]
   (let [deadline (.plus t0 ^Duration (:budget pcfg))
         answers (keep (fn [b] (when-let [a (read-repo! post-for b report)] [b a]))
                       batches)
@@ -161,18 +189,31 @@
                   [n why] (:unresolved a)]
             (bump :unresolved)
             (println (str "unresolved https://github.com/" owner "/" name "/pull/" n ": " why)))
-        {:keys [probe deferred unchanged]} (pulls/plan watch snapshots cursor (:max-probes pcfg))
-        probed (atom {})]
+        {:keys [probe deferred unchanged]}
+        (pulls/plan {:watch watch
+                     :snapshots snapshots
+                     :events (into {} (for [{:keys [id]} watch]
+                                        [(str id) (pulls/events-digest (log-ids (by-id id)))]))
+                     :cursor cursor
+                     :attempted attempted
+                     :max-probes (:max-probes pcfg)})
+        probed (atom {})
+        tried (atom [])]
     (doseq [_ unchanged] (bump :unchanged))
-    (doseq [{:keys [id url fingerprint]} probe]
+    (doseq [{:keys [id url fingerprint due]} probe]
       (if (.isAfter ^Instant (now) deadline)
         (do (bump :deferred)
             (println (str "defer " (sid id) ": the sweep's :budget is spent")))
-        (let [{:keys [outcome reason problem facts gained label]} (probe! (by-id id))]
+        (let [ctx (by-id id)
+              _ (swap! tried conj id)
+              {:keys [outcome reason problem facts appended gained label]} (probe! ctx)]
           (case outcome
             :ran (do (bump :probed)
-                     (swap! probed assoc id fingerprint)
+                     (swap! probed assoc id
+                            (pulls/cursor-key fingerprint
+                                              (pulls/events-digest (concat (log-ids ctx) appended))))
                      (println (str "probed " (sid id) " " label " for " url
+                                   (when (= #{:events} due) " (ticket events)")
                                    (when (seq facts)
                                      (str ": " (str/join ", " (for [[k v] facts]
                                                                 (str k "=" (pr-str v))))))
@@ -184,10 +225,14 @@
     (doseq [id deferred]
       (bump :deferred)
       (println (str "defer " (sid id) ": over :max-probes " (:max-probes pcfg))))
-    (write-cursor! cursor-file (pulls/next-cursor cursor watch @probed) t0)))
+    (write-cursor! cursor-file
+                   (pulls/next-cursor cursor watch @probed)
+                   (pulls/next-attempted attempted watch @tried t0)
+                   t0)))
 
 (defn sweep!
-  "One sweep of the pulls source over the store contexts `ctxs`. `env`
+  "One sweep of the pulls source over the store contexts `ctxs`: a ticket
+  is probed when its pull request or its own events changed. `env`
   holds :post-for (owner -> post-json), :probe! (ticket context -> a
   tik.storeops/probe-ticket! result), :now (-> Instant), :cursor-file and
   the tally functions :bump and :report. Prints one line per skipped,
@@ -208,7 +253,7 @@
   (let [t0 ^Instant (now)
         cands (candidates ctxs t0)
         {:keys [watch skipped over]} (pulls/watch-list cands (:owners pcfg) (:max-tickets pcfg))
-        {cursor :tickets swept-at :swept-at} (read-cursor cursor-file)
+        {cursor :tickets :keys [attempted swept-at]} (read-cursor cursor-file)
         batches (pulls/batches watch (:batch pcfg))]
     (doseq [{:keys [id url reason]} skipped]
       (bump :skipped)
@@ -219,7 +264,8 @@
                     " left for a raised cap")))
     (cond
       ;; nothing to read; a ticket that settled still leaves the cursor
-      (empty? batches) (when (seq cursor) (write-cursor! cursor-file {} swept-at))
+      (empty? batches) (when (or (seq cursor) (seq attempted))
+                         (write-cursor! cursor-file {} {} swept-at))
 
       (pulls/rested? swept-at t0 (:min-interval pcfg))
       (do (bump :rested)
@@ -227,5 +273,6 @@
                         ", within :min-interval " (:min-interval pcfg) "; nothing read")))
 
       :else
-      (read-and-probe! env pcfg {:batches batches :watch watch :cursor cursor :t0 t0
+      (read-and-probe! env pcfg {:batches batches :watch watch :cursor cursor
+                                 :attempted attempted :t0 t0
                                  :by-id (into {} (map (juxt :id :ctx)) cands)}))))

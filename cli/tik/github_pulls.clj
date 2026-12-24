@@ -10,11 +10,15 @@
   The source brings a pull request's changes into a ticket by running the
   ticket's own process probe, the same one `tik probe` runs, so the probe
   stays the one definition of what a pull request means for a stage. A
-  fingerprint only decides WHEN to run it; it is never evidence.
+  probe also derives facts from the ticket's own facts (whether a verdict
+  still stands for the current head), so an event the ticket gained makes
+  it due as much as a change on GitHub does.
 
-  The cursor, {ticket-id fingerprint}, lives outside the store. Losing it
-  costs one probe per watched ticket, and a stale one at worst one probe
-  too many or a change noticed one sweep late, never a wrong fact."
+  The cursor, {ticket-id \"<fingerprint>:<events digest>\"}, lives outside
+  the store and only decides WHEN to run a probe; it is never evidence.
+  Losing it costs one probe per watched ticket, and a stale one at worst
+  one probe too many or a change noticed one sweep late, never a wrong
+  fact."
   (:require [clojure.string :as str]
             [tik.canonical :as canonical]))
 
@@ -146,6 +150,28 @@
   [snap]
   (canonical/sha256-hex (pr-str (into (sorted-map) snap))))
 
+(defn events-digest
+  "The content address of a set of event ids, whatever their order or
+  repetition. It is taken over every event of a ticket's log, credited or
+  not, so it changes exactly when the log gains an event. The newest
+  event would miss one synced in with an older :at, and the heads would
+  miss a parent stored after its child."
+  [ids]
+  (canonical/sha256-hex (str/join "\n" (sort (distinct ids)))))
+
+(defn cursor-key
+  "What the cursor keeps for a ticket: the fingerprint of its pull
+  request and the digest of its events, as one string."
+  [fingerprint digest]
+  (str fingerprint ":" digest))
+
+(defn- read-cursor-key
+  "[fingerprint digest] of a cursor entry. An entry without a digest is a
+  fingerprint alone, and its nil digest matches no ticket."
+  [s]
+  (let [[fp digest] (str/split s #":" 2)]
+    [fp digest]))
+
 (defn subs-safe
   "`s` cut to at most `n` characters, on one line."
   [s n]
@@ -182,37 +208,73 @@
             {:snapshots {} :unresolved {}}
             numbers)))
 
-(defn plan
-  "Which watched tickets a sweep probes. `watch` as watch-list gives it,
-  `snapshots` {[owner-key name number] snapshot} for the pull requests
-  read this sweep, `cursor` {ticket-id fingerprint} from the last one.
-  A ticket whose pull request was read and whose fingerprint differs from
-  the cursor's (or that the cursor does not know) is due; the first
-  `max-probes` due tickets by id are probed and the rest deferred to the
-  next sweep, their cursor entries untouched so they stay due.
+(defn- due-reasons
+  "Why a ticket is due: #{:new} when the cursor has no `entry` for it,
+  otherwise :pull and :events for the halves of the entry that differ.
+  Empty when nothing changed."
+  [entry fingerprint digest]
+  (if (nil? entry)
+    #{:new}
+    (let [[fp seen] (read-cursor-key entry)]
+      (cond-> #{}
+        (not= fp fingerprint) (conj :pull)
+        (not= seen digest) (conj :events)))))
 
-  Returns {:probe [{… :fingerprint}] :unchanged [ids] :deferred [ids]}."
-  [watch snapshots cursor max-probes]
-  (let [rows (for [w watch
-                   :let [snap (get snapshots [(owner-key (:owner w)) (:name w) (:number w)])]
-                   :when snap]
-               (assoc w :fingerprint (fingerprint snap)))
-        due (filter #(not= (:fingerprint %) (get cursor (str (:id %)))) rows)
-        unchanged (remove (set due) rows)]
+(defn plan
+  "Which watched tickets a sweep probes, from
+
+    :watch       the tickets as watch-list gives them
+    :snapshots   {[owner-key name number] snapshot}, the pull requests
+                 read this sweep
+    :events      {ticket-id events-digest} of the watched tickets
+    :cursor      {ticket-id cursor-key} from the last sweep
+    :attempted   {ticket-id Instant}, when each ticket was last probed,
+                 whatever came of it
+    :max-probes  the most tickets to probe
+
+  A ticket whose pull request was read is due when the cursor does not
+  know it, or when its pull request or its events differ from the
+  cursor's. Tickets never attempted go first, then the oldest attempt,
+  then by id, so a ticket that stays due because its probe is blocked or
+  fails cannot keep the others from their turn. The due tickets past
+  :max-probes are deferred, their cursor entries untouched so they stay
+  due.
+
+  Returns {:probe [{… :fingerprint :events :due reasons}] :unchanged
+  [ids] :deferred [ids]}, reasons a non-empty subset of #{:new :pull
+  :events}."
+  [{:keys [watch snapshots events cursor attempted max-probes]}]
+  (let [rows (for [{:keys [id owner name number] :as w} watch
+                   :let [snap (get snapshots [(owner-key owner) name number])]
+                   :when snap
+                   :let [fp (fingerprint snap)
+                         digest (get events (str id))]]
+               (assoc w :fingerprint fp :events digest
+                      :due (due-reasons (get cursor (str id)) fp digest)))
+        due (->> (filter (comp seq :due) rows)
+                 ;; nil, a ticket never attempted, sorts before any Instant
+                 (sort-by (juxt #(get attempted (str (:id %))) (comp str :id))))]
     {:probe (vec (take max-probes due))
      :deferred (mapv :id (drop max-probes due))
-     :unchanged (mapv :id unchanged)}))
+     :unchanged (mapv :id (remove (comp seq :due) rows))}))
 
 (defn next-cursor
   "The cursor after a sweep: the entries of `cursor` for tickets still
-  watched, with the fingerprint of every ticket whose probe ran to the
-  end (`probed`, {ticket-id fingerprint}). A ticket no longer watched,
+  watched, with the cursor-key of every ticket whose probe ran to the
+  end (`probed`, {ticket-id cursor-key}). A ticket no longer watched,
   because it settled or lost its pull request, drops out, so the cursor
   never outgrows the watch list."
   [cursor watch probed]
   (let [ids (set (map (comp str :id) watch))]
     (merge (into {} (filter (comp ids key)) cursor)
-           (into {} (for [[id fp] probed] [(str id) fp])))))
+           (into {} (for [[id k] probed] [(str id) k])))))
+
+(defn next-attempted
+  "When each watched ticket was last probed, after a sweep that started
+  at `t0` and began the probes of the tickets `tried`: the entries of
+  `attempted` for tickets still watched, with `t0` for those in `tried`."
+  [attempted watch tried t0]
+  (next-cursor attempted watch (zipmap tried (repeat t0))))
 
 (defn snapshot-key
   "The key `plan` looks a watched ticket's snapshot up by."
