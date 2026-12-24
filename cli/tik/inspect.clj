@@ -11,12 +11,11 @@
             [tik.args :refer [parse-value]]
             [tik.causal :as causal]
             [tik.cli-core :refer [*chosen-instant?* cache-flush! call-with-cache-rows display-title eval-instant link-facts
-                                  link-row-lines link-rows link-target-ids load-ticket now print-uncredited resolve-id-soft
-                                  the-store ticket-ctx ticket-row ticket-row-alone]]
+                                  link-row link-row-lines link-target-ids load-ticket now print-uncredited resolve-id
+                                  resolve-id-soft the-store ticket-ctx ticket-row ticket-row-alone]]
             [tik.derivation-cache :as dc]
             [tik.explain :as explain]
             [tik.next :as next-lens]
-            [tik.reduce :as red]
             [tik.render :refer [emit-data paint-explain shash sid tint]]
             [tik.stage :as stage]
             [tik.store.protocol :as store]))
@@ -75,44 +74,128 @@
     (fn [{:keys [links]}]
       (mapv #(or (:tid %) (:target %)) (unmet-links links resolve-target settled)))))
 
+(defn- warm-instant
+  "The instant a single-ticket lens run with `opts` answers from warm
+  records at, or nil when it reads the ticket itself: outside a server's
+  request, and at an instant the caller chose, since a record answers
+  for the instant it was derived at."
+  [opts]
+  (when (and dc/*warm* (not (:at opts)))
+    (now)))
+
+(defn- warm-record
+  "The record a single-ticket lens answers ticket `id` from at the
+  `warm-instant` `t` instead of reading its log (ADR 0052). nil without
+  such an instant, and for a ticket that does not derive, which the lens
+  then reads itself and reports as a one-shot command does."
+  [s t id]
+  (when t
+    (let [record (dc/record-of s t id)]
+      (when (and record (not (:error record)))
+        record))))
+
+(defn- warm-row
+  "The row function of a server's request (see `status-view`): the board
+  row of a linked ticket, read off its record, which dc/record-of
+  derives again when it no longer answers for the ticket's log, the
+  store's trust or `t`. A row lists the current stages sorted, where a
+  record holds them as a set."
+  [s t]
+  (fn [id]
+    (if-let [record (dc/record-of s t id)]
+      (update record :current #(vec (sort-by str %)))
+      (ticket-row-alone s t id))))
+
+(defn- cold-status-view
+  "status-view from the ticket's own log, read and folded here: `ctx` is
+  its load-ticket."
+  [s t {:keys [id events state process roles missing-parents uncredited]}]
+  (let [reached (stage/effective-reached process events t roles)
+        lens (dc/lens-fields state process uncredited)]
+    {:id id
+     :title (display-title state)
+     ;; the PINNED definition names the rules — after a migration the
+     ;; create-time label would lie
+     :rules {:process (or (:process/id process) (:process state))
+             :version (:version lens)
+             :hash (:process-hash state)}
+     :current (vec (stage/current-stages process reached))
+     :reached (vec (sort-by str reached))
+     :link-facts (link-facts state)
+     :facts (:facts lens)
+     :blocks (explain/explain process events t roles reached state)
+     :missing-parents missing-parents
+     :uncredited (:uncredited lens)
+     :row-of #(ticket-row-alone s t %)
+     ;; the dependencies are among the links, so one pass over the
+     ;; cache file reads every row both need
+     :with-rows call-with-cache-rows}))
+
+(defn- warm-status-view
+  "status-view from the ticket's warm `record`: nothing is read or
+  derived for the ticket itself, and a linked ticket's row is its own
+  record."
+  [s t {:keys [id title process-id process-hash current reached links blocks missing-parents lens]}]
+  {:id id
+   :title title
+   :rules {:process process-id :version (:version lens) :hash process-hash}
+   :current (vec current)
+   :reached (vec (sort-by str reached))
+   :link-facts links
+   :facts (:facts lens)
+   :blocks blocks
+   :missing-parents missing-parents
+   :uncredited (:uncredited lens)
+   :row-of (warm-row s t)
+   :with-rows (fn [_ids f] (f))})
+
+(defn- status-view
+  "[view t]: what tik status shows about the ticket `ref` names, before
+  any of it is printed, and the instant it holds at. The view has one
+  shape and two sources: a one-shot command reads and folds the ticket
+  (`cold-status-view`), a server's request reads the ticket's warm record
+  (`warm-status-view`).
+
+    :id :title :rules :current :reached :facts :blocks
+    :missing-parents :uncredited   as tik status --edn names them
+    :link-facts   the ticket's [{:rel :target}] link facts
+    :row-of       a function from a linked ticket's id to its board row
+                  (:title :current :depth :settled?)
+    :with-rows    (fn [ids f]) calling f where the rows of `ids` are
+                  cheapest to look up"
+  [s ref opts]
+  (let [id (resolve-id s ref)
+        warm-t (warm-instant opts)]
+    (if-let [record (warm-record s warm-t id)]
+      [(warm-status-view s warm-t record) warm-t]
+      (let [ctx (assoc (ticket-ctx s id) :id id)
+            t (eval-instant opts)]
+        [(cold-status-view s t ctx) t]))))
+
 (defn- status*
   "cmd-status once the row cache is bound for its instant."
   [{:keys [pos opts]}]
   (let [s (the-store)
-        {:keys [id events state process roles missing-parents uncredited]}
-        (load-ticket s (first pos))
-        t (eval-instant opts)
-        reached (stage/effective-reached process events t roles)
-        current (stage/current-stages process reached)
+        [{:keys [id title rules current reached facts blocks missing-parents uncredited
+                 row-of with-rows] :as view} t]
+        (status-view s (first pos) opts)
         ;; the dependencies and every link row name targets, as a uuid
         ;; or as text; each is resolved once for the whole command
         resolve-text (memoize #(resolve-id-soft s %))
         resolve-target #(resolve-text (str %))
-        links (link-facts state)
-        ;; the dependencies are among the links, so one pass over the
-        ;; cache file reads every row both need
+        links (:link-facts view)
         [blocked shown-links]
-        (call-with-cache-rows
+        (with-rows
          (link-target-ids links resolve-target)
-         #(vector (vec (unmet-deps s t id state resolve-target))
-                  (vec (sort-by :sort (link-rows s t links resolve-target)))))
-        blocks (explain/explain process events t roles reached state)
-        fact-entry (fn [path]
-                     (select-keys (red/fact-status state path)
-                                  [:status :value :by :note]))
+         #(vector (vec (unmet-links links resolve-target (comp :settled? row-of)))
+                  (vec (sort-by :sort (mapv (fn [l] (link-row s t l resolve-target row-of)) links)))))
         data {:ticket id
-              :title (display-title state)
-              :rules {:process (or (:process/id process) (:process state))
-                      :version (or (:process/version process)
-                                   (:process-version state))
-                      :hash (:process-hash state)}
-              :current (vec current)
-              :reached (vec (sort-by str reached))
+              :title title
+              :rules rules
+              :current current
+              :reached reached
               :blocked blocked
-              :facts (into {} (for [[path _] (:facts state)
-                                    :when (not (or (= :link (first path))
-                                                   (= [:title] path)))]
-                                [path (fact-entry path)]))
+              :facts facts
               :links shown-links
               :blocks blocks
               ;; the qualifier travels with the answer: a machine reader
@@ -121,22 +204,19 @@
               :missing-parents missing-parents
               ;; events the store does not credit stay in the log and
               ;; contribute nothing (ADR 0055 point 6)
-              :uncredited (or uncredited [])
+              :uncredited uncredited
               :at (when (:at opts) t)}]
     (when-not (emit-data opts data)
      (println "ticket: " id)
-    (println "title:  " (display-title state))
+    (println "title:  " title)
     ;; the hash is the RULE SET's identity, never the ticket's — label
     ;; it so nobody misreads the pin as a mutable ticket id
-    ;; the PINNED definition names the rules — after a migration the
-    ;; create-time label would lie
-    (println "rules:  " (or (:process/id process) (:process state))
-             (str "v" (or (:process/version process)
-                          (:process-version state)))
-             (str "(pinned @ " (some-> (:process-hash state) shash)
+    (println "rules:  " (:process rules)
+             (str "v" (:version rules))
+             (str "(pinned @ " (some-> (:hash rules) shash)
                   "…)"))
     (println "stage:  " (str/join ", " (map name current))
-             (str "(reached: " (str/join ", " (map name (sort-by str reached))) ")"))
+             (str "(reached: " (str/join ", " (map name reached)) ")"))
     (when (seq missing-parents)
       (println "log:    " (str "INCOMPLETE — " (count missing-parents)
                                " referenced ancestor(s) absent; this view"
@@ -151,11 +231,9 @@
                               deps))
                "— :depends-on an upstream ticket that is not done"))
     (println "facts:")
-    (doseq [[path _] (sort-by (comp pr-str first) (:facts state))
-            ;; links and the title override render in their own homes;
-            ;; repeating them here would just be the same data twice
-            :when (not (or (= :link (first path)) (= [:title] path)))
-            :let [{:keys [status value by note]} (red/fact-status state path)]]
+    ;; links and the title override render in their own homes, so
+    ;; :facts leaves them out
+    (doseq [[path {:keys [status value by note]}] (sort-by (comp pr-str first) facts)]
       (println " " path "=" (pr-str value)
                (case status
                  :present   (str "(by " by ")")
@@ -214,12 +292,33 @@
            " unreached stage(s) wait on another unreached stage —"
            " a cycle or an unenterable branch. `tik lint` names it."))))
 
+(defn- explain-view
+  "What tik explain shows about the ticket `ref` names, before any of it
+  is printed, from the ticket's own log for a one-shot command and from
+  its warm record inside a server's request (`warm-record`):
+
+    :blocks       the frontier's blocks
+    :roles        the resolved roles, for --actor
+    :uncredited   the events the store does not credit, nil or empty
+                  when there are none
+    :no-frontier  a delay of the words for an empty frontier"
+  [s ref opts]
+  (let [id (resolve-id s ref)]
+    (if-let [{:keys [blocks roles reached lens] :as record} (warm-record s (warm-instant opts) id)]
+      {:blocks blocks
+       :roles roles
+       :uncredited (:uncredited lens)
+       :no-frontier (delay (no-frontier (dc/definition-of record) reached))}
+      (let [{:keys [events process roles state uncredited]} (ticket-ctx s id)
+            t (eval-instant opts)
+            reached (stage/effective-reached process events t roles)]
+        {:blocks (explain/explain process events t roles reached state)
+         :roles roles
+         :uncredited uncredited
+         :no-frontier (delay (no-frontier process reached))}))))
+
 (defn cmd-explain [{:keys [pos opts]}]
-  (let [s (the-store)
-        {:keys [events process roles state uncredited]} (load-ticket s (first pos))
-        t (eval-instant opts)
-        reached (stage/effective-reached process events t roles)
-        blocks (explain/explain process events t roles reached state)
+  (let [{:keys [blocks roles uncredited no-frontier]} (explain-view (the-store) (first pos) opts)
         ;; `for-actor` narrows each block's :missing and counts the rest
         ;; as :hidden — it never drops a block, so an empty result here
         ;; is always the frontier's own emptiness, never the filter's
@@ -231,7 +330,7 @@
     (when-not (emit-data opts (cond-> (vec blocks) (seq uncredited) (conj {:uncredited uncredited})))
       (if (seq blocks)
         (print (paint-explain (explain/render blocks)))
-        (println (no-frontier process reached)))
+        (println @no-frontier))
       (print-uncredited uncredited))))
 
 (defn cmd-causal

@@ -3,7 +3,8 @@
 (ns tik.read-model-test
   "What a long-running server keeps between requests answers as a server
   that keeps nothing: the trust inputs it remembers (tik.trust-memory)
-  follow every change of their files."
+  follow every change of their files, and a status answered from warm
+  records shows its linked tickets under the store's current trust."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -194,3 +195,15 @@
            (is (= 200 status) (pr-str body))
            (is (= [] (get body "tickets")) "no ticket's events changed")
            (is (not= trust (get body "trust")) "the trust digest says what did")))))))
+
+(deftest status-shows-a-linked-ticket-under-the-current-roles
+  (let [srv (server)
+        link #(first (:links (status-of srv (:down srv))))]
+    (call-remembering
+     (fn []
+       (is (= [:approved] (:current (status-of srv (:up srv)))) "the upstream's record is warm")
+       (is (= "(approved)" (:stage (link))))
+       (is (= [] (:blocked (status-of srv (:down srv)))))
+       (spit (io/file (:root srv) "roles.edn") (pr-str {:approver {:members ["srv"]}}))
+       (is (= "(open)" (:stage (link))) "the linked record is derived again before it is shown")
+       (is (= [(:up srv)] (map :tid (:blocked (status-of srv (:down srv))))))))))
