@@ -268,18 +268,32 @@
 
 (defn- definitions [c] (definitions-of (get! c "definitions")))
 
-(defn- probe-scripts
-  "The probe scripts of the GET definitions answer `msg`: {name bytes},
-  each checked against the digest the server states for it, so the
-  script a probe runs is the one the server holds beside the
-  definitions."
+(defn- probe-files
+  "The probe scripts and their helpers of the GET definitions answer
+  `msg`: {name {:bytes bytes :executable boolean}}, each checked against
+  the digest the server states for it, so a probe runs with the files the
+  server holds beside the definitions. An answer with a name outside
+  wire/probe-path?, or whose names do not form one tree of files, is
+  refused whole."
   [c msg]
-  (into {} (for [{:strs [name bytes digest]} (get msg "probes")
-                 :when (and (string? name) (re-matches wire/probe-script-re name))]
-             (if (and (bytes? bytes) (= digest (canonical/address-of-bytes bytes)))
-               [name bytes]
-               (fail! refused (:url c) " serves the probe script " name
-                      " with content that does not hash to the digest it states")))))
+  (let [entries (get msg "probes")
+        names (map #(get % "name") entries)
+        _ (doseq [n names :when (not (wire/probe-path? n))]
+            (fail! refused (:url c) " serves a probe file under the name " (pr-str n)
+                   ", which is not a plain path below probes/"))
+        directories (set (for [n names
+                               parent (rest (take-while some? (iterate #(second (re-matches #"(.+)/[^/]+" %)) n)))]
+                           parent))]
+    (doseq [[n times] (frequencies names)]
+      (when (< 1 (long times))
+        (fail! refused (:url c) " serves the probe file " n " more than once"))
+      (when (directories n)
+        (fail! refused (:url c) " serves the probe file " n " as a directory of other probe files too")))
+    (into {} (for [{:strs [name bytes digest executable]} entries]
+               (if (and (bytes? bytes) (= digest (canonical/address-of-bytes bytes)))
+                 [name {:bytes bytes :executable (true? executable)}]
+                 (fail! refused (:url c) " serves the probe file " name
+                        " with content that does not hash to the digest it states"))))))
 
 (defn- named-definition
   "The definition the server serves as processes/<n>.edn, or a definition
@@ -488,10 +502,11 @@
   "The tickets `ts`, the identity-registry tickets and the trust inputs
   and definitions they need, as the server serves them now:
   {:trust [{name bytes}] :tickets [want rows] :definitions [{hash bytes}]
-  :files {[dir name] bytes} :probes {name bytes}}, :files being the
-  definitions it serves by name and by hash with their publishing
-  signatures, :probes the probe scripts it serves. Every trust input
-  must hash to the digest the server states for it."
+  :files {[dir name] bytes} :probes {name {:bytes :executable}}}, :files
+  being the definitions it serves by name and by hash with their
+  publishing signatures, :probes the probe scripts and the helpers below
+  probes/lib/ it serves. Every trust input must hash to the digest the
+  server states for it."
   [c ts]
   (let [inputs (get (get! c "trust") "inputs")
         _ (doseq [{:strs [name bytes digest]} inputs
@@ -502,8 +517,22 @@
         msg (post! c "want" {"tickets" (vec (for [i ids] {"ticket" i "have" [] "sidecars" []}))})
         defs (get! c "definitions")]
     {:trust inputs :tickets (get msg "tickets") :definitions (get msg "definitions")
-     :files (definitions-of defs) :probes (probe-scripts c defs)}))
+     :files (definitions-of defs) :probes (probe-files c defs)}))
 
+(defn- stage-probe!
+  "Write one served probe file to probes/<name> below `root`, for its
+  owner alone and executable when the server's is."
+  [root name {:keys [bytes executable]}]
+  (let [dir (.normalize (.toPath (io/file root "probes")))
+        target (.normalize (.toPath (io/file root "probes" (str name))))]
+    (when-not #_{:splint/disable [style/prefer-clj-string]} (.startsWith target dir)
+      (fail! refused "the probe file " (pr-str name) " is not a plain path below probes/"))
+    (java.nio.file.Files/createDirectories (.getParent target)
+                                           (make-array java.nio.file.attribute.FileAttribute 0))
+    (java.nio.file.Files/write target ^bytes bytes
+                               ^"[Ljava.nio.file.OpenOption;" (make-array java.nio.file.OpenOption 0))
+    (java.nio.file.Files/setPosixFilePermissions
+     target (java.nio.file.attribute.PosixFilePermissions/fromString (if executable "rwx------" "rw-------")))))
 
 (defn- checked-store!
   "Admit what `fetched` served into a fresh store at `root` by the steps
@@ -511,10 +540,7 @@
   the refusals, an empty vector when everything passed."
   [root {:keys [trust tickets definitions files probes]}]
   (let [s (fstore/file-store (str root))]
-    (doseq [[n bs] probes]
-      (let [dir (doto (io/file root "probes") (.mkdirs))]
-        (java.nio.file.Files/write (.toPath (io/file dir n)) ^bytes bs
-                                   ^"[Ljava.nio.file.OpenOption;" (make-array java.nio.file.OpenOption 0))))
+    (doseq [[n file] probes] (stage-probe! root n file))
     (doseq [[[k n] bs] files
             :when (re-matches #"[A-Za-z0-9._-]+" n)
             :let [dir (if (= "named" k) (io/file root "processes") (io/file root "processes" "by-hash"))]]
