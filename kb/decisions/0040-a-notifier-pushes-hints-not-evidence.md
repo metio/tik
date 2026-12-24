@@ -95,6 +95,11 @@ and re-derives with `tik status` before acting.
    stores without reporting them. Delivery is therefore at most once.
    That is the right failure for a hint, where ADR 0019's effects choose
    at least once for messages that must arrive.
+   A cursor write that fails is logged and tried again on later rounds
+   until it lands, and an exception in a round never ends the notifier.
+   A notifier that ends for any reason, an Error included, removes its
+   socket file, closes its socket and ends its subscriptions, so a
+   restart binds again.
 
 7. **Pluggable delivery.** A sink is one protocol method,
    `deliver!`, returning whether it is still there. Three sinks ship:

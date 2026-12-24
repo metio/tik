@@ -12,6 +12,7 @@
             [tik.cli :as cli]
             [tik.cli-core]
             [tik.harness :as h]
+            [tik.notifier]
             [tik.store.protocol :as store])
   (:import (java.time LocalDate)))
 
@@ -128,3 +129,91 @@
     (is (= ["runs probe --where with a blank selector, which would probe every open ticket"]
            (problems ["probe" "--where"]))
         "a --where without a value is refused as well")))
+
+(defn- eventually
+  "Poll `f` every 50 ms for up to ten seconds; its first truthy value, else nil."
+  [f]
+  (loop [n 200]
+    (or (f) (when (pos? n) (Thread/sleep 50) (recur (dec n))))))
+
+(defn- short-dir!
+  "A private directory with a path short enough for a socket."
+  ^java.io.File []
+  (.toFile (java.nio.file.Files/createTempDirectory (.toPath (io/file "/tmp")) "tb"
+                                                    (make-array java.nio.file.attribute.FileAttribute 0))))
+
+(defn- socket-exists? [path]
+  (java.nio.file.Files/exists (.toPath (io/file path)) (make-array java.nio.file.LinkOption 0)))
+
+(defn- stop-thread!
+  "Interrupt `t`, wait up to five seconds, and say whether it ended."
+  [^Thread t]
+  (.interrupt t)
+  (.join t 5000)
+  (not (.isAlive t)))
+
+(deftest the_backend_notifier_restarts_after_a_failed_round_without_exiting
+  (let [{:keys [root]} (h/temp-store!)
+        dir (short-dir!)
+        state (str (h/temp-dir!))
+        path (str (io/file dir "n.sock"))
+        exits (atom [])
+        first? (atom true)
+        real-tick! tik.notifier/tick!
+        out (java.io.StringWriter.)
+        err (java.io.StringWriter.)]
+    (with-redefs [tik.cli-core/*exit-fn* (fn [code] (swap! exits conj code) (throw (ex-info "exit" {})))
+                  tik.notifier/tick! (fn [& args]
+                                       (if (compare-and-set! first? true false)
+                                         (throw (ex-info "boom" {}))
+                                         (apply real-tick! args)))]
+      (let [t (binding [*out* out *err* err]
+                (#'backend/start-notifier! {:socket path :state-dir state :poll "PT0.05S"}
+                                           {"s" {:ctx {:root (str root)}}}))]
+        (try
+          (is (eventually #(and (= 2 (count (re-seq #"tik notifies on" (str out))))
+                                (str/includes? (str err) "[notify] stopped: boom")))
+              (str out err))
+          (is (empty? @exits) "the process was never asked to exit")
+          (is (socket-exists? path) "the restarted run holds the socket")
+          (finally
+            (is (stop-thread! t) "an interrupt ends the supervised thread")
+            (is (eventually #(not (socket-exists? path))) "and frees the socket")
+            (h/delete-tree! dir)))))))
+
+(deftest a_socket_directory_the_notifier_refuses_ends_only_the_notifier
+  (let [{:keys [root]} (h/temp-store!)
+        dir (short-dir!)
+        state (str (h/temp-dir!))
+        path (str (io/file dir "n.sock"))
+        exits (atom [])
+        out (java.io.StringWriter.)
+        err (java.io.StringWriter.)
+        opened {"s" {:ctx {:root (str root)}}}]
+    (try
+      (java.nio.file.Files/setPosixFilePermissions
+       (.toPath dir) (java.nio.file.attribute.PosixFilePermissions/fromString "rwxr-xr-x"))
+      (with-redefs [tik.cli-core/*exit-fn* (fn [code] (swap! exits conj code) (throw (ex-info "exit" {})))]
+        (let [t (binding [*out* out *err* err]
+                  (#'backend/start-notifier! {:socket path :state-dir state} opened))]
+          (try
+            (is (eventually #(and (str/includes? (str err) "refusing socket directory")
+                                  (str/includes? (str err) "[notify] stopped: tik exit 1")))
+                (str err))
+            (is (empty? @exits) "the process was never asked to exit")
+            (finally (is (stop-thread! t))))))
+      (testing "a sink the notifier would refuse stops the backend at startup"
+        (let [threads (count (filter #(= "tik-backend-notify" (.getName ^Thread %))
+                                     (keys (Thread/getAllStackTraces))))
+              code (binding [tik.cli-core/*exit-fn* (fn [code] (throw (ex-info "exit" {:code code})))
+                             *err* (java.io.StringWriter.)]
+                     (try (#'backend/start-notifier! {:socket path :state-dir state
+                                                      :sinks [{:store "s" :command "notify-send"}]}
+                                                     opened)
+                          nil
+                          (catch clojure.lang.ExceptionInfo e (:code (ex-data e)))))]
+          (is (= 1 code))
+          (is (= threads (count (filter #(= "tik-backend-notify" (.getName ^Thread %))
+                                        (keys (Thread/getAllStackTraces)))))
+              "no notifier thread was started")))
+      (finally (h/delete-tree! dir)))))
