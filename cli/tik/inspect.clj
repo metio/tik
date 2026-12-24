@@ -362,10 +362,13 @@
   transitions, computed at render time from the evolve fold and never
   stored — the one law applied to the UI's own furniture. The timeline
   holds the events derivation credits; every other event is named after
-  it with the reason it contributes nothing."
-  [{:keys [pos opts]}]
+  it with the reason it contributes nothing. `seen`, when given, is
+  called with the ticket's load-ticket, for a caller that states what
+  the answer was read from."
+  [{:keys [pos opts seen]}]
   (let [s (the-store)
-        {:keys [events process roles uncredited]} (load-ticket s (first pos))
+        {:keys [events process roles uncredited] :as ctx} (load-ticket s (first pos))
+        _ (when seen (seen ctx))
         timeline (:timeline (stage/evolve process events roles (now)))
         entries (for [[prev entry] (map vector (cons nil timeline) timeline)
                       :let [e (first (filter #(= (:event-id entry) (:event/id %))

@@ -41,11 +41,11 @@
   authorization boundary of a gated write (PLAN §12): the same
   admissibility the inbox projects, role membership plus the four-eyes
   :not-actor exclusion, so a gate never admits a write the inbox would
-  deny."
-  [id actor-name]
-  (let [{:keys [events process roles]} (ticket-ctx (the-store) id)
-        {:keys [actions]} (next-lens/contributions id process events (now) roles)]
-    (filterv #(next-lens/admissible? % actor-name) actions)))
+  deny. A caller that has read the ticket passes its ticket-ctx `ctx`."
+  ([id actor-name] (admissible id actor-name (ticket-ctx (the-store) id)))
+  ([id actor-name {:keys [events process roles]}]
+   (let [{:keys [actions]} (next-lens/contributions id process events (now) roles)]
+     (filterv #(next-lens/admissible? % actor-name) actions))))
 
 (defn comment-bytes
   "The blob a comment of `text` stores."
