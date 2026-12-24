@@ -228,6 +228,21 @@
     (is (= {:probed 1} (:tally (sweep! root env))))
     (is (= {:unchanged 1} (:tally (sweep! root env))))))
 
+(deftest an_uncredited_event_makes_the_ticket_due_once
+  (let [{:keys [root id env]} (watched-pr-7)]
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (h/with-cli-root root
+      #(let [s (core/the-store)
+             create (first (filter (comp #{:ticket/create} :event/type) (store/events s id)))]
+         ;; stored without a signature, so nothing derives from it
+         (store/append! s (event/assert-fact {:ticket (:event/ticket create) :actor "tester"
+                                              :at (Instant/parse "2026-12-01T12:00:00Z")
+                                              :parents [(:event/id create)]
+                                              :path [:result :verdict] :value "accepted"}))
+         (is (= 1 (count (:uncredited (core/ticket-ctx s id)))))))
+    (is (= {:probed 1} (:tally (sweep! root env))) "the digest covers the log, not the credited events")
+    (is (= {:unchanged 1} (:tally (sweep! root env))))))
+
 (deftest a_blocked_ticket_does_not_hold_the_probe_slot
   (let [root (store!)
         ids (sort (repeatedly 2 #(mint! root)))

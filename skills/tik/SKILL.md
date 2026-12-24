@@ -466,9 +466,12 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   whose `pr.url` is a github.com pull request of an account in `:owners`
   (default: `:orgs` and the owners of `:repos`) and whose process declares
   a `:probe`. One GraphQL query per repository reads head, state, merge
-  commit, merge-queue entry and check-run counts; a pull request whose
-  fingerprint changed since the last sweep has the ticket's own probe re-run,
-  signed by the bridge actor, so its stages move with nobody polling GitHub.
+  commit, merge-queue entry and check-run counts; a ticket has its own
+  probe re-run, signed by the bridge actor, when its pull request changed or
+  when the ticket gained an event (a review verdict, say) since its last
+  probe, so its stages move with nobody polling GitHub and nobody pushing.
+  Due tickets past `:max-probes` wait for the next sweep, the longest waiting
+  first.
   The cursors of both sources live outside the store
   (`$XDG_STATE_HOME/tik/bridge-github/`); losing the `:pulls` one costs one
   probe per ticket. Each source reads GitHub at most once per its

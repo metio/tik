@@ -21,8 +21,9 @@ agent's authorization boundary.
   tickets, one per failure streak, with `tik stats` for per-repository
   metrics.
 - [GitHub pull requests](/integrations/github-pull-requests/) — open
-  tickets follow their pull requests: a change re-runs the ticket's probe,
-  so agents wait on the derived stage instead of polling GitHub.
+  tickets follow their pull requests: a change to the pull request or to
+  the ticket's own events re-runs the ticket's probe, so agents wait on
+  the derived stage instead of polling GitHub.
 - [GitLab pipelines](/integrations/gitlab-pipelines/) — failed pipelines as
   the same tickets, through an SSH port forward when the API only listens
   on its own host.
