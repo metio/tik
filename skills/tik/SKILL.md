@@ -865,7 +865,11 @@ in the tool (not transcribed here) is what stops it from rotting:
 - `tik author check <answers.edn>` — lints a drafted definition (schema +
   smells) without writing. Iterate against it until clean.
 - `tik lint <process.edn>` — the full linter on a saved definition (closed
-  guard basis, graph sanity, stratified negation, facts-over-flags).
+  guard basis, graph sanity, stratified negation, facts-over-flags). A
+  `fact … freezes` warning names a fact its gated signer cannot correct
+  once the stages reading it are reached: read its signature beside a
+  value a later round changes, or mark the schema
+  `{:lint/write-once true}` when it is written once.
 - `tik show <process|file.edn> [<id>]` — draw the process as a vertical ASCII
   stage graph: stages top-to-bottom, a single child continuing the lane
   (`│`/`▼`), forks branching (`├─▶`/`└─▶`), a join (diamond) drawn once under

@@ -380,7 +380,10 @@ resolving an override chain.
 `:not`), and
 facts-over-flags (warning: a bare boolean fact is a checkbox with extra
 steps; per-process opt-out via `{:lint {:boolean-facts :off}}` keeps the
-lint honest rather than dogmatic).
+lint honest rather than dogmatic), and frozen facts (warning: once the
+stages reading a fact are reached, the gated frontier never offers it to
+its signer again; accepted per fact by the schema property
+`:lint/write-once`, per process by `{:lint {:frozen-facts :off}}`).
 
 ## 7. Hashing policy (ADR 0006)
 

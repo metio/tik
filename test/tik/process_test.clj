@@ -5,7 +5,10 @@
             [clojure.string]
             [clojure.test :refer [deftest is testing]]
             [malli.core :as m]
+            [tik.design :as design]
+            [tik.event :as event]
             [tik.lint :as lint]
+            [tik.next :as next-lens]
             [tik.process :as process]))
 
 (def sample (edn/read-string (slurp "processes/support-request.edn")))
@@ -280,7 +283,8 @@
                     {:stage/id :g :after [:open] :guards guards}]})
 
 (deftest an-operator-shaped-fact-path-is-not-a-guard
-  (let [p {:process/id :p :process/version 1 :lint {:runbooks :off}
+  (let [p {:process/id :p :process/version 1
+           :lint {:runbooks :off :frozen-facts :off}
            :process/facts {[:artifact :sbom] :string [:stage-reached :x] :string}
            :process/stages [{:stage/id :a :guards [[:fact [:artifact :sbom]]]}
                             {:stage/id :b :guards [[:fact [:stage-reached :x]]]}
@@ -313,10 +317,140 @@
                         [[:and [:attested-within [:c] "bad"]] :error #"not ISO-8601"]
                         [[:not [:signed-by :r]] :error #"over no fact"]
                         [[:or [:malli [:fn "x"]]] :error #"not data"]
+                        [[:or [:signed-by :r [:c]]] :warning #"fact \[:c\] freezes"]
                         [[:and [:or [:not [:stage-reached :ghost]]]] :error
                          #"unknown stage :ghost"]]]
     (let [found ((if (= :error level) errors warnings) (staged {[:c] :any} [g]))]
       (is (some #(re-find re (:msg %)) found) (pr-str g)))))
+
+;; ------------------------------------------ facts the frontier stops offering
+
+(defn- frozen
+  "The path of every frozen-fact warning of `p`, in order."
+  [p]
+  (into [] (keep #(some-> (re-find #"^fact (\[.*?\]) freezes: " (:msg %))
+                          second edn/read-string))
+        (warnings p)))
+
+(def ^:private open-facts {[:x] :string [:o] :string [:v] :keyword})
+
+(deftest a-fact-only-presence-guards-read-is-frozen
+  (doseq [[guards paths] [[[[:signed-by :r [:x]]] [[:x]]]
+                          [[[:fact [:x]]] [[:x]]]
+                          [[[:different-person [:x] [:o]]] [[:o] [:x]]]
+                          [[[:signed-by :r [:x]] [:fact [:o]]] [[:o] [:x]]]]]
+    (is (= paths (frozen (staged open-facts guards))) (pr-str guards)))
+  (testing "the warning names the reading stages and who may still correct it"
+    (let [msg (->> (warnings (staged open-facts [[:signed-by :r [:x]]]))
+                   (map :msg) (filter #(re-find #"freezes" %)) first)]
+      (is (re-find #"stage\(s\) :g read it" msg))
+      (is (re-find #"no longer offers it to the actor that set it" msg))
+      (is (re-find #"open actor, a pipeline actor.*another role" msg))
+      (is (re-find #":lint/write-once" msg)))))
+
+(deftest a-stage-that-can-reopen-offers-its-signed-facts-again
+  (doseq [beside [[:fact= [:v] :ok]
+                  [:malli [:map [[:v] :keyword]]]
+                  [:attested-within :scan "PT1H"]
+                  [:not [:fact [:v]]]
+                  [:not [:fact= [:v] :ok]]
+                  [:not [:signed-by :r [:v]]]
+                  [:not [:different-person [:v] [:o]]]
+                  [:not [:malli [:map [[:v] :keyword]]]]]
+          :let [p (staged open-facts [[:signed-by :r [:x]] beside])]]
+    (is (= [] (frozen p)) (pr-str beside))
+    (testing "but a sticky stage stays reached"
+      (is (= [[:x]] (frozen (assoc-in p [:process/stages 1 :stage/sticky?] true)))
+          (pr-str beside)))
+    (testing "and only a signature is offered again"
+      (is (= [[:x]] (frozen (staged open-facts [[:fact [:x]] beside])))
+          (pr-str beside))))
+  (testing "a stage reference or a clock does not reopen one"
+    (is (= [[:x]] (frozen (staged open-facts [[:signed-by :r [:x]]
+                                              [:not [:stage-reached :open]]
+                                              [:elapsed-since :ticket/create "PT1H"]])))))
+  (testing "one reopening reader is enough"
+    (is (= [] (frozen (-> (staged open-facts [[:signed-by :r [:x]]])
+                          (update :process/stages conj
+                                  {:stage/id :h :after [:g]
+                                   :guards [[:signed-by :r [:x]] [:fact= [:v] :ok]]})))))))
+
+(deftest a-value-reader-keeps-a-fact-correctable
+  (is (= [] (frozen (staged open-facts [[:fact [:x]] [:fact= [:x] "a"]]))))
+  (is (= [] (frozen (staged open-facts [[:fact [:x]] [:not [:not [:fact= [:x] "a"]]]]))))
+  (testing "a negated value guard asks for no value"
+    (is (= [[:x]] (frozen (staged open-facts [[:fact [:x]] [:not [:fact= [:x] "a"]]])))))
+  (testing "a path only negated guards or :malli read was never offered"
+    (is (= [] (frozen (staged open-facts [[:not [:fact [:x]]]
+                                          [:malli [:map [[:x] :string]]]]))))))
+
+(deftest a-frozen-fact-is-accepted-by-marker-or-opt-out
+  (let [marked (fn [schema] (staged {[:x] schema} [[:signed-by :r [:x]]]))]
+    (is (= [] (frozen (marked [:string {:min 2 :lint/write-once true}]))))
+    (is (= [[:x]] (frozen (marked [:string {:lint/write-once false}]))))
+    (is (= [[:x]] (frozen (marked [:string {:min 2}]))))
+    (is (= [] (frozen (assoc-in (marked :string) [:lint :frozen-facts] :off))))
+    (testing "the marker is no way around facts over flags"
+      (let [flag (marked [:boolean {:lint/write-once true}])]
+        (is (= [] (frozen flag)))
+        (is (= 1 (count (warnings flag))))
+        (is (re-find #"bare boolean" (:msg (first (warnings flag)))))
+        (is (empty? (warnings (assoc-in flag [:lint :boolean-facts] :off))))))))
+
+(deftest the-frozen-fact-lint-agrees-with-the-frontier
+  ;; `steps` reach every stage that reads [:x] and then play the later
+  ;; round the definition allows for; [:x] is frozen exactly when the
+  ;; frontier still withholds it from its signer afterwards
+  (let [offered (fn [p steps]
+                  (let [create (event/create-ticket
+                                {:ticket (random-uuid) :actor "a" :title "t"
+                                 :at design/test-epoch :process :p})
+                        {:keys [events now]} (reduce design/apply-step
+                                                     {:events [create] :actor "a"
+                                                      :now design/test-epoch}
+                                                     steps)
+                        actions (:actions (next-lens/contributions
+                                           (:event/ticket create) p events now
+                                           (:process/roles p)))]
+                    (fn [actor]
+                      (boolean (some #(and (= [:set [:x]] (:action %))
+                                           (next-lens/admissible? % actor))
+                                     actions)))))
+        x [:set [:x] "x"]
+        signed [:signed-by :r [:x]]
+        tail {:stage/id :end :after [:g] :guards [[:fact= [:end] :yes]]}
+        proc (fn [guards]
+               (-> (staged (assoc open-facts [:end] :keyword) guards)
+                   (assoc-in [:process/roles :s] {:members ["b"]})
+                   (update :process/stages conj tail)))]
+    (doseq [[guards steps frozen?]
+            [[[signed] [x] true]
+             [[signed [:fact [:o]]] [x [:set [:o] "o"]] true]
+             [[signed [:fact= [:v] :ok]] [x [:set [:v] :ok] [:set [:v] :no]] false]
+             [[signed [:not [:fact [:v]]]] [x [:set [:v] :no]] false]
+             [[signed [:attested-within :scan "PT1H"]]
+              [x [:attest {:claim :scan}] [:now "+PT2H"]] false]]
+            :let [p (proc guards)]]
+      (is (= frozen? (not ((offered p steps) "a"))) (pr-str guards))
+      (is (= frozen? (contains? (set (frozen p)) [:x])) (pr-str guards)))
+    (testing "an unreached reading stage still offers the fact"
+      (is ((offered (proc [signed [:fact [:o]]]) [x]) "a")))
+    (testing "a reopening stage withholds it while reached"
+      (is (not ((offered (proc [signed [:fact= [:v] :ok]]) [x [:set [:v] :ok]]) "a"))))
+    (testing "another role still asked to sign may overwrite it"
+      (let [p (update (proc [signed]) :process/stages conj
+                      {:stage/id :h :after [:open] :guards [[:signed-by :s [:x]]]})
+            may? (offered p [x])]
+        (is (= [[:x]] (frozen p)))
+        (is (not (may? "a")))
+        (is (may? "b"))))))
+
+(deftest feature-v2-names-the-facts-that-froze-in-use
+  (let [paths (set (frozen (edn/read-string (slurp "test/tik/feature/feature-v2.edn"))))]
+    (is (contains? paths [:plan :base]))
+    (is (contains? paths [:plan :revision]))
+    (is (not (contains? paths [:result :head])))
+    (is (not (contains? paths [:idea :review])))))
 
 (deftest guard-findings-keep-their-order
   (let [p (staged {} [[:and [:artifact :a] [:or [:artifact :b]] [:artifact :c]]])]

@@ -6,9 +6,12 @@
   the closed guard basis (error on unknown operators), facts over flags
   (warning, per-process opt-out), graph sanity (unknown refs, unreachable
   stages), stratified negation (ADR 0005), and the time/signature operator
-  argument checks. Pure over a definition; a leaf over tik.process (its
-  schema and guard vocabulary), never the reverse."
+  argument checks, and facts the gated frontier stops offering for good.
+  Pure over a definition; a leaf over tik.process (its schema and guard
+  vocabulary) and tik.guard (the re-admission rule's reader), never the
+  reverse."
   (:require [clojure.string :as str]
+            [tik.guard :as guard]
             [tik.process :refer [eval-capable-schemas explain-process
                                  guard-operators guard-operators-v1
                                  schema-compiles? valid?]]))
@@ -122,26 +125,107 @@
   [guard]
   (into [] (keep #(when (and (vector? %) (= :malli (first %))) [(nth % 1 nil)])) (guard-nodes guard)))
 
-(defn- stage-ref-polarities
-  "Every [:stage-reached X] in a guard as [X negated?], negated? true when
-  an odd number of :not wrap it. :and and :or keep the polarity, so
-  [:not [:or [:stage-reached x] ...]] negates x and [:not [:not
-  [:stage-reached x]]] reads x positively."
+(defn- guard-leaves
+  "Every guard in combinator position of `guard` that is not itself a
+  combinator, as [leaf negated?], negated? true when an odd number of :not
+  wrap it. :and and :or keep the polarity. A value that is not a vector
+  yields nothing."
   [guard]
   (letfn [(walk [g negated?]
             (when (vector? g)
               (case (first g)
-                :stage-reached [[(second g) negated?]]
                 :not (walk (second g) (not negated?))
                 (:and :or) (mapcat #(walk % negated?) (rest g))
-                nil)))]
+                [[g negated?]])))]
     (vec (walk guard false))))
+
+(defn- stage-ref-polarities
+  "Every [:stage-reached X] in a guard as [X negated?], so [:not [:or
+  [:stage-reached x] ...]] negates x and [:not [:not [:stage-reached x]]]
+  reads x positively."
+  [guard]
+  (into [] (keep (fn [[leaf negated?]]
+                   (when (= :stage-reached (first leaf))
+                     [(second leaf) negated?])))
+        (guard-leaves guard)))
 
 (defn- negated-stage-refs [guard]
   (into [] (comp (filter second) (map first)) (stage-ref-polarities guard)))
 
 (defn- positive-stage-refs [guard]
   (into [] (comp (remove second) (map first)) (stage-ref-polarities guard)))
+
+(defn- reopening?
+  "Whether a guard of `stage` can turn unmet through a later value, so the
+  stage can become unreached again: a positive :fact=, :malli or
+  :attested-within, or a negated fact reader. A sticky stage never does.
+  An :after ancestor that can fall back, a negated :stage-reached and an
+  :elapsed-since do not count: a correction that waits for an unrelated
+  stage to fall back is not one the author designed."
+  [stage]
+  (and (not (:stage/sticky? stage))
+       (boolean
+        (some (fn [[leaf negated?]]
+                (contains? (if negated?
+                             #{:fact :fact= :signed-by :different-person :malli}
+                             #{:fact= :malli :attested-within})
+                           (first leaf)))
+              (mapcat guard-leaves (all-guards stage))))))
+
+(defn- write-once?
+  "Whether a fact's schema carries the property :lint/write-once true, as
+  in [:string {:min 20 :lint/write-once true}]."
+  [schema]
+  (and (vector? schema)
+       (map? (second schema))
+       (true? (:lint/write-once (second schema)))))
+
+(defn- frozen-facts
+  "The facts the gated frontier stops offering to the actor that set them,
+  for good, as [path stage-ids] sorted by path, with the stages that read
+  each.
+
+  The frontier offers a fact while a missing reason names it, or while an
+  unreached stage reads it through a positive [:signed-by role path] that
+  holds. A path is frozen when a positive :fact, :signed-by or
+  :different-person reads it, no positive :fact= does, and no stage that
+  reads its signature can reopen (see reopening?).
+
+  A :malli guard only marks its stage as reopening: its failure has no
+  action, so it never makes the paths it reads correctable. A path that
+  only :malli or negated guards read is not frozen, because nothing asks
+  for it in the first place.
+
+  The rule is static and can stay silent on a fact that freezes in one
+  particular history: it speaks about the definition, never about a
+  ticket."
+  [process]
+  (let [stages (:process/stages process)
+        readers (for [s stages, g (all-guards s)
+                      [leaf negated?] (guard-leaves g)
+                      :when (not negated?)
+                      [kind path] (case (first leaf)
+                                    :fact [[:presence (second leaf)]]
+                                    :fact= [[:value (second leaf)]]
+                                    :signed-by [[:presence (nth leaf 2 nil)]]
+                                    :different-person [[:presence (second leaf)]
+                                                       [:presence (nth leaf 2 nil)]]
+                                    nil)
+                      :when (some? path)]
+                  {:kind kind :path path :stage (:stage/id s)})
+        correctable (into (into #{} (comp (filter #(= :value (:kind %)))
+                                          (map :path))
+                                readers)
+                          (comp (filter reopening?)
+                                (mapcat all-guards)
+                                (mapcat guard/positive-signatures)
+                                (map second))
+                          stages)]
+    (->> (group-by :path readers)
+         (remove (comp correctable key))
+         (sort-by (comp pr-str key))
+         (mapv (fn [[path rs]]
+                 [path (vec (sort-by str (distinct (map :stage rs))))])))))
 
 (defn- strata
   "stage-id -> longest :after path depth. Stages caught in cycles never get
@@ -217,7 +301,8 @@
         ;; facts-over-flags: allowed but discouraged; opt out per process
         (when-not (= :off (get-in process [:lint :boolean-facts]))
           (for [[path schema] (:process/facts process)
-                :when (or (= :boolean schema) (= boolean? schema))]
+                :when (or (= :boolean schema) (= boolean? schema)
+                          (and (vector? schema) (= :boolean (first schema))))]
             {:level :warning
              :msg (str "fact " path " is a bare boolean — a checkbox"
                        " with extra steps. Prefer a fact useful"
@@ -289,6 +374,22 @@
            :msg (str "stage " (:stage/id s) " references fact " path
                      " not declared in :process/facts (no schema,"
                      " no generated form, no generator).")})
+        ;; a gated actor writes only what the frontier offers, so a fact
+        ;; it stops offering keeps its first value, wrong or not
+        (when-not (= :off (get-in process [:lint :frozen-facts]))
+          (for [[path ids] (frozen-facts process)
+                :when (not (write-once? (get (:process/facts process) path)))]
+            {:level :warning
+             :msg (str "fact " path " freezes: stage(s) " (str/join ", " ids)
+                       " read it, and once they are reached the gated frontier"
+                       " no longer offers it to the actor that set it, and"
+                       " nothing in those stages can reopen them. Only an open"
+                       " actor, a pipeline actor whose :writes match, or"
+                       " another role whose signature an unreached stage still"
+                       " asks for can correct it. Ask for its signature beside"
+                       " a value that a later round changes, mark its schema"
+                       " {:lint/write-once true}, or set {:lint {:frozen-facts"
+                       " :off}}.")}))
         ;; eval-artifact compares artifact names with str/starts-with?,
         ;; so any other prefix throws on every derivation of a ticket
         ;; holding an artifact

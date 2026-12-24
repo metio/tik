@@ -25,6 +25,16 @@ The linter enforces what the kernel cannot:
   the fixpoint provably deterministic.
 - **Facts over flags** — a warning where a bare boolean stands in for
   information worth recording.
+- **Frozen facts** — a warning for a fact that nobody signing through the
+  gated frontier can correct once the stages reading it are reached,
+  because no stage that asks for its signature can reopen. Read the
+  signature beside a value that a later round changes, such as a verdict,
+  or mark a fact that is written once in its schema:
+  `[:string {:min 20 :lint/write-once true}]`. The marker silences the
+  warning and changes nothing about who may write.
+  `{:lint {:frozen-facts :off}}` turns the check off for a definition. An
+  open actor, and a pipeline actor whose `:writes` match, can still
+  correct such a fact.
 - **Prefix boundaries** — an `:artifact` prefix that does not end at a path
   boundary matches more than its author expects.
 
