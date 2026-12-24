@@ -13,6 +13,7 @@
             [tik.explain :as explain]
             [tik.gen-events :as ge]
             [tik.next :as next-lens]
+            [tik.reduce :as red]
             [tik.stage :as stage])
   (:import (java.time Instant)))
 
@@ -531,3 +532,190 @@
     (is (= [:set [:c]] (:action (last (:owes (first tickets)))))
         "a ticket's owed steps put the re-signature last")
     (is (:revises? (last (:owes (first tickets)))))))
+
+;; acts-next: who can move a ticket
+
+(defn- acts
+  ([process events roles] (acts process events roles now))
+  ([process events roles t]
+   (let [reached (stage/effective-reached process events t roles)]
+     (next-lens/acts-next process events t roles reached (red/ticket-state events)))))
+
+(defn- open-ticket [n & builders]
+  (apply ticket n builders))
+
+(def ^:private two-ends
+  "Two settling stages of the same depth behind one open stage."
+  [{:stage/id :open :guards []}
+   {:stage/id :accepted :after [:open] :stage/sticky? true
+    :guards [[:fact [:verdict]] [:signed-by :reviewer [:verdict]]]}
+   {:stage/id :refused :after [:open] :stage/sticky? true
+    :guards [[:fact [:reason]] [:signed-by :author [:reason]]]}])
+
+(defn- proc [stages]
+  {:process/id :m :process/version 1 :process/stages stages})
+
+(deftest acts-next-answers-settled-without-explaining
+  (let [p (proc [{:stage/id :open :guards []}
+                 {:stage/id :done :after [:open] :stage/sticky? true
+                  :guards [[:fact [:summary]]]}])
+        evs (open-ticket 21 (assert-step [:summary] "done"))
+        calls (atom 0)]
+    (with-redefs [explain/explain (fn [& _] (swap! calls inc) [])]
+      (is (= {:kind :settled} (acts p evs {}))))
+    (is (zero? @calls))))
+
+(deftest acts-next-answers-the-declared-role-without-explaining
+  (let [p (proc [{:stage/id :open :guards [] :waits-on :reviewer}
+                 {:stage/id :done :after [:open] :stage/sticky? true
+                  :guards [[:fact [:summary]]]}])
+        calls (atom 0)]
+    (with-redefs [explain/explain (fn [& _] (swap! calls inc) [])]
+      (is (= {:kind :declared
+              :steps [{:stage :open :roles [:reviewer] :vacant [] :anyone? false}]}
+             (acts p (open-ticket 22) {:reviewer {:members ["vera"]}})))
+      (testing "a role without members is named vacant"
+        (is (= [:reviewer]
+               (-> (acts p (open-ticket 22) {:reviewer {:members []}}) :steps first :vacant)))))
+    (is (zero? @calls))))
+
+(deftest acts-next-derives-the-roles-of-every-deepest-settling-stage
+  (let [roles {:reviewer {:members ["vera"]} :author {:members []}}
+        want {:kind :derived
+              :steps [{:stage :accepted :roles [:reviewer] :vacant [] :anyone? false}
+                      {:stage :refused :roles [:author] :vacant [:author] :anyone? false}]}]
+    (is (= want (acts (proc two-ends) (open-ticket 23) roles)))
+    (testing "the order of the stage list does not decide"
+      (is (= want (acts (proc (vec (cons (first two-ends) (reverse (rest two-ends)))))
+                        (open-ticket 23) roles))))))
+
+(deftest acts-next-takes-the-deepest-way-and-leaves-escape-stages-out
+  (let [p (proc [{:stage/id :open :guards []}
+                 {:stage/id :built :after [:open] :guards [[:fact [:commit]]]}
+                 {:stage/id :landed :after [:built] :stage/sticky? true
+                  :guards [[:fact [:gate]] [:signed-by :merger [:gate]]]}
+                 {:stage/id :dropped :after [:open] :stage/sticky? true
+                  :guards [[:fact [:why]]]}
+                 {:stage/id :parked :after [:open] :stage/sticky? true :stage/escape? true
+                  :guards [[:fact [:parked :reason]]]}])]
+    (is (= {:kind :derived
+            :steps [{:stage :built :roles [] :vacant [] :anyone? true}]}
+           (acts p (open-ticket 24) {:merger {:members ["mo"]}}))
+        "the shallower :dropped and the escape :parked name nobody")))
+
+(deftest acts-next-without-a-settling-stage-reads-every-stage
+  (let [p (proc [{:stage/id :open :guards []}
+                 {:stage/id :noted :after [:open] :guards [[:fact [:note]]]}])]
+    (is (= {:kind :derived :steps [{:stage :noted :roles [] :vacant [] :anyone? true}]}
+           (acts p (open-ticket 25) {})))))
+
+(deftest acts-next-names-what-nobody-can-act-on
+  (testing "time"
+    (let [p (proc [{:stage/id :open :guards []}
+                   {:stage/id :late :after [:open] :stage/sticky? true
+                    :guards [[:elapsed-since :ticket/create "PT48H"]]}])]
+      (is (= {:kind :nobody :waits-for [:time]} (acts p (open-ticket 26) {})))))
+  (testing "a stage that has to be reached, and a guard that must not hold"
+    (let [p (proc [{:stage/id :open :guards []}
+                   {:stage/id :side :guards [[:fact [:side]]] :stage/escape? true}
+                   {:stage/id :end :after [:open] :stage/sticky? true
+                    :guards [[:stage-reached :side] [:not [:fact [:title]]]]}])
+          evs (open-ticket 27 (assert-step [:title] "x"))]
+      (is (= {:kind :nobody :waits-for [:other :stage]} (acts p evs {})))))
+  (testing "blocks only off the way"
+    (let [p (proc [{:stage/id :open :guards []}
+                   {:stage/id :mid :after [:open] :guards [[:fact [:mid]]]}
+                   {:stage/id :end :after [:mid] :stage/sticky? true :guards []}
+                   {:stage/id :out :after [:open] :stage/escape? true
+                    :guards [[:fact [:out]]]}])
+          reached #{:open :mid}
+          evs (open-ticket 28 (assert-step [:mid] 1))]
+      ;; :end is reachable at once, so the way holds no block; give the
+      ;; function a frontier that lies off it
+      (is (= {:kind :nobody :waits-for [:off-path]}
+             (next-lens/acts-next p evs now {} reached (red/ticket-state evs)
+                                  [{:stage :out :satisfied [] :missing [{:reason :fact/missing :path [:out]}]}])))))
+  (testing "no frontier at all"
+    (let [p (proc [{:stage/id :open :guards []}])]
+      (is (= {:kind :nobody :waits-for [:no-frontier]} (acts p (open-ticket 29) {}))))))
+
+(deftest acts-next-leaves-four-eyes-to-the-inbox
+  (let [p (proc [{:stage/id :open :guards []}
+                 {:stage/id :done :after [:open] :stage/sticky? true
+                  :guards [[:different-person [:review] [:approve]]]}])
+        evs (open-ticket 30 (assert-step [:review] :ok) (assert-step [:approve] :ok))]
+    (is (= {:kind :derived :steps [{:stage :done :roles [] :vacant [] :anyone? true}]}
+           (acts p evs {})))))
+
+(deftest acts-next-does-not-count-a-re-signature-as-a-step
+  (let [p (proc [{:stage/id :open :guards []}
+                 {:stage/id :done :after [:open] :stage/sticky? true
+                  :guards [[:fact [:verdict]] [:signed-by :reviewer [:verdict]]
+                           [:elapsed-since :ticket/create "PT48H"]]}])
+        roles {:reviewer {:members ["seb"]}}
+        evs (open-ticket 31 (assert-step [:verdict] :ok))
+        reached (stage/effective-reached p evs now roles)
+        blocks (explain/explain p evs now roles reached)]
+    (is (some (comp seq :revisable) blocks) "the verdict is revisable")
+    (is (= {:kind :nobody :waits-for [:time]} (acts p evs roles)))))
+
+(deftest acts-next-takes-the-blocks-a-caller-holds
+  (let [p (proc two-ends)
+        evs (open-ticket 32)
+        roles {:reviewer {:members ["vera"]} :author {:members ["al"]}}
+        reached (stage/effective-reached p evs now roles)
+        state (red/ticket-state evs)
+        blocks (explain/explain p evs now roles reached state)
+        calls (atom 0)]
+    (with-redefs [explain/explain (fn [& _] (swap! calls inc) [])]
+      (is (= :derived (:kind (next-lens/acts-next p evs now roles reached state blocks)))))
+    (is (zero? @calls))))
+
+(defn- reachable-sets
+  "Every reached set a process can derive under prefix-closure of
+  :after: each stage with its ancestors, and their unions in pairs."
+  [process]
+  (let [closed (for [s (:process/stages process)
+                     :let [id (:stage/id s)]]
+                 (conj (stage/ancestor-closure process id) id))]
+    (distinct (concat closed (for [a closed b closed] (into a b))))))
+
+(deftest a-declared-answer-is-waits-on
+  (doseq [f ["test/tik/feature/feature-v2.edn" "test/tik/feature/feature-v1.edn"
+             "processes/support-request.edn" "processes/tik-dev.edn"]
+          :let [p (edn/read-string {:default (fn [_ v] v)} (slurp f))
+                roles (:process/roles p {})]
+          reached (reachable-sets p)
+          :let [declared (next-lens/waits-on p reached roles)
+                answer (next-lens/acts-next p [] now roles reached (red/ticket-state []) [])]]
+    (when (and (seq declared) (not (stage/settled? p reached)))
+      (is (= :declared (:kind answer)) (str f " " reached))
+      (is (= (set (map (juxt :stage :role) declared))
+             (set (for [{:keys [stage roles]} (:steps answer) r roles] [stage r])))
+          (str f " " reached)))))
+
+(defspec a-derived-step-is-an-action-of-explain 60
+  ;; sound: a role or :anyone? of a step comes from an action toward that
+  ;; stage which a member, or anyone, may take; complete: every such
+  ;; action on the way that neither revises nor escapes has its step.
+  (prop/for-all [events ge/gen-events
+                 t ge/gen-now]
+    (let [p ge/process
+          reached (stage/effective-reached p events t ge/roles)
+          state (red/ticket-state events)
+          answer (next-lens/acts-next p events t ge/roles reached state)
+          blocks (explain/explain p events t ge/roles reached state)
+          actions (remove #(or (:revises %) (:escape? %))
+                          (:actions (next-lens/contributions nil p events t ge/roles reached blocks)))
+          by-stage (group-by :stage actions)]
+      (case (:kind answer)
+        :settled (stage/settled? p reached)
+        :declared (seq (next-lens/waits-on p reached ge/roles))
+        :nobody (and (vector? (:waits-for answer)) (seq (:waits-for answer))
+                     (every? #{:time :stage :other :off-path :no-frontier} (:waits-for answer)))
+        :derived (every? (fn [{:keys [stage roles anyone?]}]
+                           (let [as (by-stage stage)]
+                             (and (seq as)
+                                  (= (set roles) (set (keep :role as)))
+                                  (= anyone? (boolean (some #(= :anyone (:who %)) as))))))
+                         (:steps answer))))))
