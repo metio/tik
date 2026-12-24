@@ -1385,12 +1385,12 @@
         acts-next (acts-next-or-unknown process events t roles reached state)]
     {:valid-until (cond
                     ;; an answer that could not be derived names its
-                    ;; cause, which must not outlive the read
-                    (= :unknown (:kind acts-next)) :never-cache
-                    ;; a freshness window, a row derived under the named
+                    ;; cause, which must not outlive the read; and a
+                    ;; freshness window, a row derived under the named
                     ;; file, or credit through a delegation, each of
                     ;; which can change without the fingerprint seeing it
-                    (or (contains? ops :attested-within)
+                    (or (= :unknown (:kind acts-next))
+                        (contains? ops :attested-within)
                         credit-registry?
                         (not (some-> (:process-hash state) by-hash-file .exists)))
                     :never-cache

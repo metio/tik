@@ -295,6 +295,8 @@
   [{:keys [opts]}]
   (let [s (the-store)
         t (now)
+        ;; a bad selector is refused before any ticket is read
+        selected? (when (:where opts) (compiled-selector (:where opts)))
         every (vec
                (if-not (:where opts)
                  ;; the cached fast path: one directory listing per
@@ -317,7 +319,7 @@
                         (inspect/warm-blocked-by
                          (into every (comp (remove seen) (map (fn [id] {:id id :settled? false})))
                                (store/ticket-ids s))))
-        rows (if (:where opts) (filter (compiled-selector (:where opts)) every) every)
+        rows (if selected? (filter selected? every) every)
         visible (if (:all opts) rows (remove :settled? rows))]
     (when-not (emit-data opts
                          (mapv #(listing-row blocked-by-of %) visible))

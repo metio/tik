@@ -191,7 +191,7 @@
                           :when (empty? (actionable r))]
                       {:ticket ticket-id :stage stage :reason (:reason r)}))})))
 
-(defn- way-to-settling
+(defn- settling-way
   "The stage ids a ticket passes on its way to settling: the settling
   stages (sticky, not :stage/escape?, nothing downstream) with the most
   ancestors, and those ancestors. Every settling stage of that depth
@@ -294,7 +294,7 @@
 
        :else
        (let [blocks (or blocks (explain/explain process events now roles reached state))
-             way (way-to-settling process)
+             way (settling-way process)
              actions (->> (contributions nil process events now roles reached
                                          (filterv #(way (:stage %)) blocks))
                           :actions
