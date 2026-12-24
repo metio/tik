@@ -9,11 +9,13 @@
   derivation; porcelain over tik.cli-core and the row helpers there."
   (:require [clojure.string :as str]
             [tik.args :refer [parse-value]]
-            [tik.cli-core :refer [all-ticket-ctx cache-flush! die display-title
-                                  link-facts link-lines now open-ticket-rows
-                                  resolve-id-soft selector-fields store-established?
-                                  the-store ticket-ctx ticket-row waits-on-roles]]
+            [tik.cli-core :as core
+             :refer [acts-next-or-unknown all-ticket-ctx cache-flush! die display-title
+                     link-facts link-lines now open-ticket-rows
+                     resolve-id-soft selector-fields skipping! store-established?
+                     the-store ticket-ctx ticket-row waits-on-roles]]
             [tik.derivation-cache :as dc]
+            [tik.inspect :as inspect]
             [tik.dupe :as dupe]
             [tik.explain :as explain]
             [tik.next :as next-lens]
@@ -225,6 +227,8 @@
             :describe (some facts [[:description] [:summary] [:statement]])
             :links (vec (link-facts state))
             :state state
+            :roles roles
+            :acts-next (acts-next-or-unknown process events t roles reached state)
             :settled? (next-lens/settled-reached? process reached)})))
 
 (defn compiled-selector
@@ -235,12 +239,6 @@
     (die "usage: tik ls --where <selector>  (e.g. stage=:blocked and disputed)"))
   (try (select/compile (or expr ""))
        (catch clojure.lang.ExceptionInfo e (die (ex-message e)))))
-
-(defn- skipping!
-  "Name on stderr a ticket a listing leaves out, and why."
-  [id message]
-  (binding [*out* *err*]
-    (println (str "skipping " (sid id) ": " message))))
 
 (defn selector-rows
   "A selector-row per ticket (of `ids`, when given), over the
@@ -275,10 +273,14 @@
   "A row as `ls` emits it as data. :waits-on names the roles its current
   stages wait on (tik.cli-core/waits-on-roles): a row of the disk cache
   holds the names, a selector row and a warm record the entries they come
-  from. It is [] for a ticket that waits on nobody, an error row included."
-  [{:keys [waits-on settled?] :as row}]
+  from. It is [] for a ticket that waits on nobody, an error row included.
+  :acts-next is the row's tik.next/acts-next answer and :blocked-by the
+  unsettled upstreams `blocked-by-of` answers for it."
+  [blocked-by-of {:keys [waits-on settled?] :as row}]
   (assoc (select-keys row [:id :title :current :describe :settled?])
-         :waits-on (or (:waits-on-roles row) (waits-on-roles waits-on settled?))))
+         :waits-on (or (:waits-on-roles row) (waits-on-roles waits-on settled?))
+         :acts-next (:acts-next row)
+         :blocked-by (if (or settled? (:error row)) [] (mapv str (blocked-by-of row)))))
 
 (defn cmd-ls
   "Open tickets by default; settled ones (sticky terminal reached —
@@ -293,23 +295,32 @@
   [{:keys [opts]}]
   (let [s (the-store)
         t (now)
-        rows (if-not (:where opts)
-               ;; the cached fast path: one directory listing per
-               ;; unchanged ticket, zero event reads; a server answers
-               ;; from its warm records (ADR 0052)
-               (for [[id row] (if dc/*warm*
-                                (map (juxt :id identity) (:rows (dc/warm-records s t)))
-                                (map (juxt identity #(ticket-row s t %)) (store/ticket-ids s)))]
-                 (assoc row
-                        :id id
-                        :current (set (:current row))
-                        :stale-ms (max 0 (- (inst-ms t)
-                                            (:last-event-ms row 0)))))
-               (filter (compiled-selector (:where opts))
-                       ((if dc/*warm* warm-selector-rows selector-rows) s t)))
+        every (vec
+               (if-not (:where opts)
+                 ;; the cached fast path: one directory listing per
+                 ;; unchanged ticket, zero event reads; a server answers
+                 ;; from its warm records (ADR 0052)
+                 (for [[id row] (if dc/*warm*
+                                  (map (juxt :id identity) (:rows (dc/warm-records s t)))
+                                  (map (juxt identity #(ticket-row s t %)) (store/ticket-ids s)))]
+                   (assoc row
+                          :id id
+                          :current (set (:current row))
+                          :stale-ms (max 0 (- (inst-ms t)
+                                              (:last-event-ms row 0)))))
+                 ((if dc/*warm* warm-selector-rows selector-rows) s t)))
+        ;; readiness is another ticket's row, so it is joined over every
+        ;; row before the selector and --all narrow them. A ticket the
+        ;; listing skipped still resolves as an unsettled upstream, which
+        ;; keeps the answer the same with and without a selector.
+        blocked-by-of (let [seen (into #{} (map :id) every)]
+                        (inspect/warm-blocked-by
+                         (into every (comp (remove seen) (map (fn [id] {:id id :settled? false})))
+                               (store/ticket-ids s))))
+        rows (if (:where opts) (filter (compiled-selector (:where opts)) every) every)
         visible (if (:all opts) rows (remove :settled? rows))]
     (when-not (emit-data opts
-                         (mapv listing-row visible))
+                         (mapv #(listing-row blocked-by-of %) visible))
       (doseq [{:keys [id current title describe settled? links error]} visible]
         (println (tint "2" (sid id))
                  (if error
@@ -453,10 +464,9 @@
         ;; the warm derivation cache (ADR 0052); a ticket that cannot
         ;; derive is named on stderr and left off the board, as
         ;; all-ticket-ctx does for the other whole-store lenses
-        rows (for [{:keys [id error] :as row} (:rows (dc/warm-records s t))
-                   :let [_ (when error
-                             (binding [*out* *err*]
-                               (println (str "skipping " (sid id) ": " error))))]
+        rows (for [{:keys [id] :as row} (:rows (dc/warm-records s t))
+                   :let [error (dc/unexplained row)
+                         _ (when error (skipping! id error))]
                    :when (not error)]
                (update row :facts #(sort-by (comp pr-str key) %)))
         chip (fn [{:keys [settled? parked?]}]

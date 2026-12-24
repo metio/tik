@@ -517,18 +517,27 @@
 (defn- derived
   "The answer to a derived read: the EDN text the CLI prints for the
   lens `lens` run with `argv`, the receipts of the tickets `ids-of` names
-  in the lens's data, and the digest of the trust inputs. A lens that
-  ends through exit is answered 400 with what it printed on stderr."
+  in the lens's data, the digest of the trust inputs, and under
+  `skipped` the tickets the lens left out, each with its reason. A lens
+  that ends through exit is answered 400 with what it printed on stderr."
   [s lens argv ids-of]
   (let [err (java.io.StringWriter.)
-        text (try (binding [*err* err] (with-out-str (lens argv)))
+        skipped (atom [])
+        text (try (binding [*err* err
+                            core/*skipped* skipped]
+                    (with-out-str (lens argv)))
                   (catch clojure.lang.ExceptionInfo e
                     (if (= :tik/exit (:reason (ex-data e))) ::exited (throw e))))]
     (if (= ::exited text)
       (refusal 400 "read/refused" (str/trim (str err)))
-      (answer 200 {"edn" text
-                   "receipts" (receipts s (ids-of (edn/read-string {:default (fn [_ v] v)} text)))
-                   "trust" (wire/trust-digest (trust-inputs s))}))))
+      (answer 200 (cond-> {"edn" text
+                           "receipts" (receipts s (ids-of (edn/read-string {:default (fn [_ v] v)} text)))
+                           "trust" (wire/trust-digest (trust-inputs s))}
+                    ;; the client sees no stderr of this process, so the
+                    ;; tickets a listing left out travel with the answer
+                    (seq @skipped)
+                    (assoc "skipped" (vec (for [{:keys [id message]} (sort-by (comp str :id) @skipped)]
+                                            {"ticket" (str id) "error" message}))))))))
 
 (defn- one-ticket [s lens prefix extra-opts]
   (if-let [id (core/resolve-id-soft s prefix)]

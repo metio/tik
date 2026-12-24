@@ -137,6 +137,21 @@
     (is (= {open [:verifier]} (rows "tickets?where=waits-on%3D%3Averifier")))
     (is (= [[]] (distinct (vals (dissoc (rows "tickets") open)))) "a :track ticket waits on nobody")))
 
+(deftest a-served-listing-names-the-tickets-it-left-out
+  (let [srv (server)
+        [a b _] (:tickets srv)
+        real core/ticket-ctx
+        listing #(:body (ask srv "alice" "tickets?where=stage%3D%3Aopen"))]
+    (is (not (contains? (listing) "skipped")) "nothing left out, no field")
+    (dc/clear!)
+    (with-redefs [core/ticket-ctx (fn [s id & more]
+                                    (if (#{a b} id) (throw (ex-info "cannot read" {})) (apply real s id more)))]
+      (let [{:strs [edn skipped]} (listing)]
+        (is (= (sort-by #(get % "ticket") [{"ticket" (str a) "error" "cannot read"}
+                                         {"ticket" (str b) "error" "cannot read"}])
+               skipped))
+        (is (not-any? #{a b} (map :id (edn/read-string {:default (fn [_ v] v)} edn))))))))
+
 (deftest a-receipt-names-the-heads-and-definition-it-derived-from
   (let [srv (server)
         s (fstore/file-store (:root srv))

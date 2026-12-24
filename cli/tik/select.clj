@@ -15,6 +15,10 @@
     waits-on=seb                  a current stage :waits-on a role
                                   seb is a member of
     waits-on=:supervisor          …a stage that waits on that role
+    acts-next=:verifier           a step of the ticket's acts-next
+                                  answer names that role, declared or
+                                  derived
+    acts-next=vera                …names a role vera is a member of
     process=change                the ticket was minted against the
                                   process `change`
     disputed | conflicted         some fact is disputed / conflicted
@@ -36,6 +40,8 @@
      :facts        {fact-path value}      ; effective values
      :actors       #{actor-strings}
      :waits-on     [{:stage :role :members #{actor-strings}}]
+     :acts-next    {:kind kw :steps [{:stage :roles [kw] :vacant [kw] :anyone? bool}]}
+     :roles        {role-keyword {:members [actor-strings]}}
      :derived-from #{hash-strings}
      :process      process-keyword        ; the name the ticket pins
      :haystack     \"lowercased searchable text\"
@@ -96,6 +102,20 @@
                        :else
                        (fn [row] (boolean (some #(contains? (:members %) v)
                                                 (:waits-on row)))))
+          ;; a step open to anyone matches neither form: it would
+          ;; match every actor on most tickets, and the row shows it
+          "acts-next" (cond
+                        (str/blank? v) (bad!)
+                        (str/starts-with? v ":")
+                        (let [want (keyword (subs v 1))]
+                          (fn [row] (boolean (some #(some #{want} (:roles %))
+                                                   (:steps (:acts-next row))))))
+                        :else
+                        (fn [row]
+                          (let [member? (fn [role]
+                                          (some #{v} (get-in row [:roles role :members])))]
+                            (boolean (some #(some member? (:roles %))
+                                           (:steps (:acts-next row)))))))
           "derived-from" (fn [row] (contains? (:derived-from row) v))
           ;; the process name lives in the create event, not in a fact,
           ;; so no fact: term can select by it

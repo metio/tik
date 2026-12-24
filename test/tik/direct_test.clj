@@ -15,6 +15,7 @@
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.context :as context]
+            [tik.derivation-cache :as dc]
             [tik.direct :as direct]
             [tik.harness :as h]
             [tik.serve :as serve]
@@ -165,6 +166,20 @@
         (is (= 1 (:exit (apply tik argv))) (str argv))))
     (testing "nothing of the store lies under the state home afterwards"
       (is (empty? (files-under (io/file state "tik")))))))
+
+(deftest a-listing-names-on-stderr-the-tickets-the-server-left-out
+  (let [srv (server)
+        t (:ticket srv)
+        {:keys [tik]} (host srv "alice")
+        real core/ticket-ctx]
+    (is (not (str/includes? (:err (tik "ls" "--where" "stage=:received")) "skipping")))
+    (dc/clear!)
+    (with-redefs [core/ticket-ctx (fn [s id & more]
+                                    (if (= t id) (throw (ex-info "cannot read" {})) (apply real s id more)))]
+      (let [r (tik "ls" "--edn" "--where" "stage=:received")]
+        (is (zero? (:exit r)) (:err r))
+        (is (= [] (edn/read-string (:out r))))
+        (is (str/includes? (:err r) (str "skipping " (subs (str t) 0 8) ": cannot read")))))))
 
 (deftest a-gated-write-the-frontier-does-not-admit-is-refused-with-exit-3
   (let [srv (server)
