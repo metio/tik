@@ -36,8 +36,10 @@
 
   A record also carries every field a tik.select predicate reads
   (`selector-only-keys`, beside :facts, :process and :current), so a
-  server answers any selector from it. The sidecar names behind
-  :unsigned? are part of the event set's token."
+  server answers any selector from it, and under :lens what the
+  single-ticket lenses print beyond the board's fields (`lens-fields`),
+  so a server answers status and explain from it. The sidecar names
+  behind :unsigned? are part of the event set's token."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
@@ -189,7 +191,8 @@
       (when (.isFile f) (stat f)))))
 
 (defn- load-definition
-  "The pinned definition of ticket state `ticket-state`, parsed once per
+  "The pinned definition of ticket state `ticket-state`, of which it reads
+  :process-hash and, without an archived pin, :process. Parsed once per
   archived file and stamp; a ticket without an archived pin falls back to
   core/load-pinned-process unmemoized."
   [rk ticket-state]
@@ -206,9 +209,33 @@
             proc))))))
 
 (def selector-only-keys
-  "The keys of a record that only a selector reads (tik.select): no board
-  or data body renders them."
-  #{:haystack :actors :waits-on :derived-from :disputed? :conflicted? :unsigned?})
+  "The keys of a record no board or data body renders: the ones only a
+  selector reads (tik.select), and :lens, which only the single-ticket
+  lenses read."
+  #{:haystack :actors :waits-on :derived-from :disputed? :conflicted? :unsigned? :lens})
+
+(defn lens-fields
+  "What tik status and tik explain print about a ticket beyond the fields
+  of a board row, from its folded `state`, its pinned `process` and the
+  events the store does not credit:
+
+    :version     the version of the pinned definition
+    :facts       {path {:status :value :by :note}} for every path the
+                 fold holds, whatever its status, in the fold's order;
+                 links and the title override are left out, since each
+                 has a field of its own
+    :uncredited  the uncredited events with their reasons, [] when
+                 every event is credited
+
+  The one definition of them: the lens that folds a ticket itself and the
+  warm record a server answers from both take them from here, so both
+  print the same."
+  [state process uncredited]
+  {:version (or (:process/version process) (:process-version state))
+   :facts (into {} (for [[path _] (:facts state)
+                         :when (not (or (= :link (first path)) (= [:title] path)))]
+                     [path (select-keys (red/fact-status state path) [:status :value :by :note])]))
+   :uncredited (or uncredited [])})
 
 (defn- derive-record
   "The full derived record of ticket `id` at `t`: what the board and the
@@ -217,7 +244,7 @@
   tik.verify/registry-tickets counts a create event whether or not the
   fold keeps it."
   [s t id ctx-opts]
-  (let [{:keys [events log state process roles heads missing-parents credit-registry?] :as ctx}
+  (let [{:keys [events log state process roles heads missing-parents credit-registry? uncredited] :as ctx}
         (core/ticket-ctx s id ctx-opts)
         reached (stage/effective-reached process events t roles)
         current (stage/current-stages process reached)
@@ -244,6 +271,7 @@
                         :links (vec (core/link-facts state))
                         :heads (vec (sort (map str heads)))
                         :registry? (boolean (some verify/identity-registry-create? log))
+                        :lens (lens-fields state process uncredited)
                         :last-event-ms (reduce (fn [acc e] (max acc (inst-ms (:event/at e)))) 0 events)})
                (seq missing-parents) (assoc :missing-parents missing-parents))
      :until (core/horizon process events t)
@@ -316,17 +344,16 @@
   tickets spawns tens of tasks rather than one per ticket."
   64)
 
-(defn- pass
-  "What one pass over a store's tickets shares: the store's key in
-  `state`, its tickets directory (nil when it keeps none), its salt, a
-  delay of the ticket-ctx options (the definition memo and the role
-  register, read only when a record has to be derived; a register that
-  refuses to read is left for each ticket to report, as ticket-ctx
-  would), and the definition stamps, read once per definition."
+(defn- probe-pass
+  "What the probes and derivations of one pass over a store's tickets
+  share: the store's key in `state`, its tickets directory (nil when it
+  keeps none), its salt, a delay of the ticket-ctx options (the
+  definition memo and the role register, read only when a record has to
+  be derived; a register that refuses to read is left for each ticket to
+  report, as ticket-ctx would), and the definition stamps, read once per
+  definition. It answers for warm entries as it stands; a derivation
+  needs the delegations read afresh first (`pass`)."
   []
-  ;; a delegation lives on the identity registry, which no salt file
-  ;; stamps, so every pass reads the delegations afresh when it needs them
-  (credit/refresh-delegations!)
   (let [rk (root-key)
         stamps (atom {})]
     {:rk rk
@@ -340,6 +367,14 @@
                  (if (contains? @stamps hash)
                    (get @stamps hash)
                    (get (swap! stamps assoc hash (definition-stamp hash)) hash)))}))
+
+(defn- pass
+  "`probe-pass` for a pass that may derive: a delegation lives on the
+  identity registry, which no salt file stamps, so the delegations are
+  read afresh before the salt is taken and before any record is derived."
+  []
+  (credit/refresh-delegations!)
+  (probe-pass))
 
 (defn record
   "The derived record of ticket `id` of store `s` at `t`, from the warm
@@ -392,6 +427,51 @@
       (or (get @scope rk)
           (get (swap! scope #(if (contains? % rk) % (assoc % rk (records s t)))) rk)))
     (records s t)))
+
+(defn- scoped
+  "The value under `k` in the request scope `scope`, computed by `f` when
+  the scope holds none; every later reader of the request gets the value
+  the first one stored."
+  [scope k f]
+  (let [held (get @scope k ::none)]
+    (if (= ::none held)
+      (let [v (f)]
+        (get (swap! scope #(if (contains? % k) % (assoc % k v))) k))
+      held)))
+
+(defn record-of
+  "The derived record of ticket `id` of store `s` at `t`, for a lens that
+  shows a few tickets rather than the store. It never waits for the pass
+  a starting server runs, and looks at no other ticket.
+
+  Inside a request scope the record is kept for the rest of the request,
+  so every part of one answer reads the same record; a request that
+  already holds the records of the whole store (`warm-records`) answers
+  from those. The store's salt is computed once per request. A warm
+  entry that no longer answers for the ticket's events, the salt, its
+  definition or `t` is derived again before it is answered, after the
+  delegations were read afresh, once per request. Outside a request
+  scope it is `record`."
+  [s t id]
+  (if-let [scope *warm*]
+    (let [rk (root-key)]
+      (scoped scope [rk :record id]
+              (fn []
+                (if-let [all (get @scope rk)]
+                  (get (scoped scope [rk :by-id] #(into {} (map (juxt :id identity)) (:rows all))) id)
+                  (let [p (scoped scope [rk :pass] probe-pass)
+                        {:keys [hit miss]} (probe s t id p)]
+                    (first (or hit
+                               (do (scoped scope [rk :delegations]
+                                           #(do (credit/refresh-delegations!) true))
+                                   (derive-entry s t id miss p)))))))))
+    (record s t id)))
+
+(defn definition-of
+  "The pinned definition a derived `record` was derived under, parsed
+  once per archived file and stamp."
+  [record]
+  (load-definition (root-key) (select-keys record [:process-hash :process])))
 
 (defn warm-in-background!
   "Derive every ticket of the bound store on another thread, so the first

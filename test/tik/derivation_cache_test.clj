@@ -518,6 +518,19 @@
     (is (= #{} (set (filter (conj dc/selector-only-keys :registry?) (keys (first rows)))))
         "what only a selector or the trust scan reads stays inside")))
 
+(deftest the-data-bodies-leave-out-what-only-the-single-ticket-lenses-read
+  (let [{:keys [root id]} (timed-store!)
+        record (in-store root #(dc/record % (Instant/now) (parse-uuid id)))]
+    (is (= {:version 1 :facts {} :uncredited []} (:lens record)) "the record holds it")
+    (doseq [uri ["/board.edn" "/tickets.edn"]
+            :let [body (body-str (get! root uri {}))]]
+      (testing uri
+        (is (not (str/includes? body ":lens")))
+        (is (not (str/includes? body ":uncredited")))))
+    (testing "the body of /board.edn is the record without those keys, byte for byte"
+      (is (= (str (pr-str [(apply dissoc record :registry? dc/selector-only-keys)]) "\n")
+             (body-str (get! root "/board.edn" {})))))))
+
 (deftest a-large-answer-is-gzipped-for-a-client-that-accepts-it
   (let [{:keys [root]} (timed-store!)]
     (dotimes [i 40] (new-ticket! root "timed" "--title" (str "ticket number " i) "--actor" "ana"))
