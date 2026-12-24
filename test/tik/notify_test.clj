@@ -116,8 +116,8 @@
 
 ;; ------------------------------------------------------------ advance and the cursor
 
-(defn- obs [fp current events & {:keys [verified? why] :or {verified? true}}]
-  {:fp fp :current current :title "t" :verified? verified? :why why
+(defn- obs [fp current events & {:keys [verified? why waiting?] :or {verified? true}}]
+  {:fp fp :current current :title "t" :verified? verified? :why why :waiting? waiting?
    :events (mapv (fn [[id actor]] {:id id :actor actor}) events)})
 
 (deftest a_baseline_records_and_reports_nothing
@@ -136,6 +136,15 @@
 (deftest a_new_ticket_moves_from_no_stage
   (is (= [{:ticket "t2" :title "t" :from #{} :to #{:open} :actor "seb"}]
          (:diffs (n/advance {} {"t2" (obs "f" #{:open} [["e1" "seb"]])} false)))))
+
+(deftest an_unverified_observation_that_waits_keeps_waiting_in_its_refusal
+  (let [cursor {"t1" {:fp "f1" :events ["e1"] :current #{:open}}}
+        r (n/advance cursor {"t1" (obs "f2" #{:done} [["e1" "seb"] ["e2" "seb"]]
+                                       :verified? false :waiting? true :why "w")}
+                     false)]
+    (is (empty? (:diffs r)))
+    (is (= [{:ticket "t1" :why "w" :waiting? true}] (:refused r)))
+    (is (= {:fp "f2" :events ["e1"] :current #{:open}} (get-in r [:cursor "t1"])))))
 
 (deftest an_unverified_change_sends_nothing_and_keeps_the_last_verified_stages
   (let [cursor {"t1" {:fp "f1" :events ["e1"] :current #{:open}}}

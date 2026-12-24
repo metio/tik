@@ -182,7 +182,9 @@
   refusal naming why; its entry keeps the last verified stages, facts and
   events and records the new fingerprint, so the same unverified bytes
   are not judged again on every poll and the next verified change diffs
-  against stages and facts that were verified.
+  against stages and facts that were verified. An unverified observation
+  with :waiting? (a write whose signature has not landed yet) carries
+  :waiting? true into its refusal.
 
   An entry without :facts comes from a cursor written before facts were
   tracked: its first verified change records the facts and names none, so
@@ -193,7 +195,7 @@
   not announce every ticket in the store."
   [cursor observations baseline?]
   (reduce
-   (fn [acc [id {:keys [fp events current title facts verified? why]}]]
+   (fn [acc [id {:keys [fp events current title facts verified? why waiting?]}]]
      (let [prev (get cursor id)
            facts (or facts {})]
        (if verified?
@@ -210,7 +212,8 @@
                           (assoc diff :actor (trigger-actor (:events prev) events)))))
          (-> acc
              (assoc-in [:cursor id] (assoc (or prev {:events [] :current #{} :facts {}}) :fp fp))
-             (update :refused conj {:ticket id :why (or why "verification failed")})))))
+             (update :refused conj (cond-> {:ticket id :why (or why "verification failed")}
+                                      waiting? (assoc :waiting? true)))))))
    {:cursor (or cursor {}) :diffs [] :refused []}
    (sort-by (comp str key) observations)))
 

@@ -97,6 +97,24 @@
                                  (catch Exception _ (pr-str [status value])))]]
              [(n/fact-path-name path) (subs (canonical/sha256-hex text) 0 16)])))
 
+(defn- signature-pending
+  "The reason a ticket that could not derive is waiting for a signature,
+  or nil when its refusal stands: the ticket is new to the cursor (its
+  create is not among the `seen` event ids) and its create event is
+  uncredited only because neither a composite `.csig.` nor an SSHSIG
+  `.sig.` sidecar names it yet, the state of a write that appended the
+  event and has not put its signature. A create the cursor already saw
+  verified, one with a sidecar that does not credit, and one with only a
+  legacy `.sig.` that will never gain a composite one are refused."
+  [s id seen ^Exception e]
+  (let [{:keys [reason uncredited]} (ex-data e)
+        create (first (filter #(= :ticket/create (:type %)) uncredited))]
+    (when (and (= :credit/create-uncredited reason)
+               (= :credit/unsigned (:reason create))
+               (not (contains? (set seen) (str (:event create))))
+               (not (contains? (core/signed-event-ids s id) (str (:event create)))))
+      (ex-message e))))
+
 (defn observe
   "One ticket's observation for tik.notify/advance, plus its selector row
   under :row for routing. Derivation reads the signed log afresh; nothing
@@ -112,7 +130,9 @@
        :facts (fact-digests (:state ctx))
        :verified? ok? :why why :row row})
     (catch Exception e
-      {:fp fp :verified? false :why (str "cannot derive: " (ex-message e))})))
+      (if-let [why (signature-pending s id seen e)]
+        {:fp fp :verified? false :waiting? true :why why}
+        {:fp fp :verified? false :why (str "cannot derive: " (ex-message e))}))))
 
 ;; ------------------------------------------------------------ cursor
 
@@ -217,8 +237,8 @@
                                [id (observe s id (get fps id) (get-in cursor [id :events]) t)]))
                 {:keys [cursor diffs refused]} (n/advance cursor obs baseline?)
                 now-ms (.toEpochMilli ^java.time.Instant t)]
-            (doseq [{:keys [ticket why]} refused]
-              (log store-name ticket "sends nothing:" why))
+            (doseq [{:keys [ticket why waiting?]} refused]
+              (log store-name ticket (if waiting? "waits for a signature:" "sends nothing:") why))
             (swap! st (fn [m]
                         (as-> m m
                           (assoc-in m [:cursors store-name] cursor)

@@ -94,13 +94,108 @@
       (is (= ["open"] (:from (last @got))))
       (is (= 2 (count @got))))))
 
+(defn- csig-names
+  "The names of the composite signature sidecars of ticket `id`."
+  [root id]
+  (into #{} (comp (map #(.getName ^java.io.File %)) (filter #(str/includes? % ".csig.")))
+        (.listFiles (h/events-dir root id))))
+
+(defn- move-sidecars!
+  "Move the files `names` of ticket `id`'s event directory to `to`, a
+  directory, and return a function that moves them back: a signature
+  that lands after its event."
+  [root id names ^java.io.File to]
+  (let [dir (h/events-dir root id)]
+    (doseq [n names]
+      (Files/move (.toPath (io/file dir n)) (.toPath (io/file to n))
+                  (make-array java.nio.file.CopyOption 0)))
+    (fn []
+      (doseq [n names]
+        (Files/move (.toPath (io/file to n)) (.toPath (io/file dir n))
+                    (make-array java.nio.file.CopyOption 0))))))
+
+(defn- aside-dir! []
+  (.toFile (Files/createTempDirectory "tik-aside" (make-array java.nio.file.attribute.FileAttribute 0))))
+
+(deftest a_signature_landing_a_poll_late_on_an_existing_ticket_yields_one_hint
+  (let [s (signed-store!)
+        [got sink] (fake-sink)
+        st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
+        c (assoc cfg :stores {"s" (str (:root s))})]
+    (quiet-tick! st c (at 0))
+    (let [id (new-ticket! s "late signature")]
+      (quiet-tick! st c (at 100))
+      (quiet-tick! st c (at 1200))
+      (reset! got [])
+      (let [before (csig-names (:root s) id)
+            _ (tik! s "set" id "outcome=\"shipped it\"")
+            back! (move-sidecars! (:root s) id (remove before (csig-names (:root s) id)) (aside-dir!))
+            err (str (quiet-tick! st c (at 1300)) (quiet-tick! st c (at 2400)))]
+        (is (not (str/includes? err id)) err)
+        (is (empty? @got) "the unsigned event is not credited, so nothing moved")
+        (back!)
+        (let [err (str (quiet-tick! st c (at 2500)) (quiet-tick! st c (at 3600)))]
+          (is (not (str/includes? err id)) err))
+        (is (= [{:store "s" :ticket id :title "late signature" :from ["open"] :to ["done"] :actor "seb"}]
+               @got))))))
+
+(deftest a_new_ticket_whose_signature_lands_a_poll_late_waits_then_yields_one_hint
+  (let [s (signed-store!)
+        [got sink] (fake-sink)
+        st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
+        c (assoc cfg :stores {"s" (str (:root s))})]
+    (quiet-tick! st c (at 0))
+    (let [id (new-ticket! s "signed late")
+          back! (move-sidecars! (:root s) id (csig-names (:root s) id) (aside-dir!))
+          err (quiet-tick! st c (at 100))]
+      (is (str/includes? err id) err)
+      (is (str/includes? err "waits for a signature") err)
+      (is (not (str/includes? err "sends nothing")) err)
+      (is (not (str/includes? err "cannot derive")) err)
+      (quiet-tick! st c (at 1200))
+      (is (empty? @got))
+      (back!)
+      (let [err (str (quiet-tick! st c (at 1300)) (quiet-tick! st c (at 2400)))]
+        (is (not (str/includes? err id)) err))
+      (is (= [{:store "s" :ticket id :title "signed late" :from [] :to ["open"] :actor "seb"}]
+             @got)))))
+
+(deftest a_create_that_cannot_gain_its_signature_sends_nothing
+  (let [s (signed-store!)
+        [got sink] (fake-sink)
+        st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
+        c (assoc cfg :stores {"s" (str (:root s))})]
+    (quiet-tick! st c (at 0))
+    (testing "a ticket already announced whose create loses its signature"
+      (let [id (new-ticket! s "announced")]
+        (quiet-tick! st c (at 100))
+        (quiet-tick! st c (at 1200))
+        (is (= 1 (count @got)))
+        (move-sidecars! (:root s) id (csig-names (:root s) id) (aside-dir!))
+        (let [err (quiet-tick! st c (at 1300))]
+          (is (str/includes? err id) err)
+          (is (str/includes? err "sends nothing") err)
+          (is (not (str/includes? err "waits for a signature")) err))))
+    (testing "a new create that carries only a legacy signature"
+      (let [id (new-ticket! s "legacy only")
+            names (csig-names (:root s) id)
+            create (first (str/split (first names) #"\.csig\." 2))
+            _ (move-sidecars! (:root s) id names (aside-dir!))
+            _ (spit (io/file (h/events-dir (:root s) id) (str create ".sig.seb")) "legacy")
+            err (quiet-tick! st c (at 1400))]
+        (is (str/includes? err id) err)
+        (is (str/includes? err "sends nothing") err)
+        (is (not (str/includes? err "waits for a signature")) err)))
+    (quiet-tick! st c (at 5000))
+    (is (= 1 (count @got)) "neither ticket sends a hint")))
+
 (deftest a_failed_verification_sends_nothing_and_says_why
   (let [s (signed-store!)
         [got sink] (fake-sink)
         st (with-sink (notifier/new-state {}) [["a" "s" "" sink]])
         c (assoc cfg :stores {"s" (str (:root s))})]
     (quiet-tick! st c (at 0))
-    (testing "an unsigned event"
+    (testing "an unsigned create waits and sends nothing"
       (let [id (new-ticket! s "nobody vouches")
             _ (doseq [^java.io.File f (.listFiles (h/events-dir (:root s) id))
                       :when (str/includes? (.getName f) ".csig.")]
@@ -111,7 +206,11 @@
         (is (str/includes? err id))
         ;; derivation credits the unsigned create nothing, so the ticket
         ;; cannot derive before verification is reached
-        (is (str/includes? err "carries no composite signature") err)))
+        (is (str/includes? err "carries no composite signature") err)
+        ;; at one poll a missing signature on a new ticket cannot be told
+        ;; apart from one that is still being written
+        (is (str/includes? err "waits for a signature") err)
+        (is (not (str/includes? err "sends nothing")) err)))
     (testing "a signature that does not verify"
       (let [id (new-ticket! s "forged")
             dir (h/events-dir (:root s) id)
