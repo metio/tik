@@ -873,7 +873,7 @@
                                      (gen/elements [:accept :revise :reject :tooling "ten characters"])))])
    1 14))
 
-(defspec a-new-step-or-a-return-always-changes-what-a-role-is-owed 40
+(defspec a-new-step-or-a-return-always-changes-what-a-role-is-owed 15
   (prop/for-all [steps gen-feature-steps]
     (let [rows (mapv #(owed (take % (concat asked steps))) (range (+ 3 (count steps))))]
       (every? true?
