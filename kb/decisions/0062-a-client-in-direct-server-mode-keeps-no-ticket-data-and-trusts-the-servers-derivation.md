@@ -166,7 +166,7 @@ The table names the endpoint each verb uses below `/s/<store>/v1/`.
 
 What the server must add:
 
-- **Derived reads** (`tickets`, `next`, `status`, `explain`, `log`,
+- **Derived reads** (`tickets`, `next`, `waiting`, `status`, `explain`, `log`,
   `actions`, `unsigned`). They render the same functions the CLI runs
   today, from the warm derivation cache of ADR 0052, behind the
   assertion. The board routes `/tickets.edn` and `/explain/<id>.edn` of

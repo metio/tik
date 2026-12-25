@@ -809,7 +809,7 @@
 (deftest an-answer-that-gives-a-waiting-role-a-step-changes-what-it-is-owed
   (doseq [[what role steps answer]
           [["the maintainer answers at idea-revise-requested" :architect
-            (concat asked revise to-maintainer) ["seb" [:objection :maintainer :why] "the answer, long enough"]]
+            (concat [["claude" [:intent] "ten characters"]] (rest asked) revise to-maintainer) ["seb" [:objection :maintainer :why] "the answer, long enough"]]
            ["the maintainer answers at plan-change" :architect
             (concat planned to-architect to-maintainer) ["seb" [:objection :maintainer :why] "the answer, long enough"]]
            ["the architect answers at tooling-approval-due" :verifier

@@ -168,7 +168,10 @@
     (fn [{:keys [root stop] :as srv}]
       (wf/mint! root "one")
       (let [known (str "known=" (:digest (:data (wf/waiting srv "verifier"))))
-            r (future (try (wf/waiting srv "verifier" known "wait=20") (catch Exception _ :cut)))]
+            r (future (try (wf/waiting srv "verifier" known "wait=3") (catch Exception _ :cut)))]
         (Thread/sleep 400)
-        (is (> 21000 (first (wf/timed stop))))
-        (is (some? (deref r 25000 nil)))))))
+        (is (> 4000 (first (wf/timed stop))) "at most the wait longer than without it")
+        (is (some? (deref r 5000 nil)))
+        ;; the handler outlives its connection and looks until its wait
+        ;; ends, which another test must not count
+        (Thread/sleep 3000)))))

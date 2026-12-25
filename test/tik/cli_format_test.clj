@@ -10,7 +10,8 @@
   usage text is FORCED into a taxonomy — machine-output (must emit valid
   JSON under --format json) or human-only — so a new or forgotten command
   cannot slip past."
-  (:require [clojure.set :as set]
+  (:require [clojure.java.io :as io]
+            [clojure.set :as set]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [tik.cli]
@@ -75,6 +76,7 @@
         id (random-uuid)
         t (Instant/parse "2026-01-01T00:00:00Z")
         parse-json (requiring-resolve 'cheshire.core/parse-string)]
+    (spit (io/file root "roles.edn") (pr-str {:maintainer {:members ["seb"]}}))
     (h/seed-ticket! store {:ticket id :at t :title "json fodder"})
     (h/sign-event! store (store/append! store (event/assert-fact
                                                {:ticket id :actor "seb" :at (.plusSeconds t 1)
