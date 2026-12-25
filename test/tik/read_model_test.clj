@@ -154,9 +154,12 @@
 (deftest unchanged-trust-inputs-are-read-once-on-a-sqlite-store
   (reads-unchanged-trust-inputs-once (on-sqlite (server))))
 
-(deftest a-key-removed-from-actors-is-refused-at-the-next-request
-  (let [srv (server)
-        f (io/file (:root srv) "actors")
+(defn- refuses-a-removed-key-at-the-next-request
+  "The assertions that server `srv` refuses alice at the first request
+  after her key left `actors`, with the size and modification time of the
+  file kept."
+  [srv]
+  (let [f (io/file (:root srv) "actors")
         without-alice (fn [text]
                         (str/join (for [line (str/split-lines text)]
                                     (str (if (str/starts-with? line "alice ")
@@ -176,6 +179,12 @@
            (is (= kept (stat)))
            (is (= 401 (:status (ask srv "alice" "heads"))))
            (is (= 200 (:status (ask srv "srv" "heads"))) "the key that stayed still proves its actor")))))))
+
+(deftest a-key-removed-from-actors-is-refused-at-the-next-request
+  (refuses-a-removed-key-at-the-next-request (server)))
+
+(deftest a-key-removed-from-actors-is-refused-at-the-next-request-on-a-sqlite-store
+  (refuses-a-removed-key-at-the-next-request (on-sqlite (server))))
 
 (deftest every-trust-input-changes-the-trust-digest
   (let [srv (server)
