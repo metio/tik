@@ -35,7 +35,8 @@
     GET  v1/status/<id>           tik status <id> --edn
     GET  v1/explain/<id>?actor=   tik explain <id> --edn [--actor a]
     GET  v1/log/<id>              tik log <id> --edn
-    GET  v1/tickets?where=&all=   tik ls --edn [--where s] [--all]
+    GET  v1/tickets?where=&all=   tik ls --edn [--where s] [--all], and
+                                  under skipped the tickets it left out
     GET  v1/next?all=             tik next --edn --actor <the proven actor>
     GET  v1/next?waiting=self     the tickets that may wait on the proven
          &paths=&filters=         actor alone, for tik review: paths are the
@@ -518,17 +519,25 @@
   "The answer to a derived read: the EDN text the CLI prints for the
   lens `lens` run with `argv`, the receipts of the tickets `ids-of` names
   in the lens's data, and the digest of the trust inputs. A lens that
-  ends through exit is answered 400 with what it printed on stderr."
-  [s lens argv ids-of]
+  ends through exit is answered 400 with what it printed on stderr. Given
+  the atom `skipped`, the answer names under `skipped` the tickets the
+  lens left out, each with its reason: the client sees no stderr of this
+  process."
+  [s lens argv ids-of & [skipped]]
   (let [err (java.io.StringWriter.)
-        text (try (binding [*err* err] (with-out-str (lens argv)))
+        text (try (binding [*err* err
+                            core/*skipped* skipped]
+                    (with-out-str (lens argv)))
                   (catch clojure.lang.ExceptionInfo e
                     (if (= :tik/exit (:reason (ex-data e))) ::exited (throw e))))]
     (if (= ::exited text)
       (refusal 400 "read/refused" (str/trim (str err)))
-      (answer 200 {"edn" text
-                   "receipts" (receipts s (ids-of (edn/read-string {:default (fn [_ v] v)} text)))
-                   "trust" (wire/trust-digest (trust-inputs s))}))))
+      (answer 200 (cond-> {"edn" text
+                           "receipts" (receipts s (ids-of (edn/read-string {:default (fn [_ v] v)} text)))
+                           "trust" (wire/trust-digest (trust-inputs s))}
+                    skipped
+                    (assoc "skipped" (vec (for [{:keys [id message]} (sort-by (comp str :id) @skipped)]
+                                            {"ticket" (str id) "reason" message}))))))))
 
 (defn- one-ticket [s lens prefix extra-opts]
   (if-let [id (core/resolve-id-soft s prefix)]
@@ -592,12 +601,13 @@
       (= path "tickets")
       (derived s query/cmd-ls {:opts (cond-> {:edn true :all (= "true" (query-param request "all"))}
                                        (query-param request "where") (assoc :where (query-param request "where")))}
-               #(keep :id %))
+               #(keep :id %)
+               (atom []))
       (and (= path "next") (= "self" (query-param request "waiting")))
       (waiting-on-self s actor request)
       (= path "next")
       (derived s inspect/cmd-next {:opts {:edn true :actor actor :all (= "true" (query-param request "all"))}}
-               (fn [_] (map :id (remove :error (:rows (dc/warm-records s (core/now))))))))))
+               (fn [_] (map :id (remove dc/unexplained (:rows (dc/warm-records s (core/now))))))))))
 
 (defn- route [s actor l {:keys [request-method uri] :as request}]
   (let [path (subs uri (count "/v1/"))]

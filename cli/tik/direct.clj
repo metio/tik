@@ -182,6 +182,12 @@
   [c path msg]
   (let [text (get msg "edn")]
     (when-not (string? text) (unavailable! c (str "it answered " path " with no derivation")))
+    ;; what the server left out of the listing, as a one-shot command
+    ;; names it on its own stderr
+    (binding [*out* *err*]
+      (doseq [{:strs [ticket reason]} (get msg "skipped")
+              :when (string? ticket)]
+        (println (str "skipping " (sid ticket) ": " reason))))
     {:data (try (read-edn text) (catch Exception _ (unavailable! c (str "it answered " path " with unreadable EDN"))))
      :receipts (get msg "receipts")}))
 

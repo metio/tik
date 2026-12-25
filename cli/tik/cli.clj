@@ -120,6 +120,7 @@
   A SELECTOR is space-separated terms, all ANDed, each optionally `not`:
     stage=:blocked   fact:severity   fact:severity=:high   actor=seb
     disputed   conflicted   unsigned   derived-from=<hash>   ~text   (bare word)
+    acts-next=:role   acts-next=seb   (who may sign a ticket's next step)
     e.g.  stage=:blocked and fact:severity=:high and not disputed
 
   Machine output — any lens: --edn (short for --format edn) | --format json | human

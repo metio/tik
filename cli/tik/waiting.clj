@@ -7,6 +7,7 @@
   look and signs nothing, so what both need lives here, apart from the
   signer."
   (:require [clojure.string :as str]
+            [tik.derivation-cache :as dc]
             [tik.inspect :as inspect]))
 
 (def settable
@@ -89,8 +90,8 @@
         blocked-by (inspect/warm-blocked-by rows)
         text #(when (or (ident? %) (string? %)) (name %))]
     (vec (sort-by (comp str :id)
-                  (for [{:keys [id heads error settled? missing-parents process-id] :as row} rows
-                        :when (not (or error settled? (seq missing-parents)))
+                  (for [{:keys [id heads settled? missing-parents process-id] :as row} rows
+                        :when (not (or (dc/unexplained row) settled? (seq missing-parents)))
                         :when (and (wanted? {:process (text process-id) :id (str id) :heads (set heads)})
                                    (may-plan? row who paths)
                                    (empty? (blocked-by row)))]

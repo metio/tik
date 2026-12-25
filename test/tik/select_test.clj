@@ -94,3 +94,18 @@
     (is (not (match? "waits-on=claude" {})) "a row that waits on nobody")
     (is (match? "not waits-on=seb" r))
     (is (thrown? clojure.lang.ExceptionInfo (select/compile "waits-on=")))))
+
+(deftest acts-next-selects-by-role-or-member
+  (let [r {:acts-next {:kind :derived
+                       :steps [{:stage :planned :roles [:verifier] :vacant [] :anyone? false}
+                               {:stage :noted :roles [] :vacant [] :anyone? true}]}
+           :roles {:verifier {:members ["vera"]} :worker {:members ["wim"]}}}]
+    (is (match? "acts-next=:verifier" r))
+    (is (not (match? "acts-next=:worker" r)))
+    (is (match? "acts-next=vera" r))
+    (is (not (match? "acts-next=wim" r)) "a member of a role no step names")
+    (is (not (match? "acts-next=anyone" r)) "a step open to anyone names no actor")
+    (is (not (match? "acts-next=:verifier" {:acts-next {:kind :settled}})))
+    (is (not (match? "acts-next=vera" {})))
+    (is (match? "not acts-next=:worker" r))
+    (is (thrown? clojure.lang.ExceptionInfo (select/compile "acts-next=")))))

@@ -15,9 +15,11 @@
             [tik.dag :as dag]
             [tik.derivation-cache :as dc]
             [tik.event :as event]
+            [tik.explain :as explain]
             [tik.harness :as h]
             [tik.mcp-auth :as auth]
             [tik.serve :as serve]
+            [tik.stage :as stage]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire]
@@ -136,6 +138,41 @@
     (is (= {open [:verifier] settled []} (select-keys (rows "tickets?all=true") [open settled])))
     (is (= {open [:verifier]} (rows "tickets?where=waits-on%3D%3Averifier")))
     (is (= [[]] (distinct (vals (dissoc (rows "tickets") open)))) "a :track ticket waits on nobody")))
+
+(deftest a-served-listing-names-the-tickets-it-left-out
+  (let [srv (server)
+        [a b _] (:tickets srv)
+        real core/ticket-ctx
+        reach stage/effective-reached
+        listing #(:body (ask srv "alice" "tickets?where=stage%3D%3Aopen"))]
+    (is (= [] (get (listing) "skipped")) "nothing left out")
+    (is (not (contains? (:body (ask srv "alice" "next")) "skipped")) "a field of the listing alone")
+    (dc/clear!)
+    (with-redefs [core/ticket-ctx (fn [s id & more]
+                                    (if (= a id) (throw (ex-info "cannot read" {})) (apply real s id more)))
+                  stage/effective-reached (fn [p events & more]
+                                            (if (= b (:event/ticket (first events)))
+                                              (throw (ex-info "cannot derive" {}))
+                                              (apply reach p events more)))]
+      (let [{:strs [edn skipped]} (listing)]
+        (is (= (sort-by #(get % "ticket") [{"ticket" (str a) "reason" "cannot read"}
+                                           {"ticket" (str b) "reason" "cannot derive"}])
+               skipped))
+        (is (not-any? #{a b} (map :id (edn/read-string {:default (fn [_ v] v)} edn))))))))
+
+(deftest the-inbox-gives-no-receipt-for-a-ticket-it-could-not-explain
+  (let [srv (server)
+        real explain/explain
+        [a] (:tickets srv)
+        receipts #(set (map (fn [r] (get r "ticket")) (get-in (ask srv "alice" "next") [:body "receipts"])))
+        every (receipts)]
+    (is (= (set (map str (:tickets srv))) every))
+    (dc/clear!)
+    (with-redefs [explain/explain (fn [p events & more]
+                                    (if (= a (:event/ticket (first events)))
+                                      (throw (ex-info "boom" {}))
+                                      (apply real p events more)))]
+      (is (= (disj every (str a)) (receipts))))))
 
 (deftest a-receipt-names-the-heads-and-definition-it-derived-from
   (let [srv (server)

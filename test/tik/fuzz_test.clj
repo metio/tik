@@ -397,6 +397,10 @@
    {:sym 'tik.next/contributions :f tik.next/contributions
     :gen (gen/fmap #(into [#uuid "018f2f6e-7c1a-7000-8000-00000000beef"] %)
                    gen-proc-events-now-roles)}
+   {:sym 'tik.next/acts-next :f tik.next/acts-next
+    :gen (gen/let [[process events now roles] gen-proc-events-now-roles
+                   reached gen-settled]
+           [process events now roles reached (red/ticket-state events)])}
    {:sym 'tik.explain/render :f tik.explain/render
     :gen (gen/fmap (fn [reasons]
                      [[{:stage :fuzz :satisfied [] :missing reasons

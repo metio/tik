@@ -4,7 +4,8 @@
   "Who is in a role is store state, not a rule frozen into the pinned
   definition: the register decides, and it decides for tickets that
   already exist."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.cli-core :as cli-core]
@@ -91,7 +92,11 @@
     (run "init")
     (write-process! root)
     (let [id (second (re-find #"([0-9a-f]{8})" (:out (run "new" "approval" "--title" "board"))))
-          approved-on-board? #(boolean (re-find #":approved" (:out (run "ls" "--all" "--edn"))))]
+          ;; a row names :approved as the next step too, so only its
+          ;; current stages say whether the ticket stands there
+          approved-on-board? #(boolean (some (fn [row] (some #{:approved} (:current row)))
+                                             (edn/read-string {:default (fn [_ v] v)}
+                                                              (:out (run "ls" "--all" "--edn")))))]
       (run "set" id "ok=true" "--actor" "ana")
       (is (not (approved-on-board?)) "the first listing caches the row")
       (run "roles" "add" "approver" "ana")
@@ -163,7 +168,8 @@
             explain (str "/explain/" full ".edn")]
         (testing "the intact register"
           (is (= 200 (:status (get* explain))))
-          (is (not (re-find #":approved" (:body (get* "/tickets.edn"))))))
+          (is (not-any? (fn [row] (some #{:approved} (:current row)))
+                        (edn/read-string {:default (fn [_ v] v)} (:body (get* "/tickets.edn"))))))
         (doseq [[how alter!] (dissoc broken-registers "a directory")]
           (testing how
             (alter! roles)
