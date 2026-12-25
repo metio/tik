@@ -277,4 +277,6 @@
   (is (empty? (limits/problems {:address/requests {:per-minute 1 :burst 1} :submit/events 1})))
   (is (seq (limits/problems {:submit/events 0})))
   (is (seq (limits/problems {:actor/bytes {:per-minute 1}})))
+  (is (seq (limits/problems {:actor/held 0})))
+  (is (empty? (limits/problems {:actor/held 2})))
   (is (seq (limits/problems {:unknown 1}))))
