@@ -71,6 +71,41 @@
     (is (= 1 (:exit r)))
     (is (re-find #"probe failed" (str (:out r) (:err r))))))
 
+(deftest stderr_cause_keeps_the_lines_that_name_the_cause
+  (let [cause tik.storeops/stderr-cause
+        noise (str "SLF4J(W): No SLF4J providers were found.\n"
+                   "SLF4J(W): Defaulting to no-operation (NOP) logger implementation\n"
+                   "SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.\n")
+        no-token "feature.sh: no token for the metio notebook in pasejo"]
+    (doseq [[why err expected]
+            [["no stderr" nil nil]
+             ["blank stderr" " \n\n" nil]
+             ["one line" "gh: HTTP 502" "gh: HTTP 502"]
+             ["SLF4J 2.x before the cause" (str noise no-token "\n") no-token]
+             ["SLF4J 1.x before the cause" (str "SLF4J: Failed to load class\n" no-token) no-token]
+             ["nothing but SLF4J" noise nil]
+             ["a cause that mentions SLF4J" "no SLF4J: here" "no SLF4J: here"]
+             ["more lines than are kept" "a\nb\n\nc\nd\ne\n" "c | d | e"]
+             ["CRLF, a lone CR and a tab" "a\r\nb\rc\td\r\n" "a | b | c d"]]]
+      (is (= expected (cause err)) why))
+    (testing "a long line keeps its end"
+      (let [c (cause (str (str/join (repeat 2000 "x")) " the end"))]
+        (is (= 400 (count c)))
+        (is (str/starts-with? c "…x"))
+        (is (str/ends-with? c "x the end"))))
+    (is (= 400 (count (cause (str/join (repeat 400 "x"))))) "the limit itself is not cut")
+    (is (str/starts-with? (cause (str/join (repeat 400 "x"))) "x"))))
+
+(deftest a_failed_probe_is_reported_on_one_line_without_slf4j_noise
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-noise" "repo=widget")
+        _ (.mkdirs (io/file root "widget"))
+        r (in root "probe" id "--command"
+              "echo 'SLF4J(W): No SLF4J providers were found.' >&2; echo no token >&2; exit 1")
+        out (str (:out r) (:err r))]
+    (is (= 1 (:exit r)))
+    (is (re-find #"(?m)probe failed — exited 1 — no token$" out) out)
+    (is (not (str/includes? out "SLF4J")) out)))
+
 (deftest the_sweep_counts_what_it_could_not_probe_rather_than_hiding_it
   ;; Skipping quietly is right for a whole-store sweep — but the summary
   ;; must still distinguish "nothing moved" from "nothing ran".

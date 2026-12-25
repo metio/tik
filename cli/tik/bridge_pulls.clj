@@ -153,15 +153,38 @@
    :no-probe "has a process that declares no probe"})
 
 (defn- read-repo!
-  "The snapshots of one batch, {:snapshots :unresolved}, or nil after
-  reporting why the repository could not be read."
+  "The snapshots of one batch, {:snapshots :unresolved}; {:unreadable
+  message} when GitHub cannot resolve the repository for this token; or
+  nil after reporting why the repository could not be read."
   [post-for {:keys [owner name numbers]} report]
   (try
     (pulls/read-answer numbers ((post-for owner) {:query (pulls/query numbers)
                                                   :variables {:owner owner :name name}}))
     (catch Exception e
-      (report (str owner "/" name) e)
-      nil)))
+      (if (= :pulls/unreadable (:reason (ex-data e)))
+        {:unreadable (ex-message e)}
+        (do (report (str owner "/" name) e)
+            nil)))))
+
+(defn- report-unreadable!
+  "Print one line per repository GitHub cannot resolve, naming how many
+  tickets of `watch` wait on it, and count it as :unreadable. `replies`
+  are the [batch answer] pairs of the sweep's `batches`. When every batch
+  is unreadable that is an error too: a token that sees no repository at
+  all has lost its access."
+  [{:keys [bump report]} watch batches replies]
+  (let [repo-key (juxt (comp pulls/owner-key :owner) :name)
+        waiting (update-vals (group-by repo-key watch) #(count (distinct (map :id %))))
+        unreadable (filter (comp :unreadable second) replies)
+        repos (sort-by key (group-by (comp repo-key first) unreadable))]
+    (doseq [[k [[{:keys [owner name]} {message :unreadable}]]] repos]
+      (bump :unreadable)
+      (println (str "unreadable https://github.com/" owner "/" name ": " message "; "
+                    (waiting k) " watched ticket(s) wait on it")))
+    (when (and (seq batches) (= (count unreadable) (count batches)))
+      (report "pulls" (ex-info (str "GitHub resolved none of the " (count repos)
+                                    " watched repositories; the token may have lost access")
+                               {})))))
 
 (defn- log-ids
   "The ids of every event in the log of the ticket context `ctx`."
@@ -177,11 +200,13 @@
   events the probe appended. The probe's own facts therefore do not make
   the ticket due again, while an event that somebody else stored in the
   meantime does; reading the log again after the probe would hide it."
-  [{:keys [post-for probe! now cursor-file bump report]} pcfg
+  [{:keys [post-for probe! now cursor-file bump report] :as env} pcfg
    {:keys [batches watch cursor attempted by-id ^Instant t0]}]
   (let [deadline (.plus t0 ^Duration (:budget pcfg))
-        answers (keep (fn [b] (when-let [a (read-repo! post-for b report)] [b a]))
-                      batches)
+        replies (vec (keep (fn [b] (when-let [a (read-repo! post-for b report)] [b a]))
+                           batches))
+        _ (report-unreadable! env watch batches replies)
+        answers (remove (comp :unreadable second) replies)
         snapshots (into {} (for [[{:keys [owner name]} a] answers
                                  [n snap] (:snapshots a)]
                              [(pulls/snapshot-key owner name n) snap]))
@@ -236,8 +261,8 @@
   holds :post-for (owner -> post-json), :probe! (ticket context -> a
   tik.storeops/probe-ticket! result), :now (-> Instant), :cursor-file and
   the tally functions :bump and :report. Prints one line per skipped,
-  unresolved, probed or deferred ticket and returns nothing; the tally
-  carries the outcome.
+  unresolved, probed or deferred ticket and per unreadable repository, and
+  returns nothing; the tally carries the outcome.
 
   GitHub is read at most once per :min-interval: a sweep that starts
   sooner after the last one that read it reads nothing and probes
@@ -248,7 +273,13 @@
   errors and leave their tickets' cursor entries as they were, so the next
   sweep tries again. A pull request GitHub cannot resolve counts as
   :unresolved without failing the sweep: it is a fact of one ticket, which
-  its own probe reports too, and must not hide every other failure."
+  its own probe reports too, and must not hide every other failure.
+
+  A repository GitHub cannot resolve, because the token cannot see it or
+  it does not exist, counts as :unreadable without failing the sweep; its
+  tickets are not probed and keep their cursor entries. A sweep in which
+  every repository read is unreadable is an error, so a token that sees
+  nothing cannot pass for a quiet sweep."
   [ctxs {:keys [now cursor-file bump] :as env} pcfg]
   (let [t0 ^Instant (now)
         cands (candidates ctxs t0)

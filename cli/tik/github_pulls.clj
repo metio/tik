@@ -38,7 +38,7 @@
       (when-not (#{"." ".."} repo)
         {:owner owner :name repo :number (parse-long n)}))))
 
-(defn- owner-key
+(defn owner-key
   "An owner login as GitHub compares it: without regard to case."
   [owner]
   (str/lower-case (str owner)))
@@ -178,6 +178,18 @@
   (let [s (str/replace (str s) #"[\p{Cntrl}]" " ")]
     (subs s 0 (min (count s) (long n)))))
 
+(defn- repository-not-found
+  "The error with which the GraphQL answer `body` says GitHub cannot
+  resolve the repository itself, or nil: `data` came with a null
+  repository, and a NOT_FOUND names exactly that path. A null repository
+  alone, or with any other error, does not say so."
+  [body]
+  (let [{:keys [data errors]} body]
+    (when (and (map? data) (contains? data :repository) (nil? (:repository data))
+               (sequential? errors))
+      (some #(when (and (map? %) (= "NOT_FOUND" (:type %)) (= ["repository"] (:path %))) %)
+            errors))))
+
 (defn read-answer
   "The pull requests `numbers` of one repository from the parsed GraphQL
   answer `body`: {:snapshots {n snapshot} :unresolved {n message}}. A
@@ -185,12 +197,22 @@
   cannot see) or whose node is malformed lands in :unresolved with the
   reason. An answer without the repository, or with errors and no data,
   throws, so a repository-wide failure is never read as every pull
-  request unresolved."
+  request unresolved.
+
+  The :reason of that exception is :pulls/unreadable when GitHub answers
+  that it cannot resolve the repository, and :pulls/no-repository
+  otherwise. GitHub answers a repository the token cannot see like one
+  that does not exist, so the two cannot be told apart; both are a
+  standing fact about the token and the name, not a failure of this read."
   [numbers body]
   (let [repo (get-in body [:data :repository])
         errors (:errors body)
         first-error (some-> (first errors) :message str (subs-safe 200))]
     (when-not (map? repo)
+      (when-let [e (repository-not-found body)]
+        (throw (ex-info (str "GitHub cannot resolve the repository: "
+                             (subs-safe (:message e) 200))
+                        {:reason :pulls/unreadable})))
       (throw (ex-info (str "GitHub answered without the repository"
                            (when first-error (str ": " first-error)))
                       {:reason :pulls/no-repository})))
