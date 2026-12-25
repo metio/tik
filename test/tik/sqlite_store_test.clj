@@ -349,6 +349,36 @@
       (is (not= before tokens))
       (is (= (get tokens (str (:event/ticket a))) (store/change-token s (:event/ticket a)))))))
 
+(deftest a-table-filled-again-under-a-live-pool-answers-whole
+  (let [db (db-in "tik-refilled")
+        s (sqlite/sqlite-store db)
+        _ (store/append! s (create))
+        changes (follow s)
+        before (:tokens (changes))
+        generation (jdbc/generation db)]
+    ;; a transaction runs on a connection of its own, beside the pool
+    (jdbc/transact! db #(#'sqlite/fill-heads! db (#'sqlite/found db)))
+    (let [{:keys [whole? tokens]} (changes)]
+      (is (= generation (jdbc/generation db)) "control: the pool was kept")
+      (is whole?)
+      (is (= (set (keys before)) (set (keys tokens))))
+      (is (not= before tokens)))))
+
+(deftest without-file-keys-a-token-stays-while-its-ticket-does
+  (with-redefs [jdbc/file-key (fn [path] (if (.isFile (io/file path)) ::jdbc/keyless ::jdbc/absent))]
+    (let [s (sqlite/sqlite-store (db-in "tik-keyless"))
+          a (store/append! s (create))
+          t (:event/ticket a)
+          tokens #(:tokens (store/changes-since s nil))
+          before (tokens)]
+      (is (= before (tokens) {(str t) (store/change-token s t)}))
+      (is (nil? (:cursor (store/changes-since s nil))) "the inventory answers, not numbers a replaced file could repeat")
+      (store/append! s (create))
+      (is (= (get before (str t)) (get (tokens) (str t))) "a write to another ticket")
+      (store/append! s (note t a "b"))
+      (is (not= (get before (str t)) (get (tokens) (str t)) nil))
+      (is (= {} @@#'jdbc/pools) "nothing is kept"))))
+
 (defn- child-form
   "What a child process runs: open the database at `db` and print the
   id of its filling."
@@ -476,7 +506,8 @@
         db (str (io/file root "tik.db"))
         migrate! (fn [to]
                    (let [r (h/with-cli-root root #(cli/run-argv ["store" "migrate" "--to" to]))]
-                     (is (zero? (:exit r)) (:err r))))]
+                     (is (zero? (:exit r)) (:err r))
+                     (is (= {} @@#'jdbc/pools) "no connection holds the database that moved or the one that went")))]
     (migrate! "sqlite")
     (is (= ["tik.db"] (filterv #(re-find #"^tik\.db" %) (.list (io/file root)))))
     (is (= 7 (count (heads-parts db))) "the migration writes the change numbers")

@@ -1123,12 +1123,14 @@ kill "${rs_pid}" 2>/dev/null || true
 # A store in one tik.db: the binary creates it, a server answers from the
 # connections it keeps and shows a write another process made at the next
 # read, and the migration to files keeps every event and signature.
-# babashka has no SQLite driver, so a tik run through bb says so and the
-# section is skipped; the binary must pass it.
+# babashka has no SQLite driver, so the section is skipped for a tik that
+# is a script; a binary without the driver fails it.
 ss="${work}/sqlite-store"
 mkdir -p "${ss}"
 as_sqlite() { TIK_ROOT="${ss}" as_smoke "$@"; }
-if (cd "${ss}" && env -u TIK_ROOT "${bin}" init --sqlite) > "${work}/ss-init.out" 2>&1 \
+if [ "$(head -c 2 "${bin}")" = "#!" ]; then
+  echo "skip sqlite: ${bin} is a script, not a native binary"
+elif (cd "${ss}" && env -u TIK_ROOT "${bin}" init --sqlite) > "${work}/ss-init.out" 2>&1 \
    && [ -f "${ss}/tik.db" ]; then
   ok "sqlite: init --sqlite creates tik.db"
   cline smoke "${work}/smoke_ckey" > "${ss}/actors"
@@ -1176,8 +1178,6 @@ if (cd "${ss}" && env -u TIK_ROOT "${bin}" init --sqlite) > "${work}/ss-init.out
       fail "sqlite: migration to files" "${work}/ss-migrate.out" "${work}/ss-verify.out"
     fi
   fi
-elif grep -q "no SQLite driver" "${work}/ss-init.out"; then
-  echo "skip sqlite: this tik has no SQLite driver (babashka)"
 else
   fail "sqlite: init --sqlite" "${work}/ss-init.out"
 fi

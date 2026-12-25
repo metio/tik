@@ -417,8 +417,10 @@ does so again if the table or one of its triggers is ever dropped.
 
 A command writes to a `tik.db` only where one exists. `tik init
 --sqlite` and `tik store migrate --to sqlite` are the commands that
-create one, so a command that runs against a store whose database was
-moved away fails instead of leaving a new, empty database behind.
+create one, so no empty database appears where one was moved away. Stop
+every server and command of the store before you move `tik.db`: without
+it they take the directory for a file store, which shows no tickets and
+accepts new ones.
 
 ## Handing a ticket to someone else
 

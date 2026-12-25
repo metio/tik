@@ -37,8 +37,9 @@
   holds instead of reading every ticket. `ensure!` compares what
   sqlite_master holds with what is expected, once per process and
   database file, and creates and fills what is missing in one
-  transaction; a read-only store, and a database this process may not
-  write, answer from the inventory instead.
+  transaction; a read-only store, a database this process may not
+  write, and one on a file system without file keys answer from the
+  inventory instead.
 
   Definitions, trust inputs and blobs stay files below the directory
   that holds the database, laid out as the CLI reads them there:
@@ -236,7 +237,8 @@
   "{:base? :heads? :generation} of the database at path `db`, from
   `ensure!` run once per generation: once for a database this process
   keeps a pool for, and again when the file was replaced under its
-  path."
+  path. Without file keys there is no generation, and `ensure!` runs at
+  every call."
   ([db] (ensured-state db false))
   ([db create?]
    (let [generation (when (.isFile (io/file db))
@@ -279,11 +281,14 @@
       (boolean (seq (query db "SELECT 1 FROM sqlite_master WHERE type='table' AND name='quarantine'")))))
 
 (defn- numbered?
-  "Whether `db` numbers its changes: a path whose database holds
-  everything of `heads-schema`. A read-only spec answers no, as its
-  database may lack the tables and is never given them."
+  "Whether the numbers of `db` answer what changed: a path whose
+  database holds everything of `heads-schema` and has a generation,
+  without which a token could outlive its file. A read-only spec answers
+  no, as its database may lack the tables and is never given them."
   [db]
-  (and (not (read-only-spec? db)) (:heads? (ensured-state db))))
+  (and (not (read-only-spec? db))
+       (let [{:keys [heads? generation]} (ensured-state db)]
+         (and heads? (some? generation)))))
 
 (defn- token
   "The change token, and the cursor, of number `n` in the filling

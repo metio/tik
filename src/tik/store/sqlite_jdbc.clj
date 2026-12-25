@@ -24,8 +24,8 @@
   inode) with the pool's, and a database that was replaced under its
   path gets a new pool with a new `generation`, the random value that
   names this process's view of one database file. A file system without
-  file keys keeps nothing: a read opens for one statement, and every
-  generation is new.
+  file keys cannot tell a replaced file, so nothing of it is kept: a
+  read opens for one statement, and there is no generation.
 
   Writes open by path for one statement or one transaction, with
   mode=rw: a missing database is an error and never a new empty file.
@@ -212,12 +212,10 @@
 (defn generation
   "The generation of the database at path `db`: a random value that
   stays the same while this process keeps one pool for one file at that
-  path, and is drawn anew for a file that replaced it, after
-  `close-kept!`, and on a file system without file keys at every call."
+  path, and is drawn anew for a file that replaced it and after
+  `close-kept!`. nil on a file system without file keys."
   [db]
-  (if-let [pool (pool-of db)]
-    (:generation pool)
-    (random-id)))
+  (:generation (pool-of db)))
 
 (defn- give-back!
   "Return `conn` to `pool` of the database at canonical path `k`, or
@@ -249,7 +247,7 @@
               (throw t))))
         (finally (.release permits))))
     (let [conn (reader db)]
-      (try [(random-id) (f conn)]
+      (try [nil (f conn)]
            (finally (close-conn! conn))))))
 
 (defn- reading

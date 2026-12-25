@@ -177,6 +177,13 @@
      :mtime mtime
      :quiet? (quiet-listing? (when (pos? mtime) (str/split-lines tok)) mtime listed-at)}))
 
+(defn- ticket-uuid
+  "The ticket id the text `t` of a store's ticket column holds."
+  [t]
+  (or (parse-uuid t)
+      (throw (ex-info "ticket column does not hold a uuid"
+                      {:reason :store/corrupt :value t}))))
+
 (defn- changes!
   "{:cursor :tokens :ids} of store `s`, which keeps no event directories:
   the change token of every ticket it holds an event of, and those
@@ -199,7 +206,7 @@
                                             tokens)]
                       {:cursor cursor
                        :tokens tokens
-                       :ids (delay (mapv parse-uuid (sort (keys tokens))))}))
+                       :ids (delay (mapv ticket-uuid (sort (keys tokens))))}))
             after (swap! state (fn [st]
                                  (if (identical? held (get-in st [rk :changes]))
                                    (assoc-in st [rk :changes] fresh)

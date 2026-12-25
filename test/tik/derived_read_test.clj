@@ -10,6 +10,7 @@
             [clojure.string :as str]
             [clojure.walk :as walk]
             [clojure.test :refer [deftest is testing]]
+            [tik.canonical :as canonical]
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.dag :as dag]
@@ -430,6 +431,66 @@
             (is (= 200 status))
             (is (pos? (:connections seen)))
             (is (= (set (map str (:tickets srv))) (set (:raw-rows seen))))))))))
+
+(deftest a-write-to-a-warm-sqlite-store-shows-in-every-answer
+  (let [srv (kept-server 3)
+        s (store-of srv)
+        [a b c] (:tickets srv)
+        body #(let [{:keys [status body]} (ask srv "alice" %)]
+                (is (= 200 status) (pr-str body))
+                body)
+        listing #(get (body "tickets?all=true") "edn")
+        fact (fn [t] (event/assert-fact {:ticket t :actor "alice" :at (Instant/parse "2026-12-07T00:00:00Z")
+                                         :parents (dag/heads (store/events s t)) :path [:ok] :value true}))
+        stored (fn [t] {"ticket" (str t)
+                        "heads" (vec (sort (dag/heads (store/events s t))))
+                        "sidecars" (count (store/sidecar-names s t))})
+        shows! (fn [what named write!]
+                 (testing what
+                   (listing)
+                   (let [cursor (get (body "heads") "cursor")]
+                     (write!)
+                     (let [warm (listing)
+                           changed (get (body (str "changes?since=" cursor)) "tickets")
+                           held (set (store/ticket-ids s))
+                           rows (filter #(held (parse-uuid (get % "ticket"))) (get (body "heads") "tickets"))]
+                       (is (= (mapv stored named) changed) "changes names what was written")
+                       (is (= (set (map stored held)) (set rows)) "heads answers what the store holds")
+                       (is (= held (set (map :id (data-of warm)))) "tickets lists what the store holds")
+                       (dc/clear!)
+                       (is (= warm (listing)) "as a fresh derivation does")
+                       warm))))]
+    (is (str/includes? (shows! "a signed approval" [a] #(h/sign-event! s (store/append! s (fact a)))) ":approved"))
+    (shows! "a row written by another connection" [b]
+            #(let [e (fact b)]
+               (with-open [conn (DriverManager/getConnection (str "jdbc:sqlite:" (io/file (:root srv) "tik.db")))
+                           ps (.prepareStatement conn "INSERT INTO events(id,ticket,bytes) VALUES(?,?,?)")]
+                 (.setString ps 1 (:event/id e))
+                 (.setString ps 2 (str b))
+                 (.setBytes ps 3 (.getBytes ^String (canonical/emit (dissoc e :event/id)) "UTF-8"))
+                 (.executeUpdate ps))))
+    (shows! "a ticket that lost its last event" []
+            #(store/quarantine! s c (mapv :event/id (store/events s c))))))
+
+(deftest an-unchanged-ticket-is-not-read-again-without-file-keys
+  (with-redefs [jdbc/file-key (fn [path] (if (.isFile (io/file path)) ::jdbc/keyless ::jdbc/absent))]
+    (jdbc/close-kept!)
+    (let [srv (kept-server 3)
+          cursor (get-in (ask srv "alice" "heads") [:body "cursor"])]
+      (ask srv "alice" "tickets?all=true")
+      (let [[r seen] (store-reads #(ask srv "alice" "tickets?all=true"))]
+        (is (= 200 (:status r)))
+        (is (= [] (:raw-rows seen))))
+      (is (= [] (get-in (ask srv "alice" (str "changes?since=" cursor)) [:body "tickets"]))))))
+
+(deftest a-row-whose-ticket-is-no-uuid-is-named
+  (let [srv (kept-server 1)
+        s (store-of srv)]
+    (jdbc/exec! (str (io/file (:root srv) "tik.db")) "INSERT INTO events VALUES ('x', 'no-uuid', 'x')")
+    (binding [core/*root* (:root srv)]
+      (is (= {:reason :store/corrupt :value "no-uuid"}
+             (try (dc/listing-pass s nil) (catch clojure.lang.ExceptionInfo e (ex-data e))))))
+    (is (not (str/includes? (pr-str (ask srv "alice" "heads")) "unsafe identifier")))))
 
 (defn- on-legacy-sqlite
   "`srv` after its file store became a tik.db as a release without change
