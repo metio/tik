@@ -82,10 +82,15 @@ commands keep the `.derived-cache.json` path they had.
      the instant it changed or re-derives far more often than needed.
 
 3. **The cache holds nothing verification would refuse.** Derivation
-   reads no signature verdicts, so a cached record is exactly what a
-   fresh derivation over the same inputs would produce. Every file that
-   verification reads beside the log is in the salt, so a change of
-   trust re-derives. A ticket that fails to derive is shown as an error
+   credits only the events a composite signature or the migration
+   anchor covers (ADR 0055 point 6), so a record rests on signature
+   verdicts. The inputs of those verdicts are in the key: the sidecar
+   names in the event token, and `actors`, the anchors and the reader's
+   pin in the store salt. A change of trust therefore re-derives, and a
+   cached record is exactly what a fresh derivation over the same inputs
+   would produce. The delegations and bindings on the identity registry
+   are in no key part, so a record whose credit asked the registry is
+   never cached. A ticket that fails to derive is shown as an error
    record and never cached, so a transient failure does not outlive the
    request.
 
@@ -124,6 +129,28 @@ commands keep the `.derived-cache.json` path they had.
    - *Digesting each event token* was declined: comparing the sorted
      names costs less, and only the entity tag digests them, once per
      derivation.
+
+   **A request about one ticket reads one ticket's record.** `status`,
+   `explain`, their receipts and the page `/explain/<id>` take the
+   record of their ticket, and of each ticket it links to, through
+   `record-of`. It probes that ticket alone and derives it when its key
+   no longer matches, without a pass over the store and without waiting
+   for the pass a starting server runs. The request's scope keeps the
+   record, so the answer and its receipt rest on the same one. `log` and
+   `actions` need the events: they read their own ticket once, and the
+   receipt names the heads of that reading.
+
+   **The trust inputs are kept between requests.** Authentication and
+   the trust digest need every trust input, with `actors` parsed.
+   `tik.trust-memory` keeps them per store root under the name, size,
+   modification time, change time and inode of each file, and looks at
+   those on every request, so a key removed from `actors` is refused at
+   the next one, also when the file was rewritten with its size and
+   modification time kept. Inputs read within two seconds of a change to
+   one of them are used once and not kept. This holds for every store
+   whose trust inputs are files below its root: a file store, a replica
+   over one, and a SQLite store, whose inputs lie beside `tik.db`. Any
+   other store reads them on each request.
 
 6. **HTTP: a weak ETag and gzip.** `/tickets.edn` and `/board.edn` carry
    a weak entity tag, a digest of the salt and of each ticket's token,
@@ -171,16 +198,22 @@ decision follows it.
 
 ## Consequences
 
-- A warm request costs one stat of each ticket's `events/` directory
-  (a listing for one changed within two seconds of its last listing, or
-  holding a pack), a listing of `tickets/`, four small file digests and
-  the rendering; the tagged data endpoints skip the rendering while
+- A warm request over the whole store costs one stat of each ticket's
+  `events/` directory (a listing for one changed within two seconds of
+  its last listing, or holding a pack), a listing of `tickets/`, four
+  small file digests and the rendering; the tagged data endpoints skip the rendering while
   their tag holds. On a copy of the metio store (1546 tickets) a warm
   `/` took about 60 ms and `/board.edn` about 20 ms in process on the
   JVM, against about 1 s and 0.2 s before (kajero, under the ticket
   67e1d224 of the metio store).
+- A warm `status` or `explain` costs a stat of the `events/` directory of
+  its ticket and of each linked one, the store salt, a stat of each
+  trust input and the rendering. It does not grow with the number of
+  tickets.
 - Memory grows with the number of tickets: one record each, without the
-  events.
+  events. What `status` and `explain` print beyond the board's fields
+  (`:lens`) is part of the record, about 7 MB for a store of 3349
+  tickets, and the trust inputs are held once per store.
 - The SQLite backend has no event directories; its token digests the
   event ids read through the store, which saves the fold but not the
   read.
