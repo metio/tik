@@ -8,7 +8,12 @@
   Derivation is a pure function of four inputs, and the cache key names
   every one of them:
 
-  - the ticket's event set: a digest of the names in its event directory
+  - the ticket's event set. A store without event directories (the
+    SQLite store) names it by the ticket's change token (store/Changes),
+    and a pass over every ticket asks the store once for the tickets
+    that changed since the pass before (`changes!`). Such a token holds
+    within this process only, so no record kept on disk may be keyed by
+    it. A file store names it by a digest of the names in its event directory
     (event files are content-addressed, so a new event, a migration to a
     reprocessed definition, a pack or a new signature is a new name),
     with the size and modification time of the pack files, whose names
@@ -117,9 +122,10 @@
   directory, sorted, with the size and modification time of the pack
   files (`events.*`), whose names a repack may reuse; it is kept as the
   names themselves, since comparing them costs less than digesting
-  them. A store without event directories (SQLite, `tickets-dir` nil)
-  digests the event ids and sidecar names read through the store, which
-  spares the fold but not the read."
+  them. A store without event directories (`tickets-dir` nil) is asked
+  for its change token instead (`current-token`); this digest of the
+  event ids and sidecar names read through the store answers only for a
+  ticket such a store holds no event of."
   [s ^File tickets-dir id]
   (let [d (when tickets-dir (io/file tickets-dir (str id) "events"))]
     (if (and d (.isDirectory ^File d))
@@ -171,16 +177,71 @@
      :mtime mtime
      :quiet? (quiet-listing? (when (pos? mtime) (str/split-lines tok)) mtime listed-at)}))
 
+(defn- changes!
+  "{:cursor :tokens :ids} of store `s`, which keeps no event directories:
+  the change token of every ticket it holds an event of, and those
+  tickets' ids in the order of their text, brought up to date by one
+  question to the store, what changed since the cursor kept from the
+  question before (store/changes-since). The tickets it names are
+  marked with their new tokens, those without an event any more are
+  dropped, and a whole answer replaces everything kept. The result is
+  stored only over the state the question started from, so of two
+  passes at once neither puts an older cursor over a newer one."
+  [s]
+  (let [rk (root-key)]
+    (loop []
+      (let [held (get-in @state [rk :changes])
+            {:keys [cursor whole? tokens]} (store/changes-since s (:cursor held))
+            fresh (if (and held (not whole?) (empty? tokens) (= cursor (:cursor held)))
+                    held
+                    (let [tokens (reduce-kv (fn [m id tok] (if tok (assoc m id tok) (dissoc m id)))
+                                            (if whole? {} (:tokens held))
+                                            tokens)]
+                      {:cursor cursor
+                       :tokens tokens
+                       :ids (delay (mapv parse-uuid (sort (keys tokens))))}))
+            after (swap! state (fn [st]
+                                 (if (identical? held (get-in st [rk :changes]))
+                                   (assoc-in st [rk :changes] fresh)
+                                   st)))]
+        (if (identical? fresh (get-in after [rk :changes]))
+          fresh
+          (recur))))))
+
 (defn- current-token
-  "[listing listed?]: ticket `id`'s listing, taken from the warm `entry`
-  without touching its event names when its directory is quiet and its
-  modification time unchanged, else listed afresh."
-  [s ^File tickets-dir id entry]
-  (if (and (:quiet? entry)
-           tickets-dir
-           (= (:mtime entry) (.lastModified (io/file tickets-dir (str id) "events"))))
-    [(select-keys entry [:token :mtime :quiet?]) false]
-    [(listing s tickets-dir id) true]))
+  "[listing listed?]: ticket `id`'s listing. A store without event
+  directories names the ticket by its change token: the one out of
+  `tokens`, read once for a pass over every ticket (`changes!`), else
+  the ticket's own, asked alone. No directory vouches for such a token,
+  so it is asked at every pass and never quiet; it is read here, before
+  any event of the ticket, so a write in between leaves an older token
+  on newer content and the next read derives again. A store with event
+  directories takes the listing from the warm `entry` without touching
+  its event names when its directory is quiet and its modification time
+  unchanged, else lists afresh."
+  [s ^File tickets-dir id entry tokens]
+  (if-let [tok (when-not tickets-dir
+                 (if tokens (get tokens (str id)) (store/change-token s id)))]
+    [{:token tok :mtime 0 :quiet? false} false]
+    (if (and (:quiet? entry)
+             tickets-dir
+             (= (:mtime entry) (.lastModified (io/file tickets-dir (str id) "events"))))
+      [(select-keys entry [:token :mtime :quiet?]) false]
+      [(listing s tickets-dir id) true])))
+
+(defn listing-pass
+  "{:ids :token-of} for one pass over the tickets of store `s`: the ids
+  of its tickets, and a function of a ticket id that answers the
+  identity of the ticket's event set. A store without event directories
+  answers both from one question to the store (`changes!`); any other
+  from store/ticket-ids and `event-token`."
+  [s ^File tickets-dir]
+  (if tickets-dir
+    {:ids (store/ticket-ids s)
+     :token-of #(event-token s tickets-dir %)}
+    (let [{:keys [tokens ids]} (changes! s)]
+      {:ids @ids
+       :token-of #(or (get tokens (str %)) (event-token s tickets-dir %))})))
 
 (defn- definition-stamp
   "The size and modification time of the archived definition `hash`, or
@@ -322,9 +383,9 @@
   "{:hit [record tag-line]} when the warm entry of ticket `id` answers
   for `t` within one pass (see `pass`), else {:miss listing}: the cheap
   half of a record, which reads no event."
-  [s ^Instant t id {:keys [rk tickets-dir salt stamp-of]}]
+  [s ^Instant t id {:keys [rk tickets-dir salt stamp-of tokens]}]
   (let [entry (get-in @state [rk :entries id])
-        [{tok :token :as lst} listed?] (current-token s tickets-dir id entry)]
+        [{tok :token :as lst} listed?] (current-token s tickets-dir id entry tokens)]
     (if (fresh? entry tok salt (stamp-of (:process-hash (:record entry))) t)
       (do (when (and listed? (not= (select-keys entry [:mtime :quiet?]) (dissoc lst :token)))
             ;; the same names, listed at a later time that may vouch
@@ -374,7 +435,10 @@
   be derived; a register that refuses to read is left for each ticket to
   report, as ticket-ctx would), and the definition stamps, read once per
   definition. It answers for warm entries as it stands; a derivation
-  needs the delegations read afresh first (`pass`)."
+  needs the delegations read afresh first (`pass`). A pass over every
+  ticket of a store without event directories adds :tokens, its change
+  tokens (`records`); without them a probe asks the store for the one
+  ticket's."
   []
   (let [rk (root-key)
         stamps (atom {})]
@@ -418,12 +482,15 @@
     ;; for it turns this pass into cache hits instead of a second
     ;; derivation of every ticket competing for the same cores
     (deref warming))
-  (let [{:keys [rk salt] :as p} (pass)
-        ids (vec (store/ticket-ids s))
+  (let [{:keys [rk salt tickets-dir] :as p} (pass)
+        changes (when-not tickets-dir (changes! s))
+        p (assoc p :tokens (:tokens changes))
+        ids (if changes @(:ids changes) (vec (store/ticket-ids s)))
         ;; tickets probe and derive independently; pmap's futures
         ;; carry the bound store context to their threads. Probing is a
-        ;; stat per ticket, so it runs in chunks; only the misses pay
-        ;; for a derivation, each on its own task
+        ;; stat per ticket, or a lookup in the change tokens read above,
+        ;; so it runs in chunks; only the misses pay for a derivation,
+        ;; each on its own task
         probes (into [] cat (pmap (fn [chunk] (mapv #(probe s t % p) chunk))
                                   (partition-all probe-chunk ids)))
         derived (into {} (pmap (fn [[id {:keys [miss]}]] [id (derive-entry s t id miss p)])

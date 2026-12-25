@@ -167,9 +167,9 @@
   [s]
   (let [r (str (root))]
     (locking refresh-lock
-      (let [tdir (tickets-dir s)
+      (let [{:keys [ids token-of]} (dc/listing-pass s (tickets-dir s))
             idx (reduce (fn [idx t]
-                          (let [fp (dc/event-token s tdir t)
+                          (let [fp (token-of t)
                                 old (get-in idx [:tickets t])]
                             (if (= fp (:fp old))
                               idx
@@ -178,7 +178,7 @@
                                     (assoc :seq n)
                                     (assoc-in [:tickets t] (assoc (ticket-entry s fp t) :seq n)))))))
                         (get @indexes r (new-index))
-                        (store/ticket-ids s))]
+                        ids)]
         (swap! indexes assoc r idx)
         idx))))
 
