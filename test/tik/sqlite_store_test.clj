@@ -375,6 +375,46 @@
     (is (= 200 (count (numbers db))))
     (is (= (set (range 1 201)) (set (vals (numbers db)))))))
 
+;; What a child process runs to die inside a transaction: with a page
+;; cache of ten pages, the rows it inserts and deletes spill into the
+;; database file before any commit, and it halts with the journal of the
+;; transaction still beside the file.
+(def ^:private crashing-writer
+  '(fn [db]
+     (let [c (java.sql.DriverManager/getConnection (str "jdbc:sqlite:" db))
+           exec (fn [sql] (with-open [st (.createStatement c)] (.execute st sql)))]
+       (exec "PRAGMA cache_size=10")
+       (exec "BEGIN IMMEDIATE")
+       (exec "DELETE FROM events WHERE rowid % 2 = 0")
+       (exec (str "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 2000)"
+                  " INSERT INTO events SELECT 'uncommitted-' || i, 'ticket-' || i, randomblob(2000) FROM n"))
+       (.halt (Runtime/getRuntime) 9))))
+
+(deftest a-kept-connection-never-shows-what-a-killed-writer-left
+  (let [db (db-in "tik-crashed")
+        s (sqlite/sqlite-store db)
+        es (vec (repeatedly 100 create))
+        _ (doseq [e es] (store/append! s e))
+        rows #(set (jdbc/query db "SELECT id, hex(bytes) FROM events"))
+        committed (rows)
+        numbered (numbers db)
+        size (.length (io/file db))
+        java (str (io/file (System/getProperty "java.home") "bin" "java"))
+        {:keys [exit err]} (sh/sh java "-cp" (System/getProperty "java.class.path") "clojure.main"
+                                  "-e" (pr-str (list crashing-writer db)))]
+    (is (= 100 (count committed)))
+    (is (= 9 exit) err)
+    (is (.isFile (io/file (str db "-journal"))) "control: the writer died inside its transaction")
+    (is (< (* 10 size) (.length (io/file db))) "control: its rows reached the database file")
+    (let [[seen n] (connects rows)]
+      (is (zero? n) "a kept connection answers")
+      (is (= committed seen) "exactly the committed rows"))
+    (is (= numbered (numbers db)) "and the numbers they had")
+    (is (= [["ok"]] (jdbc/query db "PRAGMA integrity_check")))
+    (let [e (store/append! s (create))]
+      (is (store/has-event? s (:event/ticket e) (:event/id e)) "the next write succeeds")
+      (is (= 101 (get (numbers db) (str (:event/ticket e))))))))
+
 (deftest an-older-copy-put-in-place-answers-no-token-of-before
   (let [db (db-in "tik-older")
         copy (str db ".copy")
