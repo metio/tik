@@ -8,7 +8,8 @@
             [tik.hold :as hold]
             [tik.http-front :as front]
             [tik.waiting-fixture :as wf])
-  (:import (java.time Duration Instant)))
+  (:import (java.net.http HttpTimeoutException)
+           (java.time Duration Instant)))
 
 (use-fixtures :each (fn [f] (dc/clear!) (f) (dc/clear!)))
 
@@ -156,6 +157,10 @@
           (is (= 200 (:status (wf/ask srv "mona" q))) "another actor has places of its own")
           (run! deref two)
           (is (= 200 (:status (wf/ask srv "vera" q))) "a wait that ended gave its place back")
+          (testing "so does one whose client left"
+            (run! deref (doall (repeatedly 2 #(future (is (thrown? HttpTimeoutException (wf/ask srv "vera" q {:secs 1})))))))
+            (Thread/sleep 2000)
+            (is (= 200 (:status (wf/ask srv "vera" q)))))
           (testing "so does one that failed"
             (let [real dc/records n (atom 0)]
               (with-redefs [dc/records (fn [& args] (if (< 1 (swap! n inc)) (throw (ex-info "boom" {})) (apply real args)))]

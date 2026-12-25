@@ -88,11 +88,12 @@
 
 (defn ask
   "One request of the v1 API of store `store` (t unless given) as `actor`:
-  {:status :body :retry :data}, :data being the EDN of a derived read."
-  [{:keys [port root]} actor path & [{:keys [body store] :or {store "t"}}]]
+  {:status :body :retry :data}, :data being the EDN of a derived read. The
+  client hangs up after `secs` seconds."
+  [{:keys [port root]} actor path & [{:keys [body store secs] :or {store "t" secs 40}}]]
   (let [url (str "http://127.0.0.1:" port "/s/" store)
         req (-> (HttpRequest/newBuilder (URI. (str url "/v1/" path)))
-                (.timeout (Duration/ofSeconds 40))
+                (.timeout (Duration/ofSeconds secs))
                 (.header "authorization" (auth/mint {:key (str (:file (h/actor-key! root actor))) :actor actor
                                                      :origin url :now (Instant/now) :ttl (Duration/ofMinutes 5)})))
         req (.build (if body (.POST req (HttpRequest$BodyPublishers/ofByteArray (wire/encode body))) req))
