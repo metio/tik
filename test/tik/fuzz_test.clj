@@ -401,6 +401,15 @@
     :gen (gen/let [[process events now roles] gen-proc-events-now-roles
                    reached gen-settled]
            [process events now roles reached (red/ticket-state events)])}
+   {:sym 'tik.next/owed :f tik.next/owed
+    :gen (gen/let [[process events now roles] gen-proc-events-now-roles
+                   garbage gen-garbage]
+           (let [try* #(try (%) (catch clojure.lang.ExceptionInfo _ garbage))]
+             [process events
+              (try* #(stage/stage-timeline process events roles now))
+              [{:stage :fuzz :role :fuzz}]
+              (try* #(:actions (tik.next/contributions nil process events now roles)))]))}
+   {:sym 'tik.guard/reads :f guard/reads :gen (one gen-garbage-guard)}
    {:sym 'tik.explain/render :f tik.explain/render
     :gen (gen/fmap (fn [reasons]
                      [[{:stage :fuzz :satisfied [] :missing reasons

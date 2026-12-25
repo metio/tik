@@ -146,6 +146,7 @@ The table names the endpoint each verb uses below `/s/<store>/v1/`.
 |---|---|---|
 | `ls`, `ls --where …`, `board` | **new** `GET tickets?where=<selector>&all=<bool>` | the derived rows of `tik ls --edn`, filtered on the server |
 | `next` | **new** `GET next` | the caller's inbox, derived for the proven actor |
+| `waiting --role R` | `GET waiting?role=&known=&wait=` | what waits on a role, with a digest; held while the digest is unchanged (ADR 0064) |
 | `status <id>`, `explain <id>` | **new** `GET status/<id>`, `GET explain/<id>` | the EDN `tik status` and `tik explain --edn` print |
 | `log <id>` | **new** `GET log/<id>` | the evidence timeline of the evolve fold, rendered on the client |
 | `show <process> [<id>]` | `GET definitions`, and `GET status/<id>` with an id | the definition drawn on the client, with the ticket's reached stages over it |

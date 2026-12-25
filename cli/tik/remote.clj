@@ -181,13 +181,14 @@
   request takes an answer's bytes as they are; any other answer is a sync
   message, so a 200 of another content type, such as a proxy's sign-in
   page, is refused as malformed, and a refusal of another content type
-  carries no message."
-  [c method path & [body {:keys [raw?]}]]
+  carries no message. `timeout-ms` is how long the whole exchange may
+  take, ten minutes unless given."
+  [c method path & [body {:keys [raw? timeout-ms]}]]
   (let [resp (try (http/request method (str (:url c) "/" path)
                                 (cond-> {:headers (cond-> {"Authorization" (authorization c)}
                                                     (some? body) (assoc "Content-Type" (if (bytes? body) "application/octet-stream" wire/content-type)))
                                          :max-bytes (* 1024 1024 1024)
-                                         :timeout-ms 600000
+                                         :timeout-ms (or timeout-ms 600000)
                                          :transport (:transport c)}
                                   (some? body) (assoc :body (if (bytes? body) body (wire/encode body)))))
                   (catch clojure.lang.ExceptionInfo e

@@ -101,7 +101,9 @@ role, and ranks the steps toward an escape stage after every step that
 advances the work. Membership comes from the ticket's roles, so a change
 of the role register moves the ticket between inboxes without a new
 event. `tik lint` warns on a stage named `waiting-on-*` that names no
-`:waits-on`.
+`:waits-on`. `tik waiting --role :verifier` lists only the tickets whose
+stages wait on that role, and a server can hold the answer until the list
+changes.
 
 A ticket whose current stages name no `:waits-on` still answers who may
 sign its next step: `tik ls --format json` derives it from the guards of

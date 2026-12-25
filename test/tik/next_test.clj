@@ -5,6 +5,7 @@
   reason), complete (every actionable reason surfaces as an item),
   ranked by unlock count, and who-can-act filtering never invents work."
   (:require [clojure.edn :as edn]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
@@ -12,6 +13,7 @@
             [tik.event :as event]
             [tik.explain :as explain]
             [tik.gen-events :as ge]
+            [tik.guard :as guard]
             [tik.next :as next-lens]
             [tik.reduce :as red]
             [tik.stage :as stage])
@@ -760,3 +762,150 @@
       (is (= [{:waits-for [:other]} true] (answer [[:not [:stage-reached :open]]]))))
     (testing "a schema tik does not evaluate: explain shows it, no action answers it"
       (is (= [{:waits-for [:other]} true] (answer [[:fact [:odd]]] (assert-step [:odd] 1)))))))
+
+;; ------------------------------------------------------------ owed
+
+(def ^:private feature (edn/read-string (slurp "test/tik/feature/feature-v2.edn")))
+(def ^:private verifier "mac-mini-claude-verifier")
+(def ^:private architect "mac-mini-claude-architect")
+
+(defn- log-of
+  "The linear log of the `steps` [actor path value], a second apart; a
+  step without a path is a comment."
+  [steps]
+  (reduce (fn [evs [n [actor path value]]]
+            (let [arg {:ticket ge/tid :actor actor :at (ge/at-sec n) :parents #{(:event/id (peek evs))}}]
+              (conj evs (if path
+                          (event/assert-fact (assoc arg :path path :value value))
+                          (event/attach-artifact (assoc arg :path "comments/x" :hash "sha256-cafe"))))))
+          [(event/create-ticket {:ticket ge/tid :actor "claude" :at ge/base :title "t" :process :feature})]
+          (map vector (rest (range)) steps)))
+
+(defn- owed
+  "tik.next/owed after `steps`, as a server derives it."
+  ([steps] (owed feature steps))
+  ([process steps]
+   (let [events (log-of steps) t (ge/at-sec 9999) roles (:process/roles process)
+         reached (stage/effective-reached process events t roles)]
+     (next-lens/owed process events (stage/stage-timeline process events roles t)
+                     (next-lens/waits-on process reached roles)
+                     (:actions (next-lens/contributions ge/tid process events t roles))))))
+
+(def ^:private why "twenty characters or more")
+(def ^:private hash-a (str "sha256-" (str/join (repeat 64 "a"))))
+(def ^:private sha-a (str/join (repeat 40 "a")))
+(def ^:private asked [[architect [:intent] "ten characters"] ["claude" [:kind] :feat]])
+(def ^:private revise [[verifier [:idea :verdict] :revise] [verifier [:idea :review] why]])
+(def ^:private to-maintainer [[architect [:objection :maintainer :kind] :needs-info]
+                              [architect [:objection :maintainer :why] why]])
+(def ^:private to-architect [[verifier [:objection :architect :kind] :plan-flaw]
+                             [verifier [:objection :architect :why] why]])
+(def ^:private planned
+  (into asked [[verifier [:idea :verdict] :accept] [verifier [:idea :review] why]
+               [architect [:plan :entry] (str ge/tid)] [architect [:plan :revision] hash-a]
+               [architect [:plan :initial] hash-a] [architect [:plan :base] sha-a]
+               ["github" [:plan :standing] :current] ["probe-mini" [:repo :class] :tooling]]))
+
+(deftest an-answer-that-gives-a-waiting-role-a-step-changes-what-it-is-owed
+  (doseq [[what role steps answer]
+          [["the maintainer answers at idea-revise-requested" :architect
+            (concat asked revise to-maintainer) ["seb" [:objection :maintainer :why] "the answer, long enough"]]
+           ["the maintainer answers at plan-change" :architect
+            (concat planned to-architect to-maintainer) ["seb" [:objection :maintainer :why] "the answer, long enough"]]
+           ["the architect answers at tooling-approval-due" :verifier
+            (concat planned to-architect) [architect [:objection :architect :why] "the answer, long enough"]]]
+          :let [before (get (owed steps) role) after (get (owed (concat steps [answer])) role)]]
+    (testing what
+      (is (some? before))
+      (is (= (:stages before) (:stages after)))
+      (is (not= before after)))))
+
+(deftest only-what-a-role-works-from-changes-what-it-is-owed
+  (let [steps (concat asked revise [[architect [:intent] "a second intent"]])
+        row #(get (owed (concat steps %)) :verifier)
+        before (row [])]
+    (is (= [:idea-revised] (:stages before)))
+    (testing "the same input again, by the actor who gave it"
+      (let [after (row [[architect [:intent] "a third intent"]])]
+        (is (= (dissoc before :inputs) (dissoc after :inputs)))
+        (is (= #{architect} (set (for [[k v] (:inputs after) :when (not= v (get (:inputs before) k))] k)))
+            "no other signer's digest moves")))
+    (is (= before (row [["seb"]])) "a comment")
+    (is (= before (row [["seb" [:unread] 1]])) "a fact no counted guard reads")))
+
+(def ^:private drafting
+  "A draft waits on the verifier until it is pushed and again once the
+  bridge says a push is due."
+  {:process/id :drafting :process/version 1 :process/guard-vocab 2
+   :process/roles {:verifier {:members ["v"]} :bridge {:members ["b"]}}
+   :process/facts {[:check] :any [:pushed] :any [:verdict] :any}
+   :process/stages [{:stage/id :drafted :waits-on :verifier :guards [[:fact [:check]]]}
+                    {:stage/id :revised :after [:drafted] :waits-on :bridge :guards [[:fact= [:pushed] :yes]]}
+                    {:stage/id :verified :after [:drafted] :stage/sticky? true
+                     :guards [[:signed-by :verifier [:verdict]]]}]})
+
+(deftest a-return-to-a-role-differs-in-since-alone
+  (let [steps [["c" [:check] :ok] ["w" [:pushed] :yes] ["b" [:pushed] :due]]
+        [before away back] (map #(owed drafting (take % steps)) [1 2 3])]
+    (is (= [[:verified [:set [:verdict]]]] (get-in before [:verifier :steps])))
+    (is (= [:bridge] (keys away)))
+    (is (= (dissoc (:verifier before) :since) (dissoc (:verifier back) :since)))
+    (is (= {:drafted (:event/id (last (log-of steps)))} (get-in back [:verifier :since])))
+    (is (not= (:since (:verifier before)) (:since (:verifier back))))))
+
+(deftest a-stage-time-alone-made-current-has-no-since
+  (let [p (assoc-in drafting [:process/stages 0 :guards] [[:elapsed-since :ticket/create "PT1H"]])]
+    (is (= {:drafted nil} (get-in (owed p []) [:verifier :since])))))
+
+(def ^:private gen-feature-steps
+  "Steps of the feature process by actors who may take them, mostly the
+  ones that move a ticket."
+  (gen/vector
+   (gen/one-of [(gen/elements (vec (concat planned revise to-maintainer to-architect
+                                           [["seb" [:objection :maintainer :why] "the answer, long enough"]
+                                            [architect [:objection :architect :why] "the answer, long enough"]
+                                            ["claude-mini" [:needs :from] :architect] ["claude-mini" [:needs :what] why]
+                                            [architect [:needs :what] why] ["github" [:plan :standing] :behind]
+                                            [verifier [:plan :initial] hash-a] ["seb"]])))
+                (gen/fmap (fn [[a p v]] [a p v])
+                          (gen/tuple (gen/elements [architect verifier "seb" "claude"])
+                                     (gen/elements [[:intent] [:idea :verdict] [:repo :class] [:unread]])
+                                     (gen/elements [:accept :revise :reject :tooling "ten characters"])))])
+   1 14))
+
+(defspec a-new-step-or-a-return-always-changes-what-a-role-is-owed 40
+  (prop/for-all [steps gen-feature-steps]
+    (let [rows (mapv #(owed (take % (concat asked steps))) (range (+ 3 (count steps))))]
+      (every? true?
+              (for [i (range (count rows)) j (range (inc i) (count rows))
+                    [role before] (nth rows i)
+                    :let [after (get (nth rows j) role)]
+                    :when after
+                    :let [stages (fn [k] (set (:stages (get (nth rows k) role))))
+                          new-step? (some (complement (set (:steps before))) (:steps after))
+                          returned? (some (fn [s] (and (contains? (stages j) s)
+                                                       (some #(not (contains? (stages %) s)) (range i j))))
+                                          (:stages before))]
+                    :when (or new-step? returned?)]
+                (not= before after))))))
+
+(def ^:private gen-guard
+  (gen/recursive-gen
+   #(gen/one-of [(gen/fmap (partial into [:and]) (gen/vector % 1 3))
+                 (gen/fmap (partial into [:or]) (gen/vector % 1 3))
+                 (gen/fmap (fn [g] [:not g]) %)])
+   (gen/let [p (gen/elements ge/paths) q (gen/elements ge/paths)]
+     (gen/elements [[:fact p] [:fact= p :billing] [:signed-by :billing p] [:different-person p q]
+                    [:artifact (str "repro/" (name (first p)))] [:attested-within :ok "PT1H"]
+                    [:stage-reached :new] [:elapsed-since :ticket/create "PT5M"] [:malli [:map]]]))))
+
+(defspec an-event-no-read-names-leaves-a-guard-as-it-was 200
+  (prop/for-all [guard gen-guard
+                 before (gen/vector ge/gen-op 0 8)
+                 after (gen/vector ge/gen-op 1 3)]
+    (let [events (ge/ops->events (concat before after))
+          n (inc (count before))
+          verdict (fn [evs] (guard/eval-guard guard {:state (red/ticket-state evs) :process ge/process
+                                                     :now (ge/at-sec 400) :reached #{:new} :roles ge/roles}))]
+      (or (some #(@#'next-lens/touches? (guard/reads guard) %) (drop n events))
+          (= (:satisfied? (verdict (take n events))) (:satisfied? (verdict events)))))))

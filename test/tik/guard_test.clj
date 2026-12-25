@@ -68,3 +68,21 @@
   (is (= #{[:a] [:b]} (guard/different-person-paths [:not [:or [:different-person [:a] [:b]]]])))
   (is (= #{} (guard/different-person-paths [:fact [:different-person [:a] [:b]]])))
   (is (= #{} (guard/different-person-paths 7))))
+
+(deftest reads-name-what-a-guard-depends-on
+  (doseq [[g expected]
+          [[[:fact [:a]] #{[:path [:a]]}]
+           [[:fact= [:a] 1] #{[:path [:a]]}]
+           [[:signed-by :r [:a]] #{[:path [:a]]}]
+           [[:different-person [:a] [:b]] #{[:path [:a]] [:path [:b]]}]
+           [[:artifact "re"] #{[:artifact "re"]}]
+           [[:attested-within :ok "PT1H"] #{[:claim :ok]}]
+           [[:stage-reached :s] #{[:stage :s]}]
+           [[:elapsed-since :ticket/create "PT1H"] #{}]
+           [[:malli [:map]] #{[:all]}]
+           [[:unheard-of [:a]] #{[:all]}]
+           [nil #{[:all]}]
+           [[:not] #{[:all]}]
+           [[:and [:fact [:a]] [:or [:not [:fact [:b]]] [:stage-reached :s]]]
+            #{[:path [:a]] [:path [:b]] [:stage :s]}]]]
+    (is (= expected (guard/reads g)) (pr-str g))))

@@ -12,12 +12,14 @@
     :submit/events      the most events, and the most sidecars, one submit
                         may carry
     :store/blob-bytes   the most bytes of blobs one store may hold
+    :actor/held         the most requests one actor may have waiting for
+                        a change of the store at once
 
   A rate is {:per-minute n :burst m}: m requests (or bytes) at once, and
   n more per minute. A request the bucket cannot pay for now is refused
   with 429 and a Retry-After in seconds; one it could never pay for (a
   body larger than the burst), and a submit or blob over its limit, with
-  413. Every refusal is logged on stderr and counted per limit.
+  413. One more held request than :actor/held is refused with 429 too. Every refusal is logged on stderr and counted per limit.
 
   Limits are data, resolved per store through the Policy protocol, so a
   policy other than the server config (one the cloud-portal keeps per
@@ -43,10 +45,11 @@
    ;; refused for good
    :actor/bytes {:per-minute (* 64 1024 1024) :burst (* 128 1024 1024)}
    :submit/events 2000
-   :store/blob-bytes (* 1024 1024 1024)})
+   :store/blob-bytes (* 1024 1024 1024)
+   :actor/held 16})
 
 (def ^:private rate-keys #{:address/requests :actor/requests :actor/bytes})
-(def ^:private count-keys #{:submit/events :store/blob-bytes})
+(def ^:private count-keys #{:submit/events :store/blob-bytes :actor/held})
 
 (defprotocol Policy
   (limits-for [policy store]
@@ -206,7 +209,8 @@
    :actor/requests "limit/actor-requests"
    :actor/bytes "limit/actor-bytes"
    :submit/events "limit/submit-events"
-   :store/blob-bytes "limit/blob-quota"})
+   :store/blob-bytes "limit/blob-quota"
+   :actor/held "limit/actor-held"})
 
 (defn refusal
   "The answer refusing a request for `limit` (a key of `defaults`) of the
@@ -257,12 +261,13 @@
 
 (defn store-limiter
   "The per-store state of the limits: a table of request buckets and one
-  of byte buckets per actor, and the store's blob usage, counted from the
-  store by `blob-usage` (a function of no arguments) when it is first
-  needed."
+  of byte buckets per actor, how many requests each actor has held, and
+  the store's blob usage, counted from the store by `blob-usage` (a
+  function of no arguments) when it is first needed."
   [policy store-name blob-usage]
   {:policy policy :store store-name
    :requests (table table-capacity) :bytes (table table-capacity)
+   :held (atom {})
    :usage (delay (atom (long (blob-usage))))})
 
 (defn limits
@@ -302,3 +307,19 @@
   "Give back `n` reserved bytes of the store's blob quota."
   [l n]
   (swap! @(:usage l) #(max 0 (- (long %) (long n)))))
+
+(defn take-held!
+  "Take one of `actor`'s places for held requests: nil when taken (give it
+  back with release-held!), else the refusal. Concurrent requests never
+  take more than :actor/held together."
+  [l actor]
+  (let [most (long (:actor/held (limits l)))
+        [old] (swap-vals! (:held l) (fn [m] (if (< (long (get m actor 0)) most) (update m actor (fnil inc 0)) m)))]
+    (when (>= (long (get old actor 0)) most)
+      (refusal :actor/held (who l actor) (str "at most " most " held requests at once") 5))))
+
+(defn release-held!
+  "Give back one of `actor`'s places for held requests."
+  [l actor]
+  (swap! (:held l) (fn [m] (let [n (dec (long (get m actor 0)))]
+                             (if (pos? n) (assoc m actor n) (dissoc m actor))))))

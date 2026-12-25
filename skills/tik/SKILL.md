@@ -115,6 +115,15 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   who may sign the next step, not whose turn it is, and `current` comes
   first: a ticket at `need-asked` or `waiting-on-supervisor` waits for
   that need whatever `acts-next` names.
+- `tik waiting --role R [--known DIGEST] [--wait S]` — what waits on one
+  declared role, as `{:role :digest :tickets [{:id :title :stages :since
+  :steps :inputs :blocked-by}] :skipped}`. With `--known` it answers
+  `{:role :digest :unchanged true}` while the list has that digest; in
+  direct mode the server holds the answer for up to S seconds (at most
+  25) until it changes, so a role loop repeats this call instead of
+  polling `tik ls`. Exit 3 is a refusal, 69 a server that is unreachable
+  or still deriving; neither is a change. `:inputs` is split by signer,
+  so a loop can ignore what its own account wrote.
 - `tik new <process> --title "…"` — mint a ticket against a process
   (pins the process definition's hash). In a store whose `actors`
   file registers an actor, the definition must be **published** first: a registered actor
@@ -721,7 +730,8 @@ which admits exactly the actions its actor may take on a ticket right now.
   names instead, as `{:waiting :self :tickets [{:id :heads}]}`, the
   tickets that may wait on you alone once you pass values for those fact
   paths: a superset of what `tik review` lists, since neither the values
-  nor the dry run are judged. Each answers `{"edn" … "receipts"
+  nor the dry run are judged. `waiting?role=R&known=DIGEST&wait=S` is
+  what `tik waiting` asks. Each answers `{"edn" … "receipts"
   … "trust" …}`: `edn` is exactly what `tik status <id> --edn`, `tik
   explain --edn`, `tik log --edn`, `tik ls --edn` or `tik next --edn`
   print against the server's store, and each receipt names the

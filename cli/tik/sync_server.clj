@@ -43,6 +43,11 @@
                                   fact paths it passes values for, filters
                                   its positional filters, both EDN vectors
     GET  v1/actions/<id>          tik agent actions <id> --actor <the proven actor>
+    GET  v1/waiting?role=         tik waiting --role R [--known d] [--wait n]:
+         &known=&wait=            what waits on a role, with a digest. While
+                                  the digest equals known the request is held
+                                  for up to wait seconds (tik.hold, ADR 0064);
+                                  503 while no ticket is derived yet
 
   explain takes any actor the store's actors file registers, so a
   reader sees another role's frontier without that role's key; it reads
@@ -78,6 +83,7 @@
             [tik.cli-core :as core :refer [cache-flush! root the-store]]
             [tik.dag :as dag]
             [tik.derivation-cache :as dc]
+            [tik.hold :as hold]
             [tik.http-front :as front]
             [tik.inspect :as inspect]
             [tik.limits :as limits]
@@ -395,7 +401,7 @@
       {:events (mapv (fn [m] {:ticket (parse-uuid (get m "ticket")) :id (get m "id") :bytes (get m "bytes")}) evs)
        :sidecars (mapv (fn [m] {:ticket (parse-uuid (get m "ticket")) :name (get m "name") :bytes (get m "bytes")}) scs)})))
 
-(defn- submit [s actor msg l]
+(defn- submit [s actor msg l holder]
   (let [b (batch-of msg)
         most (long (:submit/events (limits/limits l)))]
     (cond
@@ -406,12 +412,17 @@
       (limits/refusal :submit/events (limits/who l actor) (str "at most " most " events and " most " sidecars per submit"))
 
       :else
-      (let [result (admit/admit (assoc (core/admission-ctx {:as actor}) :write? true) b)]
-        (doseq [e (admit/admitted-events b result)]
-          (store/append! s e))
-        (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars b result)]
-          (store/put-sidecar! s ticket name bytes))
-        (cache-flush!)
+      (let [result (admit/admit (assoc (core/admission-ctx {:as actor}) :write? true) b)
+            events (admit/admitted-events b result)
+            sidecars (admit/admitted-sidecars b result)]
+        (try
+          (doseq [e events]
+            (store/append! s e))
+          (doseq [{:keys [ticket name bytes]} sidecars]
+            (store/put-sidecar! s ticket name bytes))
+          (cache-flush!)
+          ;; a write that failed halfway still changed the store
+          (finally (when (or (seq events) (seq sidecars)) (hold/changed! holder))))
         (answer 200 {"events" (mapv verdict-row (:events result))
                      "sidecars" (mapv verdict-row (:sidecars result))})))))
 
@@ -609,12 +620,61 @@
       (derived s inspect/cmd-next {:opts {:edn true :actor actor :all (= "true" (query-param request "all"))}}
                (fn [_] (map :id (remove dc/unexplained (:rows (dc/warm-records s (core/now))))))))))
 
-(defn- route [s actor l {:keys [request-method uri] :as request}]
+(defn- hold-until
+  "Read `answer-of`, a function of no arguments, at look after look of
+  `holder` from `look` on until `changed?` holds for what it answers or
+  the nanoTime reading `deadline` passes: [look answer] of the last one."
+  [holder look answer changed? deadline answer-of]
+  (loop [look look answer answer]
+    (if-let [look' (when-not (changed? answer) (hold/await-look holder look deadline))]
+      (recur look' (binding [dc/*warm* (:scope look')] (answer-of)))
+      [look answer])))
+
+(defn- waiting-on-role
+  "GET waiting: what waits on a role (tik.waiting/role-list), or that it
+  still has the digest the caller holds, once the request was held for as
+  long as it asked. The assertion was checked when the request started, so
+  a key revoked meanwhile is still answered once."
+  [s actor l holder request]
+  (let [role (waiting/role-of (query-param request "role"))
+        known (query-param request "known")
+        wait (or (query-param request "wait") "0")
+        started (System/nanoTime)
+        until #(+ started (* 1000000 (long %)))
+        answer-of #(waiting/role-list (:rows (dc/warm-records s (core/now))) role)
+        reply (fn [look answer]
+                (binding [dc/*warm* (:scope look)]
+                  (derived s (fn [_] (prn answer)) {} #(map :id (:tickets %)))))]
+    (if-not (and role (or (nil? known) (store/address? known)) (re-matches #"[0-9]{1,9}" wait))
+      (refusal 400 "read/malformed" "waiting takes role, a role name, known, a digest it answered, and wait, whole seconds")
+      (if-let [look (hold/await-look holder nil (until hold/hold-ms-max))]
+        (binding [dc/*warm* (:scope look)]
+          (if-not (contains? (waiting/known-roles (:rows (dc/warm-records s (core/now))) (core/role-register)) role)
+            (refusal 400 "read/unknown-role" (str "nothing in this store names the role " role))
+            (let [same? #(= known (:digest %))
+                  answer (answer-of)
+                  ;; a thread of babashka's http-kit is one of a few, so
+                  ;; only Jetty's virtual threads wait
+                  held-ms (if (front/jetty?) (min (* 1000 (long (parse-long wait))) (long hold/hold-ms-max)) 0)]
+              (cond
+                (not (same? answer)) (reply look answer)
+                (zero? held-ms) (reply look (waiting/unchanged answer))
+                :else
+                (or (limits/take-held! l actor)
+                    (try
+                      (let [[look answer] (hold-until holder look answer (complement same?) (until held-ms) answer-of)]
+                        (reply look (if (same? answer) (waiting/unchanged answer) answer)))
+                      (finally (limits/release-held! l actor))))))))
+        (assoc-in (refusal 503 "read/warming" "the server is still deriving its tickets; ask again")
+                  [:headers "Retry-After"] "5")))))
+
+(defn- route [s actor l holder {:keys [request-method uri] :as request}]
   (let [path (subs uri (count "/v1/"))]
     (or (when (= :get request-method) (derived-read s actor path request))
     (cond
       (and (= :get request-method) (= path "heads")) (heads s)
       (and (= :get request-method) (= path "changes")) (changes s request)
+      (and (= :get request-method) (= path "waiting")) (waiting-on-role s actor l holder request)
       (and (= :get request-method) (= path "trust")) (trust s)
       (and (= :get request-method) (= path "registries")) (registries s)
       (and (= :get request-method) (= path "definitions"))
@@ -636,7 +696,7 @@
                   (= path "want") (want s msg)
                   (= path "prepare") (prepare-intent s actor msg)
                   (= :put request-method) (put-definition s (subs path (count "definitions/")) msg)
-                  :else (submit s actor msg l))))))
+                  :else (submit s actor msg l holder))))))
 
       :else (refusal 404 "sync/not-found")))))
 
@@ -673,7 +733,8 @@
   the store on the first upload."
   ([origin] (handler origin {}))
   ([origin {:keys [policy store-name]}]
-   (let [l (limits/store-limiter policy store-name #(blob-usage (the-store)))]
+   (let [l (limits/store-limiter policy store-name #(blob-usage (the-store)))
+         holder (hold/holder)]
      (fn [request]
        (let [s (the-store)
              verdict (authenticate request origin)]
@@ -681,4 +742,4 @@
            (assoc-in (refusal 401 reason) [:headers "WWW-Authenticate"] auth/scheme)
            (or (limits/actor-request-refusal l (:actor verdict))
                (do (front/allow-body! request (inc max-request-bytes))
-                   (route s (:actor verdict) l request)))))))))
+                   (route s (:actor verdict) l holder request)))))))))

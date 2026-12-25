@@ -119,6 +119,55 @@ tik ls --format json | jq '.[]
 Against a server, a ticket the listing could not derive is named on
 stderr as `skipping <id>: <reason>`, as a local listing names it.
 
+## The work of one role
+
+```sh
+tik waiting --role verifier
+tik waiting --role verifier --known sha256-… --wait 25 --edn
+```
+
+`tik waiting` lists the open tickets with a stage that declares
+`:waits-on` for the role, and a digest of the list. With `--known` it
+says `:unchanged true` while the list still has that digest. Against a
+server in direct mode, `--wait` has the server hold the answer until the
+list changes, for at most 25 seconds, so a loop asks again and again
+instead of polling the board:
+
+| Key of a ticket | Meaning |
+|---|---|
+| `:stages` | The current stages that wait on the role. |
+| `:since` | Per stage, the event with which it last became current; nil when time or the role register alone made it so. |
+| `:steps` | The `[stage action]` pairs only this role can take. |
+| `:inputs` | Per signer, a digest of the events those stages and steps read. |
+| `:blocked-by` | The unsettled tickets it depends on. Skip the ticket while there are any; the row changes when they settle. |
+
+`:skipped` names the tickets that do not derive.
+
+The command exits 0 for a list and for an unchanged one, 3 when the
+server refuses, and 69 when it cannot be reached or is still deriving its
+tickets after a start. It never reports a change it did not see.
+
+A loop that signs as one account for this one role decides as follows
+whether a ticket needs a session:
+
+1. Keep the row the session was started for. Drop it as soon as a list
+   lacks the ticket, so a ticket that comes back is always new.
+2. After the session ended its turn, read the list again without
+   `--known`.
+3. Start the session again when no row is kept, when the ticket has a
+   stage or step the kept row lacks, when `:since` differs for a stage it
+   has, or when `:inputs` differs for a signer other than the account.
+   Otherwise keep the new digest and wait.
+4. A turn that ended with the work undone and nothing signed leaves the
+   row as it was, so step 3 does not start it again. Drop every kept row
+   now and then, on a slow full pass, to try such work again.
+
+Read the list again whenever a session slot frees, too: a change that
+arrived while every slot was taken is not reported twice. An account that
+holds several roles must not ignore its own entry of `:inputs`, because
+what it signs in one role can be news for another. It compares whole rows
+and accepts a needless start.
+
 ## One ticket
 
 ```sh

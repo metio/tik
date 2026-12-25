@@ -143,17 +143,17 @@
   (let [srv (server)
         [a b _] (:tickets srv)
         real core/ticket-ctx
-        reach stage/effective-reached
+        evolve stage/evolve
         listing #(:body (ask srv "alice" "tickets?where=stage%3D%3Aopen"))]
     (is (= [] (get (listing) "skipped")) "nothing left out")
     (is (not (contains? (:body (ask srv "alice" "next")) "skipped")) "a field of the listing alone")
     (dc/clear!)
     (with-redefs [core/ticket-ctx (fn [s id & more]
                                     (if (= a id) (throw (ex-info "cannot read" {})) (apply real s id more)))
-                  stage/effective-reached (fn [p events & more]
-                                            (if (= b (:event/ticket (first events)))
-                                              (throw (ex-info "cannot derive" {}))
-                                              (apply reach p events more)))]
+                  stage/evolve (fn [p events & more]
+                                 (if (= b (:event/ticket (first events)))
+                                   (throw (ex-info "cannot derive" {}))
+                                   (apply evolve p events more)))]
       (let [{:strs [edn skipped]} (listing)]
         (is (= (sort-by #(get % "ticket") [{"ticket" (str a) "reason" "cannot read"}
                                            {"ticket" (str b) "reason" "cannot derive"}])

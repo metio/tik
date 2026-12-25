@@ -6,8 +6,8 @@
   host keeps none of it. Every verb is one or a few authenticated
   requests below `<url>/v1/`:
 
-  - a read (`ls`, `board`, `next`, `status`, `explain`, `log`, `show`,
-    `agent actions`) asks for the server's derivation and renders it;
+  - a read (`ls`, `board`, `next`, `waiting`, `status`, `explain`, `log`,
+    `show`, `agent actions`) asks for the server's derivation and renders it;
   - a write (`set`, `retract`, `dispute`, `attest`, `comment`, `attach`,
     `new`, `agent set|attest`) asks the server to `prepare` the event of
     its intent, refuses to sign bytes that are not that intent
@@ -57,6 +57,7 @@
             [tik.storeops :as storeops]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
+            [tik.waiting :as waiting]
             [tik.witness-mark :as witness-mark])
   (:import (java.net URLEncoder)
            (java.time Instant)))
@@ -73,7 +74,7 @@
   "The exit code of a write or read the server refused."
   3)
 
-(def read-verbs #{"ls" "board" "next" "status" "explain" "log" "show"})
+(def read-verbs #{"ls" "board" "next" "waiting" "status" "explain" "log" "show"})
 (def write-verbs #{"set" "retract" "dispute" "attest" "comment" "attach" "new"})
 
 (def served-verbs
@@ -152,15 +153,16 @@
            (throw e)))))
 
 (defn- answer!
-  "The message of a 200 answer to `path`; a 401 ends the command with
-  exit 69 (it cannot authenticate), any other refusal with exit 3 and
-  the server's reason."
+  "The message of a 200 answer to `path`; a 401 (it cannot authenticate)
+  and a 503 (it cannot answer yet) end the command with exit 69, any
+  other refusal with exit 3 and the server's reason."
   [c path [status msg]]
   (cond
     (and (= 200 status) (map? msg)) msg
     (= 200 status) (unavailable! c (str "it answered " path " with a malformed message"))
     (= 401 status) (unavailable! c (str "it refused the connection's assertion ("
                                         (or (when (map? msg) (get msg "error")) "no reason given") ")"))
+    (= 503 status) (unavailable! c (or (when (map? msg) (get msg "detail")) "it answered 503"))
     :else (fail! refused (:url c) " refused " path " (" status "): "
                  (or (when (map? msg) (str (get msg "error") (some->> (get msg "detail") (str ": "))))
                      "no reason given"))))
@@ -357,11 +359,23 @@
     (println)
     (doseq [l (draw/process proc status)] (println l))))
 
+(defn- waiting-verb
+  "What waits on a role, from a request the server holds for up to --wait
+  seconds while the answer still has the digest --known. The server caps
+  the wait, so an answer that has not come well after it never will."
+  [c {:keys [opts]}]
+  (let [{:keys [role known wait]} (waiting/checked-opts opts)
+        path (str "waiting" (query {"role" (subs (str role) 1) "known" known "wait" wait}))]
+    (waiting/print-list
+     opts
+     (:data (derivation c path (answer! c path (request c :get path nil {:timeout-ms (* 1000 (+ 30 (long wait)))})))))))
+
 (defn- read-verb [c cmd {:keys [pos opts] :as parsed}]
   (case cmd
     ("ls" "board") (print-ls opts (:data (derived c "tickets" {"where" (:where opts)
                                                                "all" (when (:all opts) "true")})))
     "next" (print-next opts (:data (derived c "next" {"all" (when (:all opts) "true")})))
+    "waiting" (waiting-verb c parsed)
     "status" (print-status opts (:data (ticket-read c "status" (first pos))))
     "explain" (print-explain opts (:data (ticket-read c "explain" (first pos)
                                                       {"actor" (some-> (:actor opts) str)})))

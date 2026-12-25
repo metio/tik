@@ -16,7 +16,10 @@
   that no actor can act on (time not elapsed, upstream stage not
   reached, must-not-hold) are WAITING, not actionable, and are counted
   rather than listed."
-  (:require [tik.explain :as explain]
+  (:require [clojure.string :as str]
+            [tik.canonical :as canonical]
+            [tik.explain :as explain]
+            [tik.guard :as guard]
             [tik.shape :as shape]
             [tik.stage :as stage]))
 
@@ -307,6 +310,93 @@
            {:kind :derived :steps steps}
            {:kind :nobody :waits-for (waits-for blocks way)}))))))
 
+(defn- counted-reads
+  "What the guards of the stages `ids` read, and of every stage those
+  build on through :after or [:stage-reached …] (tik.guard/reads)."
+  [process ids]
+  (loop [todo (vec ids) seen #{} reads #{}]
+    (if (empty? todo)
+      reads
+      (let [id (peek todo) todo (pop todo)]
+        (if (seen id)
+          (recur todo seen reads)
+          (let [{:keys [after guards]} (stage-def process id)
+                rs (into #{} (mapcat guard/reads) guards)]
+            (recur (-> todo (into after) (into (keep (fn [[k x]] (when (= :stage k) x))) rs))
+                   (conj seen id)
+                   (into reads rs))))))))
+
+(defn- touches?
+  "Whether event `e` touches one of `reads`. A migration replaces the
+  guards themselves, so it always does."
+  [reads {:event/keys [type body]}]
+  (or (contains? reads [:all])
+      (case type
+        (:fact/assert :fact/retract :fact/dispute) (contains? reads [:path (:fact/path body)])
+        :artifact/attach (let [path (:artifact/path body)]
+                           (boolean (and (string? path)
+                                         (some (fn [[k prefix]]
+                                                 (and (= :artifact k) (string? prefix)
+                                                      (str/starts-with? path prefix)))
+                                               reads))))
+        :attestation/add (contains? reads [:claim (:claim body)])
+        :process/migrate true
+        false)))
+
+(defn- entered-by
+  "The id of the event with which stage `id` last became current: the
+  first of the unbroken run of `timeline` entries, up to the last, in
+  which it is current by `current-of`. Nil when it is not current after
+  the last event, so that time or the role register made it so."
+  [timeline current-of id]
+  (:event-id (last (take-while #(contains? (current-of (:reached %)) id)
+                               (rseq timeline)))))
+
+(defn owed
+  "What a ticket's waiting roles have to react to: per role of the
+  `waits-on` entries (see `waits-on`)
+
+    {:stages [stage]             ; the current stages that wait on it
+     :since {stage event-id}     ; the event each last became current with
+     :steps [[stage action]]     ; the `actions` restricted to the role
+     :inputs {actor digest}}     ; the events those stages and steps read
+
+  `timeline` is tik.stage/stage-timeline over the same `events`, and
+  `actions` those of `contributions`; escape hatches and re-signatures
+  are no steps here. :inputs counts an event when a guard of a waiting
+  stage, of the stage a step leads to, or of a stage either builds on
+  reads it, and holds per signer the digest of the sorted ids of those
+  events.
+
+  Two derivations of one role compare equal unless an event gave it a new
+  step, repeated an input of its work, or made a stage that waits on it
+  current again. No clock reading takes part, so replicas agree."
+  [process events timeline waits-on actions]
+  (shape/process process)
+  (shape/events events)
+  (shape/maps :timeline timeline)
+  (doseq [{:keys [reached]} timeline] (shape/plain-set :reached reached))
+  (shape/maps :waits-on waits-on)
+  (shape/maps :actions actions)
+  (let [timeline (vec timeline)
+        current-of (memoize #(stage/current-stages process %))]
+    (into {}
+          (for [[role entries] (group-by :role waits-on)
+                :let [stages (vec (sort-by str (distinct (map :stage entries))))
+                      steps (->> actions
+                                 (filter #(and (= role (:role %)) (not (:escape? %)) (not (:revises %))))
+                                 (map (juxt :stage :action))
+                                 distinct
+                                 (sort-by canonical/emit)
+                                 vec)
+                      reads (counted-reads process (into stages (map first) steps))]]
+            [role {:stages stages
+                   :since (into {} (map (juxt identity #(entered-by timeline current-of %))) stages)
+                   :steps steps
+                   :inputs (update-vals (group-by :event/actor (filter #(touches? reads %) events))
+                                        #(canonical/sha256-hex
+                                          (str/join "\n" (sort (distinct (map :event/id %))))))}]))))
+
 (defn- action!
   "An action's :who is nil, :anyone, or a plain set of actor names."
   [action]
@@ -426,7 +516,7 @@
   (and (or (nil? actor) (contains? members actor))
        (or (nil? role-sel) (= role-sel role))))
 
-(defn- owed
+(defn- owed-steps
   "The actions of one narrowed ticket as owed steps
   [{:action :stage :hint? :overwrites? :revises?}], main-path steps
   before escape hatches, re-signatures after the other steps of each,
@@ -507,8 +597,8 @@
                        (with-title {:ticket (:ticket c)
                                     :roles (into #{} (map :role) hits)
                                     :stages (mapv :stage hits)
-                                    :owes (owed (actions-of (:ticket c))
-                                                (into #{} (map :role) hits))})))
+                                    :owes (owed-steps (actions-of (:ticket c))
+                                                      (into #{} (map :role) hits))})))
          waiting-ids (into #{} (map :ticket) waiting-on)
          tickets (by-quiet
                   (for [c narrowed
@@ -517,7 +607,7 @@
                         :when (seq main)]
                     (with-title {:ticket (:ticket c)
                                  :current (:current c #{})
-                                 :owes (owed main #{})})))
+                                 :owes (owed-steps main #{})})))
          ;; an action that adds evidence on one ticket and replaces a
          ;; settled fact on another is two items, so neither reads as
          ;; the other

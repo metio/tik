@@ -342,3 +342,35 @@
                 (:and :or) (mapcat walk (rest g))
                 nil)))]
     (set (walk guard))))
+
+(defn reads
+  "What the outcome of `guard` depends on besides the instant and the
+  actors a role names, in either polarity, as a set of:
+
+    [:path p]        the fact at path p
+    [:artifact s]    the artifacts whose path starts with the string s
+    [:claim c]       the attestations of claim c
+    [:stage id]      whether stage id is reached
+    [:all]           anything in the log
+
+  :malli reads the whole fact map, so it answers [:all], and so does an
+  operator outside the vocabulary: a guard this walk cannot read is never
+  said to read nothing. :elapsed-since reads the creation instant alone,
+  which no later event changes. An event that touches none of the answer
+  leaves the guard's outcome as it was."
+  [guard]
+  (letfn [(walk [g]
+            (if-not (sequential? g)
+              #{[:all]}
+              (case (first g)
+                (:fact :fact=) #{[:path (second g)]}
+                :signed-by #{[:path (nth g 2 nil)]}
+                :different-person (into #{} (map #(vector :path %)) (take 2 (rest g)))
+                :artifact #{[:artifact (second g)]}
+                :attested-within #{[:claim (second g)]}
+                :stage-reached #{[:stage (second g)]}
+                :elapsed-since #{}
+                :not (walk (second g))
+                (:and :or) (into #{} (mapcat walk) (rest g))
+                #{[:all]})))]
+    (walk guard)))

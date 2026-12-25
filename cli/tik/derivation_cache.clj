@@ -206,9 +206,9 @@
             proc))))))
 
 (def selector-only-keys
-  "The keys of a record that only a selector reads (tik.select): no board
-  or data body renders them."
-  #{:haystack :actors :waits-on :derived-from :disputed? :conflicted? :unsigned?})
+  "The keys of a record that only a selector (tik.select) or a role's
+  list (tik.waiting) reads: no board or data body renders them."
+  #{:haystack :actors :waits-on :derived-from :disputed? :conflicted? :unsigned? :owed})
 
 (defn- derive-record
   "The full derived record of ticket `id` at `t`: what the board and the
@@ -219,16 +219,23 @@
   [s t id ctx-opts]
   (let [{:keys [events log state process roles heads missing-parents credit-registry?] :as ctx}
         (core/ticket-ctx s id ctx-opts)
-        reached (stage/effective-reached process events t roles)
+        ;; one fold answers both the reached set, as
+        ;; stage/effective-reached derives it, and the timeline
+        {fold-state :state :keys [sticky-ever timeline]} (stage/evolve process events roles t)
+        reached (stage/reached-set process fold-state t roles sticky-ever)
         current (stage/current-stages process reached)
-        {:keys [facts] :as fields} (core/selector-fields s id ctx reached)
+        settled? (next-lens/settled-reached? process reached)
+        {:keys [facts waits-on] :as fields} (core/selector-fields s id ctx reached)
         ;; explain and the contributions read off it fail together: the
         ;; record then keeps its row fields, and its readers see
         ;; :blocks-error where they would have read :blocks
         explained (try
-                    (let [blocks (vec (explain/explain process events t roles reached state))]
-                      {:blocks blocks
-                       :contributions (next-lens/contributions id process events t roles reached blocks)})
+                    (let [blocks (vec (explain/explain process events t roles reached state))
+                          contributions (next-lens/contributions id process events t roles reached blocks)]
+                      (cond-> {:blocks blocks :contributions contributions}
+                        (and (seq waits-on) (not settled?))
+                        (assoc :owed (next-lens/owed process events timeline waits-on
+                                                     (:actions contributions)))))
                     (catch Exception e
                       {:blocks-error (or (ex-message e) (str e))}))
         blocks (:blocks explained [])]
@@ -240,7 +247,7 @@
                         :process-hash (:process-hash state)
                         :current (set current)
                         :reached (set reached)
-                        :settled? (next-lens/settled-reached? process reached)
+                        :settled? settled?
                         :parked? (contains? (set current) :parked)
                         :depth (if (seq current)
                                  (apply min (map #(count (stage/ancestor-closure process %)) current))
@@ -256,7 +263,7 @@
                         :heads (vec (sort (map str heads)))
                         :registry? (boolean (some verify/identity-registry-create? log))
                         :last-event-ms (reduce (fn [acc e] (max acc (inst-ms (:event/at e)))) 0 events)})
-               (:contributions explained) (assoc :contributions (:contributions explained))
+               (:contributions explained) (merge (select-keys explained [:contributions :owed]))
                (:blocks-error explained) (assoc :blocks-error (:blocks-error explained))
                (seq missing-parents) (assoc :missing-parents missing-parents))
      :until (core/horizon process events t)

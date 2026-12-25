@@ -37,6 +37,7 @@
             [tik.store-registry :as registry]
             [tik.storeops :as storeops]
             [tik.submit :as submit]
+            [tik.waiting :as waiting]
             [tik.workcmd :as workcmd]
             [tik.write :as write]))
 
@@ -298,6 +299,12 @@
                                                 what I can do, grouped by ticket, --role
                                                 = what a role is being waited on for
                                                 (--all adds settled)
+  tik waiting --role R [--known DIGEST]         the open tickets whose stage waits on a
+          [--wait SECONDS]                      role, and a digest of the list. With
+                                                --known, only says so while the list
+                                                still has that digest; in direct mode
+                                                --wait has the server hold the answer
+                                                (up to 25 s) until the list changes
   tik pack [<id>]                               consolidate settled tickets into one
                                                 content-addressed pack file each —
                                                 fewer inodes and git objects; verify
@@ -515,12 +522,12 @@
     "as" "client-id" "command" "config" "credential" "delivery" "derived-from" "dry-run" "edn"
     "expect-anchor" "expect-bindings" "expect-definition" "expect-stage" "facts" "force"
     "format" "from" "github" "help" "hidden" "host" "intro" "issuer" "jwks" "jwks-url"
-    "key"
+    "key" "known"
     "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "origin" "out" "params" "parent" "parent-title"
     "password" "password-command" "password-file" "period" "population" "port" "pricing" "public-key" "published-only"
     "reason" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
     "threshold" "title" "touch-key"
-    "to" "token-env" "token-file" "ttl" "until" "user" "verbose" "verify" "watch" "webhook" "where"
+    "to" "token-env" "token-file" "ttl" "until" "user" "verbose" "verify" "wait" "watch" "webhook" "where"
     "withdraw"
     "witness" "yes"})
 
@@ -615,6 +622,7 @@
       "ls"      (query/cmd-ls parsed)
       "stats"   (query/cmd-stats parsed)
       "next"    (inspect/cmd-next parsed)
+      "waiting" (waiting/cmd-waiting parsed)
       "search"  (query/cmd-search parsed)
       "dupes"   (query/cmd-dupes parsed)
       "whatif"  (design/cmd-whatif parsed)
