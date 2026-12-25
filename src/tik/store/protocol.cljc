@@ -13,7 +13,8 @@
   signatures are checked against, and the blobs artifacts name. Each has a
   protocol of its own, so a backend without a filesystem per store can hold
   them as well as one with."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [tik.canonical :as canonical]))
 
 (defprotocol EventStore
   (append! [store event]
@@ -79,6 +80,53 @@
           (for [t (ticket-ids store)]
             [(str t) {:events (into #{} (map :event/id) (events store t))
                       :sidecars (set (sidecar-names store t))}]))))
+
+(defprotocol Changes
+  (changes-since [store cursor]
+    "{:cursor c :whole? bool :tokens {<ticket id as a string> token}}:
+    what changed in the store after `cursor`, the :cursor of an earlier
+    answer, from one read of the store that parses no event.
+
+    :tokens names the tickets whose events or sidecars changed since,
+    whichever way: an event appended, a sidecar stored, a row moved into
+    the quarantine or deleted. The token of a ticket is a string that is
+    the same exactly while its events and sidecars are; a ticket that
+    holds no event any more has the token nil. With a nil cursor, or one
+    the store does not know, :whole? is true and :tokens names every
+    ticket the store holds, so the caller drops what it kept. :cursor is
+    nil for a store that numbers nothing and answers whole every time.
+
+    Tokens and cursors hold within one process only. Another process
+    answers others for the same store, so nothing kept on disk may be
+    keyed by them.")
+  (change-token [store ticket-id]
+    "The token `changes-since` answers for `ticket-id`, read for that
+    ticket alone; nil for a ticket that holds no event."))
+
+(defn names-token
+  "The token of a ticket for a store that numbers no change: a digest
+  of the sorted names in `held`, its {:events :sidecars} of `inventory`,
+  and nil for a ticket without an event."
+  [{:keys [events sidecars]}]
+  (when (seq events)
+    (canonical/sha256-hex (str (str/join "\n" (sort events)) "\n\n"
+                               (str/join "\n" (sort sidecars))))))
+
+(defn inventory-changes
+  "`changes-since` of a store that numbers no change, from its
+  `inventory`: whole at every call, each ticket named by `names-token`."
+  [store]
+  {:cursor nil
+   :whole? true
+   :tokens (into {} (map (fn [[t held]] [t (names-token held)])) (inventory store))})
+
+;; A backend that numbers its changes implements the protocol; any other
+;; store answers from its inventory.
+(extend-protocol Changes
+  #?(:clj Object :cljs default)
+  (changes-since [store _cursor] (inventory-changes store))
+  (change-token [store ticket-id]
+    (names-token (get (inventory store) (str ticket-id)))))
 
 (defprotocol Backing
   (backing-store [store]

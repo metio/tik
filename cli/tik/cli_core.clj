@@ -407,7 +407,7 @@
   either way."
   []
   (if-let [db (db-path)]
-    (sqlite/sqlite-store db)
+    (sqlite/existing-store db)
     (let [r (root)
           fs (fstore/file-store r)]
       (if (.isFile (io/file r "remote.edn"))
