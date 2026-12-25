@@ -14,6 +14,7 @@
             [tik.bridge-pulls :as bp]
             [tik.cli :as cli]
             [tik.cli-core :as core]
+            [tik.event :as event]
             [tik.github :as gh]
             [tik.harness :as h]
             [tik.reduce :as red]
@@ -173,6 +174,110 @@
         (is (= {:probed 1} tally))
         (is (re-find #"pr.checks=:success -> proven" out) out)
         (is (= :success (:checks (facts root id))))))))
+
+(defn- append-fact!
+  "Store a fact on ticket `id` with the time `at` and the create event as
+  its only parent, as an event synced from another replica would arrive."
+  [root id path value at]
+  (h/with-cli-root root
+    #(let [s (core/the-store)
+           create (first (filter (comp #{:ticket/create} :event/type) (store/events s id)))]
+       (core/append!* s (event/assert-fact {:ticket (:event/ticket create) :actor "tester" :at at
+                                            :parents [(:event/id create)]
+                                            :path path :value value})
+                      {:actor "tester"}))))
+
+(defn- watched-pr-7
+  "A store with one watched ticket on pull request 7, which GitHub never
+  changes, and a probe that reports its head: {:root :id :env}."
+  []
+  (let [root (store!)
+        id (mint! root "repo=widget" "pr.url=\"https://github.com/metio/widget/pull/7\"")
+        env (harness root)]
+    (reset! (:github env) (answer (node {:n 7 :head head-a})))
+    (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\npr.checks=pending\n"})
+    {:root root :id id :env env}))
+
+(deftest a_verdict_alone_makes_the_next_sweep_probe_the_ticket
+  (let [{:keys [root id env]} (watched-pr-7)]
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (is (= {:unchanged 1} (:tally (sweep! root env))) "the probe's own facts do not make it due")
+    (in root "set" id "result.verdict=accepted")
+    (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\npr.checks=success\n"})
+    (let [{:keys [tally out]} (sweep! root env)]
+      (is (= {:probed 1} tally) out)
+      (is (str/includes? out "(ticket events)") out)
+      (is (= :success (:checks (facts root id)))))
+    (is (= {:unchanged 1} (:tally (sweep! root env))))
+    (is (= 2 (probes-run env)))))
+
+(deftest an_event_stored_while_the_probe_runs_keeps_the_ticket_due
+  (let [{:keys [root id env]} (watched-pr-7)
+        verdict (delay (in root "set" id "result.verdict=accepted"))
+        env (assoc env :runner (pfake/runner [[#(= "sh" (first %))
+                                               (fn [_ _] @verdict @(:probe env))]]))]
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (is (= {:probed 1} (:tally (sweep! root env))) "the verdict was not in the log the probe read")
+    (is (= {:unchanged 1} (:tally (sweep! root env))))))
+
+(deftest a_late_synced_event_with_an_older_time_makes_the_ticket_due
+  (let [{:keys [root id env]} (watched-pr-7)]
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (is (= {:unchanged 1} (:tally (sweep! root env))))
+    (append-fact! root id [:result :verdict] "accepted" (Instant/parse "2020-01-01T00:00:00Z"))
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (is (= {:unchanged 1} (:tally (sweep! root env))))))
+
+(deftest an_uncredited_event_makes_the_ticket_due_once
+  (let [{:keys [root id env]} (watched-pr-7)]
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (h/with-cli-root root
+      #(let [s (core/the-store)
+             create (first (filter (comp #{:ticket/create} :event/type) (store/events s id)))]
+         ;; stored without a signature, so nothing derives from it
+         (store/append! s (event/assert-fact {:ticket (:event/ticket create) :actor "tester"
+                                              :at (Instant/parse "2026-12-01T12:00:00Z")
+                                              :parents [(:event/id create)]
+                                              :path [:result :verdict] :value "accepted"}))
+         (is (= 1 (count (:uncredited (core/ticket-ctx s id)))))))
+    (is (= {:probed 1} (:tally (sweep! root env))) "the digest covers the log, not the credited events")
+    (is (= {:unchanged 1} (:tally (sweep! root env))))))
+
+(deftest a_blocked_ticket_does_not_hold_the_probe_slot
+  (let [root (store!)
+        ids (sort (repeatedly 2 #(mint! root)))
+        env (harness root)]
+    ;; the lower id has no repository, so its probe stays blocked
+    (in root "set" (first ids) "pr.url=\"https://github.com/metio/widget/pull/1\"")
+    (in root "set" (second ids) "repo=widget")
+    (in root "set" (second ids) "pr.url=\"https://github.com/metio/widget/pull/2\"")
+    (reset! (:github env) (answer (node {:n 1 :head head-a}) (node {:n 2 :head head-a})))
+    (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\n"})
+    (is (= {:blocked 1 :deferred 1} (:tally (sweep! root env :max-probes 1))))
+    (is (= {:probed 1 :deferred 1} (:tally (sweep! root env :max-probes 1))))
+    (is (= "aaaaaaa" (:head (facts root (second ids)))))))
+
+(deftest a_cursor_of_bare_fingerprints_costs_one_probe
+  (let [{:keys [root id env]} (watched-pr-7)]
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (let [entry (get-in (bp/read-cursor (:cursor env)) [:tickets id])]
+      (spit (:cursor env) (pr-str {:tik/pulls-cursor 1
+                                   :tickets {id (first (str/split entry #":"))}})))
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (is (= {:unchanged 1} (:tally (sweep! root env))))))
+
+(deftest malformed_attempt_times_leave_the_rest_of_the_cursor
+  (let [f (io/file (h/temp-dir! "tik-pulls-cursor") "pulls.edn")]
+    (doseq [[attempted expected] [[{"id0" "2026-12-01T12:00:00Z"}
+                                   {"id0" (Instant/parse "2026-12-01T12:00:00Z")}]
+                                  [{"id0" "yesterday"} {}]
+                                  [{:id0 "2026-12-01T12:00:00Z"} {}]
+                                  ["never" {}]
+                                  [nil {}]]]
+      (spit f (pr-str {:tik/pulls-cursor 1 :tickets {"id0" "fp:events"} :attempted attempted}))
+      (is (= {:tickets {"id0" "fp:events"} :attempted expected :swept-at nil}
+             (bp/read-cursor f))
+          (pr-str attempted)))))
 
 (deftest tickets_the_bridge_must_not_read_are_never_queried
   (let [root (store!)

@@ -1,6 +1,6 @@
 ---
 title: GitHub pull requests
-description: "Open tickets follow their pull requests: a changed pull request re-runs the ticket's own probe."
+description: "Open tickets follow their pull requests: a change to the pull request or to the ticket's own events re-runs the ticket's probe."
 tags: [github, bridge, probe, notify]
 ---
 
@@ -119,12 +119,26 @@ number of check runs in each state. A pull request with 316 check runs
 answers about 930 bytes, and a query costs one point of the 5000-point
 hourly GraphQL budget. Answers over 1 MiB are refused.
 
-The bridge keeps a fingerprint of each ticket's last read in a cursor
-outside the store, one file per store under
-`$XDG_STATE_HOME/tik/bridge-github/` (or `:state-dir`). A ticket whose
-fingerprint differs, or that the cursor does not know, has its probe run.
-Deleting the cursor costs one probe per watched ticket. The cursor never
-decides a stage: the probe's facts do.
+The bridge keeps, per ticket, a fingerprint of the pull request and a
+digest of the ticket's event ids in a cursor outside the store, one file
+per store under `$XDG_STATE_HOME/tik/bridge-github/` (or `:state-dir`). A
+ticket has its probe run when either differs, or when the cursor does not
+know it. An event on the ticket is enough because a probe may derive
+facts from the ticket's own facts: a review verdict reaches the fact that
+says it stands for the current head on the next sweep that reads GitHub,
+without a push. The facts a probe records do not make its ticket due
+again, and an event stored while the probe runs does. A verdict that
+becomes credited without a new event on its ticket, for example through
+a delegation that arrives later, waits for the ticket's next event or
+pull request change.
+
+When more than `:max-probes` tickets are due, those never probed go
+first, then those whose last attempt is oldest, so a ticket whose probe
+is blocked or keeps failing does not hold up the others.
+
+Deleting the cursor costs one probe per watched ticket, and so does an
+entry that holds no digest. The cursor never decides a stage: the probe's
+facts do.
 
 GitHub is read at most once per `:min-interval`, one minute at least,
 however often the bridge runs: a sweep that starts sooner after the last

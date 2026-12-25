@@ -731,7 +731,8 @@
 
     :blocked  the ticket cannot be probed at all; :reason says why
     :failed   the probe ran and answered nothing usable; :problem
-    :ran      the probe ran; :facts [[key value] ...] it asserted, and
+    :ran      the probe ran; :facts [[key value] ...] it asserted,
+              :appended, the ids of the events that hold them, and
               :gained, the stages the ticket reached through them"
   [s ^File holder {:keys [id events state process roles]} opts runner]
   (let [repo (red/fact-value state [:repo])
@@ -791,14 +792,15 @@
                            :when (not= value (red/fact-value
                                               (red/ticket-state (credited-events s id))
                                               path))]
-                       (do (append!* s (event/assert-fact
-                                        {:ticket id :actor (actor opts) :at (now)
-                                         :parents (dag/heads (store/events s id))
-                                         :path path :value value})
-                                     opts)
-                           [k value])))
+                       (let [e (append!* s (event/assert-fact
+                                            {:ticket id :actor (actor opts) :at (now)
+                                             :parents (dag/heads (store/events s id))
+                                             :path path :value value})
+                                         opts)]
+                         {:fact [k value] :event (:event/id e)})))
                 after (stage/effective-reached process (credited-events s id) (now) roles)]
-            (assoc base :outcome :ran :facts asserted
+            (assoc base :outcome :ran :facts (mapv :fact asserted)
+                   :appended (mapv :event asserted)
                    :gained (vec (sort-by str (remove before after))))))))))
 
 (defn- where-selection
