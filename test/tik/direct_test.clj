@@ -167,20 +167,6 @@
     (testing "nothing of the store lies under the state home afterwards"
       (is (empty? (files-under (io/file state "tik")))))))
 
-(deftest a-listing-names-on-stderr-the-tickets-the-server-left-out
-  (let [srv (server)
-        t (:ticket srv)
-        {:keys [tik]} (host srv "alice")
-        real core/ticket-ctx]
-    (is (not (str/includes? (:err (tik "ls" "--where" "stage=:received")) "skipping")))
-    (dc/clear!)
-    (with-redefs [core/ticket-ctx (fn [s id & more]
-                                    (if (= t id) (throw (ex-info "cannot read" {})) (apply real s id more)))]
-      (let [r (tik "ls" "--edn" "--where" "stage=:received")]
-        (is (zero? (:exit r)) (:err r))
-        (is (= [] (edn/read-string (:out r))))
-        (is (str/includes? (:err r) (str "skipping " (subs (str t) 0 8) ": cannot read")))))))
-
 (deftest a-gated-write-the-frontier-does-not-admit-is-refused-with-exit-3
   (let [srv (server)
         t (:ticket srv)
@@ -301,19 +287,21 @@
       (cli/run-argv ["set" (str id) "repo=dev" "--actor" "alice" "--key" k])
       id)))
 
+(defn- answering
+  "`network` of `srv` whose answer at `path` is what `f` makes of it."
+  [srv path f]
+  (fake/transport [[(constantly true)
+                    (fn [hop]
+                      (let [a (hop-answer ((:router srv) (ring-request hop)))]
+                        (if (str/includes? (str (:url hop)) path)
+                          (update a :body (comp wire/encode f wire/decode))
+                          a)))]]))
+
 (defn- serving
   "`network` of `srv` whose GET definitions answer carries what `f` makes
   of its probe files."
   [srv f]
-  (fake/transport [[(constantly true)
-                    (fn [hop]
-                      (let [a (hop-answer ((:router srv) (ring-request hop)))]
-                        (if (str/ends-with? (str (:url hop)) "/v1/definitions")
-                          (update a :body
-                                  (fn [b]
-                                    (wire/encode
-                                     (update (wire/decode b) "probes" f))))
-                          a)))]]))
+  (answering srv "/v1/definitions" #(update % "probes" f)))
 
 (defn- through
   "Run `f` with every command going through `transport`."
@@ -321,6 +309,28 @@
   (let [run cli/run-argv]
     (with-redefs [cli/run-argv (fn [argv & _] (run argv {:transport transport}))]
       (f))))
+
+(deftest a-listing-names-on-stderr-the-tickets-the-server-left-out
+  (let [srv (server)
+        t (:ticket srv)
+        id (probed-ticket! srv)
+        {:keys [tik]} (host srv "alice")
+        real core/ticket-ctx]
+    (is (not (str/includes? (:err (tik "ls" "--where" "stage=:received")) "skipping")))
+    (dc/clear!)
+    (with-redefs [core/ticket-ctx (fn [s id & more]
+                                    (if (= t id) (throw (ex-info "cannot read" {})) (apply real s id more)))]
+      (let [r (tik "ls" "--edn" "--where" "stage=:received")]
+        (is (zero? (:exit r)) (:err r))
+        (is (= [] (edn/read-string (:out r))))
+        (is (str/includes? (:err r) (str "skipping " (subs (str t) 0 8) ": cannot read"))))
+      (testing "an older server sends no such field"
+        (is (= "" (:err (through (answering srv "/v1/tickets" #(dissoc % "skipped"))
+                                 #(tik "ls" "--edn" "--where" "stage=:received"))))))
+      (testing "probe names it and goes on with the rest"
+        (let [r (tik "probe" "--where" "not ~absent")]
+          (is (str/includes? (:err r) "cannot read"))
+          (is (some #(= [:severity] (get-in % [:event/body :fact/path])) (events-of srv id))))))))
 
 (defn- other-bytes [probe]
   (assoc probe "bytes" (.getBytes "echo severity=high\n")))

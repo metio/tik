@@ -15,7 +15,8 @@
             [tik.explain :as explain]
             [tik.harness :as h]
             [tik.inspect :as inspect]
-            [tik.query :as query]))
+            [tik.query :as query]
+            [tik.waiting :as waiting]))
 
 (use-fixtures :each (fn [f] (dc/clear!) (f) (dc/clear!)))
 
@@ -98,6 +99,31 @@
                (binding [core/*root* (str root) dc/*warm* (dc/request-scope)]
                  (with-out-str (query/cmd-ls {:opts opts})))))))))
 
+(deftest blocked-by-names-each-unsettled-upstream-with-and-without-a-selector
+  (let [{:keys [root id]} (store!)
+        real core/ticket-ctx
+        depend! #(tik! root "set" (:dep id) (str "link.depends-on=" %) "--actor" "vera")
+        ;; asked twice, with the upstream listed and left out
+        blocked #(let [[a b] (for [args [[] ["--where" "process=track"]]] (second (get (apply answers root args) "dep")))]
+                   (is (= a b))
+                   a)]
+    (testing "an upstream that cannot be read is not settled"
+      (io/delete-file (io/file root ".derived-cache.json") true)
+      (reset! core/cache-state {})
+      (with-redefs [core/ticket-ctx (fn [s t & more]
+                                      (if (= (str t) (:fresh id)) (throw (ex-info "unreadable" {})) (apply real s t more)))]
+        (is (= [(:fresh id)] (blocked)))))
+    (testing "it settles later, which writes nothing to the ticket that waits"
+      (is (= [(:fresh id)] (blocked)))
+      (tik! root "set" (:fresh id) "dropped=true" "--actor" "vera")
+      (is (= [] (blocked))))
+    (depend! (:planned id))
+    (is (= [(:planned id)] (blocked)))
+    (depend! (:settled id))
+    (is (= [] (blocked)))
+    (depend! "no-such-ticket")
+    (is (= ["no-such-ticket"] (blocked)))))
+
 (deftest acts-next-selects-by-role-or-member
   (let [{:keys [root]} (store!)
         titles #(set (keys (answers root "--where" %)))]
@@ -107,10 +133,30 @@
     (is (= #{} (titles "acts-next=nobody")))
     (is (not (contains? (titles "not acts-next=:verifier") "fresh")))))
 
+(defn- candidates
+  "The titles of the `rows` a review by vera of [:plan] has to look at."
+  [rows]
+  (mapv (comp (into {} (map (juxt :id :title)) rows) :id)
+        (waiting/candidates rows "vera" #{[:plan]} ["flow"])))
+
+(defn- board-err
+  "What `tik board` prints on stderr."
+  [root]
+  (let [err (java.io.StringWriter.)]
+    (binding [*err* err]
+      (with-out-str (query/cmd-board {:pos [(str (io/file root "board.html"))]})))
+    (str err)))
+
 (deftest a-ticket-whose-explain-fails-keeps-its-row
   (let [{:keys [root id]} (store!)
         boom (fn [& _] (throw (ex-info "boom" {})))
         unknown {:kind :unknown :error "boom"}]
+    (binding [core/*root* (str root) dc/*warm* (dc/request-scope)]
+      (let [rows (:rows (dc/warm-records (core/the-store) (core/now)))]
+        (is (= ["fresh"] (candidates rows)))
+        (is (= [] (candidates (map #(assoc % :blocks-error "boom") rows))) "no review is offered for it"))
+      (is (= "" (board-err root))))
+    (dc/clear!)
     ;; the rows the fixture's writes cached answer without explaining
     (io/delete-file (io/file root ".derived-cache.json") true)
     (reset! core/cache-state {})
@@ -133,6 +179,7 @@
             (let [{:keys [per-ticket errors]} (inspect/inbox-tickets s (core/now) false)]
               (is (some #(= (parse-uuid (:fresh id)) (:ticket %)) errors)
                   "the inbox names it instead of reading it as a ticket without work")
+              (is (str/includes? (board-err root) (str "skipping " (subs (:fresh id) 0 8) ": boom")))
               (is (not-any? #(= "fresh" (:title %)) per-ticket)))))))
     (dc/clear!)
     (testing "the failed answer was not cached"

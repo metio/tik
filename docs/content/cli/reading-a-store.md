@@ -100,9 +100,15 @@ the step that have no member, so nobody can take it until one is added.
 Escape stages such as an abandon never appear as a step, and neither does
 re-signing a fact that is already held.
 
+Two limits apply when you pick work by `acts-next`. A `derived` answer
+says who may sign the next step, not whose turn it is. And `current` comes
+first: a ticket standing at a stage such as `need-asked` or
+`waiting-on-supervisor` waits for that need, even when its derived answer
+names another role or anyone.
+
 Each row also lists under `blocked-by` the tickets it `link.depends-on`
 that are not settled yet. One call therefore answers which tickets a role
-can work on now:
+may be able to work on now:
 
 ```sh
 tik ls --format json | jq '.[]

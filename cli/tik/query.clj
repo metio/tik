@@ -228,9 +228,7 @@
             :links (vec (link-facts state))
             :state state
             :roles roles
-            ;; an explain per unsettled ticket, so a row pays for it only
-            ;; when the selector reads it or the listing emits the row
-            :acts-next (delay (acts-next-or-unknown process events t roles reached state))
+            :acts-next (acts-next-or-unknown process events t roles reached state)
             :settled? (next-lens/settled-reached? process reached)})))
 
 (defn compiled-selector
@@ -281,7 +279,7 @@
   [blocked-by-of {:keys [waits-on settled?] :as row}]
   (assoc (select-keys row [:id :title :current :describe :settled?])
          :waits-on (or (:waits-on-roles row) (waits-on-roles waits-on settled?))
-         :acts-next (force (:acts-next row))
+         :acts-next (:acts-next row)
          :blocked-by (if (or settled? (:error row)) [] (mapv str (blocked-by-of row)))))
 
 (defn cmd-ls

@@ -694,28 +694,69 @@
              (set (for [{:keys [stage roles]} (:steps answer) r roles] [stage r])))
           (str f " " reached)))))
 
-(defspec a-derived-step-is-an-action-of-explain 60
-  ;; sound: a role or :anyone? of a step comes from an action toward that
-  ;; stage which a member, or anyone, may take; complete: every such
-  ;; action on the way that neither revises nor escapes has its step.
+;; acts-next beside `tik explain --actor`
+
+(defn- disagreements
+  "Where acts-next names other actors than explain/for-actor shows a step
+  to, as [stage actor why], for the stages on the way of a derived or
+  nobody answer. A step on a fact the stage also wants signed by a role is
+  allowed to be absent: explain shows it to everyone, acts-next to that
+  role alone. A guard that must not hold, which explain shows to everyone
+  too, is no step."
+  [process events t roles]
+  (let [reached (stage/effective-reached process events t roles)
+        state (red/ticket-state events)
+        blocks (explain/explain process events t roles reached state)
+        {:keys [kind steps]} (next-lens/acts-next process events t roles reached state)
+        way (@#'next-lens/settling-way process)
+        step-of (into {} (map (juxt :stage identity)) steps)
+        leaves (fn leaves [r] (if (= :alternatives (:reason r)) (mapcat leaves (apply concat (:options r))) [r]))]
+    (when (#{:derived :nobody} kind)
+      (vec (for [actor (into #{"outsider"} (mapcat :members) (vals roles))
+                 {:keys [stage missing]} (explain/for-actor blocks roles actor)
+                 :when (way stage)
+                 :let [step (step-of stage)
+                       named? (some #(some #{actor} (get-in roles [% :members])) (:roles step))
+                       signed (@#'next-lens/signed-by-restrictions process stage)
+                       mine (filter #(and (not= :must-not-hold (:reason %)) (explain/actionable-by? % roles actor))
+                                    (mapcat leaves missing))
+                       why (cond
+                             (and named? (empty? mine)) :named-without-step
+                             (and (seq mine) (nil? step)) :stage-without-step
+                             (and (seq mine) (not named?) (not (:anyone? step))
+                                  (not-every? (comp signed :path) mine)) :step-but-not-named)]
+                 :when why]
+             [stage actor why])))))
+
+(defspec a-derived-answer-names-whom-explain-shows-a-step 100
   (prop/for-all [events ge/gen-events
                  t ge/gen-now]
-    (let [p ge/process
-          reached (stage/effective-reached p events t ge/roles)
-          state (red/ticket-state events)
-          answer (next-lens/acts-next p events t ge/roles reached state)
-          blocks (explain/explain p events t ge/roles reached state)
-          actions (remove #(or (:revises %) (:escape? %))
-                          (:actions (next-lens/contributions nil p events t ge/roles reached blocks)))
-          by-stage (group-by :stage actions)]
-      (case (:kind answer)
-        :settled (stage/settled? p reached)
-        :declared (seq (next-lens/waits-on p reached ge/roles))
-        :nobody (and (vector? (:waits-for answer)) (seq (:waits-for answer))
-                     (every? #{:time :stage :other :off-path :no-frontier} (:waits-for answer)))
-        :derived (every? (fn [{:keys [stage roles anyone?]}]
-                           (let [as (by-stage stage)]
-                             (and (seq as)
-                                  (= (set roles) (set (keep :role as)))
-                                  (= anyone? (boolean (some #(= :anyone (:who %)) as))))))
-                         (:steps answer))))))
+    (= [] (or (disagreements ge/process events t ge/roles) []))))
+
+(deftest a-new-ticket-of-every-definition-agrees-with-explain
+  (doseq [^java.io.File f (mapcat #(.listFiles (java.io.File. ^String %)) ["processes" "test/tik/feature"])
+          :when (re-matches #"(?!.*\.tests\.edn).*\.edn" (.getName f))
+          :let [p (edn/read-string {:default (fn [_ v] v)} (slurp f))
+                staffed (into {} (for [r (keys (:process/roles p))] [r {:members [(name r)]}]))]]
+    (is (empty? (disagreements p [] now staffed)) (str f))))
+
+(deftest acts-next-differs-from-explain-only-where-known
+  (let [roles {:boss {:members ["bo"]}}
+        answer (fn [guards & steps]
+                 (let [p (assoc (proc [{:stage/id :open :guards []}
+                                       {:stage/id :end :after [:open] :stage/sticky? true :guards guards}])
+                                :process/facts {[:odd] [:fn 'odd?]})
+                       evs (apply open-ticket 33 steps)
+                       reached (stage/effective-reached p evs now roles)]
+                   [(dissoc (acts p evs roles) :kind)
+                    (boolean (seq (:missing (first (explain/for-actor (explain/explain p evs now roles reached)
+                                                                      roles "al")))))]))
+        step (fn [role vacant] {:steps [{:stage :end :roles [role] :vacant vacant :anyone? false}]})]
+    (testing "a fact beside a signature over the same path: explain shows it to al, who is not the boss"
+      (is (= [(step :boss []) true] (answer [[:fact [:ok]] [:signed-by :boss [:ok]]]))))
+    (testing "a permanent reason: nobody holds the role, so explain offers it to nobody"
+      (is (= [(step :empty [:empty]) false] (answer [[:signed-by :empty [:ok]]] (assert-step [:ok] 1)))))
+    (testing "must-not-hold: explain shows it, no action answers it"
+      (is (= [{:waits-for [:other]} true] (answer [[:not [:stage-reached :open]]]))))
+    (testing "a schema tik does not evaluate: explain shows it, no action answers it"
+      (is (= [{:waits-for [:other]} true] (answer [[:fact [:odd]]] (assert-step [:odd] 1)))))))

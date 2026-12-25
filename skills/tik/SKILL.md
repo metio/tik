@@ -111,7 +111,10 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   lists the unsettled tickets the row `link.depends-on`. A role loop
   picks its work with `tik ls --where acts-next=:ROLE --format json` and
   skips rows whose `blocked-by` is not empty, with no `status` call per
-  ticket. `acts-next=A` selects by a role A holds.
+  ticket. `acts-next=A` selects by a role A holds. A derived answer says
+  who may sign the next step, not whose turn it is, and `current` comes
+  first: a ticket at `need-asked` or `waiting-on-supervisor` waits for
+  that need whatever `acts-next` names.
 - `tik new <process> --title "…"` — mint a ticket against a process
   (pins the process definition's hash). In a store whose `actors`
   file registers an actor, the definition must be **published** first: a registered actor

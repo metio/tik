@@ -41,7 +41,6 @@
      :actors       #{actor-strings}
      :waits-on     [{:stage :role :members #{actor-strings}}]
      :acts-next    {:kind kw :steps [{:stage :roles [kw] :vacant [kw] :anyone? bool}]}
-                   (or a delay of it, forced only by a term that reads it)
      :roles        {role-keyword {:members [actor-strings]}}
      :derived-from #{hash-strings}
      :process      process-keyword        ; the name the ticket pins
@@ -110,13 +109,13 @@
                         (str/starts-with? v ":")
                         (let [want (keyword (subs v 1))]
                           (fn [row] (boolean (some #(some #{want} (:roles %))
-                                                   (:steps (force (:acts-next row)))))))
+                                                   (:steps (:acts-next row))))))
                         :else
                         (fn [row]
                           (let [member? (fn [role]
                                           (some #{v} (get-in row [:roles role :members])))]
                             (boolean (some #(some member? (:roles %))
-                                           (:steps (force (:acts-next row))))))))
+                                           (:steps (:acts-next row)))))))
           "derived-from" (fn [row] (contains? (:derived-from row) v))
           ;; the process name lives in the create event, not in a fact,
           ;; so no fact: term can select by it
