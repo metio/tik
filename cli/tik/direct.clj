@@ -205,21 +205,23 @@
   the server resolves a prefix on every ticket route, so the answer to
   the read is also the answer to which ticket was meant. A prefix that
   names no single ticket is refused in the words of a status read of it,
-  whichever lens asked."
+  whichever lens asked; any other refusal names what was asked, its query
+  included."
   [c lens ref & [params]]
   (let [ref (ticket-ref ref)
         path (str lens "/" ref)
-        [status :as answer] (request c :get (str path (query params)))
-        shown (if (and (= 404 status) (not (parse-uuid ref))) (str "status/" ref) path)]
+        asked (str path (query params))
+        [_ msg :as answer] (request c :get asked)
+        shown (if (and (map? msg) (= "read/no-ticket" (get msg "error")) (not (parse-uuid ref)))
+                (str "status/" ref)
+                asked)]
     (derivation c path (answer! c shown answer))))
 
 (defn- ticket-id
   "The full id of the one ticket `ref` names on the server."
   [c ref]
-  (or (parse-uuid (str ref))
-      (when-not (re-matches #"[0-9a-f-]{1,36}" (str ref))
-        (fail! 1 "'" ref "' is no ticket id or prefix"))
-      (some-> (get-in (derived c (str "status/" ref)) [:receipts 0 "ticket"]) parse-uuid)
+  (or (parse-uuid (ticket-ref ref))
+      (some-> (get-in (ticket-read c "status" ref) [:receipts 0 "ticket"]) parse-uuid)
       (fail! refused "no unique ticket matching '" ref "'")))
 
 ;; ------------------------------------------------------------ reads

@@ -168,8 +168,9 @@
 
 (defn- counting-host
   "A direct-mode host for `actor` on store t of `srv` whose transport
-  records the path of every request: {:tik f :paths atom}."
-  [srv actor]
+  records the path of every request: {:tik f :paths atom}. `answer`,
+  when given, answers each request in place of the server."
+  [srv actor & [answer]]
   (let [cfg (h/temp-dir! "tik-direct-registry")
         state (h/temp-dir! "tik-direct-state")
         f (io/file cfg "stores.edn")
@@ -177,7 +178,9 @@
         net (fake/transport [[(constantly true)
                               (fn [hop]
                                 (swap! paths conj (.getRawPath (URI. (:url hop))))
-                                (hop-answer ((:router srv) (ring-request hop))))]])]
+                                (if answer
+                                  (answer hop)
+                                  (hop-answer ((:router srv) (ring-request hop)))))]])]
     (spit f (pr-str {:stores {:t {:url url :mode :direct :org "o" :actor actor
                                   :key (get-in srv [:keys actor])}}}))
     {:paths paths
@@ -195,7 +198,7 @@
         {:keys [tik paths]} (counting-host srv "alice")]
     (doseq [argv [["status"] ["status" "--edn"] ["explain"] ["explain" "--edn"]
                   ["explain" "--edn" "--actor" "bob"] ["log"] ["log" "--edn"]
-                  ["agent" "actions"]]
+                  ["agent" "actions"] ["agent" "actions" "--edn"]]
             :let [with (fn [ref] (if (= "agent" (first argv))
                                    (into [(first argv) (second argv) ref] (drop 2 argv))
                                    (into [(first argv) ref] (rest argv))))]]
@@ -210,8 +213,8 @@
         (is (zero? (:exit r)) (str (:out r) (:err r)))
         (is (= 1 (count (filter #(str/includes? % "/v1/status/") @paths))) (pr-str @paths))))
     (testing "a prefix that names no ticket is refused once, in the words of a status read"
-      (doseq [verb ["status" "explain" "log"]]
-        (let [r (tik verb "00000000")]
+      (doseq [verb [["status"] ["explain"] ["log"] ["agent" "actions"]]]
+        (let [r (apply tik (conj verb "00000000"))]
           (is (= 3 (:exit r)) (str verb (:out r) (:err r)))
           (is (= 1 (count @paths)) (pr-str @paths))
           (is (str/includes? (str (:out r) (:err r)) "refused status/00000000 (404)")
@@ -221,6 +224,56 @@
         (is (= 1 (:exit r)))
         (is (empty? @paths))
         (is (str/includes? (str (:out r) (:err r)) "is no ticket id or prefix"))))))
+
+(deftest an-ambiguous-prefix-is-refused-like-a-status-read
+  (let [srv (server)
+        prefix (subs (str (:ticket srv)) 0 8)
+        twin (parse-uuid (str prefix "-0000-4000-8000-000000000001"))
+        {:keys [tik paths]} (counting-host srv "alice")
+        minted (with-redefs [random-uuid (constantly twin)]
+                 (tik "new" "support-request" "--title" "twin"))]
+    (is (= (str twin) (str/trim (:out minted))) (:err minted))
+    (doseq [argv [["status" prefix] ["explain" prefix] ["log" prefix] ["agent" "actions" prefix]
+                  ["show" "support-request" prefix] ["set" prefix "note=x"]]]
+      (testing (pr-str argv)
+        (let [r (apply tik argv)]
+          (is (= 3 (:exit r)))
+          (is (= 1 (count (filter #(str/includes? % prefix) @paths))) (pr-str @paths))
+          (is (str/includes? (str (:err r))
+                             (str "refused status/" prefix " (404): read/no-ticket: "
+                                  "no unique ticket matching '" prefix "'"))
+              (str (:out r) (:err r))))))))
+
+(deftest a-refusal-names-what-was-asked
+  (let [srv (server)
+        t (:ticket srv)
+        prefix (subs (str t) 0 8)
+        unknown "00000000-0000-4000-8000-000000000000"
+        {:keys [tik paths]} (counting-host srv "alice")]
+    (testing "the query of a refused read is part of what was asked"
+      (doseq [ref [(str t) prefix]]
+        (let [r (tik "explain" ref "--actor" "carol")]
+          (is (= 3 (:exit r)))
+          (is (= 1 (count @paths)) (pr-str @paths))
+          (is (str/includes? (str (:err r)) (str "refused explain/" ref "?actor=carol (400)"))
+              (str (:err r))))))
+    (testing "an unknown full id is refused under the lens that was asked"
+      (doseq [[lens argv] {"status" ["status"] "explain" ["explain"] "log" ["log"]
+                           "actions" ["agent" "actions"]}]
+        (let [r (apply tik (conj argv unknown))]
+          (is (= 3 (:exit r)))
+          (is (= 1 (count @paths)) (pr-str @paths))
+          (is (str/includes? (str (:err r)) (str "refused " lens "/" unknown " (404): read/no-ticket"))
+              (str (:err r))))))
+    (testing "a 404 for a route the server does not know keeps the path of that route"
+      (let [{:keys [tik]} (counting-host srv "alice"
+                                         (constantly {:status 404
+                                                      :headers {"content-type" wire/content-type}
+                                                      :body (wire/encode {"error" "sync/not-found"})}))
+            r (tik "agent" "actions" prefix)]
+        (is (= 3 (:exit r)))
+        (is (str/includes? (str (:err r)) (str "refused actions/" prefix " (404): sync/not-found"))
+            (str (:err r)))))))
 
 (deftest a-gated-write-the-frontier-does-not-admit-is-refused-with-exit-3
   (let [srv (server)
