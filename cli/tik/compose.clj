@@ -23,12 +23,12 @@
   depends on that store's view of the ticket; every other body is a
   function of the intent and the time alone."
   (:require [clojure.string :as str]
+            [tik.admit :as admit]
             [tik.args :refer [typed-value]]
             [tik.canonical :as canonical]
             [tik.cli-core :refer [now the-store ticket-ctx]]
             [tik.dag :as dag]
             [tik.event :as event]
-            [tik.next :as next-lens]
             [tik.store.protocol :as store]))
 
 (def verbs
@@ -43,9 +43,8 @@
   :not-actor exclusion, so a gate never admits a write the inbox would
   deny."
   [id actor-name]
-  (let [{:keys [events process roles]} (ticket-ctx (the-store) id)
-        {:keys [actions]} (next-lens/contributions id process events (now) roles)]
-    (filterv #(next-lens/admissible? % actor-name) actions)))
+  (let [{:keys [events process roles]} (ticket-ctx (the-store) id)]
+    (admit/admissible-actions id process events (now) roles actor-name)))
 
 (defn comment-bytes
   "The blob a comment of `text` stores."

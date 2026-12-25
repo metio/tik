@@ -186,21 +186,29 @@
     :attestation/add [:attest (get-in e [:event/body :claim])]
     nil))
 
+(defn admissible-actions
+  "The actions the frontier of `proc` over `events` at `now` admits for
+  `actor`, with `roles` the resolved memberships: role membership plus the
+  four-eyes exclusion, as the inbox projects them. The one judgement
+  behind store admission, `tik agent`, `tik prepare` and gated process
+  tests."
+  [ticket-id proc events now roles actor]
+  (let [reached (stage/effective-reached proc events now roles)
+        blocks (explain/explain proc events now roles reached)
+        {:keys [actions]} (next-lens/contributions ticket-id proc events now
+                                                   roles reached blocks)]
+    (filterv #(next-lens/admissible? % actor) actions)))
+
 (defn- frontier-admits?
   "Whether the frontier derived from `events` admits event `e` for its
-  actor: the same contributions and `next-lens/admissible?` the inbox and
-  `tik agent` read."
+  actor (`admissible-actions`)."
   [{:keys [load-process role-register now]} events e]
   (when-let [action (gated-action e)]
     (let [proc (load-process (red/ticket-state events))
-          roles (process/resolve-roles (:process/roles proc {}) (role-register))
-          reached (stage/effective-reached proc events (now) roles)
-          {:keys [actions]} (next-lens/contributions
-                             (:event/ticket e) proc events (now) roles reached
-                             (explain/explain proc events (now) roles reached))]
-      (boolean (some #(and (= action (:action %))
-                           (next-lens/admissible? % (:event/actor e)))
-                     actions)))))
+          roles (process/resolve-roles (:process/roles proc {}) (role-register))]
+      (boolean (some #(= action (:action %))
+                     (admissible-actions (:event/ticket e) proc events (now)
+                                         roles (:event/actor e)))))))
 
 ;; ------------------------------------------------------------ the batch
 

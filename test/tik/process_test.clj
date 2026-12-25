@@ -259,7 +259,8 @@
 (deftest a-waiting-stage-names-the-role-it-waits-on
   (let [proc (fn [stage]
                {:process/id :w :process/version 1 :lint {:runbooks :off}
-                :process/stages [{:stage/id :open :guards []} stage]})
+                :process/stages [{:stage/id :open :guards [[:signed-by :supervisor [:x]]]}
+                                 stage]})
         warns #(filter (fn [w] (re-find #":waits-on" (:msg w))) (warnings %))]
     (is (= 1 (count (warns (proc {:stage/id :waiting-on-supervisor :after [:open]})))))
     (is (re-find #":waits-on :supervisor"
@@ -267,6 +268,25 @@
     (is (empty? (warns (proc {:stage/id :waiting-on-supervisor :after [:open]
                               :waits-on :supervisor}))))
     (is (empty? (warns (proc {:stage/id :review :after [:open]}))))))
+
+(deftest a-role-waited-on-signs-somewhere-in-the-definition
+  (let [proc (fn [& guards]
+               {:process/id :w :process/version 1 :lint {:runbooks :off}
+                :process/facts {[:x] :string}
+                :process/stages [{:stage/id :revise :guards [] :waits-on :minter}
+                                 {:stage/id :later :after [:revise] :guards (vec guards)}]})
+        found #(filterv (fn [w] (re-find #"to sign anything" (:msg w))) (warnings %))]
+    (testing "a role no guard asks to sign is named with its stage, once"
+      (let [ws (found (proc))]
+        (is (= 1 (count ws)))
+        (is (re-find #"stage :revise waits on :minter" (:msg (first ws))))))
+    (testing "another role's signature does not clear it"
+      (is (= 1 (count (found (proc [:signed-by :other [:x]]))))))
+    (testing "a signature any stage reads clears it, inside combinators too"
+      (doseq [g [[:signed-by :minter [:x]]
+                 [:or [:fact [:x]] [:signed-by :minter [:x]]]
+                 [:not [:signed-by :minter [:x]]]]]
+        (is (empty? (found (proc g))) (pr-str g))))))
 
 (defn- staged
   "A vocab-2 definition whose stage :g carries `guards`, with runbook

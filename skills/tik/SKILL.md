@@ -865,7 +865,10 @@ in the tool (not transcribed here) is what stops it from rotting:
 - `tik author check <answers.edn>` — lints a drafted definition (schema +
   smells) without writing. Iterate against it until clean.
 - `tik lint <process.edn>` — the full linter on a saved definition (closed
-  guard basis, graph sanity, stratified negation, facts-over-flags).
+  guard basis, graph sanity, stratified negation, facts-over-flags, a
+  `:waits-on` role that signs nowhere in the definition). In a store with an
+  `actors` file it also warns about a role nobody registered can act for; an
+  `[info]` line names members that are not registered and still reads `clean`.
 - `tik show <process|file.edn> [<id>]` — draw the process as a vertical ASCII
   stage graph: stages top-to-bottom, a single child continuing the lane
   (`│`/`▼`), forks branching (`├─▶`/`└─▶`), a join (diamond) drawn once under
@@ -886,7 +889,10 @@ in the tool (not transcribed here) is what stops it from rotting:
   [:attach path] [:attest {:claim :x}]`. **Write the negative cases** — that a
   role's signature is genuinely required, that a freshness window really does
   expire, that a stage does NOT derive without its evidence. The positive path
-  is the easy half and proves the least.
+  is the easy half and proves the least. `:test/gated {:actors ["a"] :roles [:r]}`
+  (or `:case/gated`, the same map or `false`) judges those actors' writes as
+  admission judges a gated actor, so a case fails on a step the frontier would
+  refuse; `[:refused <step>]` asserts such a refusal and applies nothing.
 - `tik gallery <dir>... [--out dir]` — a process library rendered as pages to
   READ: each definition's shape, roles, facts and every guard as a sentence,
   plus the content address a ticket would pin. Derived from the definitions, so

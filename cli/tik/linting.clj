@@ -11,8 +11,8 @@
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
             [tik.cli-core :refer [all-ticket-ctx die exit! load-process-arg load-ticket
-                                  now resolve-file role-register signed-event-ids
-                                  the-store]]
+                                  now resolve-file role-register roles-file root
+                                  signed-event-ids store-established? the-store]]
             [tik.draw :as draw]
             [tik.guard :as guard]
             [tik.lint :as lint]
@@ -21,7 +21,8 @@
             [tik.reduce :as red]
             [tik.render :refer [print-problems sid tint]]
             [tik.stage :as stage]
-            [tik.text :refer [safe-name]]))
+            [tik.text :refer [safe-name]])
+  (:import (java.io File)))
 
 (defn definition-identity
   "A definition's content address — the value a ticket pins, a bundle
@@ -138,7 +139,94 @@
       (doseq [l lines] (println l))
       (println "(no stages)"))))
 
-(defn cmd-lint [{:keys [pos]}]
+(defn- actor-names
+  "The actors the store's `actors` file text registers: the principals
+  field of every line, OpenSSH and composite alike, which may list
+  several names separated by commas."
+  [text]
+  (into #{}
+        (comp (map str/trim)
+              (remove #(or (str/blank? %) (str/starts-with? % "#")))
+              (mapcat #(str/split (first (str/split % #"\s+")) #",")))
+        (str/split-lines text)))
+
+(defn- register-for-lint
+  "The role register in `f` as {:register r}, r nil without a file, or
+  {:problem finding} for a malformed one: derivation refuses that
+  register, and a linter's job is to say so."
+  [^File f]
+  (let [malformed (fn [why]
+                    {:problem {:level :warning
+                               :msg (str "malformed role register " f " — " why
+                                         "; role members are not checked")}})]
+    (if-not (.exists f)
+      {:register nil}
+      (try
+        (let [register (read-edn-file f)]
+          (if (process/valid-role-bindings? register)
+            {:register register}
+            (malformed "expected {:role {:members [\"actor\" ...]} ...}")))
+        (catch clojure.lang.ExceptionInfo e
+          (malformed (ex-message e)))))))
+
+(defn role-findings
+  "What keeps the roles `proc` names from being acted for: a finding, in
+  the shape of tik.lint/lint, for each role a :signed-by or :waits-on
+  names whose members, resolved against the store's `register` (or nil),
+  are not all in the set `actors`. A role nobody can act for is a
+  :warning, one with some members unknown an :info."
+  [proc register actors]
+  (let [roles (process/resolve-roles (:process/roles proc {}) register)
+        named (reduce (fn [m [role id]] (update m role (fnil conj []) id))
+                      {}
+                      (for [{:keys [guards waits-on] :stage/keys [id]} (:process/stages proc)
+                            role (distinct (cond-> (vec (mapcat process/signing-roles guards))
+                                             waits-on (conj waits-on)))
+                            :when role]
+                        [role id]))]
+    (vec
+     (for [[role stages] (sort-by (comp str key) named)
+           :let [members (get-in roles [role :members])
+                 unknown (vec (remove actors members))
+                 subject (str "role " role ", named by "
+                              (str/join ", " stages) ",")
+                 finding
+                 (cond
+                   (not (contains? roles role))
+                   [:warning (str subject " is declared in neither :process/roles"
+                                  " nor roles.edn, so nobody can act for it")]
+                   (empty? members)
+                   [:warning (str subject " has no members, so nobody can act for it")]
+                   (= (count unknown) (count members))
+                   [:warning (str subject " has no member the store's actors file"
+                                  " registers (" (str/join ", " members)
+                                  "), so nobody can act for it")]
+                   (seq unknown)
+                   [:info (str subject " has members the store's actors file does"
+                               " not register: " (str/join ", " unknown))])]
+           :when finding]
+       {:level (first finding) :msg (second finding)}))))
+
+(defn- store-role-findings
+  "`role-findings` of `proc` in the store at hand, or nil outside a store
+  and in one without an actors file, where membership has nothing to be
+  judged against."
+  [proc]
+  (when (store-established?)
+    (let [actors (io/file (root) "actors")]
+      (when (.isFile actors)
+        (let [{:keys [register problem]} (register-for-lint (roles-file))]
+          (if problem
+            [problem]
+            (role-findings proc register (actor-names (slurp actors)))))))))
+
+(defn cmd-lint
+  "lint [<process.edn>]: the findings of a definition, or without an
+  argument of the store. In a store, a definition's roles are also judged
+  against roles.edn and the actors file. That judgement adds the level
+  :info to the linter's :error and :warning: worth knowing, and still
+  clean. Only an :error exits 1."
+  [{:keys [pos]}]
   (if (empty? pos)
     (lint-store)
     (let [f (resolve-file (first pos))
@@ -152,9 +240,10 @@
                              {:level :warning
                               :msg (str "stage " (:stage/id s) " :hint "
                                         h " does not exist on disk")})
-          problems (concat (lint/lint proc) missing-runbooks)]
+          problems (concat (lint/lint proc) missing-runbooks
+                           (when (process/valid? proc) (store-role-findings proc)))]
       (when (print-problems problems) (exit! 1))
-      (when (empty? problems) (println "clean"))
+      (when (every? #(= :info (:level %)) problems) (println "clean"))
       ;; what a publisher needs beside a definition, and what a consumer
       ;; pins with `tik rederive --expect-definition`
       (println (str "identity " (definition-identity proc))))))

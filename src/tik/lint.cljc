@@ -11,7 +11,7 @@
   (:require [clojure.string :as str]
             [tik.process :refer [eval-capable-schemas explain-process
                                  guard-operators guard-operators-v1
-                                 schema-compiles? valid?]]))
+                                 schema-compiles? signing-roles valid?]]))
 
 (defn- all-guards [stage]
   (vec (:guards stage [])))
@@ -211,7 +211,9 @@
           stage-ids (into #{} (map :stage/id) stages)
           reachable (reachable-ids process)
           depth (strata process)
-          latest (entry-bounds process)]
+          latest (entry-bounds process)
+          signers (into #{} (comp (mapcat all-guards) (mapcat signing-roles))
+                        stages)]
       (vec
        (concat
         ;; facts-over-flags: allowed but discouraged; opt out per process
@@ -246,6 +248,17 @@
                      " no :waits-on; name the role, as in :waits-on "
                      (keyword (subs (name id) (count "waiting-on-")))
                      ", so tik next lists the ticket in that role's inbox.")})
+        ;; judged over the whole definition: a stage often waits on a role
+        ;; whose signature only a later stage reads
+        (for [s stages
+              :let [role (:waits-on s)]
+              :when (and role (not (contains? signers role)))]
+          {:level :warning
+           :msg (str "stage " (:stage/id s) " waits on " role ", but no guard of"
+                     " this definition asks " role " to sign anything"
+                     " ([:signed-by " role " …]), so tik next offers that role"
+                     " nothing to do there; name a role that signs a fact this"
+                     " stage or a later one reads, or add the guard.")})
         ;; closed guard vocabulary, per the DECLARED version
         (let [vocab (case (:process/guard-vocab process 1)
                       1 guard-operators-v1

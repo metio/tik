@@ -27,6 +27,23 @@ The linter enforces what the kernel cannot:
   information worth recording.
 - **Prefix boundaries** — an `:artifact` prefix that does not end at a path
   boundary matches more than its author expects.
+- **Roles waited on** — a warning where a stage's `:waits-on` role signs
+  nothing anywhere in the definition. A role that signs only in a later
+  stage passes, so this finds a role with nothing to do at all, not one
+  with nothing to do yet; gated test cases find the latter.
+
+Run in a store that has an `actors` file, it also judges who can act for
+each role that a `:signed-by` or `:waits-on` names, with the members of
+`roles.edn` taking the place of the definition's:
+
+- a **warning** when the role is declared nowhere, has no members, or has
+  none that `actors` registers, because no ticket can then get past it;
+- an **info** line when only some members are not registered. Info lines
+  still read `clean`;
+- a **warning** when `roles.edn` is malformed, in place of the findings
+  above.
+
+Outside a store there is nobody to judge against, and these are left out.
 
 With no argument it lints the *store* instead: open tickets missing
 descriptions, titles, or signatures.
@@ -77,6 +94,43 @@ sides.
 Write the negative cases. "A triager categorizing reaches `:triaged`" is
 the easy half; "facts alone do not triage" is the half that catches a
 `:signed-by` you dropped.
+
+### Gated cases
+
+A scripted step is applied whether or not its actor could have made that
+write. In a store whose write policy gates an actor, and through
+`tik agent`, only what the frontier offers is accepted. `:test/gated` names
+the actors whose steps are judged that way, directly or by role:
+
+```clojure
+{:test/process "plan.edn"
+ :test/roles {:architect {:members ["ada"]}}
+ :test/gated {:roles [:architect]}
+ :test/cases
+ [{:case/name "only the architect may write the plan"
+   :case/steps [[:actor "rando"]
+                [:refused [:set [:plan] "mine"]]
+                [:actor "ada"]
+                [:set [:plan] "the plan"]]
+   :case/expect {:includes #{:planned}}}]}
+```
+
+- A gated actor's `:set` and `:attest` must be offered by the frontier at
+  that point. The case fails at the first one that is not, naming the
+  step, the actor, the current stages and what the frontier offers.
+- A gated actor's `:retract`, `:dispute` and `:attach` always fail,
+  because the gated surface offers none of them.
+- Actors the gate does not name, such as a probe or an open actor, write
+  unjudged.
+- `[:refused <step>]` asserts that the frontier does not admit the write to
+  the current actor, gated or not. The write is never applied.
+- `:case/gated` replaces the file's gate for one case, with a map of the
+  same shape or `false`.
+
+This is what finds a stage that asks a role for a fact no guard ahead of it
+reads: ungated the case passes, and the real ticket is stuck. Each judged
+step costs one full derivation over the events so far, so on a large
+definition gate the roles that matter.
 
 ## Publish
 

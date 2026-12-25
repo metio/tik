@@ -9,6 +9,7 @@
   ticket; porcelain over tik.cli-core and the kernel derivation."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [tik.admit :as admit]
             [tik.args :refer [actor parse-key parse-value read-edn-file]]
             [tik.canonical :as canonical]
             [tik.dag :as dag]
@@ -152,13 +153,137 @@
                 :else (do (println sim-help)
                           (recur proc mtime st))))))))))
 
+(defn- gate-problem
+  "Why `gate` is not {:actors [\"actor\" …] :roles [:role …]} naming
+  somebody under the resolved `roles`, or nil. A gate that judges nobody
+  is refused, because its cases would pass without the check they ask
+  for."
+  [gate roles]
+  (let [list-of? (fn [pred xs] (and (sequential? xs) (every? pred xs)))]
+    (cond
+      (not (map? gate)) "it is not a map"
+      (seq (remove #{:actors :roles} (keys gate)))
+      (str "it has unknown keys "
+           (str/join ", " (map pr-str (remove #{:actors :roles} (keys gate)))))
+      (not (list-of? string? (:actors gate []))) ":actors is not a list of names"
+      (not (list-of? keyword? (:roles gate []))) ":roles is not a list of keywords"
+      (and (empty? (:actors gate)) (empty? (:roles gate))) "it names nobody"
+      :else (when-let [r (first (remove #(seq (get-in roles [% :members]))
+                                        (:roles gate)))]
+              (str "role " r " has no members")))))
+
+(defn- gated-actors
+  "The set of actors `gate` names, its roles expanded through `roles`;
+  empty for nil and false."
+  [gate roles]
+  (into (set (:actors gate))
+        (mapcat #(get-in roles [% :members]))
+        (:roles gate)))
+
+(def ^:private write-ops
+  "The step ops that append an event, and so can be refused."
+  #{:set :retract :dispute :attach :attest})
+
+(defn- step-judgement
+  "How the frontier judges the write `step` in state `st`: {:next the
+  state after it, :admitted? bool, :actions what it admits for the
+  actor}. The write is judged at its own claimed time over the events
+  before it, as store admission judges one; a write that is neither a
+  fact assertion nor an attestation is never admitted."
+  [proc roles {:keys [events actor] :as st} step]
+  (let [after (apply-step st step)
+        action (admit/gated-action (peek (:events after)))
+        actions (mapv :action (admit/admissible-actions
+                               (:event/ticket (first events)) proc events
+                               (:now after) roles actor))]
+    {:next after
+     :admitted? (boolean (and action (some #{action} actions)))
+     :actions (vec (distinct actions))}))
+
+(defn- run-step
+  "The state after step number `n` of a case, with :problem when the
+  frontier refuses a write of an actor in `gated`, or admits one the case
+  expects refused."
+  [proc roles gated {:keys [events actor] :as st} n step]
+  (let [op (when (sequential? step) (first step))]
+    (cond
+      (= :refused op)
+      (let [write (second step)]
+        (when-not (and (= 2 (count step)) (sequential? write)
+                       (write-ops (first write)))
+          (die (str ":refused takes one :set, :retract, :dispute, :attach or"
+                    " :attest step, got " (pr-str step))))
+        (cond-> st
+          (:admitted? (step-judgement proc roles st write))
+          (assoc :problem (str "step " n " expected " (pr-str write) " by " actor
+                               " to be refused, the frontier admits it"))))
+
+      (and (write-ops op) (contains? gated actor))
+      (let [{:keys [next admitted? actions]} (step-judgement proc roles st step)]
+        (if admitted?
+          next
+          (let [reached (stage/effective-reached proc events (:now next) roles)]
+            (assoc st :problem
+                   (str "step " n " " (pr-str step) " by " actor
+                        " is not admitted: at stages "
+                        (pr-str (stage/current-stages proc reached))
+                        " the frontier admits " actor " " (pr-str actions))))))
+
+      :else (apply-step st step))))
+
+(defn- expectation-problems
+  "What of a case's :case/expect the derived stages do not meet."
+  [expect reached current]
+  (concat
+   (when (and (:reached expect) (not= (:reached expect) reached))
+     [(str "reached " (pr-str reached)
+           ", expected " (pr-str (:reached expect)))])
+   (when (and (:current expect) (not= (:current expect) current))
+     [(str "current " (pr-str current)
+           ", expected " (pr-str (:current expect)))])
+   (for [s (:includes expect) :when (not (contains? reached s))]
+     (str "expected " s " to be reached"))
+   (for [s (:excludes expect) :when (contains? reached s)]
+     (str "expected " s " NOT to be reached"))))
+
+(defn run-case
+  "One test case against `proc` under the resolved `roles`: {:problems
+  [text …] :events :now :reached}. `gate` is the file's :test/gated, which
+  a :case/gated replaces. The case stops at the first step whose admission
+  is not what it asks for, and then its expectations are not judged."
+  [proc roles {:case/keys [name steps expect] :as test-case} gate]
+  (let [create (event/create-ticket {:ticket (random-uuid) :actor "test"
+                                     :at test-epoch :title name
+                                     :process (:process/id proc)})
+        gated (gated-actors (get test-case :case/gated gate) roles)
+        {:keys [events now problem]}
+        (reduce (fn [st [n step]]
+                  (let [st (run-step proc roles gated st n step)]
+                    (cond-> st (:problem st) reduced)))
+                {:events [create] :now test-epoch :actor "test"}
+                (map-indexed (fn [i step] [(inc i) step]) steps))
+        reached (stage/effective-reached proc events now roles)]
+    {:problems (if problem
+                 [problem]
+                 (vec (expectation-problems expect reached
+                                            (stage/current-stages proc reached))))
+     :events events :now now :reached reached}))
+
 (defn cmd-test
   "Process tests: scripted inputs, expected derived outcomes. The file is
   {:test/process \"<path relative to this file>\"
    :test/roles   {:role {:members [\"actor\" …]}}   ; optional staffing
+   :test/gated   {:actors [\"actor\" …] :roles [:role …]}   ; optional
    :test/cases [{:case/name … :case/steps [[:set [:category] :technical] …]
                  :case/expect {:reached #{…} :current #{…}
-                               :includes #{…} :excludes #{…}}} …]}
+                               :includes #{…} :excludes #{…}}
+                 :case/gated {…}|false} …]}
+  A write of an actor :test/gated names, directly or by role, is judged as
+  store admission judges a gated actor's: a :set or :attest the frontier
+  does not admit fails the case, and so does every :retract, :dispute and
+  :attach. Everyone else writes unjudged. :case/gated replaces it for one
+  case. The step [:refused <step>] asserts the frontier does not admit the
+  write to the current actor, gated or not, and does not apply it.
   Deterministic: fixed epoch, pure derivation. A failing case prints
   explain — the process tells you WHY the stage did not derive."
   [{:keys [pos]}]
@@ -182,18 +307,18 @@
         ;; go green on a typo
         _ (when (empty? cases)
             (die (str "test file has no cases — :test/cases is missing or empty"
-                      (when-let [other (seq (remove #{:test/process :test/roles :test/cases}
+                      (when-let [other (seq (remove #{:test/process :test/roles :test/gated :test/cases}
                                                     (keys spec)))]
                         (str " (it carries " (str/join ", " (map pr-str other)) ")")))))
         _ (doseq [c cases]
             (when-not (map? c) (die (str "each case must be a map: " (pr-str c))))
             (let [{:case/keys [name expect]} c
                   label (pr-str name)
-                  unknown (remove #{:case/name :case/steps :case/expect} (keys c))]
+                  unknown (remove #{:case/name :case/steps :case/expect :case/gated} (keys c))]
               (when (seq unknown)
                 (die (str "case " label " carries unknown keys "
                           (str/join ", " (map pr-str unknown))
-                          " — a case has :case/name, :case/steps and :case/expect")))
+                          " — a case has :case/name, :case/steps, :case/expect and :case/gated")))
               (when-not (and (map? expect) (seq expect))
                 (die (str "case " label " asserts nothing — give :case/expect"
                           " one of :reached, :current, :includes, :excludes")))
@@ -211,31 +336,20 @@
         _ (when-not (or (nil? register) (process/valid-role-bindings? register))
             (die ":test/roles must be {:role {:members [\"actor\" …]} …}"))
         roles (process/resolve-roles (:process/roles proc {}) register)
+        gate-check (fn [label gate]
+                     (when-let [why (gate-problem gate roles)]
+                       (die (str label " {:actors [\"actor\" …] :roles"
+                                 " [:role …]}: " why))))
+        _ (when (contains? spec :test/gated)
+            (gate-check ":test/gated must be" (:test/gated spec)))
+        _ (doseq [{:case/keys [name gated] :as c} cases
+                  :when (and (contains? c :case/gated) (not (false? gated)))]
+            (gate-check (str "case " (pr-str name) ": :case/gated must be false or") gated))
         failures (atom 0)]
     (when (print-problems (lint/lint proc))
       (die "process definition has lint errors"))
-    (doseq [{:case/keys [name steps expect]} cases]
-      (let [create (event/create-ticket {:ticket (random-uuid) :actor "test"
-                                         :at test-epoch :title name
-                                         :process (:process/id proc)})
-            {:keys [events now]} (reduce apply-step
-                                         {:events [create] :now test-epoch
-                                          :actor "test"}
-                                         steps)
-            reached (stage/effective-reached proc events now roles)
-            current (stage/current-stages proc reached)
-            problems
-            (concat
-             (when (and (:reached expect) (not= (:reached expect) reached))
-               [(str "reached " (pr-str reached)
-                     ", expected " (pr-str (:reached expect)))])
-             (when (and (:current expect) (not= (:current expect) current))
-               [(str "current " (pr-str current)
-                     ", expected " (pr-str (:current expect)))])
-             (for [s (:includes expect) :when (not (contains? reached s))]
-               (str "expected " s " to be reached"))
-             (for [s (:excludes expect) :when (contains? reached s)]
-               (str "expected " s " NOT to be reached")))]
+    (doseq [{:case/keys [name] :as test-case} cases]
+      (let [{:keys [problems events now reached]} (run-case proc roles test-case (:test/gated spec))]
         (if (empty? problems)
           (println "  ok   " name)
           (do (swap! failures inc)
