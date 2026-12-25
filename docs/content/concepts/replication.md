@@ -77,6 +77,8 @@ complete one.
 
 The file store is the signed interchange format: a `tickets/` tree that
 `sha256sum` audits and git replicates. The SQLite backend keeps the same
-events in a single file when that suits operations better. Convert in place
+events in a single file when that suits operations better, and numbers
+its changes, so a server learns which tickets changed without reading
+every ticket. Convert in place
 with `tik store migrate --to sqlite|file` — events and their detached
 signatures both travel.

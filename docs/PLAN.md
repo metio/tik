@@ -1202,7 +1202,9 @@ provisional:**
   derivation that can drift from its log, the exact failure §13 rejects
   for stored totals; each is welcome as *lens output* (verify already
   is the assurance ladder, `next` already is the priority lens) and
-  banned as stored truth.
+  banned as stored truth. An index table inside a store, such as the
+  change numbers of a SQLite store, is admitted: it is rebuilt from the
+  events and never read as a stage.
 - **An epistemic layer feeding derivation** (assessments/confidence as
   a stratum between facts and stages). The sound half — agents emit
   `:assessment/add`, humans promote to signed facts — is already the

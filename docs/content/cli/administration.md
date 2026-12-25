@@ -406,6 +406,20 @@ content-addressed pack each, and `gc` removes archived definitions no
 ticket pins any more and no named definition is at, together with their
 publication signatures.
 
+A SQLite store numbers its changes: triggers in `tik.db` give a ticket
+the next number of the store whenever one of its events or signatures is
+added or removed, in the table `ticket_heads_v1`, and a server asks for
+the tickets numbered since its last look instead of reading every
+ticket. The table is an index over the events and holds nothing of its
+own. A store written by an earlier release needs no step of yours: the
+first command or server that opens it adds the table and fills it, and
+does so again if the table or one of its triggers is ever dropped.
+
+A command writes to a `tik.db` only where one exists. `tik init
+--sqlite` and `tik store migrate --to sqlite` are the commands that
+create one, so a command that runs against a store whose database was
+moved away fails instead of leaving a new, empty database behind.
+
 ## Handing a ticket to someone else
 
 ```sh
