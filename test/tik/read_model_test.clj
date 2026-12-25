@@ -15,6 +15,7 @@
             [tik.derivation-cache :as dc]
             [tik.event :as event]
             [tik.event-signature :as event-signature]
+            [tik.explain :as explain]
             [tik.harness :as h]
             [tik.mcp-auth :as auth]
             [tik.serve :as serve]
@@ -234,3 +235,21 @@
        (spit (io/file (:root srv) "roles.edn") (pr-str {:approver {:members ["srv"]}}))
        (is (= "(open)" (:stage (link))) "the linked record is derived again before it is shown")
        (is (= [(:up srv)] (map :tid (:blocked (status-of srv (:down srv))))))))))
+
+(deftest a-ticket-whose-explain-fails-answers-no-empty-frontier
+  (let [srv (server)
+        id (str (:down srv))
+        boom (fn [& _] (throw (ex-info "boom" {})))]
+    (doseq [lens ["status" "explain"]]
+      (is (= 200 (:status (ask srv "alice" (str lens "/" id)))) (str lens " answers while explain does")))
+    (dc/clear!)
+    (with-redefs [explain/explain boom]
+      (doseq [lens ["status" "explain"]]
+        (testing lens
+          (let [r (h/with-cli-root (:root srv) #(cli/run-argv [lens id "--edn"]))]
+            (is (not (zero? (:exit r))) "the one-shot command fails")
+            (is (str/includes? (:err r) "boom")))
+          (doseq [round ["derived for the request" "asked again"]]
+            (testing round
+              (is (= {:status 500 :body "tik: boom\n"} (ask srv "alice" (str lens "/" id)))
+                  "and so does the server"))))))))

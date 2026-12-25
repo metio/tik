@@ -86,12 +86,14 @@
 (defn- warm-record
   "The record a single-ticket lens answers ticket `id` from at the
   `warm-instant` `t` instead of reading its log (ADR 0052). nil without
-  such an instant, and for a ticket that does not derive, which the lens
-  then reads itself and reports as a one-shot command does."
+  such an instant, and for a ticket that does not derive or whose
+  explain fails (dc/unexplained): its record holds no blocks, which
+  would read as an empty frontier, so the lens reads the ticket itself
+  and fails as a one-shot command does."
   [s t id]
   (when t
     (let [record (dc/record-of s t id)]
-      (when (and record (not (:error record)))
+      (when (and record (not (dc/unexplained record)))
         record))))
 
 (defn- warm-row
