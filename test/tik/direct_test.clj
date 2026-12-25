@@ -17,6 +17,7 @@
             [tik.context :as context]
             [tik.direct :as direct]
             [tik.harness :as h]
+            [tik.process :as process]
             [tik.serve :as serve]
             [tik.store-registry :as registry]
             [tik.store.file :as fstore]
@@ -373,6 +374,80 @@
         (is (true? (fact id [:ok])))))
     (testing "nothing of the store lies under the state home afterwards"
       (is (empty? (files-under (io/file state "tik")))))))
+
+;; ------------------------------------------------------------ reprocess
+
+(defn- archive-v2!
+  "Archive on `srv`, unsigned, a second definition of support-request
+  with another purpose; its hash."
+  [srv]
+  (let [p (-> (canonical/parse (slurp (io/file "processes/support-request.edn")))
+              (assoc :process/purpose "support requests, as a later definition reads them"))
+        hash (process/process-hash p)
+        f (io/file (:root srv) "processes" "by-hash" (str hash ".edn"))]
+    (io/make-parents f)
+    (spit f (canonical/emit p))
+    hash))
+
+(defn- pins [srv t]
+  (keep #(get-in % [:event/body :process/hash])
+        (filter #(= :process/migrate (:event/type %)) (events-of srv t))))
+
+(deftest reprocess-runs-here-and-submits-the-re-pin
+  (let [srv (server)
+        t (:ticket srv)
+        v2 (archive-v2! srv)
+        {:keys [tik state]} (host srv "alice")]
+    (testing "a dry run prints the diff and submits nothing"
+      (let [before (set (map :event/id (events-of srv t)))
+            r (tik "reprocess" t v2)]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (str/includes? (:out r) "pinned:"))
+        (is (str/includes? (:out r) "proposed:"))
+        (is (str/includes? (:out r) "dry run"))
+        (is (= before (set (map :event/id (events-of srv t)))))))
+    (testing "a file path and an unarchived hash are refused before anything is submitted"
+      (let [before (count (events-of srv t))
+            path (tik "reprocess" t "processes/support-request.edn" "--apply")
+            unknown (tik "reprocess" t (str "sha256-" (str/join (repeat 64 "0"))) "--apply")]
+        (is (= 1 (:exit path)) (str (:out path) (:err path)))
+        (is (str/includes? (:err path) "tik process sign <file.edn>")
+            "a bare name would publish the definition the server already serves")
+        (is (= 1 (:exit unknown)) (str (:out unknown) (:err unknown)))
+        (is (str/includes? (str (:out unknown) (:err unknown)) "tik process sign"))
+        (is (= before (count (events-of srv t))))))
+    (testing "--apply submits one re-pin by alice, and the server derives under it"
+      (let [before (count (events-of srv t))
+            r (tik "reprocess" t v2 "--apply")]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (= (inc before) (count (events-of srv t))))
+        (is (= [v2] (pins srv t)))
+        (is (every? #(= "alice" (:event/actor %)) (events-of srv t)))
+        (is (str/includes? (:out (tik "status" t)) (subs v2 0 19)))))
+    (testing "nothing of the store lies under the state home afterwards"
+      (is (empty? (files-under (io/file state "tik")))))))
+
+(deftest the-server-refuses-a-re-pin-to-an-unpublished-definition
+  (let [srv (server)
+        t (:ticket srv)
+        v2 (archive-v2! srv)
+        {:keys [tik]} (host srv "bob")
+        apply! #(with-redefs [core/require-pinnable! (constantly nil)]
+                  (tik "reprocess" t v2 "--apply"))]
+    (spit (io/file (:root srv) "definitions.edn") "{:pin :published-by-another}\n")
+    (testing "the client's own check is bypassed, and the gate refuses"
+      (let [before (count (events-of srv t))
+            r (apply!)]
+        (is (= 3 (:exit r)) (str (:out r) (:err r)))
+        (is (str/includes? (str (:out r) (:err r)) ":pin/self-published") (str (:out r) (:err r)))
+        (is (= before (count (events-of srv t))))
+        (is (empty? (pins srv t)))))
+    (testing "and admits it once alice published the definition"
+      (binding [core/*root* (:root srv)]
+        (core/publish-definition! (get-in srv [:keys "alice"]) v2))
+      (let [r (apply!)]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (= [v2] (pins srv t)))))))
 
 (def ^:private probed-process
   {:process/id :probed :process/version 1 :process/guard-vocab 1

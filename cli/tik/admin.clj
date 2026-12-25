@@ -13,7 +13,7 @@
             [tik.args :refer [actor read-edn-file slurp-existing]]
             [tik.canonical :as canonical]
             [tik.compose :as compose]
-            [tik.cli-core :refer [append!* archive-process! die load-process publish-definition!
+            [tik.cli-core :refer [append!* archive-process! archived-definition die load-process publish-definition!
                                   now pin-refusal pq-sidecar registers-actors? pq-signing-key put-signature! resolve-id role-register roles-file
                                   root signing-key stage-delta the-store
                                   ticket-ctx]]
@@ -31,8 +31,9 @@
   (:import (java.io File)))
 
 (defn cmd-reprocess
-  "reprocess <id> <new.edn> [--apply]: re-pin a ticket to a new process
-  definition. Dry-run BY DEFAULT (ADR 0002): a re-pin is a consequence-
+  "reprocess <id> <new.edn|sha256-…> [--apply]: re-pin a ticket to a new
+  process definition, named by its file or by the hash of a definition
+  the store has archived. Dry-run BY DEFAULT (ADR 0002): a re-pin is a consequence-
   bearing decision, so show the derived-stage diff under the pinned
   definition vs the proposed one before anyone commits. --apply appends
   the signed :process/migrate event and archives the new definition by
@@ -41,10 +42,14 @@
   [{:keys [pos opts]}]
   (let [s (the-store)
         id (resolve-id s (first pos))
-        new-file (or (second pos)
-                     (die "usage: tik reprocess <id> <new.edn> [--apply]"))
-        _ (when-not (.exists (io/file new-file)) (die "no such file:" new-file))
-        new-proc (read-edn-file (io/file new-file))
+        target (or (second pos)
+                   (die "usage: tik reprocess <id> <new.edn|sha256-…> [--reason R] [--apply]"))
+        new-proc (if (store/address? target)
+                   (or (archived-definition target)
+                       (die (str "no archived definition " target
+                                 " in this store - publish it with tik process sign")))
+                   (do (when-not (.exists (io/file target)) (die "no such file:" target))
+                       (read-edn-file (io/file target))))
         _ (when (print-problems (lint/lint new-proc))
             (die "refusing to migrate to a definition with lint errors"))
         {:keys [events process heads]} (ticket-ctx s id)

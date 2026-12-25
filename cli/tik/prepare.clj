@@ -64,15 +64,6 @@
         (refused 403 :prepare/not-admitted
                  (pr-str {:refused attempted :actor actor :admissible (mapv :action admissible)}))))))
 
-(defn- definition-at
-  "The archived definition `hash`, or nil unless its file holds exactly
-  the definition that hashes to it."
-  [hash]
-  (let [f (core/by-hash-file hash)]
-    (when (.isFile f)
-      (let [p (try (canonical/parse (slurp f)) (catch Exception _ nil))]
-        (when (and (map? p) (= hash (process/process-hash p))) p)))))
-
 (defn compose-intent
   "The event `intent` composes for `actor` at `at` against store `s`,
   as {:event e}, or the refusal {:status :reason :detail}. Writes
@@ -84,7 +75,7 @@
           held? (seq (store/events s ticket))]
       (if (= :new verb)
         (let [hash (:process-hash intent)
-              proc (definition-at hash)
+              proc (core/archived-definition hash)
               pin (when proc (core/pin-refusal hash actor {}))]
           (cond
             held? (refused 409 :prepare/ticket-exists "the store already holds a ticket with that id")

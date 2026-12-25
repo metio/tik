@@ -78,7 +78,7 @@
 
 (def served-verbs
   "Every verb direct mode serves through the server."
-  (into (into read-verbs write-verbs) #{"agent" "verify" "witness" "process" "probe" "review" "sign"}))
+  (into (into read-verbs write-verbs) #{"agent" "verify" "witness" "process" "probe" "review" "sign" "reprocess"}))
 
 (def store-free-verbs
   "The verbs that read no store and run as they do anywhere."
@@ -778,6 +778,16 @@
   (let [t (ticket-id c (or (first pos) (fail! 1 "usage: tik sign <id>")))]
     (run-locally! c [t] (assoc parsed :pos [(str t)]) admin/cmd-sign)))
 
+;; a definition the server never received cannot be pinned there, so
+;; direct mode names the target by the hash the store archived
+(defn- reprocess-verb [c {:keys [pos] :as parsed}]
+  (let [[ref target] pos
+        t (ticket-id c (or ref (fail! 1 "usage: tik reprocess <id> <sha256-…> [--reason R] [--apply]")))]
+    (when-not (store/address? target)
+      (fail! 1 "tik reprocess in direct mode names the definition by its hash: "
+             "publish the file with tik process sign <file.edn>, then name the hash it prints"))
+    (run-locally! c [t] (assoc parsed :pos [(str t) target]) admin/cmd-reprocess)))
+
 ;; ------------------------------------------------------------ dispatch
 
 (defn run
@@ -798,5 +808,6 @@
       (= "witness" cmd) (witness-verb c parsed)
       (= "probe" cmd) (probe-verb c parsed)
       (= "review" cmd) (review-verb c parsed)
+      (= "reprocess" cmd) (reprocess-verb c parsed)
       (= "sign" cmd) (sign-verb c parsed))))
 

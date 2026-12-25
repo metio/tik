@@ -158,6 +158,7 @@ The table names the endpoint each verb uses below `/s/<store>/v1/`.
 | `witness <id>` | `POST want` with no heads, then `POST submit` of the witness sidecars | the ticket's bytes, verified in memory before countersigning (part 4) |
 | `verify <id>` | `POST want` with no heads, `GET trust` | the ticket's bytes, verified in memory and discarded (part 4) |
 | `verify` (whole store) | refused in direct mode | it is a job of the export host (section 7) |
+| `reprocess <id> <hash>` | `POST want`, `GET trust`, `GET definitions`, then `POST submit` of the migrate and its signature | the dry run is derived on the client over the ticket and the archived definition; `--apply` submits the signed re-pin, which the admission gate judges (ADR 0054) |
 | `process sign`, `process publish` | `GET definitions`, then **new** `PUT definitions/<hash>` with the signature | the definition's bytes, signed on the client |
 | `lint`, `test`, `sim`, `keys`, `help` | none | they read no store |
 | `clone`, `sync`, `outbox`, `remote trust` | refused in direct mode | replica verbs, with nothing to act on |

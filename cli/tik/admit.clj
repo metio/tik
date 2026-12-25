@@ -29,7 +29,8 @@
                   ADR 0036) requires;
     4. actor      the event's actor is the actor the connection proved;
     5. policy     the store's write policy (write-policy.edn) admits the
-                  event for that actor.
+                  event for that actor, and its definitions.edn admits
+                  the definition a create or migrate pins (ADR 0054).
 
   A sidecar is admitted only when its event is in the store or admitted,
   its name is `<event id>.<kind>.<fingerprint>`, it verifies over the
@@ -54,6 +55,7 @@
             [tik.event-signature :as event-signature]
             [tik.explain :as explain]
             [tik.next :as next-lens]
+            [tik.pin-policy :as pin]
             [tik.pqsig :as pqsig]
             [tik.process :as process]
             [tik.reduce :as red]
@@ -64,6 +66,59 @@
             [tik.verify :as verify]
             [tik.witness-mark :as witness-mark])
   (:import (java.io File)))
+
+;; ------------------------------------------------------------ pin policy
+
+(defn registers-actors?
+  "Whether the actors file of the store at `root` registers anybody: a
+  line that is neither blank nor a comment. Publication is a signature by
+  a registered actor, so a store without one can publish nothing."
+  [root]
+  (let [f (io/file (str root) "actors")]
+    (boolean (and (.isFile f)
+                  (some #(let [l (str/trim %)] (and (seq l) (not (str/starts-with? l "#"))))
+                        (str/split-lines (slurp f)))))))
+
+(defn definition-publishers
+  "The registered actors whose tik-process signature over the archived
+  definition `hash` of the store at `root` verifies
+  (tik.verify/definition-signatures); empty when it is unarchived or
+  unsigned."
+  [root hash]
+  (let [f (io/file (str root) "processes" "by-hash" (str hash ".edn"))
+        signers (io/file (str root) "actors")]
+    (if (and (.isFile f) (.isFile signers))
+      (into (sorted-set)
+            (keep :publisher)
+            (verify/definition-signatures (.getParentFile f) hash signers))
+      (sorted-set))))
+
+(defn pin-policy
+  "The definitions.edn of the store at `root`, parsed (ADR 0054), or nil."
+  [root]
+  (let [f (io/file (str root) "definitions.edn")]
+    (when (.isFile f) (pin/parse (slurp f)))))
+
+(defn pin-refusal
+  "Why `actor` may not write an event pinning the definition `hash` in
+  the store at `root`, with the store's requirement raised to `floor` (nil
+  or a tik.pin-policy requirement), as {:reason :message}, or nil."
+  [root hash actor floor]
+  (pin/refusal {:policy (pin-policy root)
+                :actors? (registers-actors? root)
+                :floor floor
+                :hash hash
+                :actor actor
+                :publishers (if (string? hash) (definition-publishers root hash) #{})}))
+
+(defn- pin-of
+  "The definition hash event `e` pins: its process hash for a create, its
+  target for a migrate, nil for every other type."
+  [e]
+  (case (:event/type e)
+    :ticket/create (get-in e [:event/body :ticket/process-hash])
+    :process/migrate (get-in e [:event/body :process/hash])
+    nil))
 
 ;; ------------------------------------------------------------ write policy
 
@@ -374,6 +429,10 @@
   [{:keys [root store actor write? store-only policy-signatures] :as ctx} {:keys [events sidecars]}]
   (let [sig-policy (verify/store-policy root)
         write-policy (read-write-policy root)
+        ;; a pin is judged once, when it is written: judging stored history
+        ;; again under a later definitions.edn would refuse tickets that
+        ;; were admissible when written
+        pin-refused (memoize (fn [hash actor] (pin-refusal root hash actor nil)))
         ctx (assoc ctx :pq (pq-registry root))
         known (atom {})
         known-of (fn [tid]
@@ -479,6 +538,11 @@
               {:verdict :admitted}
               (write-policy-malformed write-policy)
               (refusal 5 :policy/malformed (write-policy-malformed write-policy))
+              ;; before the class: the pin binds open and pipeline actors too
+              (and (#{:ticket/create :process/migrate} (:event/type e))
+                   (pin-refused (pin-of e) (:event/actor e)))
+              (let [{:keys [reason message]} (pin-refused (pin-of e) (:event/actor e))]
+                (refusal 5 reason message))
               (or (= :open class)
                   (and (map? class) (some #(writes? % e) (:writes class)))
                   (frontier-admits? ctx (:frontier k) e))

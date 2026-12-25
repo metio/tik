@@ -108,7 +108,9 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   refused (`refused: <process> @ <hash> is not published`) and nothing
   is written. `rollout`, `recur`, `reprocess --apply` and the bridges
   that open tickets meet the same rule, and an edited definition is a
-  new hash that needs signing again. `definitions.edn` in the store
+  new hash that needs signing again. A server's admission gate refuses
+  a submitted create or re-pin of an unpublished definition too, however
+  the event was composed. `definitions.edn` in the store
   root sets it: `{:pin :published}` (the default once `actors` registers anyone),
   `{:pin :published-by-another}` (a publisher other than the minter),
   or `{:pin :any}` for a store that does not sign definitions, the
@@ -199,8 +201,12 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   `[:repo]`. `probe` runs a subject ticket without a repository from the
   holder with `TIK_SUBJECT` set. A failing population command stops the
   run before anything is written.
-- `tik reprocess <id> <new.edn> [--apply]` — migrate ONE ticket onto a newer
-  version of its process. A ticket is judged by the rules it was minted
+- `tik reprocess <id> <new.edn|sha256-…> [--reason R] [--apply]` — migrate
+  ONE ticket onto a newer version of its process, named by its file or by
+  the hash of a definition the store has archived. In direct mode only the
+  hash is accepted: publish an edited file with `tik process sign
+  <file.edn>` (a bare name signs the definition the server already serves),
+  then name the hash it prints. A ticket is judged by the rules it was minted
   under, so a definition that grows (a value added to an enum, a stage
   added) leaves existing tickets deriving under the old one until you move
   them — deliberately, never automatically, because an implicit upgrade
@@ -660,7 +666,8 @@ which admits exactly the actions its actor may take on a ticket right now.
   composed by the server (`prepare`), checked and signed here with the
   entry's key and submitted, and `verify <id>` and `witness <id>` fetch
   the one ticket and check it before they report or countersign;
-  `probe`, `review` and `sign` run over the tickets they need, fetched
+  `probe`, `review`, `sign` and `reprocess` (which names the new
+  definition by hash) run over the tickets they need, fetched
   the same way, and submit what they wrote (a probe runs in the
   repository of the ticket's name below the working directory, a
   definition's `probes/<name>` only as the script the server serves
