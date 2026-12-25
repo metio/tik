@@ -101,6 +101,20 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   listing answers for every role; a row without the key comes from a
   server too old to send it. `tik notify watch
   --where waits-on=A` wakes A when one arrives, whatever its process.
+  A row also says who can move its ticket as `acts-next`, for every
+  ticket and not only where a stage declares `:waits-on`: `{kind:
+  settled}`, `{kind: declared, steps}`, `{kind: derived, steps}` (the
+  roles whose signature the next stage on the way to settling needs),
+  `{kind: nobody, waits-for}` (`time`, `stage`, `other`, `off-path`,
+  `no-frontier`) or `{kind: unknown, error}`. A step is `{stage, roles,
+  vacant, anyone?}`; `vacant` lists roles without a member. `blocked-by`
+  lists the unsettled tickets the row `link.depends-on`. A role loop
+  picks its work with `tik ls --where acts-next=:ROLE --format json` and
+  skips rows whose `blocked-by` is not empty, with no `status` call per
+  ticket. `acts-next=A` selects by a role A holds. A derived answer says
+  who may sign the next step, not whose turn it is, and `current` comes
+  first: a ticket at `need-asked` or `waiting-on-supervisor` waits for
+  that need whatever `acts-next` names.
 - `tik new <process> --title "…"` — mint a ticket against a process
   (pins the process definition's hash). In a store whose `actors`
   file registers an actor, the definition must be **published** first: a registered actor
@@ -108,7 +122,9 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   refused (`refused: <process> @ <hash> is not published`) and nothing
   is written. `rollout`, `recur`, `reprocess --apply` and the bridges
   that open tickets meet the same rule, and an edited definition is a
-  new hash that needs signing again. `definitions.edn` in the store
+  new hash that needs signing again. A server's admission gate refuses
+  a submitted create or re-pin of an unpublished definition too, however
+  the event was composed. `definitions.edn` in the store
   root sets it: `{:pin :published}` (the default once `actors` registers anyone),
   `{:pin :published-by-another}` (a publisher other than the minter),
   or `{:pin :any}` for a store that does not sign definitions, the
@@ -199,8 +215,12 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   `[:repo]`. `probe` runs a subject ticket without a repository from the
   holder with `TIK_SUBJECT` set. A failing population command stops the
   run before anything is written.
-- `tik reprocess <id> <new.edn> [--apply]` — migrate ONE ticket onto a newer
-  version of its process. A ticket is judged by the rules it was minted
+- `tik reprocess <id> <new.edn|sha256-…> [--reason R] [--apply]` — migrate
+  ONE ticket onto a newer version of its process, named by its file or by
+  the hash of a definition the store has archived. In direct mode only the
+  hash is accepted: publish an edited file with `tik process sign
+  <file.edn>` (a bare name signs the definition the server already serves),
+  then name the hash it prints. A ticket is judged by the rules it was minted
   under, so a definition that grows (a value added to an enum, a stage
   added) leaves existing tickets deriving under the old one until you move
   them — deliberately, never automatically, because an implicit upgrade
@@ -466,9 +486,12 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   whose `pr.url` is a github.com pull request of an account in `:owners`
   (default: `:orgs` and the owners of `:repos`) and whose process declares
   a `:probe`. One GraphQL query per repository reads head, state, merge
-  commit, merge-queue entry and check-run counts; a pull request whose
-  fingerprint changed since the last sweep has the ticket's own probe re-run,
-  signed by the bridge actor, so its stages move with nobody polling GitHub.
+  commit, merge-queue entry and check-run counts; a ticket has its own
+  probe re-run, signed by the bridge actor, when its pull request changed or
+  when the ticket gained an event (a review verdict, say) since its last
+  probe, so its stages move with nobody polling GitHub and nobody pushing.
+  Due tickets past `:max-probes` wait for the next sweep, the longest waiting
+  first.
   The cursors of both sources live outside the store
   (`$XDG_STATE_HOME/tik/bridge-github/`); losing the `:pulls` one costs one
   probe per ticket. Each source reads GitHub at most once per its
@@ -660,7 +683,8 @@ which admits exactly the actions its actor may take on a ticket right now.
   composed by the server (`prepare`), checked and signed here with the
   entry's key and submitted, and `verify <id>` and `witness <id>` fetch
   the one ticket and check it before they report or countersign;
-  `probe`, `review` and `sign` run over the tickets they need, fetched
+  `probe`, `review`, `sign` and `reprocess` (which names the new
+  definition by hash) run over the tickets they need, fetched
   the same way, and submit what they wrote (a probe runs in the
   repository of the ticket's name below the working directory, a
   definition's `probes/<name>` only as the script the server serves

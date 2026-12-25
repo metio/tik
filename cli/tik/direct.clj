@@ -78,7 +78,7 @@
 
 (def served-verbs
   "Every verb direct mode serves through the server."
-  (into (into read-verbs write-verbs) #{"agent" "verify" "witness" "process" "probe" "review" "sign"}))
+  (into (into read-verbs write-verbs) #{"agent" "verify" "witness" "process" "probe" "review" "sign" "reprocess"}))
 
 (def store-free-verbs
   "The verbs that read no store and run as they do anywhere."
@@ -176,22 +176,58 @@
 (defn- read-edn [text]
   (edn/read-string {:default (fn [_ v] v)} text))
 
+(defn- derivation
+  "The parsed EDN and the receipts in `msg`, the answer to the derived
+  read `path`."
+  [c path msg]
+  (let [text (get msg "edn")]
+    (when-not (string? text) (unavailable! c (str "it answered " path " with no derivation")))
+    ;; what the server left out of the listing, as a one-shot command
+    ;; names it on its own stderr
+    (binding [*out* *err*]
+      (doseq [{:strs [ticket reason]} (get msg "skipped")
+              :when (string? ticket)]
+        (println (str "skipping " (sid ticket) ": " reason))))
+    {:data (try (read-edn text) (catch Exception _ (unavailable! c (str "it answered " path " with unreadable EDN"))))
+     :receipts (get msg "receipts")}))
+
 (defn- derived
   "The parsed EDN and the receipts of the derived read `path`."
   [c path & [params]]
-  (let [msg (get! c (str path (query params)))
-        text (get msg "edn")]
-    (when-not (string? text) (unavailable! c (str "it answered " path " with no derivation")))
-    {:data (try (read-edn text) (catch Exception _ (unavailable! c (str "it answered " path " with unreadable EDN"))))
-     :receipts (get msg "receipts")}))
+  (derivation c path (get! c (str path (query params)))))
+
+(defn- ticket-ref
+  "`ref` as the server's ticket routes take it: a full id, or a prefix
+  the server resolves."
+  [ref]
+  (let [ref (str ref)]
+    (cond
+      (parse-uuid ref) (str (parse-uuid ref))
+      (re-matches #"[0-9a-f-]{1,36}" ref) ref
+      :else (fail! 1 "'" ref "' is no ticket id or prefix"))))
+
+(defn- ticket-read
+  "The derived read `lens` of the one ticket `ref` names, in one request:
+  the server resolves a prefix on every ticket route, so the answer to
+  the read is also the answer to which ticket was meant. A prefix that
+  names no single ticket is refused in the words of a status read of it,
+  whichever lens asked; any other refusal names what was asked, its query
+  included."
+  [c lens ref & [params]]
+  (let [ref (ticket-ref ref)
+        path (str lens "/" ref)
+        asked (str path (query params))
+        [_ msg :as answer] (request c :get asked)
+        shown (if (and (map? msg) (= "read/no-ticket" (get msg "error")) (not (parse-uuid ref)))
+                (str "status/" ref)
+                asked)]
+    (derivation c path (answer! c shown answer))))
 
 (defn- ticket-id
   "The full id of the one ticket `ref` names on the server."
   [c ref]
-  (or (parse-uuid (str ref))
-      (when-not (re-matches #"[0-9a-f-]{1,36}" (str ref))
-        (fail! 1 "'" ref "' is no ticket id or prefix"))
-      (some-> (get-in (derived c (str "status/" ref)) [:receipts 0 "ticket"]) parse-uuid)
+  (or (parse-uuid (ticket-ref ref))
+      (some-> (get-in (ticket-read c "status" ref) [:receipts 0 "ticket"]) parse-uuid)
       (fail! refused "no unique ticket matching '" ref "'")))
 
 ;; ------------------------------------------------------------ reads
@@ -309,7 +345,7 @@
 (defn- show [c {:keys [pos]}]
   (let [proc (named-definition c (or (first pos) (fail! 1 "usage: tik show <process|file.edn> [<id>]")))
         reached (when-let [ref (second pos)]
-                  (set (:reached (:data (derived c (str "status/" (ticket-id c ref)))))))
+                  (set (:reached (:data (ticket-read c "status" ref)))))
         status (when reached
                  (into {} (for [st (:process/stages proc) :let [id (:stage/id st)]]
                             [id (cond (reached id) :reached
@@ -326,10 +362,10 @@
     ("ls" "board") (print-ls opts (:data (derived c "tickets" {"where" (:where opts)
                                                                "all" (when (:all opts) "true")})))
     "next" (print-next opts (:data (derived c "next" {"all" (when (:all opts) "true")})))
-    "status" (print-status opts (:data (derived c (str "status/" (ticket-id c (first pos))))))
-    "explain" (print-explain opts (:data (derived c (str "explain/" (ticket-id c (first pos)))
-                                                 {"actor" (some-> (:actor opts) str)})))
-    "log" (print-log opts (:data (derived c (str "log/" (ticket-id c (first pos))))))
+    "status" (print-status opts (:data (ticket-read c "status" (first pos))))
+    "explain" (print-explain opts (:data (ticket-read c "explain" (first pos)
+                                                      {"actor" (some-> (:actor opts) str)})))
+    "log" (print-log opts (:data (ticket-read c "log" (first pos))))
     "show" (show c parsed)))
 
 ;; ------------------------------------------------------------ writes
@@ -445,9 +481,10 @@
   (let [[sub ref arg] pos
         _ (when-not (and (#{"actions" "set" "attest"} sub) ref)
             (fail! 1 "usage: tik agent actions|set|attest <id> ..."))
-        t (ticket-id c ref)]
+        ;; a write names the full id in what it signs; the read asks once
+        t (when (not= "actions" sub) (ticket-id c ref))]
     (case sub
-      "actions" (let [data (:data (derived c (str "actions/" t)))]
+      "actions" (let [data (:data (ticket-read c "actions" ref))]
                   (when-not (emit-data opts data) (prn data)))
       "set" (let [[i] (set-intents t [(or arg (fail! 1 "usage: tik agent set <id> key=value"))])]
               (write! c (assoc i :gated true))
@@ -747,6 +784,16 @@
   (let [t (ticket-id c (or (first pos) (fail! 1 "usage: tik sign <id>")))]
     (run-locally! c [t] (assoc parsed :pos [(str t)]) admin/cmd-sign)))
 
+;; a definition the server never received cannot be pinned there, so
+;; direct mode names the target by the hash the store archived
+(defn- reprocess-verb [c {:keys [pos] :as parsed}]
+  (let [[ref target] pos
+        t (ticket-id c (or ref (fail! 1 "usage: tik reprocess <id> <sha256-…> [--reason R] [--apply]")))]
+    (when-not (store/address? target)
+      (fail! 1 "tik reprocess in direct mode names the definition by its hash: "
+             "publish the file with tik process sign <file.edn>, then name the hash it prints"))
+    (run-locally! c [t] (assoc parsed :pos [(str t) target]) admin/cmd-reprocess)))
+
 ;; ------------------------------------------------------------ dispatch
 
 (defn run
@@ -767,5 +814,6 @@
       (= "witness" cmd) (witness-verb c parsed)
       (= "probe" cmd) (probe-verb c parsed)
       (= "review" cmd) (review-verb c parsed)
+      (= "reprocess" cmd) (reprocess-verb c parsed)
       (= "sign" cmd) (sign-verb c parsed))))
 

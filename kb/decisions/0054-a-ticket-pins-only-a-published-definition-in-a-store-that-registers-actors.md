@@ -37,6 +37,17 @@ or `{:pin :published-by-another}`.**
    Importing a bundle and `store migrate` copy existing history
    rather than mint, write below `append!*` and are unaffected.
 
+   Amended on 2026-12-22 under ticket 2797ee69 of the metio store: a
+   submit reaches the store without `append!*`, so step 5 of the
+   admission gate judges the pin of every submitted create and migrate
+   as well, before the write policy's class, so it binds open and
+   pipeline actors too. It runs wherever step 5 runs: the server's
+   submit, `tik submit`, `tik import --verify` and `tik admit`.
+   Store-only judgments of stored history (a pull, a plain import,
+   `tik verify`, the server's start and `tik quarantine`) never judge a
+   pin, because a later `definitions.edn` would otherwise refuse
+   tickets that were admissible when written.
+
 2. **Without `definitions.edn`, the default follows the `actors` file.**
    A store whose `actors` file registers an actor (a line that is
    neither blank nor a comment) requires `:published`; any other store

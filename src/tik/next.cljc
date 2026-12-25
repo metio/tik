@@ -191,6 +191,122 @@
                           :when (empty? (actionable r))]
                       {:ticket ticket-id :stage stage :reason (:reason r)}))})))
 
+(defn- settling-way
+  "The stage ids a ticket passes on its way to settling: the settling
+  stages (sticky, not :stage/escape?, nothing downstream) with the most
+  ancestors, and those ancestors. Every settling stage of that depth
+  counts, so the order of :process/stages never decides. A process
+  without a settling stage has every stage on the way. Escape stages
+  are never on it."
+  [process]
+  (let [stages (:process/stages process)
+        escape (into #{} (comp (filter :stage/escape?) (map :stage/id)) stages)
+        upstream (into #{} (mapcat :after) stages)
+        candidates (for [s stages
+                         :let [id (:stage/id s)]
+                         :when (and (:stage/sticky? s)
+                                    (not (escape id))
+                                    (not (upstream id)))]
+                     [id (stage/ancestor-closure process id)])
+        deepest (when (seq candidates)
+                  (apply max (map (comp count second) candidates)))
+        way (if (seq candidates)
+              (into #{} (mapcat (fn [[id ancestors]]
+                                  (when (= deepest (count ancestors))
+                                    (cons id ancestors))))
+                    candidates)
+              (into #{} (map :stage/id) stages))]
+    (reduce disj way escape)))
+
+(defn- step
+  "One step of an acts-next answer: the roles that may take it toward
+  `stage`, those of them the ticket's `roles` give no member, and
+  whether an action open to every actor leads there."
+  [stage step-roles anyone? roles]
+  (let [named (vec (sort-by str (distinct step-roles)))]
+    {:stage stage
+     :roles named
+     :vacant (filterv #(empty? (get-in roles [% :members])) named)
+     :anyone? (boolean anyone?)}))
+
+(defn- waits-for
+  "Why nobody can act on a ticket whose explain `blocks` hold no step
+  on the `way`: a sorted vector of :time, :stage and :other for the
+  reasons no actor satisfies there, [:off-path] when no block lies on
+  the way, [:no-frontier] when there is no block at all."
+  [blocks way]
+  (let [on-way (filter #(way (:stage %)) blocks)
+        leaves (fn leaves [r]
+                 (if (= :alternatives (:reason r))
+                   (mapcat leaves (apply concat (:options r)))
+                   [r]))
+        kinds (into #{} (comp (mapcat :missing)
+                              (mapcat leaves)
+                              (remove reason->action)
+                              (map #(case (:reason %)
+                                      :time/not-elapsed :time
+                                      :stage/not-reached :stage
+                                      :other)))
+                    on-way)]
+    (cond
+      (empty? blocks) [:no-frontier]
+      (empty? on-way) [:off-path]
+      (empty? kinds) [:other]
+      :else (vec (sort-by str kinds)))))
+
+(defn acts-next
+  "Who can move a ticket standing at `reached`, as plain data:
+
+  - {:kind :settled} once the ticket is settled.
+  - {:kind :declared :steps [step]} when a current stage names a
+    :waits-on role: one step per entry of `waits-on`, whose :stage is
+    the stage that waits.
+  - {:kind :derived :steps [step]} when no current stage declares a
+    role and a frontier stage on the way to settling has an action:
+    one step per such stage, read off `contributions`, re-signatures
+    and escape hatches left out.
+  - {:kind :nobody :waits-for [...]} when no such stage has an action
+    (see `waits-for`).
+
+  A step is {:stage :roles [kw] :vacant [kw] :anyone? bool}; steps are
+  sorted by stage. A derived answer says who may sign the next step,
+  which is membership, so the four-eyes exclusion stays with
+  `admissible?`.
+
+  Explain runs only for a ticket that is neither settled nor declared;
+  the longer arity takes the explain `blocks` a caller already holds
+  for the same inputs."
+  ([process events now roles reached state]
+   (acts-next process events now roles reached state nil))
+  ([process events now roles reached state blocks]
+   (shape/process process)
+   (shape/plain-set :reached reached)
+   (let [roles (shape/roles (or roles {}))
+         declared (waits-on process reached roles)]
+     (cond
+       (stage/settled? process reached) {:kind :settled}
+
+       (seq declared)
+       {:kind :declared
+        :steps (vec (sort-by (comp str :stage)
+                             (for [[stage entries] (group-by :stage declared)]
+                               (step stage (map :role entries) false roles))))}
+
+       :else
+       (let [blocks (or blocks (explain/explain process events now roles reached state))
+             way (settling-way process)
+             actions (->> (contributions nil process events now roles reached
+                                         (filterv #(way (:stage %)) blocks))
+                          :actions
+                          (remove #(or (:revises %) (:escape? %))))
+             steps (vec (sort-by (comp str :stage)
+                                 (for [[stage as] (group-by :stage actions)]
+                                   (step stage (keep :role as)
+                                         (some #(= :anyone (:who %)) as) roles))))]
+         (if (seq steps)
+           {:kind :derived :steps steps}
+           {:kind :nobody :waits-for (waits-for blocks way)}))))))
+
 (defn- action!
   "An action's :who is nil, :anyone, or a plain set of actor names."
   [action]

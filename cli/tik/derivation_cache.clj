@@ -249,7 +249,16 @@
         reached (stage/effective-reached process events t roles)
         current (stage/current-stages process reached)
         {:keys [facts] :as fields} (core/selector-fields s id ctx reached)
-        blocks (vec (explain/explain process events t roles reached state))]
+        ;; explain and the contributions read off it fail together: the
+        ;; record then keeps its row fields, and its readers see
+        ;; :blocks-error where they would have read :blocks
+        explained (try
+                    (let [blocks (vec (explain/explain process events t roles reached state))]
+                      {:blocks blocks
+                       :contributions (next-lens/contributions id process events t roles reached blocks)})
+                    (catch Exception e
+                      {:blocks-error (or (ex-message e) (str e))}))
+        blocks (:blocks explained [])]
     {:record (cond-> (merge
                        fields
                        {:id id
@@ -267,15 +276,28 @@
                         :describe (some facts [[:description] [:summary] [:statement]])
                         :blocks blocks
                         :roles roles
-                        :contributions (next-lens/contributions id process events t roles reached blocks)
+                        :acts-next (if (:blocks-error explained)
+                                     (core/acts-next-or-unknown process events t roles reached state)
+                                     (core/acts-next-or-unknown process events t roles reached state blocks))
                         :links (vec (core/link-facts state))
                         :heads (vec (sort (map str heads)))
                         :registry? (boolean (some verify/identity-registry-create? log))
                         :lens (lens-fields state process uncredited)
                         :last-event-ms (reduce (fn [acc e] (max acc (inst-ms (:event/at e)))) 0 events)})
+               (:contributions explained) (assoc :contributions (:contributions explained))
+               (:blocks-error explained) (assoc :blocks-error (:blocks-error explained))
                (seq missing-parents) (assoc :missing-parents missing-parents))
      :until (core/horizon process events t)
-     :uncacheable? (boolean credit-registry?)}))
+     :uncacheable? (boolean (or credit-registry? (:blocks-error explained)))}))
+
+(defn unexplained
+  "Why a derived `record` holds no explain blocks and no contributions,
+  or nil when it holds them: the message of a ticket that does not
+  derive (:error) or of one whose explain alone failed (:blocks-error).
+  A reader of :blocks or :contributions asks this first, so such a
+  record is never read as a ticket without work."
+  [record]
+  (or (:error record) (:blocks-error record)))
 
 (defn- fresh?
   "Does the warm `entry` answer for ticket token `tok`, salt `salt`,

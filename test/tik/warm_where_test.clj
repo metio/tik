@@ -20,7 +20,9 @@
             [tik.derivation-cache :as dc]
             [tik.event :as event]
             [tik.harness :as h]
+            [tik.next :as next-lens]
             [tik.query :as query]
+            [tik.reduce :as red]
             [tik.select :as select]
             [tik.sign :as sign]
             [tik.stage :as stage]
@@ -147,6 +149,7 @@
               (gen/tuple (gen/elements paths) (gen/elements ["note" ":keyed" "keyed" "7" "true" "or"])))
     (gen/fmap #(str "actor=" %) (gen/elements (conj actors "nobody")))
     (gen/fmap #(str "waits-on=" %) (gen/elements (into [":dev" ":boss" ":nobody"] actors)))
+    (gen/fmap #(str "acts-next=" %) (gen/elements (into [":dev" ":boss" ":nobody"] actors)))
     (gen/fmap #(str "process=" %) (gen/elements ["busy" ":busy" "identity-registry" "poison"]))
     (gen/fmap #(str "derived-from=" %) (gen/elements hashes))
     (gen/elements ["disputed" "conflicted" "unsigned"])
@@ -199,6 +202,23 @@
                   (doseq [op ops] (append-op! s t (:event/id e) op))
                   [t (:event/id e)]))))}))
 
+(defn- one-listing?
+  "Whether `ls` without a selector prints one text at `t` derived, read
+  back from the disk cache and warm, whose :acts-next is
+  tik.next/acts-next for every ticket that derives."
+  [s t]
+  (let [opts {:edn true :all true}
+        [text :as texts] (mapv :out [(listing t opts) (listing t opts) (warm-listing t opts)])]
+    (and (apply = texts)
+         (every? (fn [{:keys [id current acts-next]}]
+                   (or (= [:error] (vec current))
+                       (let [{:keys [process events roles]} (core/ticket-ctx s id)]
+                         (= acts-next
+                            (next-lens/acts-next process events t roles
+                                                 (stage/effective-reached process events t roles)
+                                                 (red/ticket-state events))))))
+                 (edn/read-string {:default (fn [_ v] v)} text)))))
+
 (defspec a_warm_where_prints_what_the_cold_where_prints 40
   (prop/for-all [tickets (gen/vector gen-ticket 1 5)
                  selectors (gen/vector gen-where 6)
@@ -212,6 +232,8 @@
        root
        (fn [s]
          (and (= [] (disagreements (at primed) selectors))
+              (one-listing? s (at primed))
+              (one-listing? s (at later))
               ;; records derived at `primed` answer, or do not, at `later`
               (= [] (disagreements (at later) selectors))
               (let [[t create-id] (first tickets)]
@@ -224,7 +246,7 @@
 (def ^:private term-classes
   "A selector per class of term, with what no fixture store may lack."
   ["stage=:received" "stage=:open" "fact:severity" "fact:severity=high" "actor=seb" "waits-on=seb"
-   "waits-on=:dev" "process=support-request" "disputed" "conflicted" "unsigned"
+   "waits-on=:dev" "acts-next=:maintainer" "acts-next=seb" "process=support-request" "disputed" "conflicted" "unsigned"
    (str "derived-from=" (first hashes)) "~severity" "severity"
    "fact:severity and not disputed" ""])
 
@@ -307,6 +329,8 @@
                (str "derived-from=" (second hashes)) [:derived]
                "waits-on=:boss" [:asked]
                "waits-on=bob" [:asked]
+               "acts-next=:boss" [:asked]
+               "acts-next=bob" [:asked]
                "actor=bob" [:disputed :conflicted]
                "stage=:done" [:settled]
                "stage=:fresh" [:fresh]

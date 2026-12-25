@@ -382,11 +382,12 @@
   "bridge github [--config github.edn] [--delivery FILE]
   Failed GitHub Actions runs become ci-failure tickets, one per failure
   streak (see tik.forge), and with a :pulls block every unsettled ticket
-  whose github.com pull request changed has its own probe re-run (see
-  tik.bridge-pulls). Without --webhook it polls once and exits; schedule
-  it from a timer or `tik-server backend`. A poll skips a repository whose runs
-  answer 304 to the ETag of its last sync (tik.bridge-actions). Pull
-  requests are only polled.
+  with a github.com pull request has its own probe re-run when the pull
+  request or the ticket's own events changed (see tik.bridge-pulls).
+  Without --webhook it polls once and exits; schedule it from a timer or
+  `tik-server backend`. A poll skips a repository whose runs answer 304
+  to the ETag of its last sync (tik.bridge-actions). Pull requests are
+  only polled.
   With --delivery it syncs the one workflow a GitHub `workflow_run`
   delivery names, as `tik-server webhook github` hands it over once it
   has authenticated the delivery's HMAC. Both drivers are idempotent, so

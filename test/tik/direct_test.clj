@@ -15,8 +15,10 @@
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.context :as context]
+            [tik.derivation-cache :as dc]
             [tik.direct :as direct]
             [tik.harness :as h]
+            [tik.process :as process]
             [tik.serve :as serve]
             [tik.store-registry :as registry]
             [tik.store.file :as fstore]
@@ -166,6 +168,115 @@
     (testing "nothing of the store lies under the state home afterwards"
       (is (empty? (files-under (io/file state "tik")))))))
 
+(defn- counting-host
+  "A direct-mode host for `actor` on store t of `srv` whose transport
+  records the path of every request: {:tik f :paths atom}. `answer`,
+  when given, answers each request in place of the server."
+  [srv actor & [answer]]
+  (let [cfg (h/temp-dir! "tik-direct-registry")
+        state (h/temp-dir! "tik-direct-state")
+        f (io/file cfg "stores.edn")
+        paths (atom [])
+        net (fake/transport [[(constantly true)
+                              (fn [hop]
+                                (swap! paths conj (.getRawPath (URI. (:url hop))))
+                                (if answer
+                                  (answer hop)
+                                  (hop-answer ((:router srv) (ring-request hop)))))]])]
+    (spit f (pr-str {:stores {:t {:url url :mode :direct :org "o" :actor actor
+                                  :key (get-in srv [:keys actor])}}}))
+    {:paths paths
+     :tik (fn [& argv]
+            (reset! paths [])
+            (with-redefs [registry/path (constantly (str f))
+                          paths/state-home (constantly (str state))]
+              (binding [core/*root* nil]
+                (cli/run-argv (into ["--store" "t"] (map str) argv) {:transport net}))))}))
+
+(deftest a-read-by-prefix-asks-the-server-once-and-prints-what-the-full-id-prints
+  (let [srv (server)
+        t (:ticket srv)
+        prefix (subs (str t) 0 8)
+        {:keys [tik paths]} (counting-host srv "alice")]
+    (doseq [argv [["status"] ["status" "--edn"] ["explain"] ["explain" "--edn"]
+                  ["explain" "--edn" "--actor" "bob"] ["log"] ["log" "--edn"]
+                  ["agent" "actions"] ["agent" "actions" "--edn"]]
+            :let [with (fn [ref] (if (= "agent" (first argv))
+                                   (into [(first argv) (second argv) ref] (drop 2 argv))
+                                   (into [(first argv) ref] (rest argv))))]]
+      (testing (pr-str argv)
+        (let [full (apply tik (with t))
+              short (apply tik (with prefix))]
+          (is (zero? (:exit short)) (str (:out short) (:err short)))
+          (is (= 1 (count @paths)) (pr-str @paths))
+          (is (= (:out full) (:out short))))))
+    (testing "show reads the ticket's status once"
+      (let [r (tik "show" "support-request" prefix)]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (= 1 (count (filter #(str/includes? % "/v1/status/") @paths))) (pr-str @paths))))
+    (testing "a prefix that names no ticket is refused once, in the words of a status read"
+      (doseq [verb [["status"] ["explain"] ["log"] ["agent" "actions"]]]
+        (let [r (apply tik (conj verb "00000000"))]
+          (is (= 3 (:exit r)) (str verb (:out r) (:err r)))
+          (is (= 1 (count @paths)) (pr-str @paths))
+          (is (str/includes? (str (:out r) (:err r)) "refused status/00000000 (404)")
+              (str (:out r) (:err r))))))
+    (testing "a reference that is no id is refused before any request"
+      (let [r (tik "status" "not-an-id")]
+        (is (= 1 (:exit r)))
+        (is (empty? @paths))
+        (is (str/includes? (str (:out r) (:err r)) "is no ticket id or prefix"))))))
+
+(deftest an-ambiguous-prefix-is-refused-like-a-status-read
+  (let [srv (server)
+        prefix (subs (str (:ticket srv)) 0 8)
+        twin (parse-uuid (str prefix "-0000-4000-8000-000000000001"))
+        {:keys [tik paths]} (counting-host srv "alice")
+        minted (with-redefs [random-uuid (constantly twin)]
+                 (tik "new" "support-request" "--title" "twin"))]
+    (is (= (str twin) (str/trim (:out minted))) (:err minted))
+    (doseq [argv [["status" prefix] ["explain" prefix] ["log" prefix] ["agent" "actions" prefix]
+                  ["show" "support-request" prefix] ["set" prefix "note=x"]]]
+      (testing (pr-str argv)
+        (let [r (apply tik argv)]
+          (is (= 3 (:exit r)))
+          (is (= 1 (count (filter #(str/includes? % prefix) @paths))) (pr-str @paths))
+          (is (str/includes? (str (:err r))
+                             (str "refused status/" prefix " (404): read/no-ticket: "
+                                  "no unique ticket matching '" prefix "'"))
+              (str (:out r) (:err r))))))))
+
+(deftest a-refusal-names-what-was-asked
+  (let [srv (server)
+        t (:ticket srv)
+        prefix (subs (str t) 0 8)
+        unknown "00000000-0000-4000-8000-000000000000"
+        {:keys [tik paths]} (counting-host srv "alice")]
+    (testing "the query of a refused read is part of what was asked"
+      (doseq [ref [(str t) prefix]]
+        (let [r (tik "explain" ref "--actor" "carol")]
+          (is (= 3 (:exit r)))
+          (is (= 1 (count @paths)) (pr-str @paths))
+          (is (str/includes? (str (:err r)) (str "refused explain/" ref "?actor=carol (400)"))
+              (str (:err r))))))
+    (testing "an unknown full id is refused under the lens that was asked"
+      (doseq [[lens argv] {"status" ["status"] "explain" ["explain"] "log" ["log"]
+                           "actions" ["agent" "actions"]}]
+        (let [r (apply tik (conj argv unknown))]
+          (is (= 3 (:exit r)))
+          (is (= 1 (count @paths)) (pr-str @paths))
+          (is (str/includes? (str (:err r)) (str "refused " lens "/" unknown " (404): read/no-ticket"))
+              (str (:err r))))))
+    (testing "a 404 for a route the server does not know keeps the path of that route"
+      (let [{:keys [tik]} (counting-host srv "alice"
+                                         (constantly {:status 404
+                                                      :headers {"content-type" wire/content-type}
+                                                      :body (wire/encode {"error" "sync/not-found"})}))
+            r (tik "agent" "actions" prefix)]
+        (is (= 3 (:exit r)))
+        (is (str/includes? (str (:err r)) (str "refused actions/" prefix " (404): sync/not-found"))
+            (str (:err r)))))))
+
 (deftest a-gated-write-the-frontier-does-not-admit-is-refused-with-exit-3
   (let [srv (server)
         t (:ticket srv)
@@ -265,6 +376,80 @@
     (testing "nothing of the store lies under the state home afterwards"
       (is (empty? (files-under (io/file state "tik")))))))
 
+;; ------------------------------------------------------------ reprocess
+
+(defn- archive-v2!
+  "Archive on `srv`, unsigned, a second definition of support-request
+  with another purpose; its hash."
+  [srv]
+  (let [p (-> (canonical/parse (slurp (io/file "processes/support-request.edn")))
+              (assoc :process/purpose "support requests, as a later definition reads them"))
+        hash (process/process-hash p)
+        f (io/file (:root srv) "processes" "by-hash" (str hash ".edn"))]
+    (io/make-parents f)
+    (spit f (canonical/emit p))
+    hash))
+
+(defn- pins [srv t]
+  (keep #(get-in % [:event/body :process/hash])
+        (filter #(= :process/migrate (:event/type %)) (events-of srv t))))
+
+(deftest reprocess-runs-here-and-submits-the-re-pin
+  (let [srv (server)
+        t (:ticket srv)
+        v2 (archive-v2! srv)
+        {:keys [tik state]} (host srv "alice")]
+    (testing "a dry run prints the diff and submits nothing"
+      (let [before (set (map :event/id (events-of srv t)))
+            r (tik "reprocess" t v2)]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (str/includes? (:out r) "pinned:"))
+        (is (str/includes? (:out r) "proposed:"))
+        (is (str/includes? (:out r) "dry run"))
+        (is (= before (set (map :event/id (events-of srv t)))))))
+    (testing "a file path and an unarchived hash are refused before anything is submitted"
+      (let [before (count (events-of srv t))
+            path (tik "reprocess" t "processes/support-request.edn" "--apply")
+            unknown (tik "reprocess" t (str "sha256-" (str/join (repeat 64 "0"))) "--apply")]
+        (is (= 1 (:exit path)) (str (:out path) (:err path)))
+        (is (str/includes? (:err path) "tik process sign <file.edn>")
+            "a bare name would publish the definition the server already serves")
+        (is (= 1 (:exit unknown)) (str (:out unknown) (:err unknown)))
+        (is (str/includes? (str (:out unknown) (:err unknown)) "tik process sign"))
+        (is (= before (count (events-of srv t))))))
+    (testing "--apply submits one re-pin by alice, and the server derives under it"
+      (let [before (count (events-of srv t))
+            r (tik "reprocess" t v2 "--apply")]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (= (inc before) (count (events-of srv t))))
+        (is (= [v2] (pins srv t)))
+        (is (every? #(= "alice" (:event/actor %)) (events-of srv t)))
+        (is (str/includes? (:out (tik "status" t)) (subs v2 0 19)))))
+    (testing "nothing of the store lies under the state home afterwards"
+      (is (empty? (files-under (io/file state "tik")))))))
+
+(deftest the-server-refuses-a-re-pin-to-an-unpublished-definition
+  (let [srv (server)
+        t (:ticket srv)
+        v2 (archive-v2! srv)
+        {:keys [tik]} (host srv "bob")
+        apply! #(with-redefs [core/require-pinnable! (constantly nil)]
+                  (tik "reprocess" t v2 "--apply"))]
+    (spit (io/file (:root srv) "definitions.edn") "{:pin :published-by-another}\n")
+    (testing "the client's own check is bypassed, and the gate refuses"
+      (let [before (count (events-of srv t))
+            r (apply!)]
+        (is (= 3 (:exit r)) (str (:out r) (:err r)))
+        (is (str/includes? (str (:out r) (:err r)) ":pin/self-published") (str (:out r) (:err r)))
+        (is (= before (count (events-of srv t))))
+        (is (empty? (pins srv t)))))
+    (testing "and admits it once alice published the definition"
+      (binding [core/*root* (:root srv)]
+        (core/publish-definition! (get-in srv [:keys "alice"]) v2))
+      (let [r (apply!)]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (= [v2] (pins srv t)))))))
+
 (def ^:private probed-process
   {:process/id :probed :process/version 1 :process/guard-vocab 1
    :probe "probes/demo.sh"
@@ -286,19 +471,21 @@
       (cli/run-argv ["set" (str id) "repo=dev" "--actor" "alice" "--key" k])
       id)))
 
+(defn- answering
+  "`network` of `srv` whose answer at `path` is what `f` makes of it."
+  [srv path f]
+  (fake/transport [[(constantly true)
+                    (fn [hop]
+                      (let [a (hop-answer ((:router srv) (ring-request hop)))]
+                        (if (str/includes? (str (:url hop)) path)
+                          (update a :body (comp wire/encode f wire/decode))
+                          a)))]]))
+
 (defn- serving
   "`network` of `srv` whose GET definitions answer carries what `f` makes
   of its probe files."
   [srv f]
-  (fake/transport [[(constantly true)
-                    (fn [hop]
-                      (let [a (hop-answer ((:router srv) (ring-request hop)))]
-                        (if (str/ends-with? (str (:url hop)) "/v1/definitions")
-                          (update a :body
-                                  (fn [b]
-                                    (wire/encode
-                                     (update (wire/decode b) "probes" f))))
-                          a)))]]))
+  (answering srv "/v1/definitions" #(update % "probes" f)))
 
 (defn- through
   "Run `f` with every command going through `transport`."
@@ -306,6 +493,28 @@
   (let [run cli/run-argv]
     (with-redefs [cli/run-argv (fn [argv & _] (run argv {:transport transport}))]
       (f))))
+
+(deftest a-listing-names-on-stderr-the-tickets-the-server-left-out
+  (let [srv (server)
+        t (:ticket srv)
+        id (probed-ticket! srv)
+        {:keys [tik]} (host srv "alice")
+        real core/ticket-ctx]
+    (is (not (str/includes? (:err (tik "ls" "--where" "stage=:received")) "skipping")))
+    (dc/clear!)
+    (with-redefs [core/ticket-ctx (fn [s id & more]
+                                    (if (= t id) (throw (ex-info "cannot read" {})) (apply real s id more)))]
+      (let [r (tik "ls" "--edn" "--where" "stage=:received")]
+        (is (zero? (:exit r)) (:err r))
+        (is (= [] (edn/read-string (:out r))))
+        (is (str/includes? (:err r) (str "skipping " (subs (str t) 0 8) ": cannot read"))))
+      (testing "an older server sends no such field"
+        (is (= "" (:err (through (answering srv "/v1/tickets" #(dissoc % "skipped"))
+                                 #(tik "ls" "--edn" "--where" "stage=:received"))))))
+      (testing "probe names it and goes on with the rest"
+        (let [r (tik "probe" "--where" "not ~absent")]
+          (is (str/includes? (:err r) "cannot read"))
+          (is (some #(= [:severity] (get-in % [:event/body :fact/path])) (events-of srv id))))))))
 
 (defn- other-bytes [probe]
   (assoc probe "bytes" (.getBytes "echo severity=high\n")))

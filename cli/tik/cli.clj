@@ -120,6 +120,7 @@
   A SELECTOR is space-separated terms, all ANDed, each optionally `not`:
     stage=:blocked   fact:severity   fact:severity=:high   actor=seb
     disputed   conflicted   unsigned   derived-from=<hash>   ~text   (bare word)
+    acts-next=:role   acts-next=seb   (who may sign a ticket's next step)
     e.g.  stage=:blocked and fact:severity=:high and not disputed
 
   Machine output — any lens: --edn (short for --format edn) | --format json | human
@@ -392,12 +393,14 @@
                                                 event's bytes, in base64, for tik submit
   tik sign <id> [--key K]                       sign your events (or set TIK_KEY to
                                                 sign every write as it happens)
-  tik reprocess <id> <new.edn> [--reason R]     migrate ONE ticket onto a newer version
-                [--apply]                       of its process: re-pins by hash as a
-                                                signed event, so the log keeps which
-                                                rules judged it when. Prints the
-                                                derived-stage diff and dry-runs unless
-                                                --apply
+  tik reprocess <id> <new.edn|sha256-…>         migrate ONE ticket onto a newer version
+                [--reason R] [--apply]          of its process, named by its file or by
+                                                the hash of a definition the store
+                                                archived (direct mode: the hash only):
+                                                re-pins by hash as a signed event, so
+                                                the log keeps which rules judged it
+                                                when. Prints the derived-stage diff and
+                                                dry-runs unless --apply
   tik export <dir>                              materialize any store as the file/git
                                                 format (the audit interchange)
   tik version [--edn]                           this build: its commit and the digest of
@@ -410,8 +413,9 @@
                                                 and sidecar passes the admission gate's
                                                 steps 1 to 3 (bytes, parents,
                                                 signatures) before it is stored.
-                                                --verify adds the actor --as A names
-                                                and write-policy.edn
+                                                --verify adds the actor --as A names,
+                                                write-policy.edn and the definition a
+                                                create or re-pin pins (definitions.edn)
   tik quarantine <id> [<event>…] --reason R     the maintainer's repair of a ticket the
                 [--apply]                       store holds and a replica refuses: moves
                                                 the named events, their descendants and
@@ -421,8 +425,9 @@
                                                 Dry-runs unless --apply
   tik admit <bundle.tgz|dir> [--as A] [--edn]   judge a batch by the admission gate a
                                                 server runs before storing (ADR 0050):
-                                                bytes, parents, signatures, actor and
-                                                write-policy.edn. Writes nothing; exits
+                                                bytes, parents, signatures, actor,
+                                                write-policy.edn and definitions.edn.
+                                                Writes nothing; exits
                                                 3 when it refuses anything
   tik bundle <id> [--out file.tgz]              ONE ticket as a portable evidence
                                                 bundle: events, signatures, witness

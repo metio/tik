@@ -33,7 +33,6 @@
             [tik.reduce :as red]
             [tik.render :refer [paint-stage shash sid]]
             [tik.replica-store :as replica]
-            [tik.pin-policy :as pin]
             [tik.pqsig :as pqsig]
             [tik.sigpolicy :as sigpolicy]
             [tik.sign :as sign]
@@ -776,6 +775,20 @@
   (let [id (resolve-id s ref)]
     (assoc (ticket-ctx s id) :id id)))
 
+(def ^:dynamic *skipped*
+  "An atom a listing binds to collect the tickets it leaves out, as
+  [{:id :message}], so a server can name them to a client that cannot
+  see its stderr. Unbound, a skipped ticket is only printed."
+  nil)
+
+(defn skipping!
+  "Name on stderr a ticket a whole-store lens leaves out, and why, and
+  record it in `*skipped*` when a listing collects them."
+  [id message]
+  (when *skipped* (swap! *skipped* conj {:id id :message (str message)}))
+  (binding [*out* *err*]
+    (println (str "skipping " (sid id) ": " message))))
+
 (defn all-ticket-ctx
   "Every ticket's context (ticket-ctx plus :id), lazily — the opener of
   every whole-store lens (roles, plan, board, report, work, selectors).
@@ -790,8 +803,7 @@
    (keep (fn [id]
            (try (assoc (ticket-ctx s id) :id id :store s)
                 (catch clojure.lang.ExceptionInfo e
-                  (binding [*out* *err*]
-                    (println (str "skipping " (sid id) ": " (ex-message e))))
+                  (skipping! id (ex-message e))
                   nil)))
          ids)))
 
@@ -973,8 +985,8 @@
 (def cache-row-keys
   "The keys of a `compute-row` :row. event-ids-fingerprint digests them,
   so a cached row of a build whose rows hold other keys is a miss."
-  [:current :depth :describe :haystack :last-event-ms :links :process-id
-   :reached :repo :settled? :title :waits-on-roles])
+  [:acts-next :current :depth :describe :haystack :last-event-ms :links
+   :process-id :reached :repo :settled? :title :waits-on-roles])
 
 (defn event-ids-fingerprint
   "sha256 over the ticket's sorted file names, signature sidecars
@@ -1069,13 +1081,7 @@
   definition `hash` verifies (tik.verify/definition-signatures); empty
   when it is unarchived or unsigned."
   [hash]
-  (let [f (by-hash-file hash)
-        signers (io/file (root) "actors")]
-    (if (and (.isFile f) (.isFile signers))
-      (into (sorted-set)
-            (keep :publisher)
-            (verify/definition-signatures (.getParentFile f) hash signers))
-      (sorted-set))))
+  (admit/definition-publishers (root) hash))
 
 (defn put-definition-signature!
   "Write `signature`, made by the key with `fingerprint`, beside the
@@ -1113,18 +1119,14 @@
 (defn pin-policy
   "The store's definitions.edn, parsed (ADR 0054), or nil."
   []
-  (let [f (io/file (root) "definitions.edn")]
-    (when (.isFile f) (pin/parse (slurp f)))))
+  (admit/pin-policy (root)))
 
 (defn registers-actors?
   "Whether the store's actors file registers anybody: a line that is
   neither blank nor a comment. Publication is a signature by a registered
   actor, so a store without one can publish nothing."
   []
-  (let [f (io/file (root) "actors")]
-    (boolean (and (.isFile f)
-                  (some #(let [l (str/trim %)] (and (seq l) (not (str/starts-with? l "#"))))
-                        (str/split-lines (slurp f)))))))
+  (admit/registers-actors? (root)))
 
 (defn pin-refusal
   "Why `actor-name` may not pin the definition `hash` in this store, as
@@ -1132,12 +1134,17 @@
   :published-only raises the store's requirement to
   :published-by-another for this write."
   [hash actor-name opts]
-  (pin/refusal {:policy (pin-policy)
-                :actors? (registers-actors?)
-                :floor (when (:published-only opts) :published-by-another)
-                :hash hash
-                :actor actor-name
-                :publishers (if (string? hash) (definition-publishers hash) #{})}))
+  (admit/pin-refusal (root) hash actor-name
+                     (when (:published-only opts) :published-by-another)))
+
+(defn archived-definition
+  "The archived definition `hash`, or nil unless its file holds exactly
+  the definition that hashes to it."
+  [hash]
+  (let [f (by-hash-file hash)]
+    (when (.isFile f)
+      (let [p (try (canonical/parse (slurp f)) (catch Exception _ nil))]
+        (when (and (map? p) (= hash (process/process-hash p))) p)))))
 
 (defn require-pinnable!
   "Dies, before anything is stored, unless `actor-name` may pin the
@@ -1266,7 +1273,20 @@
    :depth -1
    :last-event-ms 0
    :links []
+   :acts-next {:kind :unknown :error (ex-message e)}
    :haystack (str/lower-case (str id " " (ex-message e)))})
+
+(defn acts-next-or-unknown
+  "next-lens/acts-next for a row, or {:kind :unknown :error message} when
+  the answer cannot be derived. A row keeps its stage when only this
+  answer fails: a ticket whose explain throws still lists, selects and
+  shows where it stands."
+  ([process events t roles reached state]
+   (acts-next-or-unknown process events t roles reached state nil))
+  ([process events t roles reached state blocks]
+   (try (next-lens/acts-next process events t roles reached state blocks)
+        (catch Exception e
+          {:kind :unknown :error (or (ex-message e) (str e))}))))
 
 (defn waits-on-roles
   "The role names a listing shows for a ticket: the distinct :role of the
@@ -1355,12 +1375,16 @@
         current (stage/current-stages process reached)
         settled? (next-lens/settled-reached? process reached)
         ops (guard-ops process)
-        fm (guard/fact-map state)]
+        fm (guard/fact-map state)
+        acts-next (acts-next-or-unknown process events t roles reached state)]
     {:valid-until (cond
-                    ;; a freshness window, a row derived under the named
+                    ;; an answer that could not be derived names its
+                    ;; cause, which must not outlive the read; and a
+                    ;; freshness window, a row derived under the named
                     ;; file, or credit through a delegation, each of
                     ;; which can change without the fingerprint seeing it
-                    (or (contains? ops :attested-within)
+                    (or (= :unknown (:kind acts-next))
+                        (contains? ops :attested-within)
                         credit-registry?
                         (not (some-> (:process-hash state) by-hash-file .exists)))
                     :never-cache
@@ -1383,6 +1407,7 @@
            :reached (vec (sort-by str reached))
            :settled? settled?
            :waits-on-roles (waits-on-roles (next-lens/waits-on process reached roles) settled?)
+           :acts-next acts-next
            :last-event-ms (reduce (fn [acc e]
                                     (max acc (inst-ms (:event/at e))))
                                   0 events)

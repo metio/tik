@@ -7,6 +7,12 @@
   definition after the named file moves on (reproducibility over
   freshness), and verify stays green for both."
   (:require [tik.harness :as h]
+            [tik.canonical :as canonical]
+            [tik.cli :as cli]
+            [tik.cli-core :as core]
+            [tik.process :as process]
+            [tik.store.file :as fstore]
+            [tik.store.protocol :as store]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -111,3 +117,63 @@
 
     (testing "a process name alone still debugs the empty ticket"
       (is (str/includes? (tik! root "debug" "tik-dev") "fixpoint:")))))
+
+;; ------------------------------------------------------------ by hash
+
+(defn- hash-store!
+  "A store in which alice holds a composite key and minted one
+  support-request ticket, with a second definition of support-request
+  archived unsigned: {:root :run :id :v2}, `run` running the CLI in this
+  JVM as alice."
+  []
+  (let [root (str (h/temp-dir! "tik-migrate-hash"))
+        k (str (:file (h/composite-key! "migrate-alice")))
+        run (fn [& argv]
+              (binding [core/*root* root]
+                (cli/run-argv (into (mapv str argv) ["--actor" "alice" "--key" k]))))
+        v2 (-> (canonical/parse (slurp (io/file repo "processes/support-request.edn")))
+               (assoc :process/purpose "support requests, as a later definition reads them"))
+        hash (process/process-hash v2)]
+    (spit (io/file root "actors") (str (h/composite-actors-line "alice" "migrate-alice") "\n"))
+    (h/signs-no-definitions! root)
+    (io/copy (io/file repo "processes/support-request.edn")
+             (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
+    (let [f (io/file root "processes" "by-hash" (str hash ".edn"))]
+      (io/make-parents f)
+      (spit f (canonical/emit v2)))
+    {:root root :run run :v2 hash
+     :id (first (str/split-lines (:out (run "new" "support-request" "--no-repo" "--title" "re-pin me"))))}))
+
+(defn- event-count [root id]
+  (count (store/events (fstore/file-store root) (parse-uuid id))))
+
+(deftest reprocess-accepts-an-archived-hash
+  (let [{:keys [root run id v2]} (hash-store!)
+        before (event-count root id)
+        dry (run "reprocess" id v2)]
+    (is (zero? (:exit dry)) (str (:out dry) (:err dry)))
+    (is (str/includes? (:out dry) "dry run — nothing recorded"))
+    (is (= before (event-count root id)))
+    (let [r (run "reprocess" id v2 "--apply")]
+      (is (zero? (:exit r)) (str (:out r) (:err r)))
+      (is (str/includes? (:out r) "migrated"))
+      (is (= (inc before) (event-count root id)))
+      (is (str/includes? (:out (run "status" id)) (subs v2 0 19))))))
+
+(deftest reprocess-refuses-a-hash-the-store-has-not-archived
+  (let [{:keys [root run id]} (hash-store!)
+        before (event-count root id)
+        r (run "reprocess" id (str "sha256-" (str/join (repeat 64 "0"))) "--apply")]
+    (is (= 1 (:exit r)))
+    (is (str/includes? (str (:out r) (:err r)) "tik process sign"))
+    (is (= before (event-count root id)))))
+
+(deftest reprocess-refuses-an-archived-file-that-does-not-hash-to-its-name
+  (let [{:keys [root run id v2]} (hash-store!)
+        f (io/file root "processes" "by-hash" (str v2 ".edn"))
+        _ (spit f (canonical/emit (canonical/parse (slurp (io/file repo "processes/support-request.edn")))))
+        before (event-count root id)
+        r (run "reprocess" id v2 "--apply")]
+    (is (= 1 (:exit r)))
+    (is (str/includes? (str (:out r) (:err r)) "no archived definition"))
+    (is (= before (event-count root id)))))

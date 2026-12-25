@@ -103,6 +103,13 @@ of the role register moves the ticket between inboxes without a new
 event. `tik lint` warns on a stage named `waiting-on-*` that names no
 `:waits-on`.
 
+A ticket whose current stages name no `:waits-on` still answers who may
+sign its next step: `tik ls --format json` derives it from the guards of
+the next stages on the way to settling and marks it `derived` under
+`acts-next`. That is who may act, not whose turn it is, so declare
+`:waits-on` where the turn matters. See
+[reading a store](/cli/reading-a-store/).
+
 ## Time
 
 Time enters derivation as an explicit `now` argument. The kernel reads no

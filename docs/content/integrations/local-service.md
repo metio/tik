@@ -53,7 +53,9 @@ TIK_ROOT=~/work/.tik TIK_ACTOR=claude TIK_KEY=~/.config/tik/claude_ed25519 \
 `/` is the inbox of every role, `/board` the full board, `/tickets.edn`,
 `/board.edn` and `/explain/<id>.edn` its data, and `/mcp` the MCP endpoint. `/board.edn` holds every ticket's
 derived record: title, process, current and reached stages, facts, what
-blocks each next stage, links and heads. The server keeps each ticket's
+blocks each next stage, who may act next (`:acts-next`), links and heads. A
+ticket whose explanation fails keeps its record, with the reason under
+`:blocks-error`. The server keeps each ticket's
 derived record in memory and derives a ticket again only when its events,
 its pinned definition, the role register, the actors or trust files
 change, or time crosses one of its guards' windows. `/tickets.edn` and

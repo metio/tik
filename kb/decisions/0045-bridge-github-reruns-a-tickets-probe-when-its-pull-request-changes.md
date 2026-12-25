@@ -19,9 +19,10 @@ extensibility and re-use, then performance.
 **For every unsettled ticket with a github.com `[:pr :url]`, the bridge
 reads the pull request in one GraphQL query per repository, compares a
 fingerprint of the answer with a cursor kept outside the store, and runs
-the ticket's own process probe when it moved.** The probe asserts what it
-reads as facts signed by the bridge actor; stages derive from them, and
-`tik notify` pushes the stage change to whoever waits. Agents and
+the ticket's own process probe when it, or the ticket's own log, moved.**
+The probe asserts what it reads as facts signed by the bridge actor;
+stages derive from them, and `tik notify` pushes the stage change to
+whoever waits. Agents and
 `tik-merge` can wait on a stage instead of polling GitHub.
 
 1. **Evidence enters through the ticket's own probe.** The bridge calls
@@ -87,15 +88,31 @@ reads as facts signed by the bridge actor; stages derive from them, and
    repository out of 5000. The probes are the larger load: the change
    probes make three or four GitHub calls each (pull request, default
    branch, files) plus a `git fetch`, and run only for a ticket whose
-   pull request changed, at most `:max-probes` (20) per sweep.
+   pull request or log changed, at most `:max-probes` (20) per sweep.
    Conditional REST requests would add requests rather than save them,
    since the pull request resource does not record its checks (above).
 
-5. **The fingerprint decides when, never what.** It is a hash of the
-   snapshot, kept in a cursor file under
-   `$XDG_STATE_HOME/tik/bridge-github/`, one per store. Comparing the
-   snapshot with the ticket's facts instead, with no cursor, was
-   declined: it would repeat the probe's mapping from GitHub to facts in
+5. **The cursor decides when, never what.** It holds, per ticket, a hash
+   of the snapshot (the fingerprint) and a digest of the ids of the
+   ticket's events, in a file under `$XDG_STATE_HOME/tik/bridge-github/`,
+   one per store. A ticket is due when either differs. The events count
+   because a probe also derives facts from the ticket's own facts:
+   whether a review verdict or a CI diagnosis still stands for the
+   current head changes with the verdict, without a push.
+   - *The digest covers the set of ids.* The newest event by `(at, id)`
+     would miss an event synced in later with an older `:at`, and the
+     heads would miss a parent stored after its child.
+   - *It covers the whole log, credited or not.* Over credited events
+     alone, a probe fact that ends up uncredited would make the ticket
+     due on every sweep. The cost is that a change of credit without a
+     new event on the ticket (a delegation arriving for a verdict already
+     stored) does not make it due.
+   - *A probed ticket's entry covers the log read before the probe plus
+     the events the probe appended.* The probe's own facts do not make
+     the ticket due again, and an event stored while the probe ran does.
+
+   Comparing the snapshot with the ticket's facts instead, with no
+   cursor, was declined: it would repeat the probe's mapping from GitHub to facts in
    tik, and every process with a different probe would need its own
    mapping. Keeping the cursor in the store was declined because it is
    not evidence (ADR 0013): losing it costs one probe per ticket, and a
@@ -117,10 +134,13 @@ reads as facts signed by the bridge actor; stages derive from them, and
    5xx past the retries, a body that is not JSON or is too large, an
    answer without the repository) and a failed probe are errors: the
    sweep exits 1, and the tickets' cursor entries stay, so they are due
-   again. A 304 is also an error, since a POST carries no validator. A
-   pull request GitHub cannot resolve counts as `unresolved` without
-   failing the sweep, because one ticket's wrong URL must not mask every
-   other failure; its own probe fails on the same URL.
+   again. Due tickets are probed in the order of their last attempt, the
+   never attempted first, so a ticket whose probe keeps failing cannot
+   hold a `:max-probes` slot on every sweep. A 304 is also an error,
+   since a POST carries no validator. A pull request GitHub cannot
+   resolve counts as `unresolved` without failing the sweep, because one
+   ticket's wrong URL must not mask every other failure; its own probe
+   fails on the same URL.
 
 ## Consequences
 

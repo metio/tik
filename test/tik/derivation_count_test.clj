@@ -11,8 +11,10 @@
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.derivation-cache :as dc]
+            [tik.explain :as explain]
             [tik.harness :as h]
             [tik.inspect :as inspect]
+            [tik.query :as query]
             [tik.reduce :as red]
             [tik.serve :as serve]
             [tik.stage :as stage]
@@ -109,6 +111,16 @@
         (is (= n (get counts 'tik.reduce/ticket-state)) "one fold per ticket")
         (is (= n (get counts 'tik.stage/effective-reached)) "one stage evolution per ticket")
         (is (= n (get counts 'tik.cli-core/ticket-ctx)) "one log read per ticket")))))
+
+(deftest a-warm-listing-derives-nothing
+  (let [{:keys [root]} (dependency-store!)]
+    (binding [core/*root* (str root)]
+      (let [list! #(binding [dc/*warm* (dc/request-scope)]
+                     (with-out-str (query/cmd-ls {:opts {:edn true :all true}})))
+            first-text (list!)
+            [text counts] (tally (conj derivation-vars #'dc/derive-record #'explain/explain) list!)]
+        (is (= first-text text))
+        (is (every? zero? (vals counts)) (str counts))))))
 
 (deftest explain-folds-the-log-it-read-once
   (let [{:keys [root down]} (dependency-store!)]

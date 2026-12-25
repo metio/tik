@@ -424,7 +424,7 @@
   unchanged ticket's log is never read."
   [s t include-settled?]
   (let [rows (:rows (dc/warm-records s t))
-        live (filter #(and (nil? (:error %)) (or include-settled? (not (:settled? %)))) rows)
+        live (filter #(and (nil? (dc/unexplained %)) (or include-settled? (not (:settled? %)))) rows)
         blocked-by-of (warm-blocked-by rows)]
     {:per-ticket (vec (for [{:keys [title roles contributions last-event-ms] :as row} live
                             :let [blocked-by (blocked-by-of row)]]
@@ -434,9 +434,12 @@
                         (cond-> (assoc contributions :title title :roles roles
                                        :stale-ms (max 0 (- (inst-ms t) (or last-event-ms 0))))
                           (seq blocked-by) (assoc :blocked-by blocked-by))))
-     :errors (vec (for [{:keys [id error]} rows :when error] {:ticket id :error error}))
+     :errors (vec (for [{:keys [id] :as row} rows
+                        :let [error (dc/unexplained row)]
+                        :when error]
+                    {:ticket id :error error}))
      :settled (when-not include-settled?
-                (count (filter #(and (nil? (:error %)) (:settled? %)) rows)))}))
+                (count (filter #(and (nil? (dc/unexplained %)) (:settled? %)) rows)))}))
 
 (defn inbox-tickets
   "The per-ticket input of the inbox lenses (`tik next` and the board's

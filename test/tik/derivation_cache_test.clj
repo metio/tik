@@ -514,7 +514,7 @@
         rows (edn/read-string (body-str (get! root "/board.edn" {})))]
     (is (= [id] (map (comp str :id) rows)))
     (is (= #{:open} (:current (first rows))))
-    (is (every? #(contains? (first rows) %) [:title :process :reached :facts :blocks :links :heads]))
+    (is (every? #(contains? (first rows) %) [:title :process :reached :facts :blocks :acts-next :links :heads]))
     (is (= #{} (set (filter (conj dc/selector-only-keys :registry?) (keys (first rows)))))
         "what only a selector or the trust scan reads stays inside")))
 

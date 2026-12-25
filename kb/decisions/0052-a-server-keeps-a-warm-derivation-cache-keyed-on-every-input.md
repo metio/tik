@@ -171,9 +171,18 @@ commands keep the `.derived-cache.json` path they had.
 
 7. **`/board.edn` is the board's data API.** It answers every ticket's
    record (id, title, process, current and reached stages, settled and
-   parked, facts, what blocks each next stage, links and heads), so a
+   parked, facts, what blocks each next stage, who can act next, links
+   and heads), so a
    board that renders in the browser, or any tool, reads the derived
    state without parsing HTML.
+
+   A record whose explain fails keeps every field that does not come
+   from it and carries the message as `:blocks-error` in place of
+   `:blocks` and `:contributions`; its `:acts-next` is `{:kind :unknown}`
+   with the same message. Such a record is not kept past the request.
+   Every reader of the blocks or the contributions asks
+   `tik.derivation-cache/unexplained` first, so a ticket whose explain
+   fails is named and never read as a ticket without work.
 
 8. **The cache sits in the core module of ADR 0048.** `tik.derivation-cache`
    reads only the store's own inputs and requires nothing a server owns,
