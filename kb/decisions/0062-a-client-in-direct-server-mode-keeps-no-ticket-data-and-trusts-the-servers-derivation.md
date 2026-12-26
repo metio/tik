@@ -153,7 +153,7 @@ The table names the endpoint each verb uses below `/s/<store>/v1/`.
 | `set`, `agent set`, `attest`, `agent attest`, `comment`, `attach` | **new** `POST prepare`, then `POST submit` | the event bytes to sign; then the event and its sidecars; a blob goes first through `PUT blob/<ticket>/<hash>` |
 | `new <process>` | **new** `POST prepare` with `:create`, then `POST submit` | as above, the create event pinning a published definition (ADR 0054) |
 | `probe <id>` | `GET status/<id>` and `GET definitions`, then `prepare`/`submit` per changed fact | the probe command runs on the client, in the client's checkout of the ticket's repository |
-| `review` | **new** `GET next?waiting=self&paths=&filters=`, then `POST want` of the named tickets and `POST submit` | what may wait on the caller alone, planned again and signed on the client |
+| `review` | **new** `POST review` for the list; to sign, `POST want` of the listed tickets, `GET trust` and `GET definitions`, then `POST submit` and `PUT definitions/<hash>` | the whole list, drawn by the server; the listed tickets, planned again on the client and signed only when each plan is the one shown (section 8) |
 | `sign` (the caller's own unsigned events) | **new** `GET unsigned?actor=self`, then `POST submit` of sidecars | the bytes of the caller's events missing a sidecar for this key |
 | `witness <id>` | `POST want` with no heads, then `POST submit` of the witness sidecars | the ticket's bytes, verified in memory before countersigning (part 4) |
 | `verify <id>` | `POST want` with no heads, `GET trust` | the ticket's bytes, verified in memory and discarded (part 4) |
@@ -353,6 +353,23 @@ actor.** Concretely:
 | withhold an event, such as a dispute or a retraction, from every reader, and roll a ticket back, since no client remembers heads | make a forged event verify in the export or in `verify <id>` against the actors the export commits |
 | refuse or delay writes | make a client sign bytes other than its intent: the client checks what `prepare` returned, as below |
 | read everything stored in it | read an actor's key, which never leaves its host |
+| show a false review list, leave a ticket out of it, or name one ready whose upstream is not | make the reviewer sign a row other than the one shown: the client plans each listed ticket again and refuses a difference |
+
+The list of `tik review` is a derivation like any other, and a person
+signs on what it shows. A faulty server can show a false list, leave a
+ticket out of it, or name a ticket as ready whose upstream is not. It
+cannot make the client sign a value, a stage or a definition other than
+the one shown: after the reviewer's yes the client fetches the listed
+tickets, checks them as a replica's pull does, plans each again and
+compares title, process, stage, paths, values, heads and pinned
+definition with the row it printed. Any difference signs nothing. A pin
+carries a digest of the same row, so a list read by one command binds
+what a later one signs, and `--yes` with a ticket pin that names no plan
+is refused. Two things stay trusted: whether a ticket's upstreams are
+settled, which only the holder of the whole store can judge, and the
+`actors` file, which comes from the same server. The values a reviewer
+passes as `k=v` reach the server with the request for the list, in its
+body and unsigned, even when the reviewer then signs nothing.
 
 What the client checks before it signs a prepared event: that the bytes
 are canonical (`tik.canonical`), name the ticket, actor, type, fact path

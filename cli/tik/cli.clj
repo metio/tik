@@ -343,8 +343,9 @@
          [--list] [--yes]                       unpublished definitions, and tickets whose
                                                 next stage needs only your signature on
                                                 recorded facts plus the k=v you pass;
-                                                a pin <process>@<hash> or <id>@<heads>
-                                                names one item only while it is unchanged
+                                                a pin, the :pin of a row in --list
+                                                --format json, names one item only while
+                                                the same facts would be signed
          [--batch [--touch-key K]]              --batch delegates the facts to a throwaway
                                                 key; --touch-key (or TIK_TOUCH_KEY) names
                                                 the security key that adds the touch a

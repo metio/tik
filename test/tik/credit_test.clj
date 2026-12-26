@@ -18,6 +18,7 @@
             [tik.event :as event]
             [tik.event-signature :as es]
             [tik.harness :as h]
+            [tik.migration-anchor :as anchor]
             [tik.sign :as sign]
             [tik.store-registry :as store-registry]
             [tik.store.file :as fstore]
@@ -186,6 +187,55 @@
           (let [v (run root ["verify" (:anchored ids)])]
             (is (str/includes? (str (:out v) (:err v)) "it is not the anchor you pinned")
                 (str (:out v) (:err v)))))))))
+
+(defn- unread
+  "Drop what this process and the store's cache file know about `root`."
+  [root]
+  (credit/forget!)
+  (io/delete-file (io/file root credit/cache-name) true))
+
+(defn- anchor-reads
+  "[result n]: the result of `f`, run without any remembered verdict of
+  `root`, and how often it parsed a migration anchor."
+  [root f]
+  (unread root)
+  (let [n (atom 0)
+        real anchor/read-anchor]
+    (with-redefs [anchor/read-anchor (fn [& args] (swap! n inc) (apply real args))]
+      [(f) @n])))
+
+(deftest the_migration_anchor_is_read_only_for_an_event_no_signature_credits
+  (let [root (store!)
+        signed (new-ticket! root "signed")
+        listed (new-ticket! root "listed")
+        ssh-key (str (io/file (h/temp-dir! "tik-credit-ssh") "seb"))
+        eid (create-id root listed)]
+    (spit (io/file root "actors") (str (sign/allowed-signers-line "seb" (h/keygen! ssh-key)) "\n") :append true)
+    (drop-csig! root listed eid)
+    (let [ev (io/file (h/events-dir root listed) (str eid ".edn"))
+          sig (sign/sign-bytes ssh-key (java.nio.file.Files/readAllBytes (.toPath ev)))]
+      (io/copy sig (io/file (h/events-dir root listed) (str eid ".sig." (sign/signature-fingerprint sig)))))
+    (let [r (run root ["migrate" "composite" "--edn"] "seb" "witness")]
+      (is (zero? (:exit r)) (str (:out r) (:err r))))
+    (testing "a ticket whose events all carry a crediting signature is derived and written without it"
+      (is (= [[:received] 0] (anchor-reads root #(:current (status root signed)))))
+      (is (= [0 0] (anchor-reads root #(:exit (run root ["set" signed "customer=acme"]))))))
+    (testing "an event only the anchor lists is credited, and the anchor is read once"
+      (is (= [[:received] 1] (anchor-reads root #(:current (status root listed))))))
+    (testing "a reading that throws is not kept"
+      (unread root)
+      (let [s (fstore/file-store (str root))
+            ctx (credit/context s root {:registry-events (constantly [])})]
+        (with-redefs [anchor/read-anchor (fn [& _] (throw (ex-info "interrupted" {})))]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"interrupted" (credit/anchors ctx))))
+        (is (= 1 (count (credit/anchors ctx))))
+        (is (= [] (credit/anchor-problems ctx)))))
+    (testing "tik verify names an anchor that credits nothing, though no event needs it"
+      (doseq [^File f (.listFiles (io/file root anchor/directory))
+              :when (str/includes? (.getName f) ".csig.")]
+        (io/delete-file f))
+      (let [v (run root ["verify" signed])]
+        (is (str/includes? (:out v) "it carries no witness signature") (:out v))))))
 
 (deftest positive_verdicts_are_cached_and_grants_are_checked_on_every_derive
   (let [root (store!)

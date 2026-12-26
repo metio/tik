@@ -13,6 +13,7 @@
             [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [tik.canonical :as canonical]
             [tik.dag :as dag]
             [tik.delegation :as d]
             [tik.event :as event]
@@ -68,37 +69,37 @@
 (def ^:private verdict {[:review :verdict] :approved})
 
 (deftest the_reviewer_re_signs_the_recorded_commit_and_adds_the_verdict
-  (let [{:keys [stage steps]} (review/plan change merged t roles "seb" verdict)]
+  (let [{:keys [stage steps]} (waiting/plan change merged t roles "seb" verdict)]
     (is (= :reviewed stage))
     (is (= #{[[:review :verdict] :approved] [[:merge :commit] "46db877"]}
            (set steps)))))
 
 (deftest a_stage_missing_a_value_nobody_passed_is_not_offered
-  (is (nil? (review/plan change merged t roles "seb" {}))))
+  (is (nil? (waiting/plan change merged t roles "seb" {}))))
 
 (deftest someone_outside_the_role_is_offered_nothing
-  (is (nil? (review/plan change merged t roles "claude" verdict))))
+  (is (nil? (waiting/plan change merged t roles "claude" verdict))))
 
 (deftest a_reason_beyond_the_reviewer_keeps_the_ticket_back
   (testing "an unmerged change misses a commit the reviewer cannot supply"
-    (is (nil? (review/plan change (log) t roles "seb" verdict))))
+    (is (nil? (waiting/plan change (log) t roles "seb" verdict))))
   (testing "a disputed commit needs a judgment, not a re-signature"
-    (is (nil? (review/plan change
-                           (log ["claude" :set [:merge :commit] "46db877"]
-                                ["mari" :dispute [:merge :commit] "wrong commit"])
-                           t roles "seb" verdict)))))
+    (is (nil? (waiting/plan change
+                            (log ["claude" :set [:merge :commit] "46db877"]
+                                 ["mari" :dispute [:merge :commit] "wrong commit"])
+                            t roles "seb" verdict)))))
 
 (deftest a_plan_that_would_lose_a_stage_is_not_offered
   (let [proc (update change :process/stages conj
                      {:stage/id :awaiting :after [:merged]
                       :guards [[:not [:fact [:review :verdict]]]]})]
-    (is (nil? (review/plan proc merged t roles "seb" verdict)))))
+    (is (nil? (waiting/plan proc merged t roles "seb" verdict)))))
 
 (deftest a_reviewed_ticket_waits_for_nothing
   (let [done (log ["claude" :set [:merge :commit] "46db877"]
                   ["seb" :set [:merge :commit] "46db877"]
                   ["seb" :set [:review :verdict] :approved])]
-    (is (nil? (review/plan change done t roles "seb" verdict)))))
+    (is (nil? (waiting/plan change done t roles "seb" verdict)))))
 
 ;; ------------------------------------------------- nested alternatives
 
@@ -147,7 +148,7 @@
        ["claude" :set [:payment :mode] :private]))
 
 (deftest the_reviewer_re_signs_facts_named_inside_alternatives
-  (let [{:keys [stage steps]} (review/plan booking (declared :advance) t roles "seb" verdict)]
+  (let [{:keys [stage steps]} (waiting/plan booking (declared :advance) t roles "seb" verdict)]
     (is (= :approved stage))
     (is (= #{[[:review :verdict] :approved]
              [[:receipt :sha256] "76fe5ea0"]
@@ -160,10 +161,10 @@
 
 (deftest an_alternative_that_needs_a_fact_nobody_recorded_is_not_offered
   (testing "an expense needs a net amount that is not on record"
-    (is (nil? (review/plan booking (declared :expense) t roles "seb" verdict))))
+    (is (nil? (waiting/plan booking (declared :expense) t roles "seb" verdict))))
   (testing "the same booking is offered once the reviewer passes the amount"
-    (let [{:keys [steps]} (review/plan booking (declared :expense) t roles "seb"
-                                       (assoc verdict [:amount :net] "1713.45"))]
+    (let [{:keys [steps]} (waiting/plan booking (declared :expense) t roles "seb"
+                                        (assoc verdict [:amount :net] "1713.45"))]
       (is (some #{[[:amount :net] "1713.45"]} steps)))))
 
 ;; ------------------------------------------------------------ candidates
@@ -186,14 +187,14 @@
           given [{} verdict (assoc verdict [:amount :net] "1713.45") {[:invoice :link] "inv-2"}
                  (assoc verdict [:invoice :link] "inv-2")]
           who ["seb" "claude"]
-          :when (review/plan process events t roles who given)]
+          :when (waiting/plan process events t roles who given)]
     (is (waiting/may-plan? (record process events t roles) who (set (keys given)))
         (pr-str (:process/id process) who given)))
   (testing "a signature needed under one :or branch counts, recorded or passed"
     (doseq [events [(declared :advance) (vec (remove #(= [:invoice :link] (get-in % [:event/body :fact/path]))
                                                      (declared :advance)))]
             :let [given (assoc verdict [:invoice :link] "inv-2")]]
-      (is (review/plan booking events t roles "seb" given))
+      (is (waiting/plan booking events t roles "seb" given))
       (is (waiting/may-plan? (record booking events t roles) "seb" (set (keys given)))))))
 
 (def ^:private countersigned
@@ -217,9 +218,37 @@
                  given (gen/map (gen/elements ge/known-paths) ge/gen-value {:max-elements 3})]
     (every? (fn [[process roles]]
               (let [at (ge/at-sec 700)]
-                (or (nil? (review/plan process events at roles who given))
+                (or (nil? (waiting/plan process events at roles who given))
                     (waiting/may-plan? (record process events at roles) who (set (keys given))))))
             [[ge/process ge/roles] [countersigned countersigners]])))
+
+(defspec a_listing_reads_back_from_its_wire_form_unchanged 200
+  (prop/for-all [events ge/gen-events
+                 who (gen/elements ge/actors)
+                 given (gen/map (gen/elements ["category" "severity" "resolution.ref" "customer.ack"])
+                                (gen/elements ["low" "true" "{:b 1 :a [2]}" "#inst \"2026-01-01T00:00:00Z\"" "two words"])
+                                {:max-elements 3})]
+    (let [row (waiting/entry {:events events :state (red/ticket-state events) :process countersigned
+                              :roles countersigners}
+                             (ge/at-sec 700) tid who given (constantly true))
+          listing {:definitions [{:process "p" :hash "sha256-1" :pin "p@sha256-1"}]
+                   :unlinted [{:process "q" :hash "sha256-2" :msg "no"}]
+                   :tickets (if row [row] [])}
+          read-back (waiting/rows-of (canonical/parse (canonical/emit (waiting/wire-form who listing))))]
+      (and (= listing read-back)
+           (= (pr-str listing) (pr-str (into (array-map) (map (fn [k] [k (k read-back)])) (keys listing))))))))
+
+(deftest a_malformed_wire_form_is_no_listing
+  (let [row (waiting/entry {:events merged :state (red/ticket-state merged) :process change :roles roles}
+                           t tid "seb" [["review.verdict" "approved"]] (constantly true))
+        form (waiting/wire-form "seb" {:definitions [] :unlinted [] :tickets [row]})]
+    (is (= [row] (:tickets (waiting/rows-of form))))
+    (doseq [broken [{} (dissoc form :tickets) (assoc form :definitions [{:process "x"}])
+                    (assoc form :unlinted {}) (assoc form :unlinted [{:process "x" :hash "h" :msg 1}])
+                    (assoc-in form [:tickets 0 :id] "x") (assoc-in form [:tickets 0 :heads] ["h"])
+                    (assoc-in form [:tickets 0 :steps] [[[:a] 1 2]]) (assoc-in form [:tickets 0 :steps] [["a" 1]])
+                    (assoc-in form [:tickets 0 :pin] "x") (update-in form [:tickets 0] dissoc :stage)]]
+      (is (nil? (waiting/rows-of broken)) (pr-str broken)))))
 
 (deftest may_plan_follows_alternatives_membership_and_presence
   (let [needs (fn [& reasons] {:blocks [{:stage :s :missing (vec reasons)}] :roles roles :facts {[:held] 1}})
@@ -325,8 +354,8 @@
         b (mint "second change")
         pin-of (fn [id] (str id "@" (waiting/heads-pin (dag/heads (store/events (fstore/file-store root) id)))))
         def-pin (fn [] (let [listed (json/parse-string (:out (run root "seb" "review" "--list" "--format" "json")))]
-                         (review/pin {:process "change"
-                                      :hash (get-in listed ["definitions" 0 "hash"])})))
+                         (waiting/pin {:process "change"
+                                       :hash (get-in listed ["definitions" 0 "hash"])})))
         pinned-a (pin-of a)
         defp (def-pin)]
     (testing "a definition pin lists the definition and none of its tickets"

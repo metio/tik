@@ -34,7 +34,8 @@
             [tik.cli-core :as core :refer [die]]
             [tik.desktop :as d]
             [tik.review :as review]
-            [tik.store-watch :as watch])
+            [tik.store-watch :as watch]
+            [tik.waiting :as waiting])
   (:import (java.io File)
            (java.time Duration)))
 
@@ -263,7 +264,7 @@
             (try
               (let [fp (fingerprint cfg)]
                 (if (or (not= fp last-fp) (>= (- now last-full) (:refresh-ms cfg)))
-                  (if (apply-waiting! ctx (d/items (waiting cfg) review/pin))
+                  (if (apply-waiting! ctx (d/items (waiting cfg) waiting/pin))
                     [fp now]
                     [nil last-full])
                   [fp last-full]))

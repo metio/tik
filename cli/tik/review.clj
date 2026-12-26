@@ -26,24 +26,20 @@
             [briko.sshsig :as sshsig]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [tik.args :refer [actor parse-key typed-value]]
-            [tik.cli-core :refer [append!* archive-process! available-processes
-                                  definition-publishers die load-process now publish-definition!
+            [tik.args :refer [actor]]
+            [tik.cli-core :refer [append!* archive-process! die load-process now publish-definition!
                                   registry-events resolve-id root
-                                  signing-key stage-delta the-store ticket-ctx
+                                  signing-key the-store ticket-ctx
                                   ticket-row]]
             [tik.canonical :as canonical]
             [tik.composite-key :as composite-key]
             [tik.dag :as dag]
             [tik.delegation :as delegation]
             [tik.delegation-trust :as delegation-trust]
-            [tik.design :as design]
+            [tik.derivation-cache :as dc]
             [tik.event :as event]
-            [tik.explain :as explain]
             [tik.inspect :as inspect]
-            [tik.lint :as lint]
             [tik.process :as process]
-            [tik.reduce :as red]
             [tik.render :refer [emit-data shash]]
             [tik.sign :as sign]
             [tik.stage :as stage]
@@ -52,100 +48,25 @@
   (:import (java.nio.file Files Path)
            (java.nio.file.attribute FileAttribute PosixFilePermissions)))
 
-;; ------------------------------------------------------------------ plan
-
-(declare reasons-steps)
-
-(defn- step-for
-  "The facts that discharge reason `r` for `who`, as a vector of
-  [path value], or nil when the reviewer cannot discharge it. A passed
-  value discharges a reason only when it is the value the guard expects.
-  Alternatives, the reason an unmet `:or` gives, are discharged by their
-  first option the reviewer completes alone; the dry run in `plan`
-  confirms the choice."
-  [r state roles who given]
-  (let [{:keys [reason role path options]} r
-        member? (contains? (set (get-in roles [role :members])) who)]
-    (cond
-      (= :alternatives reason)
-      (some #(reasons-steps % state roles who given) options)
-
-      (and path (contains? given path) (contains? waiting/settable reason)
-           (or (not (contains? r :expected)) (= (:expected r) (get given path)))
-           (or (not= :role/unsatisfied reason) member?))
-      [[path (get given path)]]
-
-      (and (= :role/unsatisfied reason) member?)
-      (let [{:keys [status value]} (red/fact-status state path)]
-        (when (= :present status) [[path value]])))))
-
-(defn- reasons-steps
-  "Every fact the reasons `rs` need from `who`, in first-mention order, or
-  nil when some reason is not the reviewer's to discharge."
-  [rs state roles who given]
-  (let [steps (map #(step-for % state roles who given) rs)]
-    (when (every? some? steps)
-      (vec (distinct (apply concat steps))))))
-
-(defn- block-steps
-  "Every fact one frontier block needs from `who`, in first-mention order,
-  or nil when some reason is not the reviewer's to discharge."
-  [{:keys [missing]} state roles who given]
-  (when (seq missing)
-    (reasons-steps missing state roles who given)))
-
-(defn plan
-  "What `who` would sign on one ticket: {:stage :steps [[path value] …]}
-  for the first frontier stage the reviewer alone completes, or nil.
-  `given` maps paths to the values the reviewer passes. A plan is offered
-  only when replaying its steps as `who` derives the stage and loses no
-  stage already reached."
-  [process events t roles who given]
-  (let [state (red/ticket-state events)
-        before (stage/effective-reached process events t roles)]
-    (first
-     (for [block (explain/explain process events t roles before)
-           :let [steps (block-steps block state roles who given)]
-           :when steps
-           :let [after (stage/effective-reached
-                        process
-                        (:events (reduce design/apply-step
-                                         {:events (vec (red/ordered events))
-                                          :now t :actor who}
-                                         (for [[path value] steps]
-                                           [:set path value])))
-                        t roles)
-                 {:keys [lost]} (stage-delta before after)]
-           :when (and (contains? after (:stage block)) (empty? lost))]
-       {:stage (:stage block) :steps steps}))))
-
 ;; ----------------------------------------------------------- definitions
 
-(defn- published-by?
-  "Does a publication signature over the archived definition `hash`
-  verify as `who`'s, against the store's actors registry?"
-  [hash who]
-  (contains? (definition-publishers hash) who))
+(defn print-unlinted!
+  "Name on stderr each definition of `unlinted` ({:process :msg}) that
+  waits for a signature but does not lint."
+  [unlinted]
+  (binding [*out* *err*]
+    (doseq [{:keys [process msg]} unlinted]
+      (println (str "tik review: " process " does not lint, so it stays unsigned: " msg)))))
 
 (defn unsigned-definitions
   "The store's current definitions that lint clean and carry no
-  publication signature of `who`, as {:process :hash}. A definition with
-  lint errors stays unsigned and is reported on stderr. `wanted?` is
+  publication signature of `who`, as {:process :hash :pin}. A definition
+  with lint errors stays unsigned and is reported on stderr. `wanted?` is
   called with {:process :hash}."
   [who wanted?]
-  (vec
-   (for [nm (available-processes)
-         :let [proc (load-process nm)
-               hash (process/process-hash proc)]
-         :when (wanted? {:process nm :hash hash})
-         :let [errors (filter #(= :error (:level %)) (lint/lint proc))]
-         :when (or (empty? errors)
-                   (binding [*out* *err*]
-                     (println (str "tik review: " nm " does not lint, so it stays"
-                                   " unsigned: " (:msg (first errors))))
-                     false))
-         :when (not (published-by? hash who))]
-     {:process nm :hash hash})))
+  (let [{:keys [definitions unlinted]} (waiting/definitions who wanted? (dc/definition-standing wanted?))]
+    (print-unlinted! unlinted)
+    definitions))
 
 (defn sign-definition!
   "Archive the definition `nm` by hash and publish it with the composite
@@ -157,10 +78,6 @@
 
 ;; --------------------------------------------------------------- tickets
 
-(defn- process-name
-  "The name of the process definition `proc`."
-  [proc] (some-> (:process/id proc) name))
-
 (defn ^:dynamic *blocked-by*
   "What a ticket's upstream dependencies still hold it back for, as
   tik.inspect/unmet-deps answers it: (f s t id state) is empty when the
@@ -171,29 +88,21 @@
   (inspect/unmet-deps s t id state))
 
 (defn waiting-tickets
-  "Every open ticket with a plan for `who`, as {:id :title :process
-  :stage :steps :heads}. A ticket whose log lacks ancestors, or whose
-  upstream dependencies are unsettled, is left out: either would make the
-  plan's dry run disagree with the replica that holds the whole story.
-  `wanted?` is called with {:process :id :heads}."
+  "Every open ticket with a plan for `who`, as tik.waiting/entry answers
+  it. A ticket whose log lacks ancestors, or whose upstream dependencies
+  are unsettled, is left out: either would make the plan's dry run
+  disagree with the replica that holds the whole story. `wanted?` is
+  called with {:process :id :heads}, and again with :plan once the plan
+  is known."
   [s t who given-raw wanted?]
   (vec
    (for [id (sort-by str (store/ticket-ids s))
          :let [row (ticket-row s t id)]
          :when (and (nil? (:error row)) (not (:settled? row)))
-         :let [{:keys [events process roles state missing-parents]} (ticket-ctx s id)
-               pname (process-name process)]
-         :when (and (empty? missing-parents)
-                    (wanted? {:process pname :id (str id) :heads (set (dag/heads events))})
-                    (empty? (*blocked-by* s t id state)))
-         :let [given (into {} (for [[k v] given-raw
-                                    :let [path (parse-key k)]
-                                    :when (contains? (:process/facts process) path)]
-                                [path (typed-value process path v)]))
-               p (plan process events t roles who given)]
-         :when p]
-     (assoc p :id id :title (:title state) :process pname
-            :heads (set (dag/heads events))))))
+         :let [ctx (ticket-ctx s id)
+               shown (waiting/entry ctx t id who given-raw wanted?)]
+         :when (and shown (empty? (*blocked-by* s t id (:state ctx))))]
+     shown)))
 
 (defn approve!
   "Record a plan's steps as signed facts of `who`, one chained event each."
@@ -344,14 +253,6 @@
 
 ;; --------------------------------------------------------------- command
 
-(defn pin
-  "The pin naming `item` exactly as it is now: `NAME@HASH` for a
-  definition {:process :hash}, `ID@HEADS` for a ticket {:id :heads}."
-  [{:keys [process hash id heads]}]
-  (if id
-    (str id "@" (waiting/heads-pin heads))
-    (str process "@" hash)))
-
 (defn given-pairs
   "The [key value] of every `k=v` among the positionals `pos`."
   [pos]
@@ -385,18 +286,100 @@
   (flush)
   (contains? #{"y" "Y" "yes"} (some-> (read-line) str/trim)))
 
-(defn cmd-review
-  "review [k=v …] [PROCESS|TICKET …] [--list] [--yes]: list what waits on
-  this actor alone, then sign it in one batch."
-  [{:keys [pos opts]}]
-  (let [s (the-store)
-        t (now)
-        who (actor opts)
+(defn- sign-rows!
+  "Sign the listed `definitions` and `tickets` in the store `s`, and print
+  what each became."
+  [s {:keys [definitions tickets]} opts]
+  (doseq [{nm :process} definitions]
+    (sign-definition! (signing-key opts) nm)
+    (println "published" nm))
+  (if (and (:batch opts) (seq tickets))
+    (let [d (approve-batch! s tickets opts)]
+      (println (str "delegated " (count tickets) " ticket(s) to a throwaway key"
+                    " under delegation " (shash (:event/id d)) "…")))
+    (doseq [p tickets] (approve! s p opts)))
+  (doseq [{:keys [id stage] :as p} tickets]
+    (let [{:keys [events process roles]} (ticket-ctx s id)
+          reached (stage/effective-reached process events (now) roles)]
+      (println (str (if (contains? reached stage) "approved " "signed, but not yet ")
+                    (:process p) " " (subs (str id) 0 8) " → "
+                    (name stage))))))
+
+(defn- differences
+  "Where the ticket row `checked`, derived from verified events, differs
+  from the row `shown`, one phrase each; empty when both have the same
+  canonical form. `checked` is nil when the ticket waits for nothing."
+  [shown checked]
+  (let [text #(canonical/emit (dissoc % :pin))
+        heads-text #(str/join "+" (map shash (sort %)))
+        differ (fn [label a b] (when (not= a b) (str label ": listed " a ", checked " b)))
+        value (fn [steps path] (if-let [[_ v] (find steps path)] (pr-str v) "nothing"))]
+    (cond
+      (nil? checked) ["nothing on it waits for you"]
+      (= (text shown) (text checked)) []
+      :else
+      (let [[a b] (map #(into {} (:steps %)) [shown checked])]
+        (or (seq (keep identity
+                       (concat (for [k [:title :process :stage :definition]]
+                                 (differ (name k) (pr-str (k shown)) (pr-str (k checked))))
+                               [(differ "heads" (heads-text (:heads shown)) (heads-text (:heads checked)))]
+                               (for [path (distinct (map first (concat (:steps shown) (:steps checked))))]
+                                 (differ (show-path path) (value a path) (value b path))))))
+            ["its facts are listed in another order"])))))
+
+(defn- pinned-content-problem
+  "Why the definition the ticket `id` derives under is not the one its
+  events pin, or nil: the archived file must hold the content its name
+  promises, or the plan was drawn under other rules."
+  [s id]
+  (let [{:keys [process state]} (ticket-ctx s id)
+        pinned (:process-hash state)]
+    (when (and pinned (not= pinned (process/process-hash process)))
+      (str "the content served as its definition " (shash pinned) " does not hash to that"))))
+
+(defn sign-shown!
+  "Sign the rows `shown` ({:definitions :tickets :given}) that a server
+  listed, over the checked store `s` that holds their tickets, and
+  nothing else. Every definition and every ticket is planned again here
+  from verified events, with the passed values `:given`; unless each
+  comes out exactly as it was shown, the command dies before the key is
+  used. What is signed are the rows derived here, never the served ones."
+  [s t {:keys [definitions tickets given]} opts]
+  (let [who (actor opts)
+        items (set (map #(select-keys % [:process :hash]) definitions))
+        ids (set (map (comp str :id) tickets))
+        checked {:definitions (:definitions (waiting/definitions who items (dc/definition-standing items)))
+                 :tickets (waiting-tickets s t who given (comp boolean ids :id))}
+        by-id (into {} (map (juxt :id identity)) (:tickets checked))
+        problems (concat
+                  (for [{:keys [process hash]} (remove (set (:definitions checked)) definitions)]
+                    (str "definition " process " is not what the list showed (" (shash hash)
+                         "… does not wait for you)"))
+                  (for [{:keys [id] :as row} tickets
+                        :let [why (or (seq (differences row (by-id id)))
+                                      (some-> (pinned-content-problem s id) list))]
+                        :when why]
+                    (str (subs (str id) 0 8) " is not what the list showed (" (str/join "; " why) ")")))]
+    (when (seq problems)
+      (die (str "signed nothing: " (str/join ", " problems) "; review again")))
+    (sign-rows! s checked opts)))
+
+(defn review!
+  "The flow of `tik review` with the positionals and options `parsed`:
+  draw the list, print it, ask, sign. `listing`, a function of the actor,
+  the passed [key text] pairs and the filters, answers {:definitions
+  :unlinted :tickets} as tik.waiting/listing does; `sign!` signs the rows
+  it is given, {:definitions :tickets :given}."
+  [{:keys [pos opts]} listing sign!]
+  (let [who (actor opts)
         given (given-pairs pos)
-        wanted? (waiting/wanted-fn (filters pos))
-        definitions (unsigned-definitions who wanted?)
-        tickets (waiting-tickets s t who given wanted?)
+        {:keys [definitions unlinted tickets]} (listing who given (filters pos))
         total (+ (count definitions) (count tickets))]
+    (print-unlinted! unlinted)
+    (binding [*out* *err*]
+      (doseq [p (waiting/unmatched-pins (filters pos) tickets)]
+        (println (str "tik review: " (subs p 0 (min 8 (count p))) " no longer waits with the plan its"
+                      " pin names, so the pin selects nothing; review it again"))))
     (cond
       (emit-data opts {:definitions definitions :tickets tickets}) nil
 
@@ -408,24 +391,22 @@
         (when-not (:list opts)
           (when (and (seq definitions) (nil? (signing-key opts)))
             (die "publishing a definition needs a key: pass --key or set TIK_KEY"))
-          (when (and (:batch opts) (seq tickets) (nil? (signing-key opts)))
-            (die "a batch review signs its delegation: pass --key or set TIK_KEY"))
           (when (and (:batch opts) (seq tickets))
-            (registry-id s opts))
-          (if-not (or (:yes opts) (confirmed? total who))
-            (println "signed nothing")
-            (do
-              (doseq [{nm :process} definitions]
-                (sign-definition! (signing-key opts) nm)
-                (println "published" nm))
-              (if (and (:batch opts) (seq tickets))
-                (let [d (approve-batch! s tickets opts)]
-                  (println (str "delegated " (count tickets) " ticket(s) to a throwaway key"
-                                " under delegation " (shash (:event/id d)) "…")))
-                (doseq [p tickets] (approve! s p opts)))
-              (doseq [{:keys [id stage] :as p} tickets]
-                (let [{:keys [events process roles]} (ticket-ctx s id)
-                      reached (stage/effective-reached process events (now) roles)]
-                  (println (str (if (contains? reached stage) "approved " "signed, but not yet ")
-                                (:process p) " " (subs (str id) 0 8) " → "
-                                (name stage))))))))))))
+            (when (nil? (signing-key opts))
+              (die "a batch review signs its delegation: pass --key or set TIK_KEY"))
+            (registry-id (the-store) opts))
+          (if (or (:yes opts) (confirmed? total who))
+            (sign! {:definitions definitions :tickets tickets :given given})
+            (println "signed nothing")))))))
+
+(defn cmd-review
+  "review [k=v …] [PROCESS|TICKET …] [--list] [--yes]: list what waits on
+  this actor alone, then sign it in one batch."
+  [{:keys [opts] :as parsed}]
+  (let [s (the-store)]
+    (review! parsed
+             (fn [who given filters]
+               (let [wanted? (waiting/wanted-fn filters)]
+                 (assoc (waiting/definitions who wanted? (dc/definition-standing wanted?))
+                        :tickets (waiting-tickets s (now) who given wanted?))))
+             (fn [shown] (sign-rows! s shown opts)))))

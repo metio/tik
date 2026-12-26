@@ -16,7 +16,7 @@
     click x argv template --click-argv--> the argv that reviews the pins
 
   A pin names one item exactly as it was when the notification was raised
-  (`tik review` reads `NAME@HASH` and `ID@HEADS`), so a click can only
+  (`tik review` reads `NAME@HASH` and `ID@HEADS+plan-DIGEST`), so a click can only
   ever act on what the notification announced: an item that changed or
   arrived since is not named. The pins come from the listener's own state
   and are matched to the notification id the bus returned when the

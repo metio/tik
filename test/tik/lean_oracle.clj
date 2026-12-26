@@ -37,6 +37,7 @@
             [tik.process :as process]
             [tik.reduce :as red]
             [tik.stage :as stage]
+            [tik.step :as step]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store])
   (:import (java.io File)
@@ -214,7 +215,7 @@
         :let [create (event/create-ticket {:ticket #uuid "018f2f6e-7c1a-7000-8000-0000000000ab"
                                            :actor "test" :at design/test-epoch
                                            :title "oracle" :process (:process/id proc)})
-              {:keys [events now]} (reduce design/apply-step
+              {:keys [events now]} (reduce step/apply-step
                                            {:events [create] :now design/test-epoch
                                             :actor "test"}
                                            steps)]

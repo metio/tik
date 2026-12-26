@@ -51,7 +51,9 @@
             [tik.cli-core :as core]
             [tik.credit :as credit]
             [tik.explain :as explain]
+            [tik.lint :as lint]
             [tik.next :as next-lens]
+            [tik.process :as process]
             [tik.reduce :as red]
             [tik.stage :as stage]
             [tik.store.protocol :as store]
@@ -73,7 +75,8 @@
   false)
 
 (defonce ^{:doc "Every store's warm state, by canonical store root:
-  {root {:entries {ticket-id record} :definitions {path [stamp process]}}}.
+  {root {:entries {ticket-id record} :definitions {path [stamp process]}
+  :standing {name standing}}}.
   Keyed by root because a multi-store backend serves several stores from
   one process, and one store's records must never answer for another."}
   state
@@ -275,6 +278,53 @@
           (let [proc (core/load-pinned-process ticket-state)]
             (swap! state assoc-in [rk :definitions path] [stamp proc])
             proc))))))
+
+(defn- standing-stamp
+  "What the standing of the named definition `nm`, whose content hashes to
+  `hash`, depends on: the named file's stamp `named`, every archived file
+  of the hash (the definition and the signatures beside it), out of
+  `archived` by hash, and the digest of `actors`."
+  [named hash archived actors]
+  [named (get archived hash) actors])
+
+(defn definition-standing
+  "How every named definition of the store stands, by name: {name {:hash
+  :lint-error :publishers}}, :lint-error being the message of its first
+  lint error or nil and :publishers the registered actors whose
+  publication signature over it verifies. With `wanted?`, called with
+  {:process :hash}, only the definitions it selects.
+
+  Linting a definition and verifying its signatures is remembered in the
+  store's warm state for as long as the named file, the archived file,
+  the signatures beside it and `actors` stay the same."
+  ([] (definition-standing (constantly true)))
+  ([wanted?]
+   (let [rk (root-key)
+         names (core/available-processes)
+         actors (file-digest (io/file (core/root) "actors"))
+         archived (update-vals (group-by #(first (str/split (.getName ^File %) #"\." 2))
+                                         (.listFiles (io/file (core/root) "processes" "by-hash")))
+                               (fn [fs] (vec (sort (for [^File f fs] (str (.getName f) " " (stat f)))))))
+         held (get-in @state [rk :standing])
+         standing (into {}
+                        (for [nm names
+                              :let [named (stat (core/process-file nm))
+                                    {:keys [stamp] :as known} (get held nm)
+                                    same? (= named (first stamp))
+                                    proc (when-not same? (core/load-process nm))
+                                    hash (if same? (:hash known) (process/process-hash proc))]
+                              :when (wanted? {:process nm :hash hash})
+                              :let [now (standing-stamp named hash archived actors)]]
+                          [nm (if (= now stamp)
+                                known
+                                {:stamp now
+                                 :hash hash
+                                 :lint-error (if same?
+                                               (:lint-error known)
+                                               (:msg (first (filter #(= :error (:level %)) (lint/lint proc)))))
+                                 :publishers (core/definition-publishers hash)})]))]
+     (swap! state update-in [rk :standing] #(select-keys (merge % standing) names))
+     (update-vals standing #(dissoc % :stamp)))))
 
 (def selector-only-keys
   "The keys of a record no board or data body renders: the ones only a

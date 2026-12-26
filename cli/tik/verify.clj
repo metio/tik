@@ -507,12 +507,12 @@
   reason. Returns the credited events."
   [{:keys [store id]} cctx evs item!]
   (let [{:keys [credited uncredited]} (credit/judge cctx store id evs)]
-    (doseq [p (:anchor-problems cctx)]
+    (doseq [p (credit/anchor-problems cctx)]
       (item! {:kind :note :level :l1 :note :anchor-credits-nothing
               :text (credit/anchor-problem-text p)}))
     (item! {:kind :note :level :l1 :note :credited :count (count credited)
             :text (str (count credited) " of " (count evs) " event(s) credited"
-                       (when (seq (:anchors cctx))
+                       (when (seq (credit/anchors cctx))
                          " (by a composite signature or the migration anchor)"))})
     (doseq [u uncredited]
       (item! (merge {:kind :note :level :l1 :note :uncredited :event (:event u)

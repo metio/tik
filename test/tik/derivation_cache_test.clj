@@ -15,6 +15,7 @@
             [tik.explain :as explain]
             [tik.harness :as h]
             [tik.inspect :as inspect]
+            [tik.lint :as lint]
             [tik.query :as query]
             [tik.serve :as serve]
             [tik.stage :as stage]
@@ -278,6 +279,46 @@
                 (h/delete-tree! (io/file root "tickets" id))
                 (is (empty? (:rows (dc/records s (core/now)))))
                 (is (empty? (get-in @dc/state [(str (.getCanonicalFile (io/file root))) :entries])))))))
+
+(deftest the-standing-of-a-definition-is-judged-again-only-when-an-input-changed
+  (let [{:keys [root]} (timed-store!)
+        k (h/composite-key! "standing")
+        _ (spit (io/file root "actors") (str (h/composite-actors-line "ana" "standing" ["tik-process"]) "\n"))
+        _ (spit (io/file root "processes" "broken.edn")
+                (pr-str (assoc-in timed-process [:process/stages 1 :after] [:nowhere])))
+        judged (atom [])
+        lint lint/lint
+        publishers core/definition-publishers
+        standing (fn [& args]
+                   (reset! judged [])
+                   (with-redefs [lint/lint (fn [p] (swap! judged conj :lint) (lint p))
+                                 core/definition-publishers (fn [hash] (swap! judged conj :publishers) (publishers hash))]
+                     (in-store root (fn [_] (apply dc/definition-standing args)))))
+        first-answer (standing)]
+    (is (= #{"timed" "broken"} (set (keys first-answer))))
+    (is (nil? (get-in first-answer ["timed" :lint-error])))
+    (is (str/includes? (str (get-in first-answer ["broken" :lint-error])) "nowhere"))
+    (is (empty? (get-in first-answer ["timed" :publishers])))
+    (testing "nothing changed, so nothing is linted or verified"
+      (is (= first-answer (standing)))
+      (is (= [] @judged)))
+    (testing "a filter answers the selected definitions alone"
+      (is (= #{"timed"} (set (keys (standing #(= "timed" (:process %)))))))
+      (is (= first-answer (standing)))
+      (is (= [] @judged)))
+    (testing "a publication signature changes who published it"
+      (in-store root (fn [_] (core/publish-definition! (str (:file k)) (get-in first-answer ["timed" :hash]))))
+      (is (= #{"ana"} (set (get-in (standing) ["timed" :publishers]))))
+      (is (= [:publishers] @judged) "the content is the same, so it is not linted again"))
+    (testing "a key that left actors publishes nothing"
+      (spit (io/file root "actors") "")
+      (is (empty? (get-in (standing) ["timed" :publishers]))))
+    (testing "an edited definition has another hash"
+      (spit (io/file root "processes" "timed.edn") (pr-str (assoc timed-process :process/version 22)))
+      (is (not= (get-in first-answer ["timed" :hash]) (get-in (standing) ["timed" :hash]))))
+    (testing "a definition that left the store is forgotten"
+      (io/delete-file (io/file root "processes" "broken.edn"))
+      (is (= #{"timed"} (set (keys (standing))))))))
 
 (deftest a-cleared-cache-derives-the-same-records
   (let [{:keys [root]} (timed-store!)]
