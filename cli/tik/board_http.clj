@@ -20,6 +20,7 @@
             [tik.board :as board]
             [tik.cli-core :as core :refer [now resolve-id-soft the-store]]
             [tik.cose :as cose]
+            [tik.derivation-cache :as dc]
             [tik.inspect :as inspect]
             [tik.next :as next-lens]
             [tik.passkey :as passkey]
@@ -333,11 +334,12 @@
 
 (defn- explain-html
   "One ticket's explanation as a page: its title and `tik explain`'s
-  text, below /explain/."
+  text, below /explain/. The title is read off the record the
+  explanation was answered from, so a warm ticket is not read at all."
   [id store-name]
   (let [text (str/replace (with-out-str (inspect/cmd-explain {:pos [(str id)] :opts {}}))
                           #"\u001b\[[0-9;]*m" "")
-        title (core/display-title (:state (core/ticket-ctx (the-store) id)))]
+        title (:title (dc/record-of (the-store) (now) id))]
     (board/page (str (or store-name "tik") ": " title)
                 (str "<a class=\"skip\" href=\"#work\">Skip to the explanation</a>"
                      (board/bar {:store store-name})

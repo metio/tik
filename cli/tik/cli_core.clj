@@ -1488,13 +1488,17 @@
   parallel branches tie and fall back to names. Unresolved links sink
   to the end instead of crashing a lens. `resolve-target` names the ticket a
   target names, resolve-id-soft over `s` unless a caller that resolves
-  the same targets again passes a memo of it."
+  the same targets again passes a memo of it. `row-of` answers the board
+  row of a target's ticket id (:current sorted, :title, :depth,
+  :settled?): ticket-row-alone unless the caller holds the rows already,
+  as a server does in its warm records."
   ([s t link] (link-row s t link #(resolve-id-soft s %)))
-  ([s t {:keys [rel target]} resolve-target]
+  ([s t link resolve-target] (link-row s t link resolve-target #(ticket-row-alone s t %)))
+  ([_s _t {:keys [rel target]} resolve-target row-of]
   (let [ref (link/ref-of target)
         target (link-target target)]
     (if-let [target-id (resolve-target target)]
-    (let [{:keys [current title depth settled?]} (ticket-row-alone s t target-id)
+    (let [{:keys [current title depth settled?]} (row-of target-id)
           stages (str/join ", " (map name current))]
       {:sort [0 depth stages title]
        :stage (str "(" stages ")")

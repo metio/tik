@@ -292,7 +292,7 @@
                 (= per-role (roles-of-one-listing warm-listing t roles)))))))))
 
 (deftest warm-records-carry-every-field-a-selector-reads
-  (let [fields (conj dc/selector-only-keys :current :facts :process)]
+  (let [fields (conj (disj dc/selector-only-keys :lens) :current :facts :process)]
     (in-store
      (h/credited-copy! repo)
      (fn [s]

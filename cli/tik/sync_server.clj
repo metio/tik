@@ -88,6 +88,7 @@
             [tik.query :as query]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire]
+            [tik.trust-memory :as trust-memory]
             [tik.verify :as verify]
             [tik.waiting :as waiting])
   (:import (java.io ByteArrayInputStream InputStream)
@@ -192,10 +193,7 @@
 (defn trust-inputs
   "The store's trust inputs: [{name bytes digest}], sorted by name."
   [s]
-  (vec (for [n (sort (store/trust-input-names s))
-             :let [b (store/trust-input-bytes s n)]
-             :when b]
-         {"name" n "bytes" b "digest" (canonical/address-of-bytes b)})))
+  (:inputs (trust-memory/current s)))
 
 ;; ------------------------------------------------------------ definitions
 
@@ -282,7 +280,7 @@
 (defn- heads [s]
   (let [idx (refresh! s)]
     (answer 200 {"cursor" (cursor-of idx)
-                 "trust" (wire/trust-digest (trust-inputs s))
+                 "trust" (:digest (trust-memory/current s))
                  "definitions" (definitions-digest (served-definitions))
                  "tickets" (mapv (fn [[t e]] (row t e)) (sort-by (comp str key) (:tickets idx)))})))
 
@@ -292,7 +290,7 @@
         idx (refresh! s)]
     (if (and epoch (= epoch (:epoch idx)) (<= (long n) (long (:seq idx))))
       (answer 200 {"cursor" (cursor-of idx)
-                   "trust" (wire/trust-digest (trust-inputs s))
+                   "trust" (:digest (trust-memory/current s))
                    "definitions" (definitions-digest (served-definitions))
                    "tickets" (vec (for [[t e] (sort-by (comp str key) (:tickets idx))
                                         :when (> (long (:seq e)) (long n))]
@@ -416,8 +414,8 @@
                      "sidecars" (mapv verdict-row (:sidecars result))})))))
 
 (defn- trust [s]
-  (let [inputs (trust-inputs s)]
-    (answer 200 {"digest" (wire/trust-digest inputs) "inputs" inputs})))
+  (let [{:keys [digest inputs]} (trust-memory/current s)]
+    (answer 200 {"digest" digest "inputs" inputs})))
 
 (defn- registries
   "The ids of the identity-registry tickets of store `s`, sorted: the
@@ -503,27 +501,35 @@
            second
            (#(try (URLDecoder/decode ^String % "UTF-8") (catch Exception _ nil)))))
 
+(defn- receipt
+  "One receipt: ticket `id`, the head ids `heads` its answer was derived
+  from, sorted, and the hash `definition` of its pinned definition."
+  [id heads definition]
+  {"ticket" (str id)
+   "heads" (vec (sort (map str heads)))
+   "definition" (some-> definition str)})
+
 (defn- receipts
   "What the answer was derived from, per ticket of `ids`: its sorted
-  heads and the hash of its pinned definition, from the request's warm
-  records. A description of the answer, never an input to one."
+  heads and the hash of its pinned definition, from the record the
+  request holds of each (dc/record-of), which is the record a lens of
+  the same request answered from. A description of the answer, never an
+  input to one."
   [s ids]
-  (let [by-id (into {} (map (juxt :id identity)) (:rows (dc/warm-records s (core/now))))]
+  (let [t (core/now)]
     (vec (for [id (sort-by str ids)
-               :let [{:keys [heads process-hash]} (by-id id)]]
-           {"ticket" (str id)
-            "heads" (vec (sort (map str heads)))
-            "definition" (some-> process-hash str)}))))
+               :let [{:keys [heads process-hash]} (dc/record-of s t id)]]
+           (receipt id heads process-hash)))))
 
 (defn- derived
   "The answer to a derived read: the EDN text the CLI prints for the
-  lens `lens` run with `argv`, the receipts of the tickets `ids-of` names
-  in the lens's data, and the digest of the trust inputs. A lens that
-  ends through exit is answered 400 with what it printed on stderr. Given
+  lens `lens` run with `argv`, the receipts `receipts-of` answers for
+  the lens's data, and the digest of the trust inputs. A lens that ends
+  through exit is answered 400 with what it printed on stderr. Given
   the atom `skipped`, the answer names under `skipped` the tickets the
   lens left out, each with its reason: the client sees no stderr of this
   process."
-  [s lens argv ids-of & [skipped]]
+  [s lens argv receipts-of & [skipped]]
   (let [err (java.io.StringWriter.)
         text (try (binding [*err* err
                             core/*skipped* skipped]
@@ -533,15 +539,30 @@
     (if (= ::exited text)
       (refusal 400 "read/refused" (str/trim (str err)))
       (answer 200 (cond-> {"edn" text
-                           "receipts" (receipts s (ids-of (edn/read-string {:default (fn [_ v] v)} text)))
-                           "trust" (wire/trust-digest (trust-inputs s))}
+                           "receipts" (receipts-of (edn/read-string {:default (fn [_ v] v)} text))
+                           "trust" (:digest (trust-memory/current s))}
                     skipped
                     (assoc "skipped" (vec (for [{:keys [id message]} (sort-by (comp str :id) @skipped)]
                                             {"ticket" (str id) "reason" message}))))))))
 
-(defn- one-ticket [s lens prefix extra-opts]
+(defn- one-ticket
+  "The derived read of the lens `lens` over the one ticket `prefix`
+  names, or 404. The receipt comes from the ticket's record."
+  [s lens prefix extra-opts]
   (if-let [id (core/resolve-id-soft s prefix)]
-    (derived s lens {:pos [(str id)] :opts (merge {:edn true} extra-opts)} (constantly [id]))
+    (derived s lens {:pos [(str id)] :opts (merge {:edn true} extra-opts)} (fn [_] (receipts s [id])))
+    (refusal 404 "read/no-ticket" (str "no unique ticket matching '" prefix "'"))))
+
+(defn- one-ticket-read
+  "`one-ticket` for a lens that reads the ticket's log itself: `lens` is
+  called with its argv, which carries :seen, and calls that with the
+  ticket-ctx it read. The receipt states the heads and the pin of that
+  reading, so the ticket is read once for the answer and its receipt."
+  [s lens prefix]
+  (if-let [id (core/resolve-id-soft s prefix)]
+    (let [read (atom nil)]
+      (derived s lens {:pos [(str id)] :opts {:edn true} :seen #(reset! read %)}
+               (fn [_] [(receipt id (:heads @read) (get-in @read [:state :process-hash]))])))
     (refusal 404 "read/no-ticket" (str "no unique ticket matching '" prefix "'"))))
 
 (defn- registered-actors
@@ -573,7 +594,7 @@
                    (prn {:waiting :self :actor actor
                          :tickets (waiting/candidates (:rows (dc/warm-records s (core/now)))
                                                      actor (set paths) filters)}))
-               {} #(map :id (:tickets %)))
+               {} #(receipts s (map :id (:tickets %))))
       (refusal 400 "read/malformed"
                "next?waiting=self takes paths, an EDN vector of keyword vectors, and filters, an EDN vector of strings"))))
 
@@ -589,25 +610,27 @@
           (refusal 400 "read/unknown-actor"
                    (str "explain explains for an actor the store's actors file registers; it names no '" who "'"))))
 
-      lens (one-ticket s ({"status" inspect/cmd-status "explain" inspect/cmd-explain "log" inspect/cmd-log} lens)
-                       prefix {})
+      (= lens "log") (one-ticket-read s inspect/cmd-log prefix)
+      lens (one-ticket s ({"status" inspect/cmd-status "explain" inspect/cmd-explain} lens) prefix {})
       (re-matches #"actions/[0-9a-f-]{1,36}" path)
-      (one-ticket s (fn [{:keys [pos]}]
-                      (let [id (parse-uuid (first pos))]
-                        (prn {:actor actor :ticket id
-                              :admissible (mapv #(select-keys % [:action :stage])
-                                                (compose/admissible id actor))})))
-                  (subs path (count "actions/")) {})
+      (one-ticket-read s (fn [{:keys [pos seen]}]
+                           (let [id (parse-uuid (first pos))
+                                 ctx (core/ticket-ctx s id)]
+                             (seen ctx)
+                             (prn {:actor actor :ticket id
+                                   :admissible (mapv #(select-keys % [:action :stage])
+                                                     (compose/admissible id actor ctx))})))
+                       (subs path (count "actions/")))
       (= path "tickets")
       (derived s query/cmd-ls {:opts (cond-> {:edn true :all (= "true" (query-param request "all"))}
                                        (query-param request "where") (assoc :where (query-param request "where")))}
-               #(keep :id %)
+               #(receipts s (keep :id %))
                (atom []))
       (and (= path "next") (= "self" (query-param request "waiting")))
       (waiting-on-self s actor request)
       (= path "next")
       (derived s inspect/cmd-next {:opts {:edn true :actor actor :all (= "true" (query-param request "all"))}}
-               (fn [_] (map :id (remove dc/unexplained (:rows (dc/warm-records s (core/now))))))))))
+               (fn [_] (receipts s (map :id (remove dc/unexplained (:rows (dc/warm-records s (core/now)))))))))))
 
 (defn- route [s actor l {:keys [request-method uri] :as request}]
   (let [path (subs uri (count "/v1/"))]
@@ -644,11 +667,12 @@
 
 (defn- authenticate
   "tik.mcp-auth/check of `request`'s assertion against the composite
-  keys of the store's `actors`."
-  [request origin]
+  keys of the `actors` of store `s`, as tik.trust-memory holds them: a
+  key that left the file is refused at the next request."
+  [s request origin]
   (auth/check (get-in request [:headers "authorization"])
               {:origin origin :now (Instant/now)
-               :registry (verify/composite-registry (root))}))
+               :registry (:registry (trust-memory/current s))}))
 
 (defn sync-uri?
   "Whether `uri` is one the sync API answers."
@@ -676,7 +700,7 @@
    (let [l (limits/store-limiter policy store-name #(blob-usage (the-store)))]
      (fn [request]
        (let [s (the-store)
-             verdict (authenticate request origin)]
+             verdict (authenticate s request origin)]
          (if-let [reason (:refused verdict)]
            (assoc-in (refusal 401 reason) [:headers "WWW-Authenticate"] auth/scheme)
            (or (limits/actor-request-refusal l (:actor verdict))

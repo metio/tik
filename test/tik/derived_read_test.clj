@@ -195,6 +195,109 @@
     (let [{:keys [status body]} (ask srv "alice" "tickets?where=stage%3D%3Adone%20not")]
       (is (= 400 status) (pr-str body)))))
 
+(def ^:private reviewed
+  "A ticket is approved once a member of :approver signed [:ok]."
+  {:process/id :reviewed :process/version 1 :process/guard-vocab 2
+   :process/roles {:approver {:members ["alice"]}}
+   :process/facts {[:ok] :any}
+   :process/stages [{:stage/id :open}
+                    {:stage/id :approved :after [:open] :stage/sticky? true
+                     :guards [[:signed-by :approver [:ok]]]}]})
+
+(defn- lens-tickets!
+  "Adds to `srv`'s store one ticket per state a single-ticket lens words
+  differently, and returns their ids by that state: a fact that is
+  :disputed, :retracted and :conflicted, an :uncredited event beside a
+  credited one, an :incomplete log, a :roled ticket whose next step only
+  alice may take and which links to all of the others, and an
+  :underivable ticket, whose create event nobody signed."
+  [srv]
+  (let [s (fstore/file-store (:root srv))
+        at #(Instant/parse (format "2026-12-10T00:00:%02dZ" %))
+        heads #(dag/heads (store/events s %))
+        write! #(h/sign-event! s (store/append! s %))
+        seed! (fn [title] (:event/ticket (h/seed-ticket! s {:actor "alice" :at (at 0) :title title})))
+        owned! (fn [title]
+                 (let [t (seed! title)]
+                   (write! (event/assert-fact {:ticket t :actor "alice" :at (at 1) :parents (heads t)
+                                               :path [:owner] :value "alice"}))
+                   t))
+        disputed (owned! "disputed")
+        retracted (owned! "retracted")
+        conflicted (seed! "conflicted")
+        uncredited (owned! "uncredited")
+        incomplete (seed! "incomplete")
+        roled (random-uuid)
+        underivable (:event/ticket (h/seed-ticket! s {:actor "alice" :at (at 0) :title "unsigned" :sign? false}))
+        hash (binding [core/*root* (:root srv)] (core/archive-process! reviewed))]
+    (write! (event/dispute-fact {:ticket disputed :actor "srv" :at (at 2) :parents (heads disputed)
+                                 :path [:owner] :reason "not hers"}))
+    (write! (event/retract-fact {:ticket retracted :actor "alice" :at (at 2) :parents (heads retracted)
+                                 :path [:owner]}))
+    (let [base (heads conflicted)]
+      (doseq [[actor value] [["alice" "one"] ["srv" "two"]]]
+        (write! (event/assert-fact {:ticket conflicted :actor actor :at (at 3) :parents base
+                                    :path [:owner] :value value}))))
+    (store/append! s (event/assert-fact {:ticket uncredited :actor "alice" :at (at 2) :parents (heads uncredited)
+                                         :path [:note] :value "nobody signed this"}))
+    (write! (event/assert-fact {:ticket incomplete :actor "alice" :at (at 2)
+                                :parents (conj (set (heads incomplete)) (str "sha256-" (str/join (repeat 64 "0"))))
+                                :path [:owner] :value "alice"}))
+    (write! (event/create-ticket {:ticket roled :actor "alice" :at (at 0) :title "roled"
+                                  :process :reviewed :process-hash hash}))
+    (doseq [[i target] (map-indexed vector [disputed retracted conflicted uncredited incomplete underivable])]
+      (write! (event/assert-fact {:ticket roled :actor "alice" :at (at (+ 10 i)) :parents (heads roled)
+                                  :path [:link (keyword (str "rel-" i))] :value (str target)})))
+    {:disputed disputed :retracted retracted :conflicted conflicted :uncredited uncredited
+     :incomplete incomplete :roled roled :underivable underivable}))
+
+(defn- data-of [text]
+  (edn/read-string {:default (fn [_ v] v)} text))
+
+(deftest status-and-explain-answer-what-the-cli-prints-whatever-a-ticket-holds
+  (let [srv (server)
+        {:keys [disputed retracted conflicted uncredited incomplete roled underivable]} (lens-tickets! srv)
+        status #(get-in (ask srv "alice" (str "status/" %)) [:body "edn"])
+        owner #(get-in (data-of (status %)) [:facts [:owner] :status])]
+    (testing "the fixture holds each state"
+      (is (= :disputed (owner disputed)))
+      (is (= :retracted (owner retracted)))
+      (is (= :conflicted (owner conflicted)))
+      (is (seq (:uncredited (data-of (status uncredited)))))
+      (is (seq (:missing-parents (data-of (status incomplete)))))
+      (is (= 6 (count (:links (data-of (status roled)))))))
+    (doseq [[what t] {"disputed" disputed "retracted" retracted "conflicted" conflicted
+                      "uncredited" uncredited "incomplete" incomplete "roled" roled}
+            round ["derived for the request" "answered from the warm record"]]
+      (testing (str what ", " round)
+        (is (= (cli-out srv "status" (str t) "--edn") (status t)))
+        (is (= (cli-out srv "explain" (str t) "--edn")
+               (get-in (ask srv "alice" (str "explain/" t)) [:body "edn"])))))
+    (testing "explain for another registered actor"
+      (doseq [who ["alice" "srv"]
+              t [roled uncredited]]
+        (is (= (cli-out srv "explain" (str t) "--edn" "--actor" who)
+               (get-in (ask srv "alice" (str "explain/" t "?actor=" who)) [:body "edn"]))
+            (str who " " t)))
+      (is (not= (get-in (ask srv "alice" (str "explain/" roled "?actor=alice")) [:body "edn"])
+                (get-in (ask srv "alice" (str "explain/" roled "?actor=srv")) [:body "edn"]))
+          "only alice may take the next step"))
+    (testing "a receipt of each names the heads the store holds"
+      (let [s (fstore/file-store (:root srv))]
+        (doseq [t [disputed conflicted incomplete roled]
+                lens ["status" "explain" "log" "actions"]]
+          (is (= [(vec (sort (map str (dag/heads (store/events s t)))))]
+                 (map #(get % "heads") (get-in (ask srv "alice" (str lens "/" t)) [:body "receipts"])))
+              (str lens " " t)))))
+    (testing "a ticket that does not derive fails on both, and never answers an empty frontier"
+      (doseq [lens ["status" "explain"]
+              round [1 2]]
+        (let [cli (binding [core/*root* (:root srv)] (cli/run-argv [lens (str underivable) "--edn"]))
+              {:keys [status body]} (ask srv "alice" (str lens "/" underivable))]
+          (is (not (zero? (:exit cli))) (str lens " " round))
+          (is (str/includes? (:err cli) "derives nothing"))
+          (is (not= 200 status) (str lens " " round ": " (pr-str body))))))))
+
 ;; ------------------------------------------------------------ registries
 
 (defn- registry-server
