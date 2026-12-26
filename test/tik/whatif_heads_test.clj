@@ -21,7 +21,7 @@
                                :parents #{(:event/id c)} :path [:y] :value "v"})
         events (vec (red/ordered [c e1 e2]))
         st (step/apply-step {:events events :now (at "2026-07-08T11:00:00Z") :actor "seb"}
-                              [:set [:x] "new"])
+                            [:set [:x] "new"])
         fs (red/fact-status (red/ticket-state (:events st)) [:x])]
     (is (= :present (:status fs)) (pr-str fs))
     (is (= "new" (:value fs)))))

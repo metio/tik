@@ -85,9 +85,9 @@
     (is (nil? (waiting/plan change (log) t roles "seb" verdict))))
   (testing "a disputed commit needs a judgment, not a re-signature"
     (is (nil? (waiting/plan change
-                           (log ["claude" :set [:merge :commit] "46db877"]
-                                ["mari" :dispute [:merge :commit] "wrong commit"])
-                           t roles "seb" verdict)))))
+                            (log ["claude" :set [:merge :commit] "46db877"]
+                                 ["mari" :dispute [:merge :commit] "wrong commit"])
+                            t roles "seb" verdict)))))
 
 (deftest a_plan_that_would_lose_a_stage_is_not_offered
   (let [proc (update change :process/stages conj
@@ -164,7 +164,7 @@
     (is (nil? (waiting/plan booking (declared :expense) t roles "seb" verdict))))
   (testing "the same booking is offered once the reviewer passes the amount"
     (let [{:keys [steps]} (waiting/plan booking (declared :expense) t roles "seb"
-                                       (assoc verdict [:amount :net] "1713.45"))]
+                                        (assoc verdict [:amount :net] "1713.45"))]
       (is (some #{[[:amount :net] "1713.45"]} steps)))))
 
 ;; ------------------------------------------------------------ candidates
@@ -355,7 +355,7 @@
         pin-of (fn [id] (str id "@" (waiting/heads-pin (dag/heads (store/events (fstore/file-store root) id)))))
         def-pin (fn [] (let [listed (json/parse-string (:out (run root "seb" "review" "--list" "--format" "json")))]
                          (waiting/pin {:process "change"
-                                      :hash (get-in listed ["definitions" 0 "hash"])})))
+                                       :hash (get-in listed ["definitions" 0 "hash"])})))
         pinned-a (pin-of a)
         defp (def-pin)]
     (testing "a definition pin lists the definition and none of its tickets"

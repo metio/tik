@@ -254,8 +254,8 @@
 (defn context
   "The credit context of the store `s` at `root`: the composite keys
   `actors` registers, the anchors (`anchors`, `anchor-problems`) and the
-  trusted delegations, both read on first need, and :token, a string that changes whenever any
-  of them may. `opts`:
+  trusted delegations, both read on first need, and :token, a string that
+  changes whenever any of them may. `opts`:
 
     :pin              the anchor digest the reader pins, or nil
     :registry-events  a thunk returning the events of the store's
