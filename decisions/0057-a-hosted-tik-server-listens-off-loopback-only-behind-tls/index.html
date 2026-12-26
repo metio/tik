@@ -1,0 +1,371 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta content="metio.wtf" name=author><meta content="tik" name=subject><meta content="a process system, not a ticket system: stage is derived, never stored" name=description><meta name=viewport content="width=device-width,initial-scale=1"><meta property="og:site_name" content="tik"><meta property="og:title" content="A hosted tik-server listens off loopback only on its own TLS listener, a tenant is provisioned from events it signed, each tenant is one SQLite store, backups restore by union, and nothing a tenant wrote reaches a log · tik"><meta property="og:description" content="a process system, not a ticket system: stage is derived, never stored"><meta property="og:type" content="article"><meta property="og:url" content="https://tik.projects.metio.wtf/decisions/0057-a-hosted-tik-server-listens-off-loopback-only-behind-tls/"><meta property="og:locale" content="en"><meta property="og:image" content="https://tik.projects.metio.wtf/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="A hosted tik-server listens off loopback only on its own TLS listener, a tenant is provisioned from events it signed, each tenant is one SQLite store, backups restore by union, and nothing a tenant wrote reaches a log · tik"><meta name=twitter:description content="a process system, not a ticket system: stage is derived, never stored"><meta name=twitter:image content="https://tik.projects.metio.wtf/og-image.png"><meta name=fediverse:creator content="@sebhoss@mastodon.online"><script type=application/ld+json>{"@context":"https://schema.org","@type":"TechArticle","author":{"@type":"Organization","name":"metio.wtf"},"dateModified":"2026-12-25T12:14:11+01:00","datePublished":"2026-12-14T00:00:00Z","headline":"A hosted tik-server listens off loopback only on its own TLS listener, a tenant is provisioned from events it signed, each tenant is one SQLite store, backups restore by union, and nothing a tenant wrote reaches a log","isPartOf":{"@type":"WebSite","name":"tik","url":"https://tik.projects.metio.wtf/"},"mainEntityOfPage":"https://tik.projects.metio.wtf/decisions/0057-a-hosted-tik-server-listens-off-loopback-only-behind-tls/","url":"https://tik.projects.metio.wtf/decisions/0057-a-hosted-tik-server-listens-off-loopback-only-behind-tls/"}</script><script type=application/ld+json>{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://tik.projects.metio.wtf/","name":"Home","position":1},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/","name":"Decisions","position":2},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/0057-a-hosted-tik-server-listens-off-loopback-only-behind-tls/","name":"A hosted tik-server listens off loopback only on its own TLS listener, a tenant is provisioned from events it signed, each tenant is one SQLite store, backups restore by union, and nothing a tenant wrote reaches a log","position":3}]}</script><link href=https://tik.projects.metio.wtf/decisions/0057-a-hosted-tik-server-listens-off-loopback-only-behind-tls/ rel=canonical><link href=https://tik.projects.metio.wtf/atom.xml rel=alternate title="tik Atom" type=application/atom+xml><link href=https://tik.projects.metio.wtf/index.xml rel=alternate title="tik RSS" type=application/rss+xml><link href=https://tik.projects.metio.wtf/sitemap.xml rel=sitemap title="tik Sitemap" type=application/xml><link rel=author href=https://tik.projects.metio.wtf/humans.txt><link rel=alternate type=application/rdf+xml title=FOAF href=https://tik.projects.metio.wtf/foaf.rdf><link rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><link rel=icon href=https://tik.projects.metio.wtf/favicon.svg type=image/svg+xml><link rel=icon href=https://tik.projects.metio.wtf/favicon.ico sizes="48x48 32x32 16x16"><link rel=apple-touch-icon href=https://tik.projects.metio.wtf/apple-touch-icon.png><link href=https://tik.projects.metio.wtf/css/mobile.min.3e90c3f57209c53d17ddb88c757fb53a631191dbb9604fc0c1df0e92830dd82f7b53d24c250e74277ac903bff84f10ebe3340ea268a742d22916b54bbaeee5c4.css integrity="sha512-PpDD9XIJxT0X3biMdX+1OmMRkdu5YE/Awd8OkoMN2C97U9JMJQ50J3rJA7/4TxDr4zQOominQtIpFrVLuu7lxA==" media="screen and (max-width: 800px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/tablet.min.c9f3bed58b081cc4a4235c7fd12d5984ece257a9d4984e90926e4fbdd5039e31ba30113f8f63ab11d824e9ed7b11a2da6c3d79c4d88d9f26aec63fb53a36d7ab.css integrity="sha512-yfO+1YsIHMSkI1x/0S1ZhOziV6nUmE6Qkm5PvdUDnjG6MBE/j2OrEdgk6e17EaLabD15xNiNnyauxj+1OjbXqw==" media="screen and (min-width: 801px) and (max-width: 1199px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/desktop.min.9ddce84fa850d6b633e1d96f2cc406b2d606b20676ac02aa8e3d2cf920c0f705591f860b1e2d012784611d71687cb406a6ef6d11ae134e65f0cf8111418e2457.css integrity="sha512-ndzoT6hQ1rYz4dlvLMQGstYGsgZ2rAKqjj0s+SDA9wVZH4YLHi0BJ4RhHXFofLQGpu9tEa4TTmXwz4ERQY4kVw==" media="screen and (min-width: 1200px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/darkmode.min.c280ed569698d79b60e8054c444654532d79b5d4805c6744203be028828d1d90dfc58bcc909f6e503630f25c8fa642174433f2357ef2930c896f4911570143eb.css integrity="sha512-woDtVpaY15tg6AVMREZUUy15tdSAXGdEIDvgKIKNHZDfxYvMkJ9uUDYw8lyPpkIXRDPyNX7ykwyJb0kRVwFD6w==" media="screen and (prefers-color-scheme: dark)" rel=stylesheet><title>tik &ndash; A hosted tik-server listens off loopback only on its own TLS listener, a tenant is provisioned from events it signed, each tenant is one SQLite store, backups restore by union, and nothing a tenant wrote reaches a log</title></head><body id=site><header id=header><a id=logolink href=https://tik.projects.metio.wtf/ title=tik><img id=logo src=https://tik.projects.metio.wtf/images/logo.svg alt="tik logo" width=40 height=40></a><h1 id=projectname><a id=rootlink href=https://tik.projects.metio.wtf/>tik</a>
+<a href=https://tik.projects.metio.wtf/sitemap/ title="show me all pages" id=sitemaplink><img class=svgimg src=https://tik.projects.metio.wtf/images/sitemap.svg alt=sitemap width=30 height=30></a></h1><span id=actions><a href=https://github.com/metio/tik id=github title="want some code?"><img class=svgimg src=https://tik.projects.metio.wtf/images/github.svg alt=github width=32 height=32>
+</a><a href=https://tik.projects.metio.wtf/atom.xml id=newsfeed title="get notified about updates"><img class=svgimg src=https://tik.projects.metio.wtf/images/rss.svg alt=newsfeed width=32 height=32></a></span></header><nav id=navigation><ul><h3 class="mobileonly menutitle">Links</h3><li class=mobileonly><a href=https://tik.projects.metio.wtf/>Home</a></li><li class=mobileonly><a href=https://github.com/metio/tik>See some code at GitHub</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/atom.xml>Subscribe to the Atom feed</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/sitemap/>See all pages at the sitemap</a></li><hr class="mobileonly menudivider"><h3 class="mobile-and-tablet menutitle">Navigation</h3><li><a href=/get-started/>Get started</a><ul><li><a href=/get-started/install/>Install</a></li><li><a href=/get-started/guide/>Five-minute guide</a></li></ul></li><li><a href=/concepts/>Concepts</a><ul><li><a href=/concepts/derived-beats-declared/>Derived beats declared</a></li><li><a href=/concepts/events-and-facts/>Events and facts</a></li><li><a href=/concepts/stages/>Stages</a></li><li><a href=/concepts/guards/>Guards</a></li><li><a href=/concepts/explain/>Explain</a></li><li><a href=/concepts/replication/>Replication</a></li><li><a href=/concepts/event-log/>The event log</a></li><li><a href=/concepts/witness/>Witnessing</a></li></ul></li><li><a href=/cli/>CLI</a><ul><li><a href=/cli/recording-work/>Recording work</a></li><li><a href=/cli/reading-a-store/>Reading a store</a></li><li><a href=/cli/administration/>Store administration</a></li></ul></li><li><a href=/authoring/>Authoring processes</a><ul><li><a href=/authoring/writing-a-definition/>Writing a definition</a></li><li><a href=/authoring/lint-simulate-test/>Lint, simulate, test</a></li><li><a href=/authoring/roles-and-authority/>Roles and authority</a></li></ul></li><li><a href=/processes/>Processes</a></li><li><a href=/evidence/>Evidence</a><ul><li><a href=/evidence/bundle-format/>Bundle format</a></li><li><a href=/evidence/re-deriving/>Re-deriving a bundle</a></li><li><a href=/evidence/slsa/>SLSA, said honestly</a></li></ul></li><li><a href=/integrations/>Integrations</a><ul><li><a href=/integrations/claude-code/>Claude Code skill</a></li><li><a href=/integrations/mcp-server/>MCP server</a></li></ul></li><li><a href=/runbooks/>Runbooks</a></li><li><a href=/decisions/>Decisions</a></li><li><a href=/contributing/>Contributing</a></li></ul></nav><main id=content><div id=post-content><h1 id=adr-0057-a-hosted-tik-server-listens-off-loopback-only-behind-tls>ADR 0057: A hosted tik-server listens off loopback only behind TLS</h1><h2 id=decision>Decision</h2><p>Proposed on 2026-12-14 under ticket 56b20fe1 of the metio store. Not
+accepted and not implemented. It decides what ADR 0050 parts 5, 7 and 8
+and step 8 of its rollout leave to the hosted release, and it was
+written against tik origin/main da33280 and ADR 0056 as accepted on
+branch <code>feat/jetty-http-front-end</code> (44e22a8, not merged when written).
+Each choice names the alternatives, ranked by security first, then
+extensibility and re-use, then performance; what this record could not
+check is listed under &ldquo;Unverified&rdquo;.</p><p><strong>A tik-server that listens on any address other than loopback does so
+only through a TLS listener that Jetty terminates in the same process,
+at TLS 1.2 or later, and refuses to start otherwise. Off loopback, no
+route answers without a connection assertion or a passkey session, and
+no static token opens anything. A reverse proxy may stand in front, but
+it never carries a credential in plain text across a network and never
+decides who a client is. A tenant is provisioned from a bundle of events
+its own keys signed; the service creates the store&rsquo;s storage and admits
+the bundle, and holds no key the tenant&rsquo;s store grants. Each tenant of
+the first hosted release is one SQLite store in a directory of its own.
+A backup is a snapshot of that directory, a restore is a union with the
+tenant&rsquo;s git export and its replicas, and the logs and metrics carry
+counts, durations, route templates and reason keywords, never a byte a
+tenant wrote.</strong></p><h3 id=1-listening-off-loopback>1. Listening off loopback</h3><p><strong><code>tik-server serve</code> and <code>tik-server backend</code> accept a non-loopback
+<code>--host</code> (or <code>:serve :host</code>) only together with a TLS configuration:
+a PKCS#12 key store holding the certificate chain and its key, and the
+file holding its password. Jetty&rsquo;s <code>SslContextFactory.Server</code> terminates
+TLS in process on the connector of ADR 0056, offering TLS 1.3 and 1.2
+with ECDHE key exchange and AEAD ciphers only. The server reloads the
+key store when its file changes, so a certificate renewed outside the
+process takes effect without a restart. A loopback listener stays plain
+HTTP, as today.</strong></p><ul><li><strong>Start-time refusals.</strong> A non-loopback host without a key store, a
+key store that does not open, a certificate whose names do not cover
+the host of every <code>:mcp-origin</code> the listener serves, and an
+<code>:mcp-origin</code> with scheme <code>http</code> on a TLS listener refuse the whole
+server, in the fail-closed manner of ADR 0041 point 6. Today
+<code>tik-server serve</code> listens on 0.0.0.0 when it serves only the board
+(<code>cmd-serve</code>, <code>cli/tik/serve.clj</code>), and <code>:serve :host</code> of a backend
+accepts any string (<code>check</code>, <code>cli/tik/backend_stores.clj</code>). Both
+defaults become 127.0.0.1, so listening anywhere else is always a
+choice someone wrote down.</li><li><strong>Every response over TLS</strong> carries
+<code>Strict-Transport-Security: max-age=31536000</code>, beside the headers
+ADR 0047 already sets.</li><li><strong>The client half.</strong> A replica&rsquo;s <code>remote.edn</code> accepts <code>http</code> only to
+a loopback address, which ADR 0050 part 1 requires and origin/main
+does not yet enforce: <code>read-remote</code> (<code>cli/tik/remote.clj</code>) accepts
+any URL that <code>tik.mcp-auth/origin?</code> accepts, and that accepts <code>http</code>
+to any host. The client keeps the JDK&rsquo;s trust store and host-name
+check (<code>briko.http</code>, which builds a <code>java.net.http.HttpClient</code> with
+the system&rsquo;s <code>SSLContext</code> and follows no redirect).</li></ul><p>Ranked alternatives:</p><ol><li><strong>Chosen: TLS in Jetty on every non-loopback listener; a proxy in
+front only as below.</strong> The connection assertion of ADR 0038 is a
+bearer credential for up to 15 minutes plus 60 seconds of skew
+(<code>max-validity</code>, <code>clock-skew</code>, <code>cli/tik/mcp_auth.clj</code>), and a
+passkey session is a cookie for eight hours (ADR 0047). Either one
+seen in plain text on any hop is a replayable login as that actor.
+Terminating TLS in the process that checks the credential means no
+hop carries one in plain text, whatever runs in front. It also keeps
+room for mutual TLS from a proxy and for client certificates later,
+which need the TLS session in the process that authorises.</li><li><strong>TLS at a reverse proxy or ingress, plain HTTP to tik-server.</strong> It
+is what ADR 0050 part 5 assumed, before ADR 0056 made in-process TLS
+available. It is as safe as option 1 only while the hop from the
+proxy is loopback or a Unix socket on the same host. On a cluster,
+the hop from an ingress to a pod crosses the node network, where it
+carries every assertion in plain text unless a mesh encrypts it, and
+whether one does is outside tik&rsquo;s view. Declined as the rule; kept
+as the loopback case of the proxy rule below.</li><li><strong>Both, with the proxy re-encrypting to tik-server&rsquo;s TLS listener.</strong>
+Allowed by option 1 and not required by it.</li></ol><p><strong>A proxy in front</strong> is allowed in two shapes: on the same host,
+connecting to a loopback listener of tik-server, or anywhere,
+connecting to tik-server&rsquo;s TLS listener and verifying its certificate.
+It may add rate limits, connection limits and a web application
+firewall of its own. It never authenticates on tik&rsquo;s behalf: the
+assertion or session reaches tik-server and is checked there, against
+the store the path names.</p><p><strong>Measured on the Mac mini</strong> (Apple M6, 12 cores, JDK 25.0.4, Jetty
+12.1.16 on the JVM, a P-256 ECDSA certificate) on 2026-12-14, with one
+prototype serving a three-byte answer on a plain and a TLS connector of
+the same Jetty server, on virtual threads, and eight client threads on
+the same machine for 10 s per mode:</p><table><thead><tr><th>Mode</th><th>Requests per second</th><th>p50</th><th>p99</th></tr></thead><tbody><tr><td>plain, a new connection per request</td><td>34 307</td><td>0.22 ms</td><td>0.30 ms</td></tr><tr><td>TLS 1.2, a new connection per request</td><td>19 272</td><td>0.39 ms</td><td>0.56 ms</td></tr><tr><td>TLS 1.3, a new connection per request</td><td>10 602</td><td>0.72 ms</td><td>1.02 ms</td></tr><tr><td>plain, one connection per client</td><td>124 159</td><td>0.06 ms</td><td>0.11 ms</td></tr><tr><td>TLS 1.3, one connection per client</td><td>120 347</td><td>0.06 ms</td><td>0.10 ms</td></tr></tbody></table><p>The client&rsquo;s half of each handshake ran on the same cores, so the
+server alone handles more. A replica keeps its connection between the
+requests of one sync, where TLS cost 3 % of throughput in this run; a
+full handshake costs about half a millisecond more than a plain
+connect. Neither is a reason to move TLS out of the process. The proxy
+side was not measured: no proxy is installed on the mini, and adding
+one is a change to the toolchain, not to this record.</p><h3 id=2-credentials-and-proxy-headers-off-loopback>2. Credentials and proxy headers off loopback</h3><p><strong>Off loopback, every route of every store answers 401 without a
+connection assertion (ADR 0038) or a passkey session (ADR 0047), the
+board, <code>/tickets.edn</code>, <code>/board.edn</code> and <code>/explain/</code> included. A static
+token is refused at start, and the only proxy header tik reads is
+<code>X-Forwarded-For</code>, from the addresses named in <code>:trusted-proxies</code>, for
+the per-address bucket alone.</strong></p><ul><li><strong>Static tokens.</strong> A listener that is not loopback refuses to start
+when any store it serves has <code>:mcp-token-file</code>, and <code>serve</code> refuses
+<code>--mcp-token-file</code> with a non-loopback <code>--host</code>. Today both start
+(<code>cmd-serve</code>; <code>check</code> and <code>token-of</code>, <code>cli/tik/backend_stores.clj</code>),
+so this is new. A token is one secret for one store, shared by every
+holder, and names no actor; ADR 0050 part 5 keeps it for loopback
+only.</li><li><strong>Reads.</strong> Today a board bound off loopback answers anyone
+(<code>loopback-guard</code>, <code>cli/tik/serve.clj</code>, judges only loopback
+listeners). ADR 0050 resolved choice 7 makes hosted reads
+authenticated; the board&rsquo;s routes check the assertion or the session
+before they derive anything, and a request without either is answered
+401 before its body is read, as ADR 0056 point 2 does for <code>/v1/</code> and
+<code>/mcp</code>.</li><li><strong>Passkey sign-in off loopback.</strong> ADR 0047 offers no sign-in off
+loopback, because its relying-party id is <code>localhost</code>. On a TLS
+listener the relying-party id becomes the host of the store&rsquo;s
+<code>:mcp-origin</code>, the expected origin that origin, and the session cookie
+gains <code>Secure</code> and the <code>__Host-</code> prefix, which requires <code>Path=/</code>, so
+the server&rsquo;s session table, not the cookie&rsquo;s path, ties a session to
+its store. A credential bound for <code>localhost</code> does not sign in to the
+hosted origin; the tenant binds one for it with <code>tik passkey bind</code>.</li><li><strong>Which headers are trusted.</strong> The origin a connection assertion must
+name is configured (<code>:mcp-origin</code>), never taken from <code>Host</code>,
+<code>X-Forwarded-Host</code> or <code>X-Forwarded-Proto</code>, which is how
+<code>tik.mcp-auth/check</code> already works: it compares the claimed origin to
+the configured one. The scheme is known from the connector. <code>Forwarded</code>
+(RFC 7239) is not read. <code>X-Forwarded-For</code> is read only when the
+peer&rsquo;s address is in <code>:trusted-proxies</code>, and the source is the
+rightmost address in it that is not a trusted proxy (<code>address-key</code>,
+<code>cli/tik/limits.clj</code>). A proxy listed there must overwrite or append
+to the header, never pass a client&rsquo;s own value through as the last
+entry. Nothing else uses the forwarded address: it selects a
+rate-limit bucket and is never logged (part 6).</li><li><strong>Per-source limits behind a proxy.</strong> The bucket of
+<code>:address/requests</code> is keyed by that source, IPv4 by address and IPv6
+by its /64, in one table for every store of the listener, as
+<code>tik.limits</code> does today. Behind a proxy that is not trusted, every
+client shares the proxy&rsquo;s bucket, which is safe and throttles
+everyone together; the start-up log names the trusted proxies so an
+operator sees which case holds. ADR 0056&rsquo;s per-connection limits
+(head size, idle timeout, data rate) apply to the proxy&rsquo;s
+connections, so a proxy in front takes over slow-client defence for
+its own clients, and the deployment&rsquo;s ticket checks that it does.</li></ul><p>Ranked alternatives for the headers:</p><ol><li><strong>Chosen: configured origin, <code>X-Forwarded-For</code> from listed proxies,
+rightmost untrusted address.</strong></li><li><strong>Trust <code>X-Forwarded-Proto</code> and <code>X-Forwarded-Host</code> to rebuild the
+origin.</strong> Any client of an untrusted path could then choose the
+origin its assertion is checked against, which is what the origin
+binding exists to prevent. Declined.</li><li><strong>The PROXY protocol (v2) from the proxy.</strong> It carries the source
+address in the connection instead of a header, so no client can
+forge it, and Jetty has a <code>ProxyConnectionFactory</code> for it. It is
+stronger than a header and needs every proxy in front to speak it.
+Left open (open choice 3).</li></ol><h3 id=3-provisioning-a-tenant>3. Provisioning a tenant</h3><p><strong>The cloud-portal provisions a tenant in two steps, and holds no key a
+tenant&rsquo;s store grants. First it creates the store: a directory, an
+empty SQLite store and an entry in the server&rsquo;s store registry
+(<code>tik.store-registry</code>), through an administrative interface that is not
+reachable from the tenant listener. Then the tenant&rsquo;s own CLI submits
+the store&rsquo;s genesis: the role register&rsquo;s first events, signed by the
+tenant&rsquo;s register authorities, which name the tenant&rsquo;s first actors and
+their keys. The server admits the genesis through the admission gate of
+ADR 0050 part 3, with the register&rsquo;s own signatures as the only trust
+input, and from then on the store is a store like any other.</strong></p><ul><li><strong>Before any tenant is served,</strong> <code>actors</code> moves into the signed
+register log, which the maintainer decided on 2026-12-13 for the time
+between metio phase 1 and phase 3 (kajero 0ecb64dd, answer 7). A
+hosted store whose actors were a file the service wrote could have a
+key added by the service, and a replica pins the register&rsquo;s root keys
+(ADR 0039 point 2, ADR 0050 part 4) precisely so that it does not
+have to believe the service. The first hosted release therefore
+serves no tenant whose trust base is a file.</li><li><strong>The genesis is made on the tenant&rsquo;s machine.</strong> <code>tik register init</code>
+runs against a local scratch store with the tenant&rsquo;s authority keys,
+under the signature policy of ADR 0055, and <code>tik clone</code> of the new
+hosted store pins the root fingerprints the tenant just generated, so
+the tenant compares nothing it did not make. The portal shows the
+command; it never runs it.</li><li><strong>Until the genesis arrives,</strong> the store answers every route 401,
+because no actor exists to authenticate. A one-time provisioning
+token, issued by the portal, valid for 24 hours and for one store,
+admits exactly one submit of a genesis to an empty store; it opens
+nothing else and expires on first use. It is the one static secret
+off loopback, and it can do nothing but create a store&rsquo;s trust root
+that the tenant then pins.</li><li><strong>The service may hold:</strong> the TLS key of its listeners; per tenant,
+the store&rsquo;s bytes, a deploy key that pushes to the tenant&rsquo;s export
+remote (part 5) and nothing broader; the portal&rsquo;s account, billing
+and quota records; the per-tenant limits (<code>tik.limits/Policy</code>, which
+<code>tik.limits</code> already resolves per store for this purpose). <strong>It may
+not hold:</strong> any key that the tenant&rsquo;s register or <code>actors</code> grants, a
+register root, a passkey&rsquo;s private key, or an actor in the tenant&rsquo;s
+store the tenant did not register (ADR 0050 part 8). Hosted bridges
+stay out of the first release (ADR 0050 resolved choice 5), so no
+pipeline key exists either.</li><li><strong>The administrative interface</strong> listens on loopback or a Unix
+socket of the server&rsquo;s host and takes its own assertion, signed by a
+portal key that <code>tik-server</code> pins in its configuration; it can
+create a store, set its limits, suspend it (every route 503) and
+remove it after export. It cannot append an event. The portal&rsquo;s own
+requests can be tickets in a portal store (ADR 0050 part 8, kajero
+a7704797), so who provisioned what is itself a signed record.</li></ul><p>Ranked alternatives:</p><ol><li><strong>Chosen: the portal creates storage, the tenant signs the genesis.</strong></li><li><strong>The portal generates the tenant&rsquo;s keys and hands them over.</strong> The
+service would have held every key of every tenant at least once,
+which is the custody ADR 0038 rules out, and the tenant could never
+show that no copy remains. Declined.</li><li><strong>The portal writes the first <code>actors</code> lines from keys the tenant
+uploads.</strong> The tenant&rsquo;s keys stay private, but the trust base is a
+file the service wrote and can change later without a signature,
+until a pin catches it. Declined, and superseded by answer 7 of
+kajero 0ecb64dd.</li></ol><h3 id=4-storage-for-the-first-tenant-release>4. Storage for the first tenant release</h3><p><strong>Each tenant is one SQLite store: a directory of its own holding
+<code>tik.db</code> and, beside it, the trust inputs, archived definitions and
+blobs that the SQLite backend keeps as files today (<code>sqlite-store</code>,
+<code>src/tik/store/sqlite.clj</code>, which delegates <code>DefinitionStore</code>,
+<code>TrustInputs</code> and <code>BlobStore</code> to <code>tik.store.file</code>). The directory is
+owned by the server&rsquo;s user, mode <code>rwx------</code>, and no file is shared
+between tenants. A backend enters the hosted release only by passing
+<code>tik.store-contract-test</code>, which runs today against the file and SQLite
+backends, and the convergence property of ADR 0050 rollout step 4.
+PostgreSQL waits until one tenant outgrows one node; an object store
+waits for its own ADR.</strong></p><p>Ranked alternatives:</p><ol><li><strong>Chosen: SQLite per tenant.</strong> Isolation is the filesystem&rsquo;s: the
+process opens one tenant&rsquo;s file per request context (ADR 0041 point
+1), and no credential or connection exists that reaches two tenants'
+rows. A backup and an export are a directory. The backend exists,
+ships its own native SQLite inside the binary
+(<code>org.xerial/sqlite-jdbc</code>, <code>deps.edn</code>), passes the contract tests,
+and serves the metio store in phase 1. Its limit is that a tenant&rsquo;s
+store lives on one node: several tik-server replicas of one tenant
+each need their own copy, reconciled by have/want, which ADR 0021
+allows and which no deployment has tried.</li><li><strong>PostgreSQL, one database per tenant.</strong> It isolates as well as
+SQLite only if each tenant has its own role, and the server then
+holds every tenant&rsquo;s database credential, which reaches every
+tenant&rsquo;s rows from one process. It lets several stateless replicas
+share one tenant&rsquo;s store, which is the extensibility the hosted
+offering will want once a tenant needs more than one node. No
+PostgreSQL backend exists on origin/main (no driver in <code>deps.edn</code>);
+ADR 0050 rollout step 7 builds it, and it enters the hosted release
+by the same contract tests. Deferred, not declined.</li><li><strong>PostgreSQL with shared tables and a tenant column.</strong> One missing
+<code>WHERE</code> exposes every tenant. Declined, as ADR 0050 part 8&rsquo;s
+&ldquo;storage separated per tenant&rdquo; already implies.</li><li><strong>An object store (S3 API).</strong> Not needed while a tenant fits on one
+disk, and its conditional-put semantics vary by implementation
+(ADR 0050 &ldquo;Unverified&rdquo;). Left to its own ADR.</li></ol><h3 id=5-backup-restore-and-export>5. Backup, restore and export</h3><p><strong>A backup is a consistent snapshot of a tenant&rsquo;s directory, taken with
+SQLite&rsquo;s online backup and a copy of the files beside it, verified with
+<code>tik verify</code> before it counts, and kept encrypted outside the server&rsquo;s
+host. A restore copies a snapshot back and then takes the union of
+everything the tenant&rsquo;s other copies hold: its git export and its
+replicas. A store only grows and every event is named by its content
+(ADR 0020, ADR 0021), so a restore never has to choose between two
+versions; it can only lack events, and the union supplies them.</strong></p><ul><li><strong>Why the union matters.</strong> A replica refuses a pull whose heads are
+not a superset of the heads it holds, as a rollback (ADR 0050 part 4).
+A server restored from a snapshot older than a replica&rsquo;s last pull is
+exactly that, and every such replica stops pulling until the server
+holds what the replica saw. The replica is right to stop; the fix is
+on the server. Restore therefore ends only after:<ol><li>the snapshot is in place and <code>tik verify</code> passes on it;</li><li>the export job&rsquo;s import (<code>take-in!</code>, <code>cli/tik/store_export.clj</code>)
+brings in what the tenant&rsquo;s git remote holds, through
+<code>tik import --verify</code>;</li><li>replicas offer the events the server lacks. Today a replica
+submits only its outbox (<code>push!</code>, <code>cli/tik/remote.clj</code>), so an
+event the server once stored and then lost is never offered
+again. The hosted release adds a reverse want: a replica that
+finds the server missing heads it holds submits those events, and
+the server admits them like any other submit.</li></ol></li><li><strong>The recovery point</strong> is the interval of the export job for writes
+through the sync API: an MCP write nudges the export
+(<code>nudge!</code>, called from <code>cli/tik/mcp.clj</code>), and <code>/v1/submit</code> does
+not. The hosted release nudges on every stored submit, so the git
+export trails the store by the nudge delay, and the replicas cover the
+rest.</li><li><strong>Export to a tenant&rsquo;s git remote</strong> is the export job of ADR 0050
+part 7, one job per tenant, with a deploy key that the tenant grants
+push to one repository and nothing else. The job also imports what the
+remote gained (step 3 of its run), through the admission gate with no
+connection actor (<code>admit</code>, <code>cli/tik/admit.clj</code>: step 4 is skipped
+when nobody connected; signatures and the write policy still hold).
+For a hosted tenant that import counts against the store&rsquo;s
+<code>:submit/events</code> limit per run, so a remote cannot bypass the limits
+a replica meets.</li><li><strong>A tenant who leaves</strong> runs <code>tik clone</code> and <code>tik export</code>, or keeps
+the git export, and holds every event, sidecar, definition and trust
+input with the bytes the service held (ADR 0050 part 8). Removing the
+store afterwards is an act of the administrative interface; within a
+store nothing but blobs is ever deleted (ADR 0017).</li></ul><p>Ranked alternatives:</p><ol><li><strong>Chosen: snapshot plus union with the export and replicas.</strong></li><li><strong>The git export as the only backup.</strong> It holds what it pushed and
+no more, and a tenant&rsquo;s remote is under the tenant&rsquo;s control, so the
+service cannot rely on it being there. Kept as one source of the
+union, not as the backup.</li><li><strong>Continuous replication of the SQLite file (a WAL shipper).</strong> It
+lowers the recovery point to seconds, adds a component that reads
+every page a tenant writes, and is unnecessary while replicas hold
+what the server lacks. Left for a later release.</li></ol><h3 id=6-observability-that-carries-no-tenant-content>6. Observability that carries no tenant content</h3><p><strong>Logs and metrics of a hosted tik-server name the store, the route
+template, the status, durations, byte counts, limit names and refusal
+reasons as keywords, and nothing a tenant wrote or chose. Actor names,
+ticket ids, fact paths and values, titles, event bytes, credentials and
+client addresses do not appear; where a line must tell actors or
+sources apart, it carries a keyed pseudonym.</strong></p><ul><li><strong>The closed vocabulary.</strong> One line per request:
+<code>{:at :store :route :status :ms :in-bytes :out-bytes :refusal}</code>,
+where <code>:route</code> is the template (<code>/s/&lt;store>/v1/submit</code>,
+<code>/s/&lt;store>/explain/&lt;id>.edn</code>), never the path, and <code>:refusal</code> a
+keyword such as <code>:limit/actor-requests</code> or <code>:mcp-auth/expired</code>. The
+store name is the operator&rsquo;s own identifier, chosen by the portal,
+and so may appear.</li><li><strong>Pseudonyms.</strong> Where a refusal must tell actors or sources apart, the
+line carries an HMAC-SHA-256 of the actor name or the bucket key under
+a key per store and month, held by the server and never logged, cut
+to 64 bits. It correlates within a month and a store and names no
+one, which is ADR 0043&rsquo;s keyed pseudonym applied to logs.</li><li><strong>What changes.</strong> Today <code>tik.limits/refusal</code> prints the actor name and
+store (<code>who</code>) on stderr; the backend prints each store&rsquo;s root and
+actor at start; a 500 answers the exception&rsquo;s message to the client
+(<code>request-handler</code>, <code>cli/tik/serve.clj</code>), which is fine for the
+client, since it is that tenant&rsquo;s own data, but must never reach a
+log. Exceptions are logged by class and the route template, without
+message or data.</li><li><strong>Metrics</strong> are counters and histograms over the same vocabulary
+(requests, refusals per limit, which <code>refusal-counts</code> already counts
+per process, events and bytes stored, blob usage per store, export
+runs and their outcome, derivation cache hits), on the administrative
+listener of part 3, never on the tenant listener. A health check
+answers there too.</li><li><strong>No tracing</strong> of request bodies, and no third-party error reporter
+in the listening process.</li></ul><p>Ranked alternatives:</p><ol><li><strong>Chosen: a closed vocabulary with keyed pseudonyms.</strong></li><li><strong>Actor names in the clear, access restricted to operators.</strong> Actor
+names are often people&rsquo;s names, and logs travel further than their
+access rules. Declined.</li><li><strong>No per-actor information at all.</strong> An operator could not see that
+one actor of one tenant floods the server. Declined in favour of the
+pseudonym.</li></ol><h2 id=context>Context</h2><h3 id=what-the-code-on-originmain-already-does>What the code on origin/main already does</h3><ul><li>Jetty 12 is the front end of every listener on ADR 0056&rsquo;s branch, on
+virtual threads, with credentials checked before a body is read; on
+origin/main da33280 the listeners still run http-kit
+(<code>start-store-router!</code>, <code>cmd-serve</code>, <code>cli/tik/serve.clj</code>).</li><li>The limits of ADR 0050 part 5 run in <code>tik.limits</code> (merged in
+907247b): per-address buckets before routing, with
+<code>X-Forwarded-For</code> read only from <code>:trusted-proxies</code>, then per-actor
+request and byte buckets, events per submit and a blob quota per
+store, resolved per store through a <code>Policy</code> protocol so a portal can
+supply them.</li><li>The sync API (<code>tik.sync-server</code>) authenticates every request by a
+connection assertion bound to the configured origin, and its change
+cursor is an index of the process: a random epoch and a sequence,
+which another replica or a restart answers 410.</li><li><code>heads</code> and <code>changes</code> ask a SQLite store which tickets changed since
+their last look (<code>Changes</code>, ADR 0020) and read events only of those,
+so their cost on a tenant follows its changes and the size of the
+answer. A warm <code>heads</code> over 3,374 tickets took the native server about
+40 ms on SQLite and about 190 ms on a file store (Mac mini,
+2026-12-25, kajero 176ed510).</li><li>The admission gate (<code>tik.admit</code>) judges bytes, parents, signatures,
+the connection&rsquo;s actor and the write policy, and is shared by the
+server, the CLI&rsquo;s outbox and <code>tik import --verify</code>.</li><li>The EventStore protocol has <code>has-event?</code> by ticket, add-only
+sidecars, and seams for definitions, trust inputs and blobs, and
+<code>tik.store-contract-test</code> runs every one of them against the file and
+SQLite backends.</li><li>The git export job (<code>tik.store-export</code>) writes a store of any backend
+into a separate checkout, commits only files the store holds with the
+same bytes, pushes without force, and imports a moved remote through
+the admission gate.</li></ul><h3 id=what-is-missing-for-a-hosted-tenant>What is missing for a hosted tenant</h3><p>Nothing on origin/main stops a listener off loopback from serving plain
+HTTP, a static token, or an unauthenticated board; the role register of
+ADR 0039 is on the branch stack under ticket 75ae4dbe-ce1e-4646-9ed0-69637395b53b and not merged; no
+administrative interface exists; a replica does not offer events the
+server lacks; and logs name actors. Parts 1 to 6 close those gaps, and
+ADR 0050 rollout step 8 is their implementation.</p><h3 id=accepted-records-this-one-builds-on>Accepted records this one builds on</h3><p>ADR 0038 (no server key, connection assertions), ADR 0039 (the role
+register, accepted 2026-12-10, kajero 465ee759, with its answers of
+2026-12-13, kajero 0ecb64dd), ADR 0041 (one backend, a context per
+store), ADR 0047 (passkey sessions), ADR 0048 (the server binary),
+ADR 0050 (remote stores, accepted 2026-12-03), ADR 0052 (the warm
+derivation cache, keyed per store), ADR 0055 (composite signatures)
+and ADR 0056 (Jetty, accepted 2026-12-13).</p><h2 id=resolved-choices>Resolved choices</h2><p>These follow from accepted records and are not reopened here:</p><ol><li><strong>No key in the service</strong> for any actor of a tenant (ADR 0038,
+ADR 0050 part 8).</li><li><strong>No hosted bridges</strong> in the first hosted release (ADR 0050 resolved
+choice 5), so <code>webhook github</code> and the pipelines are not part of the
+tenant listener. <code>rederive</code> serves anybody by design (ADR 0056
+item 4) and, if offered off loopback, follows part 1 like any other
+listener.</li><li><strong>Authenticated reads</strong> for a hosted store (ADR 0050 resolved
+choice 7).</li><li><strong>Git as export and backup only</strong> (ADR 0050 resolved choice 9).</li><li><strong>No server key signing heads</strong> (ADR 0050 resolved choice 4);
+withholding stays detectable by witnesses and replicas comparing
+heads.</li></ol><h2 id=open-choices>Open choices</h2><p>Each carries a recommendation for the maintainer.</p><ol><li><strong>TLS 1.2 or 1.3 only.</strong> Recommended: offer both, as part 1 says,
+because ADR 0050 part 5 names 1.2 as the floor and some corporate
+proxies still re-terminate at 1.2. Restricting to 1.3 is one
+configuration line once the first tenants&rsquo; clients are known.</li><li><strong>Certificates.</strong> Recommended: the deployment obtains them (ACME
+through cert-manager or the host&rsquo;s own client) and tik-server reads
+a key store it reloads; tik does not speak ACME itself, which would
+put an ACME client and its account key in the listening process.</li><li><strong>PROXY protocol v2</strong> from a trusted proxy in place of
+<code>X-Forwarded-For</code>. Recommended: accept it as an alternative per
+trusted proxy when the first deployment&rsquo;s proxy speaks it, since it
+cannot be forged by a client at all.</li><li><strong>Mutual TLS from the proxy.</strong> Recommended: not required in the first
+release; part 1 already keeps credentials encrypted on every hop.</li><li><strong>The provisioning token&rsquo;s lifetime.</strong> Recommended: 24 hours, one
+use, one store, as part 3 says. A shorter lifetime is safer and
+fails tenants who set up across a weekend.</li></ol><h2 id=unverified>Unverified</h2><ul><li>Whether tik-server&rsquo;s native image terminates TLS through
+<code>SslContextFactory.Server</code> without native-image configuration; the
+measurement ran on the JVM. tik&rsquo;s native binaries already make
+outbound TLS connections (kajero 89a0472c), which is the client side
+only.</li><li>Why TLS 1.3 handshakes were slower than TLS 1.2 in the measurement;
+the negotiated key-exchange group was not recorded.</li><li>The cost of TLS at a reverse proxy, which was not measured.</li><li>Whether Jetty 12.1.16&rsquo;s key-store reload (<code>KeyStoreScanner</code>) keeps
+open connections and picks up a renewed chain as part 1 requires.</li><li>Whether <code>__Host-</code> cookies with <code>Path=/</code> work with the board&rsquo;s
+per-store routing without other changes; ADR 0047 scopes its cookie
+to <code>/s/&lt;store>/</code>.</li><li>Whether SQLite&rsquo;s online backup through <code>sqlite-jdbc</code> gives a
+consistent snapshot while the server writes; the SQLite store sets no
+journal mode, so it runs SQLite&rsquo;s default rollback journal.</li><li>How many tenants one node holds; no tenant-sized load was run.</li></ul><h2 id=consequences>Consequences</h2><ul><li><code>tik-server</code> gains a TLS configuration, refuses non-loopback
+listeners without it, and defaults every listener to 127.0.0.1.</li><li>Off loopback, static tokens and anonymous reads end; a passkey
+sign-in works on the hosted origin once the tenant binds a credential
+for it.</li><li>The hosted release waits for ADR 0039&rsquo;s register and for <code>actors</code> in
+the signed log, which moves metio phase 3 behind phase 2.</li><li>A new administrative listener, a provisioning token and a portal key
+pinned by tik-server join the server; none of them can append an
+event.</li><li>The client gains a refusal of <code>http</code> off loopback and a reverse want
+that offers the server events it lacks.</li><li>The export job is nudged by every stored submit and counts its
+imports against the store&rsquo;s limits.</li><li>Logs lose actor names and client addresses; operators correlate by
+pseudonym.</li><li>PostgreSQL and an object store stay out of the first tenant release;
+one tenant lives on one node, and its availability is its restore
+time.</li></ul><p class=subtitle><a href=https://github.com/metio/tik/commits/main/kb/decisions/0057-a-hosted-tik-server-listens-off-loopback-only-behind-tls.md>see history</a>
+&#183;
+<a href=https://github.com/metio/tik/edit/main/kb/decisions/0057-a-hosted-tik-server-listens-off-loopback-only-behind-tls.md>edit this page</a></p></div></main><footer id=footer><p xmlns:dct=http://purl.org/dc/terms/ xmlns:vcard=http://www.w3.org/2001/vcard-rdf/3.0#><a rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><img src=https://tik.projects.metio.wtf/images/cc0.png style=border-style:none alt=CC0-1.0 width=88px height=31px></a><br>To the extent possible under law,
+<a rel=dct:publisher href=https://tik.projects.metio.wtf/><span property="dct:title">metio.wtf</span>
+</a>has waived all copyright and related or neighboring rights to
+<span property="dct:title">tik.projects.metio.wtf</span>.
+This work is published from:
+<span property="vcard:Country" datatype="dct:ISO3166" content="EN" about="https://tik.projects.metio.wtf/">Germany</span></p><p id=footer-llms>For LLMs:
+<a href=https://tik.projects.metio.wtf/llms.txt>llms.txt</a> &#183;
+<a href=https://tik.projects.metio.wtf/llms-full.txt>llms-full.txt</a></p></footer></body></html>
