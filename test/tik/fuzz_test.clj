@@ -1133,11 +1133,12 @@
   (let [db (str (h/temp-dir! "tik-fuzz") "/hostile.db")
         s (tik.store.sqlite/sqlite-store db)
         t #uuid "11111111-1111-1111-1111-111111111111"]
-    (sh/sh "sqlite3" db
-           (str "INSERT INTO events(id,ticket,bytes) VALUES"
-                "('sha256-abc','" t "', X'25252520676172626167');"
-                "INSERT INTO events(id,ticket,bytes) VALUES"
-                "('sha256-def','not-a-uuid', X'6e696c');"))
+    ;; through the embedded driver, so the test needs no sqlite3 on the PATH
+    (let [exec! (requiring-resolve 'tik.store.sqlite-jdbc/exec!)]
+      (exec! db (str "INSERT INTO events(id,ticket,bytes) VALUES"
+                     "('sha256-abc','" t "', X'25252520676172626167')"))
+      (exec! db (str "INSERT INTO events(id,ticket,bytes) VALUES"
+                     "('sha256-def','not-a-uuid', X'6e696c')")))
     (testing "garbage bytes name the row"
       (is (thrown? clojure.lang.ExceptionInfo
                    (doall (store/events s t)))))
