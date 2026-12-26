@@ -229,10 +229,32 @@
 (defn- read-bytes ^bytes [^File f]
   (when (.isFile f) (Files/readAllBytes (.toPath f))))
 
+(defn- judged-anchors
+  "What the anchors of the credit context `ctx` say, as `anchor-verdicts`
+  judges each. An anchor holds a line for every event of the store it
+  migrated, so it is read at the first call and kept with the context. A
+  reading that throws is not kept: the next call reads again."
+  [{:keys [read-anchors judged]}]
+  (or @judged
+      (locking judged
+        (or @judged (reset! judged (read-anchors))))))
+
+(defn anchors
+  "The anchors that credit under the context `ctx`:
+  [{:digest :verdicts {event-id [verdict actor]}} …]."
+  [ctx]
+  (filterv :verdicts (judged-anchors ctx)))
+
+(defn anchor-problems
+  "The anchors that credit nothing under the context `ctx`, each with its
+  reason: [{:digest :problem} …]."
+  [ctx]
+  (filterv :problem (judged-anchors ctx)))
+
 (defn context
   "The credit context of the store `s` at `root`: the composite keys
-  `actors` registers, the anchors that credit, the trusted delegations
-  (read on first need), and :token, a string that changes whenever any
+  `actors` registers, the anchors (`anchors`, `anchor-problems`) and the
+  trusted delegations, both read on first need, and :token, a string that changes whenever any
   of them may. `opts`:
 
     :pin              the anchor digest the reader pins, or nil
@@ -260,12 +282,11 @@
             registry (if actors-bytes
                        (event-signature/registry (String. ^bytes actors-bytes "UTF-8"))
                        {})
-            judged (mapv #(anchor-verdicts cache-root registry pin %) (anchor-files root))
             ctx {:root root
                  :cache-root cache-root
                  :registry registry
-                 :anchors (filterv :verdicts judged)
-                 :anchor-problems (filterv :problem judged)
+                 :read-anchors (fn [] (mapv #(anchor-verdicts cache-root registry pin %) (anchor-files root)))
+                 :judged (atom nil)
                  :pin pin
                  :assess (fn []
                            (let [evs (registry-events)]
@@ -346,9 +367,9 @@
 (defn- anchor-credit
   "The crediting anchors' word on event `e`: {:credited? true} when one
   lists it verified for its own actor, else the reason it does not."
-  [{:keys [anchors]} e]
+  [ctx e]
   (let [id (:event/id e)
-        listed (keep #(get (:verdicts %) id) anchors)]
+        listed (keep #(get (:verdicts %) id) (anchors ctx))]
     (cond
       (some (fn [[v actor]] (and (= :verified v) (= actor (:event/actor e)))) listed)
       {:credited? true}
