@@ -420,6 +420,12 @@ Ranked alternatives:
   connection assertion bound to the configured origin, and its change
   cursor is an index of the process: a random epoch and a sequence,
   which another replica or a restart answers 410.
+- `heads` and `changes` ask a SQLite store which tickets changed since
+  their last look (`Changes`, ADR 0020) and read events only of those,
+  so their cost on a tenant follows its changes and the size of the
+  answer. A warm `heads` over 3,374 tickets took the native server about
+  40 ms on SQLite and about 190 ms on a file store (Mac mini,
+  2026-12-25, kajero 176ed510).
 - The admission gate (`tik.admit`) judges bytes, parents, signatures,
   the connection's actor and the write policy, and is shared by the
   server, the CLI's outbox and `tik import --verify`.
@@ -509,10 +515,6 @@ Each carries a recommendation for the maintainer.
 - Whether SQLite's online backup through `sqlite-jdbc` gives a
   consistent snapshot while the server writes; the SQLite store sets no
   journal mode, so it runs SQLite's default rollback journal.
-- How `tik.sync-server/refresh!`, which looks at every ticket's listing
-  on each `heads` and `changes` call, scales on a SQLite tenant with
-  many tickets; its listing shortcut applies only to a file store
-  (`tickets-dir`).
 - How many tenants one node holds; no tenant-sized load was run.
 
 ## Consequences

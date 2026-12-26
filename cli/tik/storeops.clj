@@ -1101,7 +1101,7 @@
     (.mkdirs store)
     (try
       (if (:sqlite opts)
-        (do (sqlite/sqlite-store (str db))       ; init! writes the schema file
+        (do (sqlite/sqlite-store (str db))       ; creates the database with its schema
             (println (str "SQLite store initialized at " db)))
         (do (.mkdirs tickets)
             (println (str "store initialized at " store))))
@@ -1120,6 +1120,15 @@
   (case to
     :sqlite (sqlite/sqlite-store (str (io/file dir "tik.db")))
     :file (fstore/file-store dir)))
+
+(defn- close-databases!
+  "Close the connections this process keeps to the SQLite database of
+  the store root `r` and to the one a migration stages under `staging`."
+  [r staging]
+  (doseq [dir [r staging]
+          :let [db (io/file dir "tik.db")]
+          :when (.isFile db)]
+    (sqlite/close-kept! (str db))))
 
 (def ^:dynamic *open-destination*
   "How a migration opens its destination. A seam for tests, which wrap
@@ -1237,6 +1246,9 @@
                         (count sidecars) " sidecar(s)/" (count blob-moves) " blob(s) read, "
                         (count dst-ids) "/" dst-sidecars "/" blobs-ok
                         " written — source left intact for retry")))
+            ;; a kept connection would hold the database file while it
+            ;; is moved or deleted
+            (close-databases! r staging)
             (case from
               :sqlite (do (doseq [suffix ["" "-journal" "-wal" "-shm"]]
                             (.delete (io/file (str db suffix))))
@@ -1254,6 +1266,7 @@
           ;; until the source is removed the staging tree holds only
           ;; copies and goes; once it is removed the staging tree holds
           ;; the store's only copy, so it stays for the operator
+          (close-databases! r staging)
           (when-not @moved? (cli-core/delete-tree-quietly! staging))))
       (println (str "migrated " (count ids) " ticket(s), " (count src-ids)
                     " event(s), " (count sidecars) " sidecar(s) to the "

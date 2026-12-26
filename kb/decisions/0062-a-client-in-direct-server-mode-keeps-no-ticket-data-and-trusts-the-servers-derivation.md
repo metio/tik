@@ -219,8 +219,8 @@ Ranked alternatives:
    self-verified. For `ls`, `next` and `tik-merge`'s query it fetches
    the store, 277 MB for the metio replica on 2026-12-17 (kajero
    b07d3515). It also needs an in-memory EventStore, which does not
-   exist: the SQLite store opens a new connection per call, so a
-   `:memory:` database is empty on each, and definitions, trust inputs
+   exist: the SQLite store writes on a new connection per call and
+   reads on others, so a `:memory:` database is empty on each, and definitions, trust inputs
    and blobs live as files beside it (the verifier's observation on
    kajero 9be6b52c). More secure for the stage verbs; declined as the
    rule because the maintainer's decision trusts the server's

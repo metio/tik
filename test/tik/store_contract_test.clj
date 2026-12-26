@@ -15,6 +15,7 @@
             [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.properties :as prop]
             [tik.canonical :as canonical]
+            [tik.event :as event]
             [tik.gen-events :as ge]
             [tik.reduce :as red]
             [tik.store.file :as fstore]
@@ -107,6 +108,106 @@
   (let [e (first (ge/ops->events [[:assert "seb" [:category] :technical 60]]))]
     (store/append! store e)
     [store e]))
+
+(defn- follow
+  "A view of the tokens of `store`, kept as a reader keeps it: called, it
+  asks what changed since its cursor and answers {:tokens :named}, every
+  token it holds and the tickets the answer named."
+  [store]
+  (let [view (atom {:cursor nil :tokens {}})]
+    (fn []
+      (let [{:keys [cursor whole? tokens]} (store/changes-since store (:cursor @view))
+            held (reduce-kv (fn [m t tok] (if tok (assoc m t tok) (dissoc m t)))
+                            (if whole? {} (:tokens @view))
+                            tokens)]
+        (reset! view {:cursor cursor :tokens held})
+        {:tokens held :named (set (keys tokens)) :whole? whole?}))))
+
+(defn- ticket-event
+  "A create event of ticket `t`, or an event of it that asserts `n`."
+  ([t]
+   (event/create-ticket {:ticket t :actor "seb" :title "t" :process :track
+                         :at (java.time.Instant/parse "2026-12-01T00:00:00Z")}))
+  ([t n parent]
+   (event/assert-fact {:ticket t :actor "seb" :path [:n] :value n :parents #{(:event/id parent)}
+                       :at (java.time.Instant/parse "2026-12-02T00:00:00Z")})))
+
+(deftest every-backend-names-a-changed-ticket-by-a-new-token
+  (doseq [{:keys [name store]} (backends)]
+    (testing name
+      (let [t (random-uuid)
+            e (ticket-event t)
+            e2 (ticket-event t 2 e)
+            sig (str (:event/id e) ".sig.aa")
+            changes (follow store)
+            token #(get (:tokens (changes)) (str t))
+            seen (atom [])
+            moved! (fn [what]
+                     (let [tok (token)]
+                       (is (string? tok) what)
+                       (is (= tok (store/change-token store t)) (str what ": the ticket's own read"))
+                       (is (not= tok (peek @seen)) (str what " gives another token"))
+                       (swap! seen conj tok)))
+            same! (fn [what]
+                    (is (= (peek @seen) (token) (store/change-token store t)) (str what " leaves the token")))]
+        (is (nil? (store/change-token store t)) "a ticket the store does not hold has no token")
+        (store/append! store e)
+        (moved! "an append")
+        (store/append! store e)
+        (same! "a repeated append")
+        (store/put-sidecar! store t sig (utf8 "s"))
+        (moved! "a sidecar")
+        (store/put-sidecar! store t sig (utf8 "s"))
+        (same! "a repeated sidecar")
+        (store/append! store (ticket-event (random-uuid)))
+        (same! "a write to another ticket")
+        (store/append! store e2)
+        (moved! "a second event")
+        (is (= [(:event/id e2)] (store/quarantine! store t [(:event/id e2)])))
+        (moved! "a quarantine")
+        (is (= 2 (count (:tokens (changes)))))))))
+
+(deftest the-tickets-a-backend-names-are-those-whose-inventory-changed
+  (doseq [{:keys [name store]} (backends)]
+    (testing name
+      (let [rnd (java.util.Random. 20261225)
+            tickets (vec (repeatedly 5 random-uuid))
+            held (atom {})
+            changes (follow store)
+            step! (fn []
+                    (let [t (nth tickets (.nextInt rnd 5))
+                          es (get @held t)]
+                      (case (if (empty? es) 0 (.nextInt rnd 5))
+                        (0 1) (let [e (if (empty? es) (ticket-event t) (ticket-event t (.nextInt rnd 1000000) (first es)))]
+                                (store/append! store e)
+                                (swap! held update t (fnil conj []) e))
+                        2 (store/append! store (nth es (.nextInt rnd (count es))))
+                        3 (store/put-sidecar! store t (str (:event/id (nth es (.nextInt rnd (count es)))) ".sig.aa")
+                                              (utf8 "s"))
+                        4 (let [e (peek es)]
+                            (store/quarantine! store t [(:event/id e)])
+                            (swap! held update t pop)))))]
+        (changes)
+        (dotimes [round 80]
+          (let [before (store/inventory store)
+                tokens (:tokens (changes))
+                ;; one step, so a ticket is touched exactly when its
+                ;; inventory changes
+                _ (step!)
+                after (store/inventory store)
+                changed (into #{} (filter #(not= (get before %) (get after %)))
+                              (into (set (keys before)) (keys after)))
+                {:keys [named whole?] :as answer} (changes)
+                moved (into #{} (filter #(not= (get tokens %) (get (:tokens answer) %)))
+                            (into (set (keys tokens)) (keys (:tokens answer))))]
+            (is (= (into #{} (filter #(seq (:events (get after %)))) (keys after))
+                   (set (keys (:tokens answer))))
+                (str "round " round ": a token for every ticket that holds an event"))
+            (if whole?
+              (is (= (into #{} (filter #(or (seq (:events (get before %))) (seq (:events (get after %))))) changed)
+                     moved)
+                  (str "round " round ": the tokens that moved"))
+              (is (= changed named) (str "round " round ": the tickets named")))))))))
 
 (deftest every-backend-refuses-a-sidecar-it-cannot-place
   (doseq [{:keys [name] :as b} (backends)]

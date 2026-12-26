@@ -42,7 +42,18 @@ commands keep the `.derived-cache.json` path they had.
      tick lies at least two seconds before the listing (git's
      racy-clean rule). A pack is rewritten under its own name, which
      leaves the directory's time alone, so a directory holding one is
-     always listed;
+     always listed. A store without event directories, the SQLite
+     store, names the event set by the ticket's change token
+     (`Changes` of the store protocol, ADR 0020):
+     `<generation>.<table id>.<number>`. The number is the one the
+     store's triggers gave the ticket at its latest change, the table
+     id names the filling of the table the number comes from, and the
+     generation is a random value the process draws when it opens a
+     database file, so a token of a file that was replaced under its
+     path, also by an older copy of itself, matches nothing. A pass
+     over the store asks one question, what changed since the cursor
+     of the pass before. Such a token holds within one process only,
+     and no record kept on disk may be keyed by it;
    - the *definition stamp*: the size and modification time of the
      archived definition the ticket pins. The archive is
      content-addressed, but a file edited in place keeps its name, and
@@ -223,8 +234,11 @@ decision follows it.
   events. What `status` and `explain` print beyond the board's fields
   (`:lens`) is part of the record, about 7 MB for a store of 3349
   tickets, and the trust inputs are held once per store.
-- The SQLite backend has no event directories; its token digests the
-  event ids read through the store, which saves the fold but not the
-  read.
+- The SQLite backend has no event directories. A warm request asks its
+  database one statement over the index of `ticket_heads_v1` and reads
+  no event. A read-only store, and a database the process may not
+  write and that holds no such table, answer from the inventory: two
+  statements over the ids and names, no event bytes, and every ticket
+  compared at every pass.
 - `.derived-cache.json` does not key on the actors or trust files. That
   is unchanged here, since one-shot listings derive no verdicts either.

@@ -17,7 +17,8 @@
 # overlap a pipeline's runs and report the one that times out. A store
 # served over the sync API is worked through a replica and in direct mode,
 # where every verb runs against a loopback server, leaves no file under
-# $XDG_STATE_HOME/tik, and exits 69 once the server is stopped. The remote systems are the
+# $XDG_STATE_HOME/tik, and exits 69 once the server is stopped. A store in
+# one SQLite database is written, served and migrated to files. The remote systems are the
 # loopback fakes in dev/native-smoke/fakes.clj (run with babashka), so
 # nothing real is contacted. native-image carries only what its build
 # reached, so a namespace, class or resource the build missed fails here
@@ -1116,6 +1117,70 @@ else
   fi
 fi
 kill "${rs_pid}" 2>/dev/null || true
+
+# ------------------------------------------------------------- SQLite store
+
+# A store in one tik.db: the binary creates it, a server answers from the
+# connections it keeps and shows a write another process made at the next
+# read, and the migration to files keeps every event and signature.
+# babashka has no SQLite driver, so the section is skipped for a tik that
+# is a script; a binary without the driver fails it.
+ss="${work}/sqlite-store"
+mkdir -p "${ss}"
+as_sqlite() { TIK_ROOT="${ss}" as_smoke "$@"; }
+if [ "$(head -c 2 "${bin}")" = "#!" ]; then
+  echo "skip sqlite: ${bin} is a script, not a native binary"
+elif (cd "${ss}" && env -u TIK_ROOT "${bin}" init --sqlite) > "${work}/ss-init.out" 2>&1 \
+   && [ -f "${ss}/tik.db" ]; then
+  ok "sqlite: init --sqlite creates tik.db"
+  cline smoke "${work}/smoke_ckey" > "${ss}/actors"
+  echo '{:pin :any}' > "${ss}/definitions.edn"
+  ss_id=$(as_sqlite new track --title "sqlite" --no-repo --edn 2>"${work}/ss-new.err" \
+    | sed -n 's/.*:id "\{0,1\}\([0-9a-f-]\{36\}\).*/\1/p' | head -n 1)
+  ss_port=$(free_port)
+  ss_url="http://127.0.0.1:${ss_port}"
+  mkdir -p "${work}/ss-config/tik"
+  echo "{:stores {:sq {:url \"${ss_url}\" :mode :direct :org \"smoke\" :actor \"smoke\" :key \"${work}/smoke_ckey\"}}}" \
+    > "${work}/ss-config/tik/stores.edn"
+  # ss_served <verb…>: the verb answered by the server on the SQLite store
+  ss_served() {
+    (cd "${work}/ss-config" && env -u TIK_ROOT -u TIK_KEY -u TIK_ACTOR XDG_CONFIG_HOME="${work}/ss-config" \
+       TIK_STORE=sq "${bin}" "$@" < /dev/null)
+  }
+  if [ -z "${ss_id}" ] || ! as_sqlite set "${ss_id}" note=second > "${work}/ss-set.out" 2>&1; then
+    fail "sqlite: two writes" "${work}/ss-new.err" "${work}/ss-set.out"
+  else
+    TIK_ROOT="${ss}" "${server}" serve --host 127.0.0.1 --port "${ss_port}" --mcp-origin "${ss_url}" \
+      --surfaces sync > "${work}/ss-serve.out" 2>&1 &
+    ss_pid=$!
+    pids="${pids} ${ss_pid}"
+    if ! wait_on "${ss_pid}" 30 sh -c "curl -s -o /dev/null -w '%{http_code}' '${ss_url}/v1/heads' | grep -q 401"; then
+      fail "sqlite: the server did not come up" "${work}/ss-serve.out"
+    elif ss_served status "${ss_id}" > "${work}/ss-before.out" 2>&1 \
+         && grep -q 'second' "${work}/ss-before.out" \
+         && as_sqlite set "${ss_id}" note=third > "${work}/ss-third.out" 2>&1 \
+         && ss_served status "${ss_id}" > "${work}/ss-after.out" 2>&1 \
+         && grep -q 'third' "${work}/ss-after.out"; then
+      ok "sqlite: a server shows a write of another process at the next status"
+    else
+      fail "sqlite: status over a SQLite store" "${work}/ss-before.out" "${work}/ss-third.out" \
+        "${work}/ss-after.out" "${work}/ss-serve.out"
+    fi
+    kill "${ss_pid}" 2>/dev/null || true
+    wait "${ss_pid}" 2>/dev/null || true
+    if as_sqlite store migrate --to file > "${work}/ss-migrate.out" 2>&1 \
+       && [ ! -e "${ss}/tik.db" ] \
+       && [ "$(find "${ss}/tickets/${ss_id}/events" -name 'sha256-*.edn' | wc -l | tr -d ' ')" -eq 3 ] \
+       && as_sqlite verify "${ss_id}" > "${work}/ss-verify.out" 2>&1 \
+       && grep -q "signed by smoke" "${work}/ss-verify.out"; then
+      ok "sqlite: migrated to files with every event, and verified"
+    else
+      fail "sqlite: migration to files" "${work}/ss-migrate.out" "${work}/ss-verify.out"
+    fi
+  fi
+else
+  fail "sqlite: init --sqlite" "${work}/ss-init.out"
+fi
 
 # ------------------------------------------------------------- direct mode
 
