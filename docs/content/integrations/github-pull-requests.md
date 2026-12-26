@@ -160,8 +160,18 @@ deliveries and nothing else. Run the sweep from a timer or a `tik-server backend
   that is not JSON or exceeds 1 MiB, an answer without the repository)
   is reported, its tickets are not probed, and the sweep exits 1. A 304
   is a failure too: the query is a POST and carries no validator.
+- A repository GitHub cannot resolve is reported as `unreadable`, with the
+  number of watched tickets that wait on it, and skipped without failing
+  the sweep. GitHub gives the same answer for a repository the token cannot
+  see and for one that does not exist. The line repeats on every sweep until
+  the token gains access or the tickets settle; their cursor entries are kept.
+- When every repository a sweep reads is unreadable, the sweep exits 1: the
+  token has probably lost its access.
 - A failing probe is reported and the sweep exits 1. Its cursor entry is
-  left as it was, so the next sweep runs it again.
+  left as it was, so the next sweep runs it again. The report is one line,
+  `exited <n> — <cause>`: the last three non-empty lines the probe wrote to
+  stderr, joined with ` | ` and cut to 400 characters. SLF4J's reports about
+  its own setup are left out.
 - A pull request GitHub cannot resolve (a wrong number, or one the token
   cannot see) is reported as `unresolved` without failing the sweep.
 - Past `:max-probes` or the `:budget`, the remaining tickets are deferred

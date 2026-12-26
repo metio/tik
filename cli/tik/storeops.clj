@@ -157,11 +157,49 @@
   rather than cut, because a cut line would sign a truncated value."
   (* 1024 1024))
 
+(def ^:private stderr-noise
+  "Lines a script's stderr carries that never name why it failed: SLF4J's
+  reports about its own setup (`SLF4J: …` in 1.x, `SLF4J(W): …` in 2.x),
+  which the native tik prints whenever Jetty's slf4j-api finds no provider."
+  #"^SLF4J(\([A-Z]\))?:")
+
+(def ^:private stderr-lines
+  "How many of its last stderr lines a script failure is reported by: the
+  message, and room for the context printed just before it."
+  3)
+
+(def ^:private stderr-max-chars
+  "The most characters of stderr a script failure is reported by, so the
+  report stays one readable log line."
+  400)
+
+(defn stderr-cause
+  "The part of a script's stderr `err` that names why it failed, on one
+  line: its last three non-empty lines that are not `stderr-noise`, joined
+  with \" | \", control characters replaced by spaces, and at most 400
+  characters, cut from the front with a leading … so the last line, which
+  usually holds the cause, survives. nil when nothing is left."
+  [err]
+  (let [cause (->> (str/split (str err) #"\r?\n|\r")
+                   (map #(str/trim (str/replace % #"\p{Cntrl}" " ")))
+                   (remove #(or (str/blank? %) (re-find stderr-noise %)))
+                   (take-last stderr-lines)
+                   (str/join " | "))
+        n (count cause)
+        most (long stderr-max-chars)]
+    (cond
+      (zero? n) nil
+      (> n most) (str "…" (subs cause (- n (dec most))))
+      :else cause)))
+
 (defn- script-problem
   "Why the briko.process result `r` of a script answered nothing usable,
-  or nil when it exited 0 with all its output."
+  or nil when it exited 0 with all its output. One line: a failure is
+  named by the stderr-cause of what the script printed."
   [r]
-  (let [err (not-empty (str/trim (str (:err r))))]
+  ;; The runs keep the end of a stderr past its capture limit
+  ;; (:err-keep :tail), since a script names its cause last.
+  (let [err (stderr-cause (:err r))]
     (cond
       (:timed-out? r) (str "ran longer than " (quot (long script-timeout-ms) 1000)
                            " s and was stopped")
@@ -180,6 +218,7 @@
   (let [r (proc/run ["sh" "-c" command] {:dir (str holder)
                                           :timeout-ms script-timeout-ms
                                           :max-out-bytes population-max-bytes
+                                          :err-keep :tail
                                           :runner runner})]
     (when-let [problem (script-problem r)]
       (die (str "population " (name pop-name) ": command " problem)))
@@ -278,6 +317,7 @@
                               repo (assoc "TIK_REPO" repo)))
                            {:dir (str (if repo (io/file holder repo) holder))
                             :timeout-ms script-timeout-ms
+                            :err-keep :tail
                             :runner runner}))]
     (cond
       (:timed-out? r) {:error (str "scope " (script-problem r))}
@@ -779,6 +819,7 @@
                                {:dir (str (or dir holder))
                                 :timeout-ms script-timeout-ms
                                 :max-out-bytes probe-max-bytes
+                                :err-keep :tail
                                 :runner runner}))
             base (assoc base :collisions collisions)]
         (if-let [problem (script-problem r)]

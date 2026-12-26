@@ -112,7 +112,25 @@
                                                 :errors [{:type "NOT_FOUND" :path ["repository"]
                                                           :message "Could not resolve to a Repository with the name 'metio/x'."}]})))
   (is (thrown? clojure.lang.ExceptionInfo (pulls/read-answer [1] {:errors [{:message "Bad credentials"}]})))
-  (is (thrown? clojure.lang.ExceptionInfo (pulls/read-answer [1] {}))))
+  (is (thrown? clojure.lang.ExceptionInfo (pulls/read-answer [1] {})))
+  (testing "only GitHub's own NOT_FOUND on the repository makes it unreadable"
+    (let [reason (fn [body]
+                   (try (pulls/read-answer [1] body)
+                        (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))
+          not-found {:type "NOT_FOUND" :path ["repository"] :message "Could not resolve"}
+          gone {:repository nil}]
+      (is (= :pulls/unreadable (reason {:data gone :errors [not-found]})))
+      (is (= :pulls/unreadable (reason {:data gone :errors [{:type "OTHER"} not-found]})))
+      (doseq [[why body]
+              [["no errors" {:data gone}]
+               ["no data" {:errors [not-found]}]
+               ["null data" {:data nil :errors [not-found]}]
+               ["data without the repository key" {:data {} :errors [not-found]}]
+               ["another type" {:data gone :errors [(assoc not-found :type "FORBIDDEN")]}]
+               ["a path below the repository"
+                {:data gone :errors [(assoc not-found :path ["repository" "pr1"])]}]
+               ["a repository that is not a map" {:data {:repository "x"} :errors [not-found]}]]]
+        (is (= :pulls/no-repository (reason body)) why)))))
 
 (deftest a_garbled_pull_request_is_unresolved_never_unchanged
   (doseq [[why node] [["a short head" (assoc open-pr :headRefOid "be69e8b")]

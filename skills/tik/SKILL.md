@@ -498,7 +498,9 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   `:min-interval` (PT1M, the floor). Bounds: `:max-tickets` 200,
   `:max-probes` 20, `:batch` 50, `:budget` PT5M, answers over 1 MiB
   refused. A failed query or probe exits 1 and is retried next sweep; an
-  unresolvable pull request is reported as `unresolved`. To wait for a pull
+  unresolvable pull request is reported as `unresolved`. A repository GitHub
+  cannot resolve is reported as `unreadable` and skipped without failing the
+  sweep; a sweep whose every repository is unreadable exits 1. To wait for a pull
   request, run `tik-server notify watch --where 'fact:pr.url'` under Monitor and
   re-derive with `tik status <id>` on each hint instead of looping on `gh`;
   add `--facts merge.queue,merge.commit` to wake also on a fact that moves

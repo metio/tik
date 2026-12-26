@@ -86,13 +86,23 @@
    :body (json/write-string {:data {:repository (into {} (for [x nodes]
                                                            [(keyword (str "pr" (:number x))) x]))}})})
 
+(defn- request-variables
+  "The GraphQL variables of the request `req`."
+  [req]
+  (let [b (:body req)]
+    (:variables (json/parse-string (if (bytes? b) (String. ^bytes b "UTF-8") (str b))
+                                   {:keys :keyword}))))
+
 (defn- harness
   "A sweep environment over the store at `root`: GitHub answers with
-  @(:github h) and the probe with @(:probe h)."
+  @(:github h), or with what it returns for the request's variables when
+  it is a function, and the probe with @(:probe h)."
   [root]
   (let [github (atom (answer))
         probe-out (atom {:out ""})
-        transport (hfake/transport [[[:post gh/graphql-url] (fn [_] @github)]])
+        transport (hfake/transport [[[:post gh/graphql-url] (fn [req]
+                                                              (let [g @github]
+                                                                (if (fn? g) (g (request-variables req)) g)))]])
         runner (pfake/runner [[#(= "sh" (first %)) (fn [_ _] @probe-out)]])
         clock (atom (Instant/parse "2026-12-01T12:00:00Z"))]
     {:github github :probe probe-out :transport transport :runner runner :clock clock
@@ -305,6 +315,70 @@
     (is (= {:probed 1} (:tally (sweep! root env))) "the cursor did not advance past the failure")
     (is (= 2 (probes-run env)))))
 
+(deftest a_failed_probe_is_reported_by_the_lines_that_name_its_cause
+  (let [{:keys [root env]} (watched-pr-7)]
+    (reset! (:probe env)
+            {:exit 1
+             :err (str "SLF4J(W): No SLF4J providers were found.\n"
+                       "SLF4J(W): Defaulting to no-operation (NOP) logger implementation\n"
+                       "SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.\n"
+                       "feature.sh: no token for the metio notebook in pasejo\n")})
+    (let [{:keys [tally out]} (sweep! root env)
+          reported (filter #(str/includes? % "error probe of") (str/split-lines out))]
+      (is (= {:error 1} tally))
+      (is (= 1 (count reported)) out)
+      (is (str/ends-with? (str (first reported))
+                          "exited 1 — feature.sh: no token for the metio notebook in pasejo"))
+      (is (not (str/includes? out "SLF4J")) out))))
+
+(defn- not-found-answer
+  "What GitHub answers for the repository `full-name` when the token cannot see it."
+  [full-name]
+  {:status 200
+   :body (json/write-string
+          {:data {:repository nil}
+           :errors [{:type "NOT_FOUND" :path ["repository"]
+                     :message (str "Could not resolve to a Repository with the name '" full-name "'.")}]})})
+
+(deftest a_repository_the_token_cannot_resolve_is_skipped_as_unreadable
+  (let [root (store!)
+        _ (mint! root "repo=widget" "pr.url=\"https://github.com/metio/widget/pull/7\"")
+        secret (mint! root "repo=widget" "pr.url=\"https://github.com/metio/secret/pull/1\"")
+        env (harness root)
+        line (fn [n]
+               (str "unreadable https://github.com/metio/secret: GitHub cannot resolve the repository:"
+                    " Could not resolve to a Repository with the name 'metio/secret'.; " n
+                    " watched ticket(s) wait on it"))
+        lines (fn [out] (filter #(str/starts-with? % "unreadable") (str/split-lines out)))
+        entry #(get-in (bp/read-cursor (:cursor env)) [:tickets secret])
+        widget (answer (node {:n 7 :head head-a}))]
+    (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\n"})
+    (reset! (:github env) #(if (= "secret" (:name %)) (answer (node {:n 1 :head head-a})) widget))
+    (is (= {:probed 2} (:tally (sweep! root env))) "both repositories are readable")
+    (let [seen (entry)
+          late (mint! root "repo=widget" "pr.url=\"https://github.com/metio/secret/pull/2\"")]
+      (is (some? seen))
+      (reset! (:github env) #(if (= "secret" (:name %)) (not-found-answer "metio/secret") widget))
+      (testing "the readable repository is still served, and nothing is an error"
+        (let [{:keys [tally out]} (sweep! root env)]
+          (is (= {:unchanged 1 :unreadable 1} tally) out)
+          (is (= [(line 2)] (lines out)))))
+      (testing "a repository read in several batches gets one line"
+        (let [{:keys [tally out]} (sweep! root env :batch 1)]
+          (is (= {:unchanged 1 :unreadable 1} tally) out)
+          (is (= [(line 2)] (lines out)))))
+      (is (= 2 (probes-run env)) "no probe ran for the unreadable repository")
+      (is (= seen (entry)) "the cursor entry stays")
+      (is (not (contains? (:tickets (bp/read-cursor (:cursor env))) late))))))
+
+(deftest a_sweep_whose_every_repository_is_unreadable_is_an_error
+  (let [{:keys [root env]} (watched-pr-7)]
+    (reset! (:github env) (not-found-answer "metio/widget"))
+    (let [{:keys [tally out]} (sweep! root env)]
+      (is (= {:unreadable 1 :error 1} tally))
+      (is (re-find #"resolved none of the 1 watched repositories" out) out)
+      (is (zero? (probes-run env))))))
+
 (deftest refused_or_odd_answers_fail_the_repository_and_probe_nothing
   (doseq [[why response pattern]
           [["403 without a rate limit" {:status 403 :body "{\"message\":\"Resource not accessible by integration\"}"}
@@ -314,7 +388,15 @@
             #"more than 1048576 bytes"]
            ["a body that is not JSON" {:status 200 :body "<html>"} #"non-JSON"]
            ["no repository in the answer" {:status 200 :body "{\"data\":{\"repository\":null}}"}
-            #"without the repository"]]]
+            #"without the repository"]
+           ["errors without data"
+            {:status 200 :body "{\"errors\":[{\"type\":\"NOT_FOUND\",\"path\":[\"repository\"]}]}"}
+            #"without the repository"]
+           ["FORBIDDEN on the repository"
+            {:status 200 :body (json/write-string {:data {:repository nil}
+                                                   :errors [{:type "FORBIDDEN" :path ["repository"]
+                                                             :message "Resource not accessible"}]})}
+            #"without the repository: Resource not accessible"]]]
     (let [root (store!)
           _ (mint! root "repo=widget" "pr.url=\"https://github.com/metio/widget/pull/7\"")
           env (harness root)]

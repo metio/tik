@@ -141,6 +141,16 @@ whoever waits. Agents and
    resolve counts as `unresolved` without failing the sweep, because one
    ticket's wrong URL must not mask every other failure; its own probe
    fails on the same URL.
+   Amended on 2026-12-25 under ticket 6ffd6986 of the metio store: a
+   repository GitHub answers with `NOT_FOUND` on the path `repository`
+   counts as `unreadable` without failing the sweep. GitHub answers a
+   private repository the token cannot see like one that does not exist,
+   and one such repository made every sweep exit 1. Its tickets are not
+   probed and their cursor entries stay. Any other answer without the
+   repository stays an error, and so does a sweep whose every repository
+   is unreadable, because a token that sees nothing must not look like a
+   quiet sweep. A failed probe is reported on one line by the last lines
+   of its stderr, without SLF4J's setup reports.
 
 ## Consequences
 
