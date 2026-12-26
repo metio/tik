@@ -10,7 +10,6 @@
             [tik.cli-core :as core]
             [tik.desktop :as d]
             [tik.desktop-notifier :as dn]
-            [tik.review :as review]
             [tik.waiting :as waiting]))
 
 (def ^:private waiting
@@ -18,12 +17,14 @@
    :tickets [{:id "018f2f6e-7c1a-7000-8000-000000000001" :title "first <b>change</b>"
               :process "change" :stage :reviewed :heads #{"sha256-2" "sha256-1"}}]})
 
-(def ^:private items (d/items waiting review/pin))
+(def ^:private items (d/items waiting waiting/pin))
 
 ;; ------------------------------------------------------------ items and pins
 
 (deftest every_item_is_pinned_to_what_it_is_now
-  (is (= ["018f2f6e-7c1a-7000-8000-000000000001@sha256-1+sha256-2" "change@sha256-aaaa"]
+  (is (= [(str "018f2f6e-7c1a-7000-8000-000000000001@sha256-1+sha256-2+plan-"
+               (waiting/plan-digest (first (:tickets waiting))))
+          "change@sha256-aaaa"]
          (mapv :pin items)))
   (is (every? d/valid-pin? (map :pin items))))
 
@@ -43,6 +44,24 @@
                          :heads #{"sha256-1" "sha256-2" "sha256-3"}}))))
     (testing "a ticket pin needs the full id"
       (is (not (wanted? {:process "change" :id "018f2f6e" :heads #{"sha256-1" "sha256-2"}}))))))
+
+(deftest a_pin_with_a_plan_matches_only_that_plan
+  (let [[row] (:tickets waiting)
+        item {:process "change" :id (:id row) :heads (:heads row)}
+        planned (assoc item :plan (waiting/plan-digest row))
+        other (assoc item :plan (waiting/plan-digest (assoc row :stage :merged)))
+        wanted? (waiting/wanted-fn [(waiting/pin row)])
+        bare (str (:id row) "@sha256-1+sha256-2")]
+    (is (wanted? item) "by its heads until its plan is known")
+    (is (wanted? planned))
+    (is (not (wanted? other)))
+    (is (not (wanted? (assoc planned :heads #{"sha256-3"}))))
+    (testing "a pin without a plan matches whatever the plan"
+      (is ((waiting/wanted-fn [bare]) other)))
+    (is (= bare (waiting/planless-pin ["change" "change@sha256-aaaa" (waiting/pin row) bare])))
+    (is (nil? (waiting/planless-pin ["change" "change@sha256-aaaa" (waiting/pin row) "018f2f6e"])))
+    (is (= [] (waiting/unmatched-pins [bare (waiting/pin row)] [(assoc row :pin (waiting/pin row))])))
+    (is (= [(waiting/pin row)] (waiting/unmatched-pins [bare (waiting/pin row)] [])))))
 
 (deftest a_pin_that_could_read_as_an_option_is_refused
   (is (not (d/valid-pin? "--yes@x")))

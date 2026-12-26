@@ -43,6 +43,9 @@
                                   fact paths it passes values for, filters
                                   its positional filters, both EDN vectors
     GET  v1/actions/<id>          tik agent actions <id> --actor <the proven actor>
+    POST v1/review                the whole list of tik review for the proven
+                                  actor (tik.waiting/wire-form), given the
+                                  values it passes and its filters
 
   explain takes any actor the store's actors file registers, so a
   reader sees another role's frontier without that role's key; it reads
@@ -598,6 +601,31 @@
       (refusal 400 "read/malformed"
                "next?waiting=self takes paths, an EDN vector of keyword vectors, and filters, an EDN vector of strings"))))
 
+(defn- review-list
+  "POST review {\"given\" [[key text] …] \"filters\" [text …]}: what waits
+  on `actor` alone (tik.waiting/listing) once the values of `given` are
+  passed, in its wire form, with a receipt per listed ticket. It signs
+  and stores nothing."
+  [s actor msg]
+  (let [given (get msg "given")
+        filters (get msg "filters")]
+    (if (and (vector? given) (every? #(and (strings? %) (= 2 (count %))) given) (strings? filters))
+      (let [listed (atom nil)
+            t (core/now)]
+        (try
+          (derived s
+                   (fn [_]
+                     (reset! listed (waiting/listing (:rows (dc/warm-records s t)) s t actor given filters
+                                                     (dc/definition-standing (waiting/wanted-fn filters))))
+                     (print (canonical/emit (waiting/wire-form actor @listed))))
+                   {}
+                   (fn [_] (mapv (fn [{:keys [id heads definition]}] (receipt id heads definition))
+                                 (:tickets @listed))))
+          (catch clojure.lang.ExceptionInfo e
+            (refusal 400 "read/refused" (ex-message e)))))
+      (refusal 400 "read/malformed"
+               "review takes {\"given\" [[key text] …] \"filters\" [text …]}"))))
+
 (defn- derived-read
   "The derived read `path` names for `actor`, or nil when it names none."
   [s actor path request]
@@ -647,7 +675,7 @@
       (let [[_ t h] (re-matches #"blob/([^/]+)/([^/]+)" path)]
         (blob s request-method t h request actor l))
 
-      (or (and (= :post request-method) (#{"want" "submit" "prepare"} path))
+      (or (and (= :post request-method) (#{"want" "submit" "prepare" "review"} path))
           (and (= :put request-method) (re-matches #"definitions/[^/]+" path)))
       (let [bs (read-body request)]
         (if (nil? bs)
@@ -658,6 +686,7 @@
                   (or (= ::malformed msg) (not (map? msg))) (refusal 400 "sync/malformed")
                   (= path "want") (want s msg)
                   (= path "prepare") (prepare-intent s actor msg)
+                  (= path "review") (review-list s actor msg)
                   (= :put request-method) (put-definition s (subs path (count "definitions/")) msg)
                   :else (submit s actor msg l))))))
 

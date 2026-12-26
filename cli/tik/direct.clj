@@ -22,8 +22,9 @@
     way, run the local verb over them in that private store and submit
     the events and sidecars it wrote, which the server's admission gate
     judges as it judges a prepared event (`review --batch` is refused);
-    `review` fetches only the tickets the server names as possibly
-    waiting on the caller alone.
+    `review` prints the list the server draws, in one request, and
+    fetches only the tickets it is about to sign, which it plans again
+    and signs only when each plan is the one it printed.
 
   The client keeps no events, sidecars, definitions, outbox or cache. A
   verb that cannot reach the server, cannot authenticate, or is answered
@@ -57,6 +58,7 @@
             [tik.storeops :as storeops]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
+            [tik.waiting :as waiting]
             [tik.witness-mark :as witness-mark])
   (:import (java.net URLEncoder)
            (java.time Instant)))
@@ -768,17 +770,64 @@
 
       :else (unavailable! c "it answered next?waiting=self with neither the waiting tickets nor an inbox"))))
 
+(defn- served-review
+  "The list of a review that passes the [key text] pairs `given` and the
+  `filters`, drawn by the server in one request (POST review), as
+  tik.waiting/rows-of reads it, without any row the filters do not
+  select; nil when the server has no such route or answers in a format
+  this client does not know."
+  [c given filters]
+  (let [[status _ :as r] (request c :post "review" {"given" (mapv vec given) "filters" (vec filters)})]
+    (when-not (= 404 status)
+      (let [text (get (answer! c "review" r) "edn")
+            data (try (canonical/parse text) (catch clojure.lang.ExceptionInfo _ nil))
+            format (when (map? data) (:format data))]
+        (when (or (not (int? format)) (= waiting/format-version format))
+          (or (when (int? format) (some-> (waiting/rows-of data) (waiting/selected filters)))
+              (unavailable! c "it answered review with a malformed list")))))))
+
+(defn- ready-as-named
+  "tik.review/*blocked-by* for a private store that holds the tickets
+  `ids` and none of their upstreams: the server judged those ready."
+  [ids]
+  (let [named (set ids)]
+    (fn [_ _ id _] (when-not (named id) [{:target (str id) :tid nil}]))))
+
+(defn- review-fetched
+  "`tik review` against a server that does not draw the list: the tickets
+  it names as candidates are fetched and checked first, and the list is
+  drawn from them here."
+  [c {:keys [pos] :as parsed}]
+  (let [{:keys [ids judged?]} (review-candidates c pos)]
+    (binding [review/*blocked-by* (if judged? (ready-as-named ids) review/*blocked-by*)]
+      (run-locally! c ids parsed review/cmd-review))))
+
+(defn- sign-reviewed!
+  "Sign the rows `shown` of the server's list: their tickets are fetched
+  and checked, and tik.review/sign-shown! signs only what it derives from
+  them exactly as shown."
+  [c parsed shown]
+  (let [ids (mapv :id (:tickets shown))]
+    (binding [*out* *err*]
+      (println (str "checking " (count ids) " ticket(s) against the list before signing")))
+    (binding [review/*blocked-by* (ready-as-named ids)]
+      (run-locally! c ids parsed
+                    (fn [{:keys [opts]}] (review/sign-shown! (core/the-store) (core/now) shown opts))))))
+
 (defn- review-verb [c {:keys [pos opts] :as parsed}]
   (when (:batch opts)
     (fail! 1 "tik review --batch signs a delegation on the identity registry; it is not served in direct mode"))
-  (let [{:keys [ids judged?]} (review-candidates c pos)
-        named (set ids)]
-    (binding [review/*blocked-by* (if judged?
-                                    ;; no upstream lies in the private store;
-                                    ;; the server named only ready tickets
-                                    (fn [_ _ id _] (when-not (named id) [{:target (str id) :tid nil}]))
-                                    review/*blocked-by*)]
-      (run-locally! c ids parsed review/cmd-review))))
+  (let [filters (review/filters pos)]
+    (if-let [listed (served-review c (review/given-pairs pos) filters)]
+      (do
+        ;; the list a bare pin was read from may have shown other values,
+        ;; and without a prompt nobody sees the ones of this run
+        (when-let [p (when (and (:yes opts) (not (:list opts))) (waiting/planless-pin filters))]
+          (fail! 1 "the pin " p " names no plan; take :pin from tik review --list --format json"))
+        (review/review! (update parsed :opts assoc :actor (:actor c) :key (:signing-key c))
+                        (constantly listed)
+                        #(sign-reviewed! c parsed %)))
+      (review-fetched c parsed))))
 
 (defn- sign-verb [c {:keys [pos] :as parsed}]
   (let [t (ticket-id c (or (first pos) (fail! 1 "usage: tik sign <id>")))]

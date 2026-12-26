@@ -369,8 +369,11 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   a listed ticket changed after the list was drawn. A process name selects
   its definition and every waiting ticket of it; a pin selects exactly one
   item while it is unchanged: `<process>@<hash>` a definition alone,
-  `<ticket-id>@<heads>` (the full id, heads sorted and joined by `+`) one
-  ticket.
+  `<ticket-id>@<heads>+plan-<digest>` one ticket while the same facts
+  would be signed (without the `+plan-` part, while its heads, sorted and
+  joined by `+`, stay the same). Take pins from `:pin` of each row in
+  `--list --format json` instead of building them; one whose plan
+  changed is named on stderr and selects nothing.
 
 ### Bringing the outside world in — the bridges
 
@@ -696,8 +699,12 @@ which admits exactly the actions its actor may take on a ticket right now.
   way, with its executable bit, so `"$(dirname "$0")/lib/<helper>"`
   resolves, while nothing else below `probes/`, such as `probes/tests/`,
   is served, and an answer naming a file outside that rule is refused;
-  `review` fetches only the tickets the server says may wait on you, and
-  `review --batch` is refused). A
+  `review` prints the list the server draws in one request, sending it
+  the `k=v` you pass, and fetches only what it is about to sign, which it
+  plans again and signs only when every plan is the one listed, so
+  exit 1 with `signed nothing: … is not what the list showed` means
+  the server's list was false or a ticket moved; `--yes` refuses a ticket
+  pin without its `+plan-` part, and `review --batch` is refused). A
   command that cannot reach the server or authenticate exits 69 and
   names the server; a refusal exits 3 with its reason. Nothing is
   queued, so after a 69 run the command again once the server is back,
@@ -723,7 +730,10 @@ which admits exactly the actions its actor may take on a ticket right now.
   names instead, as `{:waiting :self :tickets [{:id :heads}]}`, the
   tickets that may wait on you alone once you pass values for those fact
   paths: a superset of what `tik review` lists, since neither the values
-  nor the dry run are judged. Each answers `{"edn" … "receipts"
+  nor the dry run are judged. `POST review` with
+  `{"given" [["ok" "true"]] "filters" ["ID"]}` answers the list itself:
+  `{:format 1 :actor :definitions :unlinted :tickets}`, each ticket with
+  the stage, facts, heads and definition you would sign. Each answers `{"edn" … "receipts"
   … "trust" …}`: `edn` is exactly what `tik status <id> --edn`, `tik
   explain --edn`, `tik log --edn`, `tik ls --edn` or `tik next --edn`
   print against the server's store, and each receipt names the

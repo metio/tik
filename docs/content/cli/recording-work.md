@@ -107,8 +107,26 @@ asks only for your signatures and the facts you pass. A branch that needs
 a fact nobody recorded, or a passed value other than the one it expects,
 keeps the ticket back unless another branch is complete.
 
-Arguments without `=` narrow the batch to a process name or a ticket id
-prefix. Publishing a definition needs a key, given with `--key` or
+Arguments without `=` narrow the batch to a process name, a ticket id
+prefix or a pin. `--list --format json` gives every row a `pin` that
+names it exactly as shown: `<process>@<hash>` for a definition,
+`<id>@<heads>+plan-<digest>` for a ticket, where the digest covers the
+stage and every value the row lists. Passed to a later run, a pin selects
+its item only while the same facts would still be signed; otherwise
+`tik review` says so on stderr and signs nothing for it:
+
+```sh
+pin=$(tik review review.verdict=approved --list --format json | jq -r '.tickets[0].pin')
+tik review review.verdict=approved --yes "$pin"
+```
+
+Against a server in direct mode the server draws the list, and after your
+yes the client fetches the listed tickets, checks their signatures and
+plans them again. It signs only when every plan is the one you were
+shown. There, `--yes` refuses a ticket pin without the plan part, and the
+values you pass reach the server when the list is drawn.
+
+Publishing a definition needs a key, given with `--key` or
 `TIK_KEY`.
 
 A list of forty tickets is forty signatures. `--batch` signs the

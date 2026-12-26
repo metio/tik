@@ -6,6 +6,7 @@
   of the store on this host, and exits 69 when the server cannot be
   reached."
   (:require [briko.http.fake :as fake]
+            [briko.json :as json]
             [briko.paths :as paths]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -19,13 +20,16 @@
             [tik.direct :as direct]
             [tik.harness :as h]
             [tik.process :as process]
+            [tik.remote :as remote]
+            [tik.review :as review]
             [tik.serve :as serve]
             [tik.store-registry :as registry]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
             [tik.sync-server :as sync-server]
             [tik.sync-wire :as wire]
-            [tik.verify :as verify])
+            [tik.verify :as verify]
+            [tik.waiting :as waiting])
   (:import (java.io ByteArrayInputStream InputStream)
            (java.net URI)
            (java.nio.file Files LinkOption)
@@ -728,8 +732,9 @@
   "`host` of `srv` for alice whose transport records every hop as
   {:path :query :body} in :hops and lets `answer` replace the server's
   answer: (answer path) is a hop answer, or nil to ask the server, which
-  sees the request as `rewrite` leaves it."
-  [srv answer & [rewrite]]
+  sees the request as `rewrite` leaves it, and whose hop answer reaches
+  the client as (altered path answer) leaves it."
+  [srv answer & [rewrite altered]]
   (let [hops (atom [])
         transport (fake/transport
                    [[(constantly true)
@@ -738,7 +743,8 @@
                          (swap! hops conj {:path (str/replace uri #"^/s/t/v1/" "") :query query-string
                                            :body (when body (wire/decode body))})
                          (or (answer (str/replace uri #"^/s/t/v1/" ""))
-                             (hop-answer ((:router srv) ((or rewrite identity) r))))))]])
+                             (cond->> (hop-answer ((:router srv) ((or rewrite identity) r)))
+                               altered (altered (str/replace uri #"^/s/t/v1/" ""))))))]])
         run cli/run-argv
         {:keys [tik]} (host srv "alice")]
     {:hops hops
@@ -823,11 +829,29 @@
    :process/stages [{:stage/id :opened :guards []}
                     {:stage/id :told :after [:opened] :stage/sticky? true :guards [[:fact [:other]]]}]})
 
-(defn- on-server!
-  "tik `argv` run against the store of `srv` where it lies, as alice."
+(def ^:private typed-process
+  "A ticket whose next stage needs a passed map and a passed instant."
+  {:process/id :typed :process/version 1 :process/guard-vocab 1 :lint {:runbooks :off}
+   :process/facts {[:shape] :any [:since] :any}
+   :process/stages [{:stage/id :opened :guards []}
+                    {:stage/id :shaped :after [:opened] :stage/sticky? true :guards [[:fact [:shape]] [:fact [:since]]]}]})
+
+(def ^:private broken-process
+  "A definition that does not lint."
+  {:process/id :broken :process/version 1 :process/guard-vocab 1 :lint {:runbooks :off}
+   :process/stages [{:stage/id :opened :after [:nowhere] :guards []}]})
+
+(defn- beside
+  "What tik `argv` does run against the store of `srv` where it lies, as
+  alice: {:exit :out :err}."
   [srv & argv]
-  (let [r (binding [core/*root* (:root srv)]
-            (cli/run-argv (into (mapv str argv) ["--actor" "alice" "--key" (get-in srv [:keys "alice"])])))]
+  (binding [core/*root* (:root srv)]
+    (cli/run-argv (into (mapv str argv) ["--actor" "alice" "--key" (get-in srv [:keys "alice"])]))))
+
+(defn- on-server!
+  "The output of `beside`, which has to succeed."
+  [srv & argv]
+  (let [r (apply beside srv argv)]
     (is (zero? (:exit r)) (str argv (:out r) (:err r)))
     (:out r)))
 
@@ -835,12 +859,14 @@
   "`server` with a registry and one ticket per case: :ready, :after-done
   (its upstream :done settled, named by prefix), :after-open (its upstream
   :ready is not settled), :dangling (its upstream names nothing), :stuck,
-  which alice's inbox unlocks and no review plans, and :recorded, whose
-  [:ok] bob asserted and alice has to sign."
+  which alice's inbox unlocks and no review plans, :recorded, whose
+  [:ok] bob asserted and alice has to sign, and :typed, which misses two
+  values. alice has published the definition of :typed and no other, and
+  one definition does not lint."
   []
   (let [srv (server)
         registry (registry-ticket! srv)]
-    (doseq [p [depends-process stuck-process]]
+    (doseq [p [depends-process stuck-process typed-process broken-process]]
       (spit (io/file (:root srv) "processes" (str (name (:process/id p)) ".edn")) (pr-str p)))
     (let [mint! (fn [process title]
                   (first (str/split-lines (on-server! srv "new" process "--no-repo" "--title" title))))
@@ -852,7 +878,8 @@
       (on-server! srv "set" (:dangling ids) "link.depends-on=deadbeef-0000-0000-0000-000000000000")
       (binding [core/*root* (:root srv)]
         (cli/run-argv ["set" (:recorded ids) "ok=true" "--actor" "bob" "--key" (get-in srv [:keys "bob"])]))
-      (assoc srv :registry registry :ids (assoc ids :stuck (mint! "stuck" "stuck"))))))
+      (on-server! srv "process" "sign" "typed")
+      (assoc srv :registry registry :ids (assoc ids :stuck (mint! "stuck" "stuck") :typed (mint! "typed" "typed"))))))
 
 (defn- listed
   "The tickets a `review … --list --edn` answer prints."
@@ -864,10 +891,247 @@
   [r]
   (update r :query-string #(some-> % (str/replace #"waiting=self" ""))))
 
-(deftest review-lists-what-it-lists-beside-the-store-and-fetches-only-candidates
+(defn- wire-answer
+  "A hop answer of status `status` carrying the message `msg`."
+  [status msg]
+  {:status status :headers {"content-type" wire/content-type} :body (wire/encode msg)})
+
+(defn- without-review
+  "The answer of a server that has no review route."
+  [path]
+  (when (= "review" path) (wire-answer 404 {"error" "sync/not-found"})))
+
+(defn- other-format
+  "The answer of a server whose review list this client cannot read."
+  [path]
+  (when (= "review" path) (wire-answer 200 {"edn" "{:format 2 :rows []}" "receipts" [] "trust" "t"})))
+
+(defn- altering
+  "An `altered` for `recording-host` that passes the list a server draws
+  through `f`."
+  [f]
+  (fn [path r]
+    (if (= "review" path)
+      (let [msg (wire/decode (:body r))]
+        (assoc r :body (wire/encode (update msg "edn" #(canonical/emit (f (canonical/parse %)))))))
+      r)))
+
+(defn- submitted
+  "The events the submits among `hops` carried, each without what differs
+  between two stores: [actor type path value]."
+  [hops]
+  (sort-by pr-str
+           (for [{:keys [path body]} hops :when (= "submit" path)
+                 {:strs [bytes]} (get body "events")
+                 :let [{:event/keys [actor type body]} (canonical/parse (String. ^bytes bytes "UTF-8"))]]
+             [actor type (:fact/path body) (:fact/value body)])))
+
+(defn- wrote?
+  "Did any of `hops` send something to be stored?"
+  [hops]
+  (boolean (some #(or (= "submit" (:path %)) (str/starts-with? (:path %) "definitions/")) hops)))
+
+(defn- json-rows
+  "The rows under `k` of what `review … --list --format json` prints."
+  [r k]
+  (get (json/parse-string (:out r)) k))
+
+(deftest the-served-list-is-the-one-beside-the-store-in-one-request
+  (let [srv (review-server)
+        {:keys [ids]} srv
+        {:keys [tik hops]} (recording-host srv (constantly nil))
+        rows (json-rows (beside srv "review" "ok=true" "--list" "--format" "json") "tickets")
+        pin-of (into {} (map (juxt #(get % "id") #(get % "pin"))) rows)
+        ready (pin-of (:ready ids))
+        bare (str/replace ready #"\+plan-.*" "")
+        typed ["since=#inst \"2026-01-02T03:04:05Z\"" "shape={:b {:d 1 :c 2} :a [1 \"x\"]}"]]
+    (is (= (set (map ids [:ready :after-done :recorded])) (set (keys pin-of))))
+    (doseq [argv [[] ["ok=true"] ["ok=false"] ["ok=maybe so"]
+                  ["ok=true" (subs (:after-done ids) 0 8)] ["ok=true" (:after-open ids)] ["ok=true" (:dangling ids)]
+                  ["ok=true" "depends"] ["ok=true" "stuck"] ["broken"] ["typed"]
+                  (into ["typed"] typed) (into ["ok=true"] typed)
+                  ["ok=true" ready] ["ok=true" bare] ["ok=false" ready]
+                  ["ok=true" (str (:ready ids) "@sha256-stale")]
+                  ["ok=true" (str bare "+plan-" (str/join (repeat 64 "0")))]
+                  ["ok=true" ready (pin-of (:recorded ids)) "depends@sha256-stale"]
+                  ["ok=true" "a b=1" "=x"]]
+            format [[] ["--edn"] ["--format" "json"]]
+            :let [args (concat ["review"] argv ["--list"] format)
+                  here (apply tik args)
+                  asked (mapv :path @hops)
+                  there (apply beside srv args)]]
+      (is (= (select-keys there [:exit :out :err]) (select-keys here [:exit :out :err])) (pr-str args))
+      (is (= ["review"] asked) (pr-str args)))
+    (testing "the cases above list what they are meant to"
+      (let [shown (fn [& args] (:out (apply tik "review" (concat args ["--list"]))))]
+        (is (str/includes? (apply shown "typed" typed) "shape = {:a [1 \"x\"], :b {:c 2, :d 1}}"))
+        (is (str/includes? (apply shown "typed" typed) "since = #inst \"2026-01-02T03:04:05Z\""))
+        (is (not (str/includes? (shown) "definition typed")) "alice has published it")
+        (is (str/includes? (shown) "definition depends"))
+        (is (str/includes? (:err (tik "review" "--list")) "broken does not lint"))
+        (is (str/includes? (:err (tik "review" "ok=false" ready "--list")) "its pin names"))))
+    (testing "over the warm records the server lists what the local command lists"
+      (binding [core/*root* (:root srv)]
+        (let [s (core/the-store) t (core/now) given [["ok" "true"]]]
+          (is (= {:definitions (review/unsigned-definitions "alice" (constantly true))
+                  :tickets (review/waiting-tickets s t "alice" given (constantly true))}
+                 (dissoc (waiting/listing (:rows (dc/records s t)) s t "alice" given [] (dc/definition-standing))
+                         :unlinted))))))))
+
+(deftest a-list-that-differs-from-the-tickets-signs-nothing
+  (let [srv (review-server)
+        {:keys [ids]} srv
+        id (:ready ids)
+        row (fn [f & args] (fn [form] (apply update-in form [:tickets 0] f args)))]
+    (doseq [[what f word] [["value" (row assoc-in [:steps 0 1] false) "ok: listed false, checked true"]
+                           ["path" (row assoc-in [:steps 0 0] [:other]) "other: listed true, checked nothing"]
+                           ["stage" (row assoc :stage :opened) "stage"]
+                           ["title" (row assoc :title "harmless") "title"]
+                           ["process" (row assoc :process "other") "process"]
+                           ["definition" (row assoc :definition (str "sha256-" (str/join (repeat 64 "a")))) "definition"]
+                           ["heads" (row assoc :heads #{(str "sha256-" (str/join (repeat 64 "b")))}) "heads"]
+                           ["a ticket that waits for nothing" (row assoc :id (parse-uuid (:done ids))) "nothing on it waits"]]
+            [answer argv] [["" ["--yes"]] ["y\n" []]]
+            :let [{:keys [tik hops]} (recording-host srv (constantly nil) nil (altering f))
+                  ;; the client drops a row its filters do not select, so the
+                  ;; ticket put in place of another is asked for by process
+                  asked (if (str/starts-with? what "a ticket") "depends" id)
+                  r (with-in-str answer (apply tik "review" "ok=true" asked argv))]]
+      (is (= 1 (:exit r)) (str what (:out r) (:err r)))
+      (is (str/includes? (:err r) "signed nothing: ") (str what (:err r)))
+      (is (str/includes? (:err r) word) (str what (:err r)))
+      (is (str/includes? (:err r) (subs (if (str/starts-with? what "a ticket") (:done ids) id) 0 8)) what)
+      (is (not (wrote? @hops)) what))
+    (testing "a definition listed under another hash is not published"
+      (let [{:keys [tik hops]} (recording-host srv (constantly nil) nil
+                                               (altering #(assoc-in % [:definitions 0 :hash] "sha256-other")))
+            r (tik "review" "depends" "--yes")]
+        (is (= 1 (:exit r)) (str (:out r) (:err r)))
+        (is (str/includes? (:err r) "definition depends is not what the list showed"))
+        (is (not (wrote? @hops)))))
+    (testing "a ticket the filter does not select is neither shown nor signed"
+      (let [ignoring (fn [r] (if (= "review" (str/replace (:uri r) #"^/s/t/v1/" ""))
+                               (update r :body #(ByteArrayInputStream.
+                                                 (wire/encode (assoc (wire/decode (.readAllBytes ^InputStream %)) "filters" []))))
+                               r))
+            {:keys [tik hops]} (recording-host srv (constantly nil) ignoring)
+            r (tik "review" "ok=true" "stuck" id "--list")]
+        (is (str/includes? (:out r) (subs id 0 8)) (:err r))
+        (is (str/includes? (:out r) "definition stuck"))
+        (is (not (str/includes? (:out r) (subs (:recorded ids) 0 8))))
+        (is (not (str/includes? (:out r) "definition depends")))
+        (is (= ["review"] (mapv :path @hops)))))
+    (testing "a pin taken from a false list matches nothing at an honest server"
+      (let [{lying :tik} (recording-host srv (constantly nil) nil (altering (row assoc-in [:steps 0 1] false)))
+            {:keys [tik hops]} (recording-host srv (constantly nil))
+            [{:strs [pin]}] (json-rows (lying "review" "ok=true" id "--list" "--format" "json") "tickets")
+            r (tik "review" "ok=true" pin "--yes")]
+        (is (str/includes? pin "+plan-"))
+        (is (str/includes? (:err r) (str (subs id 0 8) " no longer waits with the plan")))
+        (is (not (wrote? @hops)))))))
+
+(deftest a-definition-served-under-a-hash-it-does-not-have-signs-nothing
+  (let [srv (review-server)
+        id (:ready (:ids srv))
+        forge (fn [bs] (.getBytes (canonical/emit (assoc (canonical/parse (String. ^bytes bs "UTF-8")) :process/version 9)) "UTF-8"))
+        hash (get (first (json-rows (beside srv "review" "ok=true" id "--list" "--format" "json") "tickets")) "definition")
+        swap-bytes (fn [k name wanted msg]
+                     (update msg k (partial mapv #(if (= wanted (get % name)) (update % "bytes" forge) %))))
+        in-archive (partial swap-bytes "archived" "name" (str hash ".edn"))
+        in-want (partial swap-bytes "definitions" "hash" hash)
+        without-want #(assoc % "definitions" [])]
+    (doseq [[what by-path word] [["the archive alone" {"definitions" in-archive "want" without-want} "does not hash to that"]
+                                 ["both answers" {"definitions" in-archive "want" in-want} "do not hash to their name"]]
+            :let [{:keys [tik hops]} (recording-host
+                                      srv (constantly nil) nil
+                                      (fn [path r]
+                                        (let [f (by-path path)]
+                                          (cond-> r f (update :body #(wire/encode (f (wire/decode %))))))))
+                  r (tik "review" "ok=true" id "--yes")]]
+      (is (= 1 (:exit r)) (str what (:out r) (:err r)))
+      (is (str/includes? (:err r) word) (str what (:err r)))
+      (is (not (wrote? @hops)) what))))
+
+(deftest a-pin-without-a-plan-needs-the-prompt
+  (let [srv (review-server)
+        id (:ready (:ids srv))
+        {:keys [tik hops]} (recording-host srv (constantly nil))
+        [{:strs [pin]}] (json-rows (tik "review" "ok=true" id "--list" "--format" "json") "tickets")
+        bare (str/replace pin #"\+plan-.*" "")
+        r (tik "review" "ok=true" "--yes" bare)]
+    (is (= 1 (:exit r)))
+    (is (str/includes? (:err r) (str "the pin " bare " names no plan")))
+    (is (= ["review"] (mapv :path @hops)) "nothing was fetched")
+    (let [r (with-in-str "y\n" (tik "review" "ok=true" bare))]
+      (is (zero? (:exit r)) (str (:out r) (:err r)))
+      (is (str/includes? (:out r) (str "approved depends " (subs id 0 8)))))))
+
+(deftest review-signs-the-same-whether-or-not-the-server-draws-the-list
+  (let [signs (fn [answer]
+                (let [srv (review-server)
+                      {:keys [ids registry]} srv
+                      {:keys [tik hops]} (recording-host srv answer)
+                      rows (json-rows (tik "review" "ok=true" "depends" "--list" "--format" "json") "tickets")
+                      pins (for [{:strs [id pin]} rows :when (#{(:after-done ids) (:recorded ids)} id)] pin)
+                      r (apply tik "review" "ok=true" "--yes" pins)
+                      by-pin @hops
+                      d (tik "review" "stuck" "--yes")]
+                  (is (= 2 (count pins)))
+                  (is (zero? (:exit r)) (str (:out r) (:err r)))
+                  (is (str/includes? (:out d) "published stuck") (:err d))
+                  (is (= #{(:after-done ids) (:recorded ids) registry} (wanted by-pin)) "only the listed tickets")
+                  {:events (submitted by-pin)
+                   :published (count (filter #(str/starts-with? (:path %) "definitions/") @hops))
+                   :left (count (json-rows (tik "review" "ok=true" "--list" "--format" "json") "tickets"))}))
+        served (signs (constantly nil))]
+    (is (= {:events [["alice" :fact/assert [:ok] true] ["alice" :fact/assert [:ok] true]] :published 1 :left 1}
+           served))
+    (is (= served (signs without-review)) "a server without the route")
+    (is (= served (signs other-format)) "a server with a list in a later format")))
+
+(deftest a-malformed-review-list-ends-the-command
+  (let [srv (review-server)]
+    (doseq [text ["{}" "[]" "{:format 1}" "{:format \"1\" :definitions [] :unlinted [] :tickets []}"
+                  "{:format 1 :definitions [] :unlinted [] :tickets [{:id 1}]}" "{"]
+            :let [{:keys [tik hops]} (recording-host
+                                      srv #(when (= "review" %)
+                                             (wire-answer 200 {"edn" text "receipts" [] "trust" "t"})))
+                  r (tik "review" "ok=true" "--list")]]
+      (is (= 69 (:exit r)) text)
+      (is (str/includes? (:err r) "malformed list") text)
+      (is (= ["review"] (mapv :path @hops)) text))))
+
+(deftest the-review-route-answers-for-the-proven-actor-and-refuses-a-malformed-body
+  (let [srv (review-server)
+        ask (fn [actor msg]
+              (remote/call {:url url :origin url :actor actor :key (get-in srv [:keys actor])
+                            :transport (network srv (atom true))}
+                           :post "v1/review" msg {}))
+        list-of (fn [[status msg]] (is (= 200 status) (pr-str msg)) (canonical/parse (get msg "edn")))
+        whole {"given" [["ok" "true"]] "filters" []}]
+    (doseq [msg [{} (dissoc whole "given") (dissoc whole "filters") (assoc whole "given" [["ok"]])
+                 (assoc whole "given" [["ok" 1]]) (assoc whole "given" {}) (assoc whole "filters" "depends")
+                 (assoc whole "filters" [1])]
+            :let [[status answer] (ask "alice" msg)]]
+      (is (= 400 status) (pr-str msg))
+      (is (= "read/malformed" (get answer "error")) (pr-str msg)))
+    (let [[_ msg :as r] (ask "alice" (assoc whole "actor" "bob"))
+          form (list-of r)]
+      (is (= "alice" (:actor form)))
+      (is (= 3 (count (:tickets form))))
+      (is (not-any? :pin (concat (:tickets form) (:definitions form))) "a pin is the reader's to compute")
+      (is (= (set (for [{:keys [id heads definition]} (:tickets form)] [(str id) (vec (sort heads)) definition]))
+             (set (for [{:strs [ticket heads definition]} (get msg "receipts")] [ticket heads definition])))))
+    (let [form (list-of (ask "bob" (assoc whole "actor" "alice")))]
+      (is (= "bob" (:actor form)))
+      (is (= [] (:tickets form)) "bob approves nothing"))
+    (testing "a value no event can hold is refused with the reason"
+      (is (= 400 (first (ask "alice" {"given" [["shape" "1.5"] ["since" "1"]] "filters" []})))))))
+
+(deftest review-without-the-route-lists-the-same-and-fetches-only-candidates
   (let [srv (review-server)
         {:keys [ids registry]} srv
-        {:keys [tik hops]} (recording-host srv (constantly nil))
+        {:keys [tik hops]} (recording-host srv without-review)
         named (fn [& ks] (set (map ids ks)))]
     (doseq [[argv lists fetches]
             [[["ok=true"] (named :ready :after-done :recorded) (named :ready :after-done :recorded)]
@@ -892,8 +1156,8 @@
         {:keys [ids]} srv
         {:keys [tik]} (host srv "alice")
         id (:after-done ids)
-        [{:keys [heads]}] (listed (:out (tik "review" "ok=true" "--list" "--edn" id)))
-        r (tik "review" "ok=true" "--yes" (str id "@" (str/join "+" (sort heads))))]
+        [{:keys [pin]}] (listed (:out (tik "review" "ok=true" "--list" "--edn" id)))
+        r (tik "review" "ok=true" "--yes" pin)]
     (is (zero? (:exit r)) (str (:out r) (:err r)))
     (is (str/includes? (:out r) (str "approved depends " (subs id 0 8))))
     (is (= #{:ready :recorded}
@@ -903,7 +1167,7 @@
 (deftest a-review-against-a-server-that-ignores-waiting-reads-its-inbox
   (let [srv (review-server)
         {:keys [ids registry]} srv
-        {:keys [tik hops]} (recording-host srv (constantly nil) forget-waiting)
+        {:keys [tik hops]} (recording-host srv without-review forget-waiting)
         r (tik "review" "ok=true" "--list" "--edn")]
     (is (zero? (:exit r)) (str (:out r) (:err r)))
     (is (= (set (map ids [:ready :recorded])) (set (map (comp str :id) (listed (:out r)))))
@@ -916,9 +1180,9 @@
     (doseq [x [{} [] nil {:waiting :self} {:waiting :self :tickets [{:id "x"}]}
                {:waiting :self :tickets nil :items []} {:tickets []} {:items nil}]
             :let [{:keys [tik hops]} (recording-host
-                                      srv #(when (= "next" %)
-                                             {:status 200 :headers {"content-type" wire/content-type}
-                                              :body (wire/encode {"edn" (pr-str x) "receipts" [] "trust" "t"})}))
+                                      srv #(or (without-review %)
+                                               (when (= "next" %)
+                                                 (wire-answer 200 {"edn" (pr-str x) "receipts" [] "trust" "t"}))))
                   r (tik "review" "ok=true" "--list")]]
       (is (= 69 (:exit r)) (pr-str x))
       (is (str/includes? (:err r) "waiting=self") (pr-str x))

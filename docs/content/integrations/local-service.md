@@ -813,8 +813,11 @@ be installed. It reads the store directly and needs no tik server.
 
 A click acts on exactly the items its notification announced. Each item
 goes to the program as a pin, `<process>@<hash>` for a definition or
-`<ticket-id>@<heads>` for a ticket, in place of the element `{items}`,
-and `tik review` matches a pin only while the item is unchanged.
+`<ticket-id>@<heads>+plan-<digest>` for a ticket, in place of the element
+`{items}`, and `tik review` matches a pin only while the item is
+unchanged and the same facts would be signed. The program therefore has
+to pass the same `k=v` as `:given`: with other values the pins match
+nothing and the click signs nothing.
 Anything that arrived or changed after the notification was shown is
 not signed by that click. Only the `notify-send` that showed a
 notification receives its click, and the pins come from the notifier's
