@@ -197,6 +197,8 @@
   or nil when it exited 0 with all its output. One line: a failure is
   named by the stderr-cause of what the script printed."
   [r]
+  ;; The runs keep the end of a stderr past its capture limit
+  ;; (:err-keep :tail), since a script names its cause last.
   (let [err (stderr-cause (:err r))]
     (cond
       (:timed-out? r) (str "ran longer than " (quot (long script-timeout-ms) 1000)
@@ -216,6 +218,7 @@
   (let [r (proc/run ["sh" "-c" command] {:dir (str holder)
                                           :timeout-ms script-timeout-ms
                                           :max-out-bytes population-max-bytes
+                                          :err-keep :tail
                                           :runner runner})]
     (when-let [problem (script-problem r)]
       (die (str "population " (name pop-name) ": command " problem)))
@@ -314,6 +317,7 @@
                               repo (assoc "TIK_REPO" repo)))
                            {:dir (str (if repo (io/file holder repo) holder))
                             :timeout-ms script-timeout-ms
+                            :err-keep :tail
                             :runner runner}))]
     (cond
       (:timed-out? r) {:error (str "scope " (script-problem r))}
@@ -815,6 +819,7 @@
                                {:dir (str (or dir holder))
                                 :timeout-ms script-timeout-ms
                                 :max-out-bytes probe-max-bytes
+                                :err-keep :tail
                                 :runner runner}))
             base (assoc base :collisions collisions)]
         (if-let [problem (script-problem r)]

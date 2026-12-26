@@ -106,6 +106,20 @@
     (is (re-find #"(?m)probe failed — exited 1 — no token$" out) out)
     (is (not (str/includes? out "SLF4J")) out)))
 
+(deftest a_failed_probe_names_the_cause_after_more_stderr_than_is_captured
+  ;; 2000 lines of 60 characters are about 120 KiB, past the 64 KiB of
+  ;; stderr a run captures; the cause is the last line the script writes.
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-long-stderr" "repo=widget")
+        _ (.mkdirs (io/file root "widget"))
+        filler (str/join (repeat 40 "x"))
+        r (in root "probe" id "--command"
+              (str "i=0; while [ $i -lt 2000 ]; do echo \"+ trace line $i " filler "\" >&2; i=$((i+1)); done; "
+                   "echo 'feature.sh: no token' >&2; exit 1"))
+        out (str (:out r) (:err r))]
+    (is (= 1 (:exit r)))
+    (is (re-find #"(?m)probe failed — exited 1 — .*\+ trace line 1999 x+ \| feature\.sh: no token$" out)
+        (subs out (max 0 (- (count out) 600))))))
+
 (deftest the_sweep_counts_what_it_could_not_probe_rather_than_hiding_it
   ;; Skipping quietly is right for a whole-store sweep — but the summary
   ;; must still distinguish "nothing moved" from "nothing ran".
