@@ -4,7 +4,8 @@
   "The pure decisions of the pulls source of `bridge github`: which
   tickets it watches, what it asks GitHub, how it reads the answer, and
   which tickets a sweep probes. The answers are GraphQL bodies GitHub
-  gave on 2026-12-01 (github_pulls_recorded.edn) and variations of them."
+  gave on 2026-12-01 and 2026-12-27 (github_pulls_recorded.edn) and
+  variations of them."
   (:require [briko.json :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -145,6 +146,11 @@
                       ["not a map" "pr"]]]
     (is (nil? (pulls/snapshot node)) why)
     (is (contains? (:unresolved (pulls/read-answer [1] {:data {:repository {:pr1 node}}})) 1) why)))
+
+(deftest a_recorded_answer_reads_into_its_settled_mergeability
+  (let [{:keys [snapshots unresolved]} (pulls/read-answer [777 778 789] (body :mergeability))]
+    (is (= {777 "CONFLICTING" 778 "MERGEABLE" 789 nil} (update-vals snapshots :mergeable)))
+    (is (= {} unresolved))))
 
 (deftest only_a_settled_mergeability_is_read
   (doseq [[answered expected] [["MERGEABLE" "MERGEABLE"]
