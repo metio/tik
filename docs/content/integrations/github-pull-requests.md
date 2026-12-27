@@ -10,9 +10,9 @@ tik bridge github --config github.edn   # one sweep: Actions and pull requests
 
 With a `:pulls` block, `tik bridge github` watches the pull request of
 every unsettled ticket that records one as `pr.url`. When the pull request
-changes (a push, a check finishing, entering or leaving the merge queue,
-merging, closing), the bridge re-runs the ticket's own process probe, the
-same one `tik probe <id>` runs. The probe reads GitHub and asserts what
+changes (a push, a check finishing, a conflict with the base branch appearing or
+going away, entering or leaving the merge queue, merging, closing), the bridge re-runs the ticket's own process probe, the same
+one `tik probe <id>` runs. The probe reads GitHub and asserts what
 changed as facts signed by the bridge actor, the ticket's stages derive
 from them, and `tik-server notify` pushes a hint of the stage change to whoever
 subscribed. Waiting for a pull request to pass its checks or merge then
@@ -114,15 +114,16 @@ example on reaching a sticky `merged` stage with nothing after it.
 ## How a change is noticed
 
 One GraphQL query per repository reads up to `:batch` pull requests:
-head commit, state, merge commit, merge-queue entry, check rollup and the
+head commit, state, mergeability, merge commit, merge-queue entry, check rollup and the
 number of check runs in each state. A pull request with 316 check runs
 answers about 930 bytes, and a query costs one point of the 5000-point
 hourly GraphQL budget. Answers over 1 MiB are refused.
 
-The bridge keeps, per ticket, a fingerprint of the pull request and a
-digest of the ticket's event ids in a cursor outside the store, one file
+The bridge keeps, per ticket, a fingerprint of the pull request, a
+digest of the ticket's event ids and GitHub's last settled mergeability
+in a cursor outside the store, one file
 per store under `$XDG_STATE_HOME/tik/bridge-github/` (or `:state-dir`). A
-ticket has its probe run when either differs, or when the cursor does not
+ticket has its probe run when any of them differs, or when the cursor does not
 know it. An event on the ticket is enough because a probe may derive
 facts from the ticket's own facts: a review verdict reaches the fact that
 says it stands for the current head on the next sweep that reads GitHub,
@@ -132,13 +133,23 @@ becomes credited without a new event on its ticket, for example through
 a delegation that arrives later, waits for the ticket's next event or
 pull request change.
 
+A pull request can start to conflict without a push, because its base
+branch moved. GitHub then answers `UNKNOWN` until it has computed the
+mergeability again, and `UNKNOWN` alone runs no probe: the ticket is
+probed once GitHub answers `MERGEABLE` or `CONFLICTING` and that differs
+from the answer the last probe ran on. A conflict is therefore usually
+noticed within two sweeps, and later when `:max-probes` defers the ticket.
+When a probe newly records a fact as `unknown` although GitHub had
+settled, the ticket is probed once more. Falling behind the base branch
+without a conflict runs no probe.
+
 When more than `:max-probes` tickets are due, those never probed go
 first, then those whose last attempt is oldest, so a ticket whose probe
 is blocked or keeps failing does not hold up the others.
 
 Deleting the cursor costs one probe per watched ticket, and so does an
-entry that holds no digest. The cursor never decides a stage: the probe's
-facts do.
+entry that holds no digest or, once GitHub has settled, no mergeability.
+The cursor never decides a stage: the probe's facts do.
 
 GitHub is read at most once per `:min-interval`, one minute at least,
 however often the bridge runs: a sweep that starts sooner after the last

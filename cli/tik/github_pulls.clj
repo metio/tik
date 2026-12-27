@@ -14,8 +14,12 @@
   still stands for the current head), so an event the ticket gained makes
   it due as much as a change on GitHub does.
 
-  The cursor, {ticket-id \"<fingerprint>:<events digest>\"}, lives outside
-  the store and only decides WHEN to run a probe; it is never evidence.
+  The cursor, {ticket-id \"<fingerprint>:<events digest>:<mergeable>\"},
+  lives outside the store and only decides WHEN to run a probe; it is
+  never evidence. Its third part is the last settled answer GitHub gave
+  about mergeability that a probe ran on, and is left out when there is
+  none. GitHub's UNKNOWN never makes a ticket due: merged, closed and
+  queued pull requests may answer it for good.
   Losing it costs one probe per watched ticket, and a stale one at worst
   one probe too many or a change noticed one sweep late, never a wrong
   fact."
@@ -82,12 +86,14 @@
 
 (def ^:private pr-fields
   "The fields one pull request is read with: what the change-family
-  probes read (head, state, merge commit, check rollup), and the merge
-  queue entry. Check runs are read as counts per state, never as a list,
+  probes read (head, state, mergeability, merge commit, check rollup),
+  and the merge queue entry. `mergeable` alone says whether the pull
+  request conflicts; `mergeStateStatus` also moves with checks and
+  reviews and makes the query slower, so it is not read. Check runs are read as counts per state, never as a list,
   so the answer is the same size for 3 checks or 300: a pull request with
   316 check runs answered about 930 bytes on 2026-12-01."
   (str "fragment PR on PullRequest {"
-       " number state headRefOid mergeCommit { oid }"
+       " number state mergeable headRefOid mergeCommit { oid }"
        " isInMergeQueue mergeQueueEntry { state }"
        " commits(last: 1) { nodes { commit { statusCheckRollup { state"
        " contexts { totalCount checkRunCountsByState { state count }"
@@ -107,6 +113,10 @@
 
 (def ^:private states #{"OPEN" "CLOSED" "MERGED"})
 
+(def ^:private settled-answers
+  "What GitHub answers for `mergeable` once it has computed it."
+  #{"MERGEABLE" "CONFLICTING"})
+
 (def ^:private oid-pattern #"^[0-9a-f]{40}$")
 
 (defn- counts
@@ -122,10 +132,14 @@
   "What one pull request node says, as plain data, or nil when the node
   is not the shape the query asked for: a missing or malformed head, an
   unknown state. A nil snapshot is never fingerprinted, so a garbled
-  answer cannot pass for an unchanged pull request."
+  answer cannot pass for an unchanged pull request.
+
+  :mergeable is GitHub's settled answer, or nil for UNKNOWN, an absent
+  field and any other value. An odd value there does not void the
+  snapshot, so it cannot hide a push."
   [node]
   (when (map? node)
-    (let [{:keys [state headRefOid mergeCommit isInMergeQueue mergeQueueEntry commits]} node
+    (let [{:keys [state mergeable headRefOid mergeCommit isInMergeQueue mergeQueueEntry commits]} node
           rollup (get-in commits [:nodes 0 :commit :statusCheckRollup])
           ctx (:contexts rollup)
           runs (counts (or (:checkRunCountsByState ctx) []))
@@ -136,6 +150,7 @@
                  (or (nil? rollup) (map? rollup))
                  (not= ::bad runs) (not= ::bad statuses))
         {:state state
+         :mergeable (settled-answers mergeable)
          :head headRefOid
          :merge-commit (:oid mergeCommit)
          :queue (when (true? isInMergeQueue) (or (:state mergeQueueEntry) "QUEUED"))
@@ -146,9 +161,11 @@
 
 (defn fingerprint
   "The content address of a snapshot: two reads give the same value
-  exactly when they say the same thing about the pull request."
+  exactly when they say the same thing about the pull request, its
+  mergeability aside. That is compared on its own (`plan`), because
+  GitHub answers UNKNOWN for a while after every move of the base."
   [snap]
-  (canonical/sha256-hex (pr-str (into (sorted-map) snap))))
+  (canonical/sha256-hex (pr-str (into (sorted-map) (dissoc snap :mergeable)))))
 
 (defn events-digest
   "The content address of a set of event ids, whatever their order or
@@ -161,16 +178,31 @@
 
 (defn cursor-key
   "What the cursor keeps for a ticket: the fingerprint of its pull
-  request and the digest of its events, as one string."
-  [fingerprint digest]
-  (str fingerprint ":" digest))
+  request, the digest of its events and, unless nil, the settled
+  mergeability `mergeable`, as one string."
+  [fingerprint digest mergeable]
+  (cond-> (str fingerprint ":" digest)
+    mergeable (str ":" mergeable)))
+
+(defn settled-mergeable
+  "The mergeability the cursor keeps after a probe that ran on a snapshot
+  answering `answer` and asserted `facts`, [[key value] ...]. It is nil,
+  which makes the next settled answer due, when the probe newly recorded
+  a fact as unknown: the base moved between the snapshot and the probe,
+  so the probe read less than the snapshot says. `facts` holds only what
+  changed, so a probe that answers unknown every time runs once more and
+  then rests."
+  [answer facts]
+  (when-not (some (comp #{:unknown "unknown"} second) facts)
+    answer))
 
 (defn- read-cursor-key
-  "[fingerprint digest] of a cursor entry. An entry without a digest is a
-  fingerprint alone, and its nil digest matches no ticket."
+  "[fingerprint digest mergeable] of a cursor entry. An entry without a
+  digest is a fingerprint alone, and its nil digest matches no ticket; a
+  nil mergeable means no settled answer is known."
   [s]
-  (let [[fp digest] (str/split s #":" 2)]
-    [fp digest]))
+  (let [[fp digest mergeable] (str/split s #":" 3)]
+    [fp digest mergeable]))
 
 (defn subs-safe
   "`s` cut to at most `n` characters, on one line."
@@ -232,15 +264,17 @@
 
 (defn- due-reasons
   "Why a ticket is due: #{:new} when the cursor has no `entry` for it,
-  otherwise :pull and :events for the halves of the entry that differ.
+  otherwise :pull, :events and :mergeable for the parts of the entry that
+  differ. A nil `mergeable`, which GitHub has not settled, never differs.
   Empty when nothing changed."
-  [entry fingerprint digest]
+  [entry fingerprint digest mergeable]
   (if (nil? entry)
     #{:new}
-    (let [[fp seen] (read-cursor-key entry)]
+    (let [[fp seen settled] (read-cursor-key entry)]
       (cond-> #{}
         (not= fp fingerprint) (conj :pull)
-        (not= seen digest) (conj :events)))))
+        (not= seen digest) (conj :events)
+        (and mergeable (not= settled mergeable)) (conj :mergeable)))))
 
 (defn plan
   "Which watched tickets a sweep probes, from
@@ -255,24 +289,25 @@
     :max-probes  the most tickets to probe
 
   A ticket whose pull request was read is due when the cursor does not
-  know it, or when its pull request or its events differ from the
-  cursor's. Tickets never attempted go first, then the oldest attempt,
+  know it, or when its pull request, its events or its settled
+  mergeability differ from the cursor's. Tickets never attempted go first, then the oldest attempt,
   then by id, so a ticket that stays due because its probe is blocked or
   fails cannot keep the others from their turn. The due tickets past
   :max-probes are deferred, their cursor entries untouched so they stay
   due.
 
-  Returns {:probe [{… :fingerprint :events :due reasons}] :unchanged
-  [ids] :deferred [ids]}, reasons a non-empty subset of #{:new :pull
-  :events}."
+  Returns {:probe [{… :fingerprint :events :mergeable :due reasons}]
+  :unchanged [ids] :deferred [ids]}, reasons a non-empty subset of #{:new
+  :pull :events :mergeable}."
   [{:keys [watch snapshots events cursor attempted max-probes]}]
   (let [rows (for [{:keys [id owner name number] :as w} watch
                    :let [snap (get snapshots [(owner-key owner) name number])]
                    :when snap
                    :let [fp (fingerprint snap)
-                         digest (get events (str id))]]
-               (assoc w :fingerprint fp :events digest
-                      :due (due-reasons (get cursor (str id)) fp digest)))
+                         digest (get events (str id))
+                         mergeable (:mergeable snap)]]
+               (assoc w :fingerprint fp :events digest :mergeable mergeable
+                      :due (due-reasons (get cursor (str id)) fp digest mergeable)))
         due (->> (filter (comp seq :due) rows)
                  ;; nil, a ticket never attempted, sorts before any Instant
                  (sort-by (juxt #(get attempted (str (:id %))) (comp str :id))))]

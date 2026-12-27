@@ -3,9 +3,9 @@
 (ns tik.bridge-pulls
   "The `:pulls` source of `tik bridge github`: every unsettled ticket with
   a github.com [:pr :url] is watched, one GraphQL query per repository
-  reads its pull request, and a ticket whose pull request or whose own
-  events changed since its last probe has its process probe run again
-  (tik.storeops/probe-ticket!).
+  reads its pull request, and a ticket whose pull request, its
+  mergeability or whose own events changed since its last probe has its
+  process probe run again (tik.storeops/probe-ticket!).
   The probe asserts what it reads as facts signed by the bridge actor, so
   the ticket's stages move without anybody polling GitHub, and `tik
   notify` hints the change to whoever waits on it.
@@ -191,6 +191,17 @@
   [ctx]
   (map :event/id (:log ctx)))
 
+(defn- due-note
+  "Why a ticket was probed although its pull request itself reads as
+  before, for the `probed` line; nil when the pull request changed or is
+  new to the cursor."
+  [due mergeable]
+  (when-not (some due [:new :pull])
+    (str " (" (str/join ", " (cond-> []
+                               (:events due) (conj "ticket events")
+                               (:mergeable due) (conj (str "mergeable " mergeable))))
+         ")")))
+
 (defn- read-and-probe!
   "The part of a sweep that reads GitHub, one query per batch, runs the
   due probes until :max-probes or the :budget, and writes the cursor with
@@ -225,7 +236,7 @@
         probed (atom {})
         tried (atom [])]
     (doseq [_ unchanged] (bump :unchanged))
-    (doseq [{:keys [id url fingerprint due]} probe]
+    (doseq [{:keys [id url fingerprint mergeable due]} probe]
       (if (.isAfter ^Instant (now) deadline)
         (do (bump :deferred)
             (println (str "defer " (sid id) ": the sweep's :budget is spent")))
@@ -236,9 +247,10 @@
             :ran (do (bump :probed)
                      (swap! probed assoc id
                             (pulls/cursor-key fingerprint
-                                              (pulls/events-digest (concat (log-ids ctx) appended))))
+                                              (pulls/events-digest (concat (log-ids ctx) appended))
+                                              (pulls/settled-mergeable mergeable facts)))
                      (println (str "probed " (sid id) " " label " for " url
-                                   (when (= #{:events} due) " (ticket events)")
+                                   (due-note due mergeable)
                                    (when (seq facts)
                                      (str ": " (str/join ", " (for [[k v] facts]
                                                                 (str k "=" (pr-str v))))))
@@ -257,8 +269,8 @@
 
 (defn sweep!
   "One sweep of the pulls source over the store contexts `ctxs`: a ticket
-  is probed when its pull request or its own events changed. `env`
-  holds :post-for (owner -> post-json), :probe! (ticket context -> a
+  is probed when its pull request, GitHub's settled answer on whether it
+  conflicts, or its own events changed. `env` holds :post-for (owner -> post-json), :probe! (ticket context -> a
   tik.storeops/probe-ticket! result), :now (-> Instant), :cursor-file and
   the tally functions :bump and :report. Prints one line per skipped,
   unresolved, probed or deferred ticket and per unreadable repository, and

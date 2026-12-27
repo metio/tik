@@ -56,7 +56,8 @@ whoever waits. Agents and
      conditional request per pull request against the head's check
      suites, so 2N requests a sweep where GraphQL needs one per
      repository.
-   - *GraphQL* reads head, state, merge commit, merge-queue entry, the
+   - *GraphQL* reads head, state, mergeability (`mergeable`), merge
+     commit, merge-queue entry, the
      rollup state and the number of check runs per state
      (`checkRunCountsByState`). Counts keep the answer small whatever the
      matrix: 316 check runs answered about 930 bytes, and a query of 50
@@ -64,6 +65,9 @@ whoever waits. Agents and
      hourly budget (both measured on metio/pasejo on 2026-12-01). A list of check
      contexts was declined because `contexts(first: 100)` cut pasejo's
      316 runs and answered about 20 KB per pull request.
+     `mergeStateStatus` was declined: across 67 open pull requests on
+     2026-12-24 it showed no conflict that `mergeable` did not, it moves
+     with checks and reviews, and it made the query slower.
    - *GitHub event subscriptions* (`gh event listen`, gh 2.106.0) push
      pull request state, head and check-suite events over an outbound
      stream. They were declined for now: the feature is a preview,
@@ -88,14 +92,17 @@ whoever waits. Agents and
    repository out of 5000. The probes are the larger load: the change
    probes make three or four GitHub calls each (pull request, default
    branch, files) plus a `git fetch`, and run only for a ticket whose
-   pull request or log changed, at most `:max-probes` (20) per sweep.
+   pull request, mergeability or log changed, at most `:max-probes` (20)
+   per sweep. A move of the default branch costs one probe for each pull
+   request whose mergeability flipped, and none for the others.
    Conditional REST requests would add requests rather than save them,
    since the pull request resource does not record its checks (above).
 
 5. **The cursor decides when, never what.** It holds, per ticket, a hash
-   of the snapshot (the fingerprint) and a digest of the ids of the
-   ticket's events, in a file under `$XDG_STATE_HOME/tik/bridge-github/`,
-   one per store. A ticket is due when either differs. The events count
+   of the snapshot (the fingerprint), a digest of the ids of the
+   ticket's events and the last settled mergeability a probe ran on, in a
+   file under `$XDG_STATE_HOME/tik/bridge-github/`, one per store. A
+   ticket is due when any of them differs. The events count
    because a probe also derives facts from the ticket's own facts:
    whether a review verdict or a CI diagnosis still stands for the
    current head changes with the verdict, without a push.
@@ -110,6 +117,24 @@ whoever waits. Agents and
    - *A probed ticket's entry covers the log read before the probe plus
      the events the probe appended.* The probe's own facts do not make
      the ticket due again, and an event stored while the probe ran does.
+   - *Mergeability is compared on its own, and only once settled.* It
+     changes when the base moves, which touches nothing else in the
+     snapshot. GitHub computes it lazily and answers `UNKNOWN` until then,
+     and for good on merged, some closed and some queued pull requests.
+     `UNKNOWN` therefore never makes a ticket due and leaves the kept
+     answer as it was: `MERGEABLE`, `UNKNOWN`, `CONFLICTING` costs one
+     probe, at the last. Keeping a ticket due until GitHub settles was
+     declined because it would probe the others on every sweep. An entry
+     without a settled answer is due at the first one.
+   - *A probe that newly records a fact as `unknown` leaves the settled
+     answer out.* The base moved between the snapshot and the probe, so
+     the ticket is probed once more. A probe that answers `unknown` every
+     time records nothing new the second time, and the ticket rests. The
+     rule names no fact, so it repeats nothing of the probe's mapping.
+   - *Two cases stay open* until the next push, event, flip or
+     `tik probe <id>`: a probe that reads `unknown` twice in a row on a
+     settled snapshot, and a base that moves away and back between two
+     sweeps while the probe recorded the state in between.
 
    Comparing the snapshot with the ticket's facts instead, with no
    cursor, was declined: it would repeat the probe's mapping from GitHub to facts in
@@ -162,3 +187,5 @@ whoever waits. Agents and
 - A change that the probe reads but the snapshot does not (the files of
   a pull request, for `pr.skill`) is noticed only together with a head
   change, which is when it changes.
+- Falling behind the default branch alone runs no probe: no guard reads
+  `pr.behind`, so it is refreshed together with another change.
