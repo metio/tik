@@ -89,9 +89,10 @@
   probes read (head, state, mergeability, merge commit, check rollup),
   and the merge queue entry. `mergeable` alone says whether the pull
   request conflicts; `mergeStateStatus` also moves with checks and
-  reviews and makes the query slower, so it is not read. Check runs are read as counts per state, never as a list,
-  so the answer is the same size for 3 checks or 300: a pull request with
-  316 check runs answered about 930 bytes on 2026-12-01."
+  reviews and makes the query slower, so it is not read. Check runs are
+  read as counts per state, never as a list, so the answer is
+  the same size for 3 checks or 300: a pull request with 316 check runs
+  answered about 930 bytes on 2026-12-01."
   (str "fragment PR on PullRequest {"
        " number state mergeable headRefOid mergeCommit { oid }"
        " isInMergeQueue mergeQueueEntry { state }"
@@ -290,11 +291,11 @@
 
   A ticket whose pull request was read is due when the cursor does not
   know it, or when its pull request, its events or its settled
-  mergeability differ from the cursor's. Tickets never attempted go first, then the oldest attempt,
-  then by id, so a ticket that stays due because its probe is blocked or
-  fails cannot keep the others from their turn. The due tickets past
-  :max-probes are deferred, their cursor entries untouched so they stay
-  due.
+  mergeability differ from the cursor's. Tickets never attempted go first,
+  then the oldest attempt, then by id, so a ticket that stays due
+  because its probe is blocked or fails cannot keep the others from their
+  turn. The due tickets past :max-probes are deferred, their cursor
+  entries untouched so they stay due.
 
   Returns {:probe [{… :fingerprint :events :mergeable :due reasons}]
   :unchanged [ids] :deferred [ids]}, reasons a non-empty subset of #{:new

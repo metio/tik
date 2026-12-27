@@ -270,8 +270,9 @@
 (defn sweep!
   "One sweep of the pulls source over the store contexts `ctxs`: a ticket
   is probed when its pull request, GitHub's settled answer on whether it
-  conflicts, or its own events changed. `env` holds :post-for (owner -> post-json), :probe! (ticket context -> a
-  tik.storeops/probe-ticket! result), :now (-> Instant), :cursor-file and
+  conflicts, or its own events changed. `env` holds :post-for (owner ->
+  post-json), :probe! (ticket context -> a tik.storeops/probe-ticket!
+  result), :now (-> Instant), :cursor-file and
   the tally functions :bump and :report. Prints one line per skipped,
   unresolved, probed or deferred ticket and per unreadable repository, and
   returns nothing; the tally carries the outcome.
