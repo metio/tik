@@ -17,7 +17,8 @@
             [tik.store-export :as ex]
             [tik.store.protocol :as store])
   (:import (java.io File)
-           (java.nio.file Files)))
+           (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)))
 
 (def ^:private isolated
   "briko.git options that keep the host's git config out of the tests:
@@ -191,6 +192,26 @@
     (is (not (.exists (io/file (h/events-dir root theirs) (str id ".edn")))))
     (is (= 2 (count (str/split (git! root "rev-list" "--parents" "-1" "HEAD") #" ")))
         "HEAD is the batch's own commit, not a merge")))
+
+(deftest a-symlink-from-the-remote-brings-no-file-of-the-host-into-the-store
+  (let [{:keys [root remote other base]} (fixture!)
+        secret (doto (io/file base "secret") (spit "a file of the server's host\n"))
+        definition "{:a :definition}\n"
+        id (canonical/address-of-bytes (.getBytes definition "UTF-8"))
+        by-hash (doto (io/file other "processes" "by-hash") (.mkdirs))
+        link (str id ".sig.evil")
+        _ (spit (io/file by-hash (str id ".edn")) definition)
+        _ (Files/createSymbolicLink (.toPath (io/file by-hash link)) (.toPath ^File secret)
+                                    (make-array FileAttribute 0))
+        _ (new-ticket! other "beside the symlink")
+        _ (push-other! other "a definition with a symlink for a signature")
+        tip (git! remote "rev-parse" "main")
+        _ (new-ticket! root "ours")
+        r (export! root)]
+    (is (= :refused (:push r)) (pr-str r))
+    (is (str/includes? (str (:why r)) (str "processes/by-hash/" link " is not a regular file")) (:why r))
+    (is (not (.exists (io/file root "processes" "by-hash" link))))
+    (is (= tip (git! remote "rev-parse" "main")))))
 
 (deftest a-remote-trust-file-commit-is-merged-and-never-reaches-the-store
   (let [{:keys [root remote other]} (fixture!)

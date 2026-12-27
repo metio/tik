@@ -49,7 +49,8 @@
      refused loudly), and below tickets/ and processes/by-hash/ they
      may only add files the store accepts: the files the store lacks,
      whether or not the checkout holds them, are copied out of the
-     remote's tree into a scratch directory and imported through the
+     remote's tree into a scratch directory, refused unless each is a
+     regular file, and imported through the
      admission gate (`tik import --verify`, ADR 0050 part 3) into the
      served store, and written into a separate checkout from there. A
      change anywhere else, such as the maintainer's commit to actors or
@@ -76,7 +77,7 @@
             [tik.store.protocol :as store]
             [tik.store.sqlite :as sqlite])
   (:import (java.io File)
-           (java.nio.file Files)
+           (java.nio.file Files LinkOption)
            (java.util Arrays)
            (java.util.concurrent LinkedBlockingQueue TimeUnit)))
 
@@ -409,11 +410,21 @@
           :when (not= want have)]
     (stop! :refused (str "the remote's " p " does not hash to its name (" have ")"))))
 
+(defn- check-regular!
+  "Stop with :refused unless every one of `paths` below `dir` is a
+  regular file. A symlink's target is a file of this host, which the
+  import would read and copy into the served store."
+  [^File dir paths]
+  (when-let [p (first (remove #(Files/isRegularFile (.toPath (io/file dir %))
+                                                    (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
+                              paths))]
+    (stop! :refused (str p " is not a regular file; the export takes in only regular files"))))
+
 (defn- take-in!
   "Copy the files `paths` of the commit `tip` into a scratch directory
   and import them through the admission gate. Stops with :refused unless
-  every one is admitted, naming them as `what` and the consequence as
-  `outcome`."
+  every one is a regular file and admitted, naming them as `what` and
+  the consequence as `outcome`."
   [git import! tip paths what outcome]
   (call-with-temp-dir
    "tik-export"
@@ -423,6 +434,7 @@
        (fn [pf]
          (git! git "restore" ["--work-tree" (str dir) "restore" (str "--source=" tip) "--worktree"
                               (str "--pathspec-from-file=" pf) "--pathspec-file-nul"])))
+     (check-regular! dir paths)
      (check-digests! dir paths)
      (let [r (import! dir)]
        (when-not (zero? (long (:exit r)))
