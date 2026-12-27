@@ -29,8 +29,11 @@
    :process/facts {[:pr :url] [:string {:min 5}]
                    [:pr :head] [:re "^[0-9a-f]{7,40}$"]
                    [:pr :checks] [:enum :success :failure :pending :none]
+                   [:pr :mergeable] [:enum :clean :conflicting :unknown]
                    [:merge :commit] [:re "^[0-9a-f]{7,40}$"]}
    :process/stages [{:stage/id :proposed :guards [[:fact [:pr :url]]]}
+                    {:stage/id :conflicting :after [:proposed]
+                     :guards [[:fact= [:pr :mergeable] :conflicting]]}
                     {:stage/id :proven :after [:proposed]
                      :guards [[:fact= [:pr :checks] :success]]}
                     {:stage/id :merged :after [:proven] :stage/sticky? true
@@ -66,11 +69,11 @@
 
 (defn- node
   "A pull request node in the shape the query asks for."
-  [{:keys [n head state rollup success running merge-commit]
-    :or {state "OPEN" rollup "PENDING" success 0 running 0}}]
-  {:number n :state state :headRefOid head
+  [{:keys [n head state mergeable rollup success running merge-commit queue]
+    :or {state "OPEN" mergeable "MERGEABLE" rollup "PENDING" success 0 running 0}}]
+  {:number n :state state :mergeable mergeable :headRefOid head
    :mergeCommit (when merge-commit {:oid merge-commit})
-   :isInMergeQueue false :mergeQueueEntry nil
+   :isInMergeQueue (some? queue) :mergeQueueEntry (when queue {:state queue})
    :commits {:nodes [{:commit {:statusCheckRollup
                                {:state rollup
                                 :contexts {:totalCount (+ success running)
@@ -134,13 +137,14 @@
     {:tally @tally :out out}))
 
 (defn- facts
-  "The head and checks of ticket `id`, and the actors that asserted them."
+  "The head, checks and mergeability of ticket `id`, and the actors that asserted them."
   [root id]
   (h/with-cli-root root
     #(let [s (core/the-store)
            st (red/ticket-state (store/events s id))]
        {:head (red/fact-value st [:pr :head])
         :checks (red/fact-value st [:pr :checks])
+        :mergeable (red/fact-value st [:pr :mergeable])
         :actors (set (for [e (store/events s id)
                            :when (= :fact/assert (:event/type e))
                            :when (#{[:pr :head] [:pr :checks]} (get-in e [:event/body :fact/path]))]
@@ -163,7 +167,7 @@
     (let [{:keys [tally out]} (sweep! root env)]
       (is (= {:probed 1} tally) out)
       (is (= 1 (probes-run env)))
-      (is (= {:head "aaaaaaa" :checks :pending :actors #{"github"}} (facts root id)))
+      (is (= {:head "aaaaaaa" :checks :pending :mergeable nil :actors #{"github"}} (facts root id)))
       (is (.isFile ^java.io.File (:cursor env))))
     (testing "what the bridge asked: one query, the repository as variables, bearer token"
       (let [[call] (graphql-calls env)
@@ -220,6 +224,102 @@
       (is (= :success (:checks (facts root id)))))
     (is (= {:unchanged 1} (:tally (sweep! root env))))
     (is (= 2 (probes-run env)))))
+
+(defn- mergeable!
+  "GitHub answers pull request 7 with `m`, everything else unchanged but
+  for `more`, and the probe records `fact` as pr.mergeable."
+  [env m fact & {:as more}]
+  (reset! (:github env) (answer (node (merge {:n 7 :head head-a :mergeable m} more))))
+  (reset! (:probe env) {:out (str "pr.head=\"aaaaaaa\"\npr.mergeable=" fact "\n")}))
+
+(deftest a_pull_request_that_starts_to_conflict_is_probed_without_a_push
+  (let [{:keys [root id env]} (watched-pr-7)]
+    (mergeable! env "MERGEABLE" "clean")
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (is (= {:unchanged 1} (:tally (sweep! root env))))
+    (mergeable! env "CONFLICTING" "conflicting")
+    (let [{:keys [tally out]} (sweep! root env)]
+      (is (= {:probed 1} tally) out)
+      (is (str/includes? out "(mergeable CONFLICTING)") out)
+      (is (re-find #"-> conflicting" out) out)
+      (is (= :conflicting (:mergeable (facts root id)))))
+    (is (= {:unchanged 1} (:tally (sweep! root env))))))
+
+(deftest an_unsettled_mergeability_waits_for_the_answer_it_settles_on
+  (testing "back to the answer the last probe ran on"
+    (let [{:keys [root env]} (watched-pr-7)]
+      (mergeable! env "MERGEABLE" "clean")
+      (is (= {:probed 1} (:tally (sweep! root env))))
+      (mergeable! env "UNKNOWN" "unknown")
+      (is (= {:unchanged 1} (:tally (sweep! root env))))
+      (mergeable! env "MERGEABLE" "clean")
+      (is (= {:unchanged 1} (:tally (sweep! root env))))
+      (is (= 1 (probes-run env)))))
+  (testing "on the other answer"
+    (let [{:keys [root id env]} (watched-pr-7)]
+      (mergeable! env "MERGEABLE" "clean")
+      (is (= {:probed 1} (:tally (sweep! root env))))
+      (mergeable! env "UNKNOWN" "unknown")
+      (is (= {:unchanged 1} (:tally (sweep! root env))))
+      (mergeable! env "CONFLICTING" "conflicting")
+      (is (= {:probed 1} (:tally (sweep! root env))))
+      (is (= :conflicting (:mergeable (facts root id))))
+      (is (= 2 (probes-run env)))))
+  (testing "after a push GitHub has not judged yet"
+    (let [{:keys [root id env]} (watched-pr-7)]
+      (mergeable! env "MERGEABLE" "clean")
+      (is (= {:probed 1} (:tally (sweep! root env))))
+      (mergeable! env "UNKNOWN" "unknown" :head head-b)
+      (is (= {:probed 1} (:tally (sweep! root env))) "the push")
+      (is (= {:unchanged 1} (:tally (sweep! root env))))
+      (mergeable! env "MERGEABLE" "clean" :head head-b)
+      (is (= {:probed 1} (:tally (sweep! root env))) "the first settled answer")
+      (is (= {:unchanged 1} (:tally (sweep! root env))))
+      (is (= :clean (:mergeable (facts root id)))))))
+
+(deftest a_pull_request_that_never_settles_is_probed_once
+  (doseq [more [{:state "MERGED" :merge-commit head-b} {:state "CLOSED"} {:queue "QUEUED"}]]
+    (let [{:keys [root env]} (watched-pr-7)]
+      (mergeable! env "UNKNOWN" "unknown" more)
+      (is (= [{:probed 1} {:unchanged 1} {:unchanged 1} {:unchanged 1}]
+             (vec (repeatedly 4 #(:tally (sweep! root env)))))
+          (pr-str more)))))
+
+(deftest a_probe_that_reads_unknown_on_a_settled_pull_request_runs_once_more
+  (testing "main moved between the snapshot and the probe"
+    (let [{:keys [root id env]} (watched-pr-7)]
+      (mergeable! env "MERGEABLE" "unknown")
+      (is (= {:probed 1} (:tally (sweep! root env))))
+      (mergeable! env "MERGEABLE" "clean")
+      (is (= {:probed 1} (:tally (sweep! root env))))
+      (is (= :clean (:mergeable (facts root id))))
+      (is (= {:unchanged 1} (:tally (sweep! root env))))))
+  (testing "a probe that always answers unknown does not loop"
+    (let [{:keys [root env]} (watched-pr-7)]
+      (mergeable! env "MERGEABLE" "unknown")
+      (is (= [{:probed 1} {:probed 1} {:unchanged 1} {:unchanged 1}]
+             (vec (repeatedly 4 #(:tally (sweep! root env)))))))))
+
+(deftest a_failed_probe_on_a_flip_is_retried
+  (let [{:keys [root id env]} (watched-pr-7)]
+    (mergeable! env "MERGEABLE" "clean")
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (mergeable! env "CONFLICTING" "conflicting")
+    (reset! (:probe env) {:exit 1 :err "gh: HTTP 502"})
+    (is (= {:error 1} (:tally (sweep! root env))))
+    (mergeable! env "CONFLICTING" "conflicting")
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (is (= :conflicting (:mergeable (facts root id))))))
+
+(deftest a_cursor_entry_without_a_mergeability_costs_one_probe
+  (let [{:keys [root id env]} (watched-pr-7)]
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (let [entry (get-in (bp/read-cursor (:cursor env)) [:tickets id])]
+      (spit (:cursor env)
+            (pr-str {:tik/pulls-cursor 1
+                     :tickets {id (str/join ":" (take 2 (str/split entry #":")))}})))
+    (is (= {:probed 1} (:tally (sweep! root env))))
+    (is (= {:unchanged 1} (:tally (sweep! root env))))))
 
 (deftest an_event_stored_while_the_probe_runs_keeps_the_ticket_due
   (let [{:keys [root id env]} (watched-pr-7)

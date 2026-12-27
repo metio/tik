@@ -4,7 +4,8 @@
   "The pure decisions of the pulls source of `bridge github`: which
   tickets it watches, what it asks GitHub, how it reads the answer, and
   which tickets a sweep probes. The answers are GraphQL bodies GitHub
-  gave on 2026-12-01 (github_pulls_recorded.edn) and variations of them."
+  gave on 2026-12-01 and 2026-12-27 (github_pulls_recorded.edn) and
+  variations of them."
   (:require [briko.json :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -85,6 +86,8 @@
     (is (str/includes? q "pr531: pullRequest(number: 531)"))
     (is (str/includes? q "pr99999: pullRequest(number: 99999)"))
     (is (str/includes? q "repository(owner: $owner, name: $name)"))
+    (is (str/includes? q " mergeable "))
+    (is (not (str/includes? q "mergeStateStatus")))
     (is (str/includes? q "checkRunCountsByState") "checks are read as counts, never as a list"))
   (doseq [bad [["1) { x }"] [-1] [0] [1.5]]]
     (is (thrown? clojure.lang.ExceptionInfo (pulls/query bad)) (pr-str bad))))
@@ -92,6 +95,7 @@
 (deftest a_recorded_answer_reads_into_snapshots_and_unresolved_pull_requests
   (let [{:keys [snapshots unresolved]} (pulls/read-answer [531 99999] (body :open-and-missing))]
     (is (= {:state "OPEN"
+            :mergeable nil
             :head "be69e8be99a286b026ed119186821b1c625cd2cf"
             :merge-commit nil
             :queue nil
@@ -143,6 +147,34 @@
     (is (nil? (pulls/snapshot node)) why)
     (is (contains? (:unresolved (pulls/read-answer [1] {:data {:repository {:pr1 node}}})) 1) why)))
 
+(deftest a_recorded_answer_reads_into_its_settled_mergeability
+  (let [{:keys [snapshots unresolved]} (pulls/read-answer [777 778 789] (body :mergeability))]
+    (is (= {777 "CONFLICTING" 778 "MERGEABLE" 789 nil} (update-vals snapshots :mergeable)))
+    (is (= {} unresolved))))
+
+(deftest only_a_settled_mergeability_is_read
+  (doseq [[answered expected] [["MERGEABLE" "MERGEABLE"]
+                               ["CONFLICTING" "CONFLICTING"]
+                               ["UNKNOWN" nil]
+                               ["REBASEABLE" nil]
+                               [nil nil]
+                               [{} nil]]]
+    (let [snap (pulls/snapshot (assoc open-pr :mergeable answered))]
+      (is (= "OPEN" (:state snap)) "an odd value does not void the snapshot")
+      (is (= expected (:mergeable snap)) (pr-str answered))))
+  (is (nil? (:mergeable (pulls/snapshot (dissoc open-pr :mergeable))))))
+
+(deftest the_fingerprint_leaves_mergeability_out
+  (is (= 1 (count (set (for [m ["MERGEABLE" "CONFLICTING" "UNKNOWN"]]
+                         (pulls/fingerprint (pulls/snapshot (assoc open-pr :mergeable m)))))))))
+
+(deftest a_newly_recorded_unknown_leaves_the_mergeability_unsettled
+  (doseq [facts [nil [] [["pr.mergeable" :clean]] [["pr.head" "aaaaaaa"] ["pr.checks" :pending]]]]
+    (is (= "MERGEABLE" (pulls/settled-mergeable "MERGEABLE" facts)) (pr-str facts)))
+  (doseq [v [:unknown "unknown"]]
+    (is (nil? (pulls/settled-mergeable "MERGEABLE" [["pr.head" "aaaaaaa"] ["pr.mergeable" v]]))))
+  (is (nil? (pulls/settled-mergeable nil []))))
+
 (deftest the_fingerprint_moves_with_anything_the_probe_could_read
   (let [base (pulls/snapshot open-pr)
         fp (pulls/fingerprint base)]
@@ -180,7 +212,7 @@
                (pulls/plan (merge {:watch w :snapshots snaps :cursor cursor :attempted {} :max-probes 10
                                    :events (zipmap ["id0" "id1" "id2" "id3"] (repeat "seen"))}
                                   more)))
-        same (pulls/cursor-key fp "seen")
+        same (pulls/cursor-key fp "seen" nil)
         due (fn [p] (into {} (map (juxt :id :due)) (:probe p)))]
     (testing "a ticket the cursor does not know is due"
       (let [p (plan {})]
@@ -188,16 +220,16 @@
         (is (every? #(= [fp "seen" #{:new}] ((juxt :fingerprint :events :due) %)) (:probe p)))))
     (testing "a ticket is unchanged only when its pull request and its events both are"
       (let [p (plan {"id0" same
-                     "id1" (pulls/cursor-key "stale" "seen")
-                     "id2" (pulls/cursor-key fp "earlier")})]
+                     "id1" (pulls/cursor-key "stale" "seen" nil)
+                     "id2" (pulls/cursor-key fp "earlier" nil)})]
         (is (= {"id1" #{:pull} "id2" #{:events}} (due p)))
         (is (= ["id0"] (:unchanged p)))))
     (testing "both halves are named when both moved"
-      (is (= #{:pull :events} (get (due (plan {"id0" (pulls/cursor-key "stale" "earlier")})) "id0"))))
+      (is (= #{:pull :events} (get (due (plan {"id0" (pulls/cursor-key "stale" "earlier" nil)})) "id0"))))
     (testing "an entry that holds a fingerprint alone is due"
       (is (= #{:events} (get (due (plan {"id0" fp})) "id0"))))
     (testing "a pull request that was not read is never due, whatever the ticket's events"
-      (let [p (plan {"id3" (pulls/cursor-key fp "earlier")})]
+      (let [p (plan {"id3" (pulls/cursor-key fp "earlier" nil)})]
         (is (not-any? #{"id3"} (concat (map :id (:probe p)) (:deferred p) (:unchanged p))))))
     (testing "past :max-probes the rest waits for the next sweep"
       (let [p (plan {} :max-probes 2)]
@@ -213,6 +245,26 @@
         (is (= ["id1" "id2"] (:deferred (plan {} :max-probes 1
                                               :attempted {"id1" (at "2026-12-01T12:00:00Z")
                                                           "id2" (at "2026-12-01T12:10:00Z")}))))))))
+
+(deftest a_settled_mergeability_the_cursor_does_not_hold_is_due
+  (let [w (watched "https://github.com/metio/tik/pull/1")
+        fp (pulls/fingerprint (pulls/snapshot open-pr))
+        plan (fn [stored answered]
+               (pulls/plan {:watch w :events {"id0" "seen"} :attempted {} :max-probes 10
+                            :snapshots {(pulls/snapshot-key "metio" "tik" 1)
+                                        (pulls/snapshot (assoc open-pr :mergeable answered))}
+                            :cursor {"id0" (pulls/cursor-key fp "seen" stored)}}))]
+    (doseq [[stored answered] [["MERGEABLE" "CONFLICTING"] ["CONFLICTING" "MERGEABLE"]
+                               [nil "MERGEABLE"] [nil "CONFLICTING"]]]
+      (is (= [[#{:mergeable} answered]] (map (juxt :due :mergeable) (:probe (plan stored answered))))
+          (pr-str stored answered)))
+    (doseq [[stored answered] [["MERGEABLE" "MERGEABLE"] ["CONFLICTING" "CONFLICTING"]
+                               ["MERGEABLE" "UNKNOWN"] ["CONFLICTING" "UNKNOWN"] [nil "UNKNOWN"]]]
+      (is (= ["id0"] (:unchanged (plan stored answered))) (pr-str stored answered)))))
+
+(deftest the_cursor_key_leaves_an_unsettled_mergeability_out
+  (is (= "fp:seen:CONFLICTING" (pulls/cursor-key "fp" "seen" "CONFLICTING")))
+  (is (= "fp:seen" (pulls/cursor-key "fp" "seen" nil))))
 
 (deftest the_events_digest_names_a_set_of_ids
   (is (= (pulls/events-digest ["a" "b"]) (pulls/events-digest ["b" "a" "b"])))
