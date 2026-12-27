@@ -130,6 +130,35 @@
   [roles role]
   (vec (sort (map str (get-in roles [role :members])))))
 
+(defn- with-members
+  "`r` with :members on itself when it is role-bound, and on every
+  role-bound reason inside its :alternatives at any depth, so a renderer
+  never mistakes an unannotated role for an empty one. :options keeps its
+  vector shape; a branch or entry that is not a reason passes through
+  untouched."
+  [roles r]
+  (let [{:keys [reason role options]} r]
+    (cond-> r
+      role
+      (assoc :members (role-members roles role))
+      (and (= :alternatives reason) (shape/plain-coll? options))
+      (assoc :options
+             (mapv (fn [branch]
+                     (if (shape/plain-coll? branch)
+                       (mapv #(if (shape/plain-map? %) (with-members roles %) %)
+                             branch)
+                       branch))
+                   options)))))
+
+(defn- reason-roles
+  "Every role a reason names: its own, and those of the reasons inside its
+  :alternatives at any depth."
+  [r]
+  (let [{:keys [reason role options]} r]
+    (concat (when role [role])
+            (when (= :alternatives reason)
+              (mapcat reason-roles (apply concat (options-of options)))))))
+
 (defn- dead-stages
   "Least fixpoint of stages that can never be reached: a stage is dead
   when a prerequisite is dead, or when its own guards fail for a
@@ -224,9 +253,8 @@
                                                (distinct)
                                                (map #(cond-> %
                                                        (permanent? % pctx)
-                                                       (assoc :permanent? true)
-                                                       (:role %)
-                                                       (assoc :members (role-members roles (:role %))))))
+                                                       (assoc :permanent? true)))
+                                               (map #(with-members roles %)))
                                          evaluated)))]
             :when (seq missing)
             :let [rev (when-not settled
@@ -299,15 +327,15 @@
   what `actor` can act on, with :hidden counting what was filtered so
   no renderer can silently pretend the rest does not exist, and
   :waiting-on naming the roles (with their members) whose assertions
-  the hidden steps wait for. :revisable keeps the entries `actor` may
-  re-sign and is dropped when none remain; :hidden counts missing steps
-  only."
+  the hidden steps wait for, those inside a hidden choice included.
+  :revisable keeps the entries `actor` may re-sign and is dropped when
+  none remain; :hidden counts missing steps only."
   [blocks roles actor]
   (shape/roles roles)
   (vec (for [b (blocks! blocks)
              :let [{mine true theirs false}
                    (group-by #(boolean (actionable-by? % roles actor)) (:missing b))
-                   waiting (into (sorted-set) (keep :role) theirs)]]
+                   waiting (into (sorted-set) (mapcat reason-roles) theirs)]]
          (cond-> (assoc b :missing (vec mine) :hidden (count theirs))
            (contains? b :revisable)
            (as-> b' (let [rev (filterv #(may-revise? % roles actor)
