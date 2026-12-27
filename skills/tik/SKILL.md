@@ -837,9 +837,11 @@ which admits exactly the actions its actor may take on a ticket right now.
   files the store holds with the same bytes. Every `:every`, and two seconds
   after a write through that store's MCP, it commits the new event,
   sidecar, blob and archived-definition files as the store's actor, naming
-  each ticket and its event count, and pushes without ever forcing. A
-  remote that moved is fetched, its new ticket files go through `tik import
-  --verify`, and a merge joins it; a rewritten remote, a remote change to
+  each ticket and its event count, and pushes without ever forcing. Every
+  run learns whether the remote moved, from a refused push or, with nothing
+  to push, from one fetch: its new ticket files go through `tik import
+  --verify`, and HEAD fast-forwards to it or, holding commits of its own, a
+  merge joins it; a rewritten remote, a remote change to
   anything but new ticket files, or a file the gate refuses stops the
   export with `EXPORT refused` under `[<store>/export]`. A sidecar of the
   store that names an event its ticket does not hold is left out of the

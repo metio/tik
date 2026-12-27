@@ -322,9 +322,9 @@ checkout `:checkout` names:
 | Key | Meaning | Default |
 |---|---|---|
 | `:checkout` | The git checkout the store is exported into: the top of its checkout, and never the store's own root. Without it the store's root is the checkout, which only a file store can be. | the store's root |
-| `:every` | How often the export runs, as an ISO-8601 duration. It also runs at start, and two seconds after a write through the store's MCP endpoint. | `PT1M` |
+| `:every` | How often the export runs, as an ISO-8601 duration. Each run also takes in what the remote gained, so an event pushed there reaches the store within this interval. It also runs at start, and two seconds after a write through the store's MCP endpoint. | `PT1M` |
 | `:remote`, `:branch` | Where it pushes. The checkout must be on that branch; on any other the run is deferred. | `origin`, `main` |
-| `:push` | `false` commits without pushing. | `true` |
+| `:push` | `false` commits without pushing and never contacts the remote. | `true` |
 | `:key` | The SSH deploy key git reaches the remote with, alone and in batch mode: a path, `{:file …}`, `{:credential …}` or `{:command …}`. Without it git uses its own configuration. | |
 | `:author` | `{:name … :email …}` of the commits. | the store's `:actor`, at `tik.invalid` |
 | `:lock`, `:lock-timeout` | The lock file in the checkout's git directory the run holds, and how many seconds it waits for it. Name the lock the checkout's other committers take. | `tik-bridge.lock`, `120` |
@@ -358,13 +358,15 @@ The push is a plain `git push`, never forced. Before it, everything the
 branch adds to what the remote last held must add such files, so a commit
 that changes anything else, by whoever, is never pushed. What the remote
 last held is the backend's own record under `refs/tik-export/`, which only
-its pushes and merges move; a `git fetch` in the checkout changes nothing
+its pushes and intakes move; a `git fetch` in the checkout changes nothing
 the export decides by. A remote that lacks the branch, such as a freshly
 created empty repository, gets it from the first push, as long as every
 file of the branch is such a file; otherwise push the branch once yourself
-and the export continues from there. When the remote refuses the push
-because it moved, the run fetches and checks what the remote's new commits
-hold:
+and the export continues from there.
+
+A run learns that the remote moved when the remote refuses its push, or,
+with nothing to push, from one `git fetch`. It then checks what the
+remote's new commits hold:
 
 - They must descend from what the backend pushed last. A rewritten remote
   is refused, and stays refused until a person decides which history is the
@@ -372,27 +374,31 @@ hold:
 - Below `tickets/` and `processes/by-hash/` they may only add files. A
   remote that changes or removes an event file is refused.
 - Every other change, such as a commit to `actors`, `roles.edn`, a named
-  definition or a runbook, joins the merge as the remote has it and is
+  definition or a runbook, joins the branch as the remote has it and is
   never written into the served store. Trust inputs change through the
   server, never through git; the branch keeps the maintainer's commit, and
   the export goes on.
-- A file of an event the store holds in its quarantine joins the merge the
+- A file of an event the store holds in its quarantine joins the branch the
   same way and stays out of the store.
 - The files the store lacks are imported through the admission gate
   (`tik import --verify`) into the served store, with a `:checkout`
   also those the checkout already holds. Unless every one is
   admitted, nothing is merged or pushed.
+- Each of those files must be a regular file. A symlink is refused before
+  the import, since its target would be a file of the backend's host.
 
-Then a merge commit joins the remote's tip, built without switching the
-checkout, and the push is tried again. Before each run commits, a file
+Then the branch moves to the remote's tip when it has no commit of its
+own; otherwise a merge commit joins the two. Neither switches the
+checkout. A refused push is then tried again. Backends that share a
+remote therefore come to rest once each has the others' events. Before each run commits, a file
 the export committed itself and has not pushed yet, and that the served
 store no longer holds because its maintainer quarantined or removed it,
 leaves those commits: the branch moves back to what the remote last held,
 the file leaves the index, and the rest is committed anew. Commits the
 remote received are never rewritten, and a file the export committed
-itself is never imported back into the store. A push that fails for any other
-reason, such as an unreachable remote, leaves the store's files as they
-are and the commit waits for the next run. A refused or failed run is
+itself is never imported back into the store. A push or fetch that fails for any other
+reason, such as an unreachable remote, leaves the store's files and the
+commits as they are, and the next run tries again. A refused or failed run is
 logged as `EXPORT refused` or `EXPORT failed` under `[<store>/export]`.
 
 ### Moving a served file store to SQLite
