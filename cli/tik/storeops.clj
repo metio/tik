@@ -21,6 +21,7 @@
                                   store-holder the-store ticket-ctx]]
             [tik.dag :as dag]
             [tik.event :as event]
+            [tik.guard :as guard]
             [tik.next :as next-lens]
             [tik.sync-wire :as wire]
             [tik.process :as process]
@@ -757,10 +758,54 @@
   (let [f (process-file (process-name state))]
     (when (.exists f) (read-edn-file f))))
 
+(defn- reclaim-role
+  "The role named by the :reclaim of `opts`, as a keyword, or nil. The
+  command line gives a string, with or without the colon; a bridge's
+  config gives a keyword."
+  [opts]
+  (when-let [r (:reclaim opts)]
+    (if (keyword? r)
+      r
+      (let [n (str/replace (str/trim (str r)) #"^:" "")]
+        (when (str/blank? n)
+          (die "probe --reclaim needs a role, as in --reclaim bridge"))
+        (keyword n)))))
+
+(defn- role-member? [roles role who]
+  (contains? (set (get-in roles [role :members])) who))
+
+(defn reclaims?
+  "Whether a probe that runs for `role` as `who` writes the stored value
+  of `path` again, although it printed nothing new. All of these hold:
+  the definition `process` reads `path` through a positive
+  [:signed-by role path] (tik.guard/positive-signatures over the guards
+  of its stages); `who` is a member of `role`; and `by`, the signer of
+  the stored value, is a member of none of the roles that read `path`
+  through a positive signed-by.
+
+  The stored value then counts for no stage that asks for a signature,
+  and the same value from `who` counts for those of `role`. A value a
+  member of another reading role signed is left alone: writing it again
+  would take the path from that role, which is how a maintainer's
+  signature on a head stays the maintainer's. A path `role` does not
+  read is left alone as well, so a probe never signs a value printed
+  for another role to answer."
+  [process roles role who path by]
+  (let [reading (set (for [stage (:process/stages process)
+                           g (:guards stage [])
+                           [r p] (guard/positive-signatures g)
+                           :when (= p path)]
+                       r))]
+    (boolean (and (contains? reading role)
+                  (role-member? roles role who)
+                  (not-any? #(role-member? roles % by) reading)))))
+
 (defn probe-ticket!
   "Run the probe of one ticket, `ctx` as all-ticket-ctx gives it, and
   assert each value it prints that differs from the ticket's current one
-  as a fact signed by (actor opts) with the key in `opts`. The probe
+  as a fact signed by (actor opts) with the key in `opts`. With a
+  :reclaim role in `opts`, a value equal to the current one is asserted
+  too when `reclaims?` holds for it. The probe
   comes from (:command opts) or the :probe of the ticket's process
   definition; it runs through the briko.process Runner `runner` (the
   local one when nil) with cwd in the ticket's repository below
@@ -803,6 +848,7 @@
                   dir-error dir-error
                   (map? argv) (:blocked argv)
                   :else nil)
+        reclaim (reclaim-role opts)
         base {:id id :label label :collisions []}]
     (if blocked
       (assoc base :outcome :blocked :reason blocked)
@@ -829,10 +875,12 @@
                            :let [[_ k v] (re-matches #"\s*([^=\s]+)=(.*)" line)]
                            :when k
                            :let [path (parse-key k)
-                                 value (typed-value process path (str/trim v))]
-                           :when (not= value (red/fact-value
-                                              (red/ticket-state (credited-events s id))
-                                              path))]
+                                 value (typed-value process path (str/trim v))
+                                 current (red/ticket-state (credited-events s id))]
+                           :when (or (not= value (red/fact-value current path))
+                                     (and reclaim
+                                          (reclaims? process roles reclaim (actor opts) path
+                                                     (:asserted-by (red/fact-entry current path)))))]
                        (let [e (append!* s (event/assert-fact
                                             {:ticket id :actor (actor opts) :at (now)
                                              :parents (dag/heads (store/events s id))
@@ -900,7 +948,15 @@
   has a repository, TIK_SUBJECT when it has a declared subject, and every
   present fact as TIK_FACT_<PATH> (see `fact-env`) — the facts are the
   ergonomic path, the id the escape hatch for a probe that needs more
-  than them (`tik status \"$TIK_TICKET\" --format json`)."
+  than them (`tik status \"$TIK_TICKET\" --format json`).
+
+  `--reclaim ROLE` lets the run take back a fact of ROLE: a printed value
+  equal to the stored one is asserted again when the ticket's definition
+  reads the path through a positive [:signed-by ROLE path], the acting
+  actor is a member of ROLE and the stored value's signer is a member of
+  no role that reads the path so (see `reclaims?`). It is for the one
+  prober a store gives the role its probe facts are reserved for; an
+  actor that is no member of ROLE on any ticket of the run is refused."
   [{:keys [pos opts runner]}]
   (let [named (first pos)
         where (:where opts)
@@ -932,7 +988,16 @@
                :else (all-ticket-ctx s))
         changed (atom 0)
         ran (atom 0)
-        skipped (atom 0)]
+        skipped (atom 0)
+        reclaim (reclaim-role opts)]
+    ;; a prober outside the role would reclaim nothing on any ticket, and
+    ;; a run that quietly wrote nothing would read as "no fact was held
+    ;; by an outsider"
+    (when (and reclaim (seq ctxs)
+               (not-any? #(role-member? (:roles %) reclaim (actor opts)) ctxs))
+      (die (str "probe --reclaim " (name reclaim) ": " (actor opts)
+                " is no member of " reclaim " on any ticket of this run,"
+                " so it could take back nothing")))
     (doseq [{:keys [events process roles] :as ctx} ctxs
             ;; the sweep leaves settled tickets alone; a named ticket is
             ;; probed on request, settled or not

@@ -8,10 +8,11 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [tik.bridge-sync :as bridge-sync]
             [tik.cli :as cli]
             [tik.cli-core]
             [tik.harness :as h]
-            [tik.storeops]))
+            [tik.storeops :as storeops]))
 
 (defn- in
   [root & argv]
@@ -336,3 +337,98 @@
     (is (= 1 (:exit r)))
     (is (re-find #"either a ticket id or --where" (str (:out r) (:err r))))
     (is (not (.exists (io/file (str root) "left" "probed"))))))
+
+;; ------------------------------------------------- taking a fact back
+
+(def ^:private reserved
+  "A definition that reserves [:gate] for the bridge, reads [:head]
+  through the owner's signature and the bridge's, and reads [:note]
+  through nobody's."
+  {:process/id :reserved
+   :process/version 1
+   :process/guard-vocab 2
+   :process/roles {:bridge {:members ["bot"]} :owner {:members ["seb"]}}
+   :process/facts {[:repo] :string [:gate] :boolean [:head] :string [:note] :string}
+   :process/stages [{:stage/id :open}
+                    {:stage/id :checked :after [:open] :guards [[:signed-by :bridge [:gate]]]}
+                    {:stage/id :approved :after [:open] :guards [[:signed-by :owner [:head]]]}
+                    {:stage/id :seen :after [:open] :guards [[:signed-by :bridge [:head]]]}
+                    {:stage/id :noted :after [:open] :guards [[:fact [:note]]]}]})
+
+(defn- reserved-ticket!
+  "A store with one ticket of `reserved` in the repository widget, plus
+  the facts `sets` gives as [actor kv] pairs."
+  [prefix & sets]
+  (System/setProperty "user.name" "tester")
+  (let [root (h/temp-dir! prefix)
+        f (io/file root "processes" "reserved.edn")]
+    (io/make-parents f)
+    (spit f (pr-str reserved))
+    (.mkdirs (io/file root "widget"))
+    (in root "new" "reserved" "--title" "reserved facts")
+    (let [id (sole-id root)]
+      (in root "set" id "repo=\"widget\"")
+      (doseq [[who kv] sets] (in root "set" id kv "--actor" who))
+      {:root root :id id})))
+
+(defn- reached? [root id stage]
+  (boolean (re-find (re-pattern (str "stage:[^\n]*\\b" stage "\\b")) (:out (in root "status" id)))))
+
+(deftest reclaims-only-a-path-its-role-reads-from-a-signer-no-reading-role-holds
+  (let [roles {:bridge {:members ["bot"]} :owner {:members ["seb"]}}
+        yes? (fn [role who path by] (storeops/reclaims? reserved roles role who path by))]
+    (is (yes? :bridge "bot" [:gate] "sup") "an outsider's value of a bridge path is taken back")
+    (is (not (yes? :bridge "bot" [:gate] "bot")) "the bridge's own value stays")
+    (is (not (yes? :bridge "sup" [:gate] "sup")) "an actor outside the role takes nothing")
+    (is (not (yes? :bridge "bot" [:head] "seb")) "the owner's signature on a path both roles read stays")
+    (is (yes? :bridge "bot" [:head] "sup"))
+    (is (not (yes? :bridge "bot" [:note] "sup")) "a path no signature is asked for is nobody's to take")
+    (is (not (yes? :owner "seb" [:gate] "sup")) "a role that does not read the path takes nothing")
+    (is (not (storeops/reclaims?
+              (assoc reserved :process/stages [{:stage/id :open}
+                                               {:stage/id :unsigned :after [:open]
+                                                :guards [[:not [:signed-by :bridge [:gate]]]]}])
+              roles :bridge "bot" [:gate] "sup"))
+        "a negated signature reserves nothing")))
+
+(deftest a-probe-takes-back-an-equal-value-an-outsider-signed
+  (let [{:keys [root id]} (reserved-ticket! "tik-probe-reclaim" ["sup" "gate=true"])]
+    (is (not (reached? root id "checked")) "the outsider's value counts for no stage")
+    (testing "without the option an equal value asserts nothing"
+      (let [r (in root "probe" id "--command" "echo gate=true" "--actor" "bot")]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (re-find #"0 fact\(s\) derived" (:out r)))
+        (is (not (reached? root id "checked")))))
+    (testing "with it the member's probe signs the value once"
+      (let [r (in root "probe" id "--command" "echo gate=true" "--actor" "bot" "--reclaim" "bridge")]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (re-find #"gate = true" (:out r)))
+        (is (re-find #"1 fact\(s\) derived" (:out r)))
+        (is (reached? root id "checked"))))
+    (testing "and the next run writes nothing"
+      (let [r (in root "probe" id "--command" "echo gate=true" "--actor" "bot" "--reclaim" ":bridge")]
+        (is (re-find #"0 fact\(s\) derived" (:out r)))
+        (is (re-find #"1 probe\(s\) ran" (:out r)))))))
+
+(deftest a-probe-leaves-what-is-not-its-role-s-to-take
+  (let [{:keys [root id]} (reserved-ticket! "tik-probe-reclaim-keeps"
+                                            ["seb" "head=\"abc1234\""] ["sup" "note=\"seen\""])
+        r (in root "probe" id "--command" "echo 'head=\"abc1234\"'; echo 'note=\"seen\"'"
+              "--actor" "bot" "--reclaim" "bridge")]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (re-find #"0 fact\(s\) derived" (:out r))
+        "the owner's signature on the head and a fact no signature is asked for both stay")
+    (is (reached? root id "approved") "the owner's signature still counts")))
+
+(deftest an-actor-outside-the-role-is-refused-before-any-probe-runs
+  (let [{:keys [root id]} (reserved-ticket! "tik-probe-reclaim-refused" ["sup" "gate=true"])
+        r (in root "probe" id "--command" "touch probed; echo gate=true" "--actor" "sup" "--reclaim" "bridge")]
+    (is (pos? (:exit r)))
+    (is (re-find #"sup is no member of :bridge" (str (:out r) (:err r))))
+    (is (not (.exists (io/file root "widget" "probed"))) "no probe ran")))
+
+(deftest the-bridge-s-probes-carry-the-role-its-config-names
+  (is (= {:actor "github-mini" :reclaim :bridge :key "k"}
+         (bridge-sync/pulls-probe-opts {:command "echo x" :key "k"} {:actor "github-mini" :reclaim :bridge})))
+  (is (not (contains? (bridge-sync/pulls-probe-opts {} {:actor "github-mini"}) :reclaim))
+      "a config that names no role reclaims nothing"))

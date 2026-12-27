@@ -89,6 +89,7 @@ cannot reach makes every commit fail.
 ```clojure
 {:orgs   ["metio"]
  :actor  "github"
+ :reclaim :bridge                       ; optional: the role its probes take facts back for
  :pulls  {:owners      ["metio"]        ; default: the :orgs and the owners of :repos
           :max-tickets 200              ; tickets watched per sweep
           :max-probes  20               ; probes started per sweep
@@ -102,6 +103,12 @@ cannot reach makes every commit fail.
 may sit beside it. The token is the one `:tokens`, `:token` or
 `$GITHUB_TOKEN` gives the pull request's owner, and needs read access to
 pull requests and commit statuses.
+
+`:reclaim` names the role the definitions reserve the probed facts for. With
+it the bridge's probes sign a value again that an actor outside that role
+wrote first, as `tik probe --reclaim` does (see
+[Recording work](/cli/recording-work/)); without it an equal value asserts
+nothing, whoever signed it.
 
 A ticket is watched when it is not settled, records a `pr.url` of the form
 `https://github.com/<owner>/<repo>/pull/<n>`, its owner is one of

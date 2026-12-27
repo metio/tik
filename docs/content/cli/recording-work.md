@@ -186,6 +186,27 @@ GitHub lookups for another. Settled tickets stay out of the sweep, as without
 …` and exits 0. A blank selector is refused, since it would match every
 ticket, and so is a selector together with an id.
 
+A probe writes only what changed: a value equal to the stored one asserts
+nothing. That leaves one gap when a definition reserves a probed fact for a
+role with `[:signed-by <role> <path>]` and an actor outside that role wrote
+the value first, for example a second prober on another account. The value
+is already there, so the role's own prober never signs it, and the stage
+that asks for the signature stays unreached. `--reclaim` closes it for the
+one prober a store gives that role:
+
+```sh
+tik probe --where 'process=feature waits-on=:bridge' --reclaim bridge
+```
+
+With it, an equal value is signed again when three things hold: the ticket's
+definition reads the path through a positive `[:signed-by bridge <path>]`,
+the acting actor is a member of `bridge`, and the stored value's signer is a
+member of no role that reads the path through a positive `signed-by`. A
+value another reading role signed stays that role's, such as a maintainer's
+signature on a pull request head, and so does a path the role does not read.
+A run after it writes nothing again. An actor that is a member of the role
+on no ticket of the run is refused before any probe starts.
+
 ## Recurring and bulk work
 
 ```sh

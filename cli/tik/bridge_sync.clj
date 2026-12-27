@@ -309,6 +309,18 @@
                    incr)))
     @tally))
 
+(defn pulls-probe-opts
+  "The options the probes of the :pulls source run with: `opts` without a
+  --command, which would replace every process's own probe, signing as
+  the bridge's actor, and with the :reclaim role of `cfg` when it names
+  one, so the bridge takes back the facts reserved for that role
+  (tik.storeops/reclaims?)."
+  [opts cfg]
+  (cond-> (-> opts
+              (dissoc :command)
+              (assoc :actor (or (:actor opts) (:actor cfg) "github")))
+    (:reclaim cfg) (assoc :reclaim (:reclaim cfg))))
+
 (defn pulls-poll!
   "One sweep of the :pulls source when `cfg` enables it (see
   tik.bridge-pulls): the probes it runs sign as the bridge actor with the
@@ -320,9 +332,7 @@
     (when (:pulls cfg)
       (let [pcfg (try (bp/config cfg)
                       (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
-            popts (-> opts
-                      (dissoc :command)
-                      (assoc :actor (or (:actor opts) (:actor cfg) "github")))
+            popts (pulls-probe-opts opts cfg)
             holder (store-holder)
             dflt (bp/default-cursor-file (root))]
         (bp/sweep! (all-ticket-ctx s)
