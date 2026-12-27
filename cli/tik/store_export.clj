@@ -39,14 +39,16 @@
      exportable files, so the job never pushes a change outside the
      store's ticket files, whoever committed it. What the remote last
      held is the export's own record, a ref below refs/tik-export/ that
-     only a push or a merge of the export moves, so a plain `git fetch`
+     only a push or an intake of the export moves, so a plain `git fetch`
      in the checkout changes nothing the export decides by. A remote
      without the branch held nothing: the first push creates it, and
-     everything HEAD holds must then be exportable files.
-  4. A push the remote refuses because it moved is answered by a fetch,
-     never a rebase of the store's checkout. The remote's new commits
-     must descend from what it held before (a rewritten remote is
-     refused loudly), and below tickets/ and processes/by-hash/ they
+     everything HEAD holds must then be exportable files. With nothing
+     to push, the run fetches the branch once instead, so a store nobody
+     writes to still learns that the remote moved.
+  4. Take in what the fetch brought. A push the remote refuses because
+     it moved is answered by a fetch too, never a rebase of the store's
+     checkout. The remote's new commits must descend from what it held
+     before (a rewritten remote is refused loudly), and below tickets/ and processes/by-hash/ they
      may only add files the store accepts: the files the store lacks,
      whether or not the checkout holds them, are copied out of the
      remote's tree into a scratch directory, refused unless each is a
@@ -55,15 +57,16 @@
      served store, and written into a separate checkout from there. A
      change anywhere else, such as the maintainer's commit to actors or
      roles.edn, and a file of an event the store holds in its
-     quarantine join the merge as the remote has them and are never
+     quarantine join the branch as the remote has them and are never
      written into the store: trust inputs change through the server,
      never through git. Only once every admitted file is in the
-     checkout with the remote's bytes does a merge commit join the
-     remote's tip, built in a scratch index so the checkout is never
-     switched. Then the push is tried again.
+     checkout with the remote's bytes does the branch move: to the
+     remote's tip itself when HEAD has no commit of its own, else to a
+     merge commit built in a scratch index. The checkout is never
+     switched. Then a refused push is tried again.
 
-  A push that fails for any other reason leaves the store's files and
-  its commits as they are; the next run pushes them."
+  A push or fetch that fails for any other reason leaves the store's
+  files and its commits as they are; the next run pushes them."
   (:require [briko.fs :as bfs]
             [briko.git :as bgit]
             [clojure.java.io :as io]
@@ -353,7 +356,7 @@
   (str "refs/remotes/" remote "/" branch))
 
 (defn- pushed-ref
-  "The export's record of the remote's tip it last pushed or merged.
+  "The export's record of the remote's tip it last pushed or took in.
   Outside refs/remotes/, so no fetch's refspec ever moves it."
   [{:keys [remote branch]}]
   (str "refs/tik-export/" remote "/" branch))
@@ -379,7 +382,7 @@
 (defn- fetch!
   "Fetch the remote's branch into FETCH_HEAD alone and return its tip.
   --refmap= leaves the remote-tracking ref alone: the export records
-  what it took from the remote in its own ref once the merge is made."
+  what it took from the remote in its own ref once the intake is done."
   [git {:keys [remote branch]}]
   (git! git "fetch" ["fetch" "--quiet" "--no-tags" "--refmap=" remote (str "refs/heads/" branch)])
   (or (rev git "FETCH_HEAD") (stop! :failed "git fetch left no FETCH_HEAD")))
@@ -452,45 +455,68 @@
       (git! git "update-index" ["update-index" "--force-remove" "--" path] env)
       (git! git "update-index" ["update-index" "--add" "--cacheinfo" (str mode "," blob "," path)] env))))
 
+(defn- stage!
+  "Make the index `env` names (the checkout's own when nil) hold `paths`,
+  taken from the checkout's files, and the diff entries `kept-out` as
+  the remote has them."
+  [git paths kept-out env]
+  (when (seq paths)
+    (with-pathspec-file
+      paths
+      #(git! git "add" ["add" (str "--pathspec-from-file=" %) "--pathspec-file-nul"] env)))
+  (set-entries! git kept-out env))
+
 (defn- merge-commit!
-  "Join the remote's `tip` to HEAD in a commit whose tree is HEAD's plus
-  the remote's `paths`, taken from the checkout's files, and its
-  `kept-out` changes as the remote has them, built in a scratch index;
-  then stage the same in the checkout's own index. The checkout is never
-  switched, so git writes no file of the store: a kept-out change, such
-  as the maintainer's commit to actors, joins the branch's history and
-  stays out of the store."
+  "A commit joining the remote's `tip` to `head`, whose tree is `head`'s
+  plus the remote's `paths`, taken from the checkout's files, and its
+  `kept-out` changes as the remote has them. The tree is built in a
+  scratch index; no branch, index or worktree of the checkout changes."
   [git cfg head tip paths kept-out]
   (let [idx (File/createTempFile "tik-export" ".index")
-        env {"GIT_INDEX_FILE" (str idx)}
-        add! (fn [env]
-               (when (seq paths)
-                 (with-pathspec-file
-                   paths
-                   #(git! git "add" ["add" (str "--pathspec-from-file=" %) "--pathspec-file-nul"] env)))
-               (set-entries! git kept-out env))]
+        env {"GIT_INDEX_FILE" (str idx)}]
     (try
       (.delete idx)
       (git! git "read-tree" ["read-tree" head] env)
-      (add! env)
-      (let [tree (git! git "write-tree" ["write-tree"] env)
-            c (git! git "commit-tree"
-                    (into (identity-config cfg)
-                          ["commit-tree" tree "-p" head "-p" tip
-                           "-m" (plan/merge-message (:remote cfg) (:branch cfg) tip paths kept-out)]))]
-        (git! git "update-ref" ["update-ref" (str "refs/heads/" (:branch cfg)) c head])
-        (add! nil)
-        c)
+      (stage! git paths kept-out env)
+      (let [tree (git! git "write-tree" ["write-tree"] env)]
+        (git! git "commit-tree"
+              (into (identity-config cfg)
+                    ["commit-tree" tree "-p" head "-p" tip
+                     "-m" (plan/merge-message (:remote cfg) (:branch cfg) tip paths kept-out)])))
       (finally (.delete idx)))))
 
+(defn- record-tip!
+  "Record `tip` as what the remote holds."
+  [git cfg tip]
+  (git! git "update-ref" ["update-ref" (pushed-ref cfg) tip]))
+
+(defn- join-tip!
+  "Move the branch from `head` to a commit that holds the remote's `tip`:
+  the tip itself when `head` is its ancestor, else a merge of the two.
+  Servers that share a remote come to rest because one with nothing of
+  its own adds no commit. The tip is recorded before the branch moves,
+  so a run that dies between the two leaves HEAD behind the record and
+  the next run repeats the intake. The remote's `paths` and `kept-out`
+  changes are then staged in the checkout's own index. The checkout is
+  never switched, so git writes no file of the store: a kept-out change,
+  such as the maintainer's commit to actors, joins the branch's history
+  and stays out of the store."
+  [git cfg head tip paths kept-out]
+  (let [c (if (ancestor? git head tip)
+            tip
+            (merge-commit! git cfg head tip paths kept-out))]
+    (record-tip! git cfg tip)
+    (git! git "update-ref" ["update-ref" (str "refs/heads/" (:branch cfg)) c head])
+    (stage! git paths kept-out nil)))
+
 (defn- reconcile!
-  "Bring the remote's new commits into HEAD after the remote refused a
-  push. `refresh!` writes what the import added to the served store into
-  the checkout, when the two are apart. With a `source`, a file the
+  "Fetch the remote's branch, bring its new commits into HEAD and record
+  its tip. `refresh!` writes what the import added to the served store
+  into the checkout, when the two are apart. With a `source`, a file the
   checkout already holds is imported too when the served store lacks
   it: git may have written it there, past the admission gate. The
   remote's changes outside the store's paths, and its files of events
-  the store quarantined, join the merge as the remote has them and
+  the store quarantined, join the branch as the remote has them and
   never reach the store. Returns the number of files taken in."
   [git root cfg {:keys [import! refresh! source]}]
   (let [known (known-tip git cfg)
@@ -501,7 +527,8 @@
                            ", which this store pushed: its history was rewritten. Nothing was"
                            " merged or pushed; a person must decide which history is the store's")))
     (if (ancestor? git tip head)
-      0
+      (do (record-tip! git cfg tip)
+          0)
       (let [base (git! git "merge-base" ["merge-base" head tip])
             {entries true outside false} (group-by #(plan/store-path? (:path %))
                                                    (diff-entries git base tip))
@@ -531,7 +558,7 @@
           (when (seq short)
             (stop! :refused (str "after the import the store still lacks the remote's "
                                  (str/join ", " (take 3 short)) "; nothing was merged or pushed"))))
-        (merge-commit! git cfg head tip paths kept-out)
+        (join-tip! git cfg head tip paths kept-out)
         (count missing)))))
 
 (defn- head-files
@@ -563,22 +590,28 @@
   3)
 
 (defn- push-step
-  "Push HEAD to the remote's branch, merging the remote's new commits
-  when it refuses. Returns {:push :none|:pushed :taken n}."
+  "Push HEAD to the remote's branch, taking the remote's new commits in
+  when it refuses. With nothing to push, fetch once instead, since no
+  refused push can tell that the remote moved. Returns {:push
+  :none|:pushed :taken n}."
   [git root cfg intake]
   (loop [attempt 1 taken 0]
     (let [known (known-tip git cfg)
           head (rev git "HEAD")]
       (cond
-        (or (nil? head) (and known (ancestor? git head known)))
+        (nil? head)
         {:push :none :taken taken}
+
+        ;; `attempt` grows only after a fetch, so an idle run fetches once
+        (and known (ancestor? git head known))
+        (if (= 1 attempt)
+          (recur (inc attempt) (long (reconcile! git root cfg intake)))
+          {:push :none :taken taken})
 
         (and (nil? known) (remote-has-branch? git cfg))
         ;; never pushed from here: learn what the remote holds first
         (if (< attempt max-attempts)
-          (let [n (reconcile! git root cfg intake)]
-            (git! git "update-ref" ["update-ref" (pushed-ref cfg) "FETCH_HEAD"])
-            (recur (inc attempt) (+ taken (long n))))
+          (recur (inc attempt) (+ taken (long (reconcile! git root cfg intake))))
           (stop! :failed (str "the remote's " (:branch cfg) " could not be read")))
 
         :else
@@ -588,14 +621,11 @@
                         (str "HEAD:refs/heads/" (:branch cfg))])]
             (cond
               (ok? r)
-              (do (git! git "update-ref" ["update-ref" (pushed-ref cfg) head])
+              (do (record-tip! git cfg head)
                   {:push :pushed :taken taken})
 
               (and (plan/push-rejected? (str (:out r) (:err r))) (< attempt max-attempts))
-              (let [n (reconcile! git root cfg intake)]
-                ;; the fetch shows what the remote holds; record it once merged
-                (git! git "update-ref" ["update-ref" (pushed-ref cfg) "FETCH_HEAD"])
-                (recur (inc attempt) (+ taken (long n))))
+              (recur (inc attempt) (+ taken (long (reconcile! git root cfg intake))))
 
               :else
               (stop! :failed (why "push" r)))))))))

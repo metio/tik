@@ -300,6 +300,100 @@
           (is (str/includes? (str (:why r)) "rewritten") (:why r))
           (is (= tip (git! remote "rev-parse" "main"))))))))
 
+;; ------------------------------------------------------------ nothing to push
+
+(defn- counting
+  "The run environment `e` with each call that reaches the remote or
+  writes a commit counted by its subcommand in the atom `calls`."
+  [e calls]
+  (update e :git (fn [git]
+                   (fn [args & more]
+                     (when-let [c (some #{"fetch" "push" "ls-remote" "commit-tree"} args)]
+                       (swap! calls update c (fnil inc 0)))
+                     (apply git args more)))))
+
+(deftest an-idle-server-takes-in-what-the-remote-gained
+  (let [{:keys [root remote other]} (fixture!)
+        theirs (new-ticket! other "written behind the server's back")
+        _ (push-other! other "agent commit")
+        tip (git! other "rev-parse" "HEAD")
+        r (export! root)]
+    (is (= [:nothing :none 2] [(:outcome r) (:push r) (:taken r)]) (pr-str r))
+    (is (str/includes? (:out (tik! root "status" theirs)) "written behind"))
+    (is (= tip (git! root "rev-parse" "HEAD") (git! remote "rev-parse" "main"))
+        "HEAD is the remote's tip, without a merge commit")
+    (is (str/blank? (git! root "status" "--porcelain" "--" "tickets")))))
+
+(deftest a-run-costs-one-round-trip-while-the-remote-stands-still
+  (let [{:keys [root]} (fixture!)
+        run! (fn [] (let [calls (atom {})
+                          r (ex/run-once! root cfg (counting (env root) calls))]
+                      [r @calls]))]
+    (testing "nothing to push: one fetch"
+      (let [[r calls] (run!)]
+        (is (= [:nothing :none 0] [(:outcome r) (:push r) (:taken r)]) (pr-str r))
+        (is (= {"fetch" 1} calls))))
+    (testing "something to push: one push"
+      (new-ticket! root "ours")
+      (let [[r calls] (run!)]
+        (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+        (is (= {"push" 1} calls))))))
+
+(deftest two-exporting-servers-come-to-rest
+  (let [{:keys [root remote other]} (fixture!)
+        a (new-ticket! root "written through one server")
+        b (new-ticket! other "written through the other")
+        _ (export! root)
+        _ (export! other)
+        n (commits remote)]
+    (dotimes [_ 3]
+      (is (= [:nothing :none] ((juxt :outcome :push) (export! root))))
+      (is (= [:nothing :none] ((juxt :outcome :push) (export! other)))))
+    (is (= n (commits remote)) "idle servers add no commit")
+    (is (= (store-files root) (store-files other)))
+    (is (= (set (keys (store-files root))) (tree-files remote "main")))
+    (doseq [t [a b]]
+      (is (.isDirectory (h/events-dir root t))))))
+
+(deftest an-unreachable-remote-fails-an-idle-run-until-it-answers
+  (let [{:keys [root remote base]} (fixture!)
+        _ (git! root "remote" "set-url" "origin" (str (io/file base "gone.git")))
+        r (export! root)]
+    (is (= [:nothing :failed] [(:outcome r) (:push r)]) (pr-str r))
+    (is (str/includes? (str (:why r)) "git fetch failed") (:why r))
+    (git! root "remote" "set-url" "origin" (str remote))
+    (is (= [:nothing :none] ((juxt :outcome :push) (export! root))))))
+
+(deftest a-rewritten-remote-is-refused-on-an-idle-run
+  (let [{:keys [root other]} (fixture!)
+        _ (new-ticket! root "pushed once")
+        _ (export! root)
+        head (git! root "rev-parse" "HEAD")
+        ;; the clone never saw the server's commit, so its push drops it
+        _ (new-ticket! other "rewritten")
+        _ (git! other "add" "-A")
+        _ (git! other "-c" "user.name=agent" "-c" "user.email=agent@example.org" "commit" "--quiet" "-m" "rewrite")
+        _ (git! other "push" "--quiet" "--force" "origin" "HEAD:main")
+        r (export! root)]
+    (is (= [:nothing :refused] [(:outcome r) (:push r)]) (pr-str r))
+    (is (str/includes? (str (:why r)) "rewritten") (:why r))
+    (is (= head (git! root "rev-parse" "HEAD")))))
+
+(deftest a-run-that-died-before-the-branch-moved-is-repeated
+  (let [{:keys [root other]} (fixture!)
+        _ (spit (io/file other "README.md") "changed by the maintainer\n")
+        theirs (new-ticket! other "written behind the server's back")
+        _ (push-other! other "agent commit")
+        before (git! root "rev-parse" "HEAD")
+        _ (is (= :none (:push (export! root))))
+        ;; the record holds the tip and the branch does not
+        _ (git! root "update-ref" "refs/heads/main" before)
+        runs (vec (repeatedly 3 #(export! root)))]
+    (is (not-any? #{:refused :failed} (map :push runs)) (pr-str runs))
+    (is (= [:nothing :none] ((juxt :outcome :push) (peek runs))) (pr-str runs))
+    (is (.isDirectory (h/events-dir root theirs)))
+    (is (= "changed by the maintainer" (git! root "show" "HEAD:README.md")))))
+
 ;; ------------------------------------------------------------ an empty remote
 
 (defn- empty-remote-fixture!
@@ -540,6 +634,27 @@
       (is (some #(str/starts-with? % (str "tickets/" theirs "/")) files))
       (is (some #(str/starts-with? % (str "tickets/" ours "/")) files)))
     (is (str/blank? (git! checkout "status" "--porcelain" "--" "tickets")))))
+
+(deftest an-idle-sqlite-store-takes-in-what-the-remote-gained
+  (let [{:keys [checkout served remote other]} (sqlite-fixture!)
+        actors (slurp (io/file checkout "actors"))
+        theirs (new-ticket! other "written behind the server's back")
+        _ (spit (io/file other "actors") (str actors "mallory ssh-ed25519 AAAA\n"))
+        _ (push-other! other "a ticket and a trust change")
+        tip (git! remote "rev-parse" "main")
+        r (export-served! checkout served)]
+    (is (= [:nothing :none 2] [(:outcome r) (:push r) (:taken r)]) (pr-str r))
+    (is (str/includes? (:out (served! served "status" theirs)) "written behind"))
+    (is (= tip (git! checkout "rev-parse" "HEAD")))
+    (is (= actors (slurp (io/file checkout "actors"))))
+    (testing "the next run takes in nothing"
+      (let [r (export-served! checkout served)]
+        (is (= [:nothing :none 0] [(:outcome r) (:push r) (:taken r)]) (pr-str r))))
+    (testing "a later write is pushed"
+      (served-ticket! served "written through the server")
+      (let [r (export-served! checkout served)]
+        (is (= [:committed :pushed] [(:outcome r) (:push r)]) (pr-str r))
+        (is (= (git! checkout "rev-parse" "HEAD") (git! remote "rev-parse" "main")))))))
 
 (deftest a-store-of-any-backend-exports-into-the-checkout-it-names
   (let [{:keys [checkout served]} (sqlite-fixture!)
