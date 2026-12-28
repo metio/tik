@@ -46,6 +46,9 @@
     POST v1/review                the whole list of tik review for the proven
                                   actor (tik.waiting/wire-form), given the
                                   values it passes and its filters
+    POST v1/rank                  tik next --rank --role <role> --edn, given
+                                  the role, the order and the readings as
+                                  EDN text; any registered actor may ask
 
   explain takes any actor the store's actors file registers, so a
   reader sees another role's frontier without that role's key; it reads
@@ -89,6 +92,8 @@
             [tik.compose :as compose]
             [tik.prepare :as prepare]
             [tik.query :as query]
+            [tik.rank :as rank]
+            [tik.ranking :as ranking]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire]
             [tik.trust-memory :as trust-memory]
@@ -626,6 +631,29 @@
       (refusal 400 "read/malformed"
                "review takes {\"given\" [[key text] …] \"filters\" [text …]}"))))
 
+(defn- ranked
+  "POST rank {\"role\" \"order\" \"readings\"}, each EDN text: the open
+  tickets the role could start, in that order (tik.ranking/answer), with
+  a receipt per ticket the answer derives a place for. The answer belongs
+  to the role, whoever asks. It starts and stores nothing."
+  [s msg]
+  (let [texts (map msg ["role" "order" "readings"])]
+    (if-not (strings? (vec texts))
+      (refusal 400 "read/malformed" "rank takes {\"role\" \"order\" \"readings\"}, each EDN text")
+      (try
+        (let [[role order readings] (map canonical/parse texts)
+              request {:role role :order (rank/check-order order) :readings (rank/check-readings readings)}
+              listed (atom nil)]
+          (derived s
+                   (fn [_] (prn (reset! listed (ranking/answer s (core/now) request))))
+                   {}
+                   (fn [_] (receipts s (map :ticket (mapcat @listed [:ranked :held :unowned]))))))
+        (catch clojure.lang.ExceptionInfo e
+          (if (#{:rank/bad-order :rank/bad-readings :rank/bad-request :edn/malformed :canonical/too-deep}
+               (:reason (ex-data e)))
+            (refusal 400 "read/refused" (ex-message e))
+            (throw e)))))))
+
 (defn- derived-read
   "The derived read `path` names for `actor`, or nil when it names none."
   [s actor path request]
@@ -675,7 +703,7 @@
       (let [[_ t h] (re-matches #"blob/([^/]+)/([^/]+)" path)]
         (blob s request-method t h request actor l))
 
-      (or (and (= :post request-method) (#{"want" "submit" "prepare" "review"} path))
+      (or (and (= :post request-method) (#{"want" "submit" "prepare" "review" "rank"} path))
           (and (= :put request-method) (re-matches #"definitions/[^/]+" path)))
       (let [bs (read-body request)]
         (if (nil? bs)
@@ -687,6 +715,7 @@
                   (= path "want") (want s msg)
                   (= path "prepare") (prepare-intent s actor msg)
                   (= path "review") (review-list s actor msg)
+                  (= path "rank") (ranked s msg)
                   (= :put request-method) (put-definition s (subs path (count "definitions/")) msg)
                   :else (submit s actor msg l))))))
 
