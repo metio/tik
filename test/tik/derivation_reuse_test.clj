@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.derivation-reuse-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.derivation-reuse-test
   "The arities that take an already derived value answer exactly what
   the arities that derive it themselves answer, on every ticket of the
   repository's own store and of the conformance corpus."
@@ -41,7 +41,7 @@
                  :when (nil? (:error (core/ticket-row s (Instant/now) id)))]
              id)))))
 
-(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} explain-over-a-given-state-is-explain-over-the-log
+(deftest explain-over-a-given-state-is-explain-over-the-log
   (doseq [root (fixture-stores)]
     (testing (str root)
       (derives
@@ -57,7 +57,7 @@
                     (explain/explain process events t roles reached state))
                  (str id)))))))))
 
-(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} contributions-over-given-blocks-are-contributions-over-the-log
+(deftest contributions-over-given-blocks-are-contributions-over-the-log
   (doseq [root (fixture-stores)]
     (testing (str root)
       (derives
@@ -73,7 +73,7 @@
                     (next-lens/contributions id process events t roles reached (vec blocks)))
                  (str id)))))))))
 
-(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} unmet-deps-over-a-given-state-are-unmet-deps-of-the-ticket
+(deftest unmet-deps-over-a-given-state-are-unmet-deps-of-the-ticket
   (doseq [root (fixture-stores)]
     (testing (str root)
       (derives

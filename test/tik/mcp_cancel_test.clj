@@ -90,7 +90,7 @@
 
 ;; ------------------------------------------------------------ run-locked
 
-(deftest run-locked-stops-waiting-once-cancelled
+(deftest ^{:ci-full "sleeps give it 400 ms, which a loaded machine exceeds"} run-locked-stops-waiting-once-cancelled
   (let [lock (ReentrantLock. true)
         calls (atom 0)
         cancelled (atom false)
