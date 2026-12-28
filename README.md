@@ -141,8 +141,8 @@ test: PASS
 $ bb test          # JVM test suite (kaocha): golden canonical-form tests,
                    # reducer laws, property tests against a reference kernel,
                    # explain soundness/completeness, the conformance corpus
-\$ bb test-shard 2 4  # shard 2 of 4 of that suite in one JVM, cut as CI cuts it
-\$ bb lint          # clj-kondo (0 errors, 0 warnings)
+$ bb test-shard 2 4  # shard 2 of 4 of that suite in one JVM, cut as CI cuts it
+$ bb lint          # clj-kondo (0 errors, 0 warnings)
 $ bb tla           # TLC over the TLA+ specs in spec/ — merge convergence,
                    # fixpoint semantics (one model is REQUIRED to fail:
                    # it documents a counterexample) — and Apalache proofs
