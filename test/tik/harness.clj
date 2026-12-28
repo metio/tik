@@ -17,7 +17,7 @@
             [tik.store.file :as fstore]
             [tik.store.protocol :as store])
   (:import (java.io File)
-           (java.nio.file Files)
+           (java.nio.file Files LinkOption)
            (java.nio.file.attribute FileAttribute)))
 
 (def sample-register
@@ -250,6 +250,23 @@
             (swap! credited-copies assoc k dst)
             dst)))))
 
+(defn own-files-by-uid!
+  "Make briko.fs compare file owners by uid where /proc/self is missing,
+  as it does on Linux.
+
+  briko learns its own uid from /proc/self and otherwise compares the
+  owner's name with the user.name property. Tests set that property to
+  choose the acting name, after which every key file of this run would
+  count as foreign and the refused write would end the JVM. This process
+  created the run's temp root, so the uid owning it is this process's."
+  []
+  (let [v (or (requiring-resolve 'briko.fs/real-user)
+              (throw (ex-info "briko.fs/real-user does not resolve" {:var 'briko.fs/real-user})))]
+    (when-not (or (.exists (io/file "/proc/self")) (::by-uid (meta @v)))
+      (let [uid (Files/getAttribute (.toPath (temp-root!)) "unix:uid" (make-array LinkOption 0))]
+        (alter-var-root v (fn [given]
+                            (with-meta (fn [] (assoc (given) :uid uid)) {::by-uid true})))))))
+
 (defn pre-load
   "kaocha pre-load hook: an in-process write that names no key signs as
   if the test JVM ran with TIK_KEY set (every write needs one, ADR 0055).
@@ -257,8 +274,9 @@
   the store's `actors` when it names none, so derivation credits it; any
   other signature uses this run's composite test key. Inside a store
   context the store's own key stays the only one, and --key and TIK_KEY
-  still win."
+  still win. Before that, file owners compare by uid (`own-files-by-uid!`)."
   [config]
+  (own-files-by-uid!)
   (let [v (requiring-resolve 'tik.cli-core/signing-key)
         sig (requiring-resolve 'tik.cli-core/event-signature)
         root (requiring-resolve 'tik.cli-core/root)
