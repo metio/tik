@@ -95,7 +95,8 @@
 (defn- passes?
   "Whether all three verifiers pass the ticket, once seb's events carry
   their SSHSIG signatures. verify.sh is asked only where the host's
-  OpenSSL can check ML-DSA-65, and must otherwise fail."
+  OpenSSL can check ML-DSA-65, and must otherwise leave the bundle
+  unchecked."
   [st id]
   (classical! st id)
   (let [dest (bundle! st id)
@@ -107,7 +108,7 @@
                     (not (re-find #"(?m)^\s*FAIL" rd)))
      :verify-sh (if keys/openssl-has-ml-dsa?
                   (str/includes? sh-out "bundle: PASS")
-                  (str/includes? sh-out "bundle: FAIL"))
+                  (str/includes? sh-out "bundle: UNCHECKED"))
      :out (str v "\n---\n" rd "\n---\n" sh-out)}))
 
 (defn- all-pass?
@@ -143,6 +144,25 @@
     (testing "anchoring again seals it"
       (tik st "anchor")
       (is (all-pass? (passes? st id))))))
+
+(deftest without-ml-dsa-an-anchored-store-is-unchecked-and-an-unanchored-one-fails
+  (let [st (store)
+        id (new-ticket st)
+        {:keys [env]} (h/openssl-without-ml-dsa-env)
+        run #(sh/sh "sh" "./verify.sh" :dir (str (bundle! st id)) :env env)]
+    (tik st "set" id "summary=\"before the policy\"")
+    (policy! st future-policy)
+    (classical! st id)
+    (testing "no witness, checked or not, anchors the history"
+      (let [r (run)]
+        (is (= 1 (:exit r)) (:out r))
+        (is (str/includes? (:out r) "no post-quantum witness anchors") (:out r))))
+    (testing "once anchored, the policy rests on what was left unchecked"
+      (tik st "anchor")
+      (let [r (run)]
+        (is (= 3 (:exit r)) (:out r))
+        (is (str/includes? (:out r) "depends on signatures left unchecked") (:out r))
+        (is (not (str/includes? (:out r) "ok    every event meets signatures.edn")) (:out r))))))
 
 (deftest from-from-on-every-event-carries-both-signatures
   (let [st (store)

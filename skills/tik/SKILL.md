@@ -311,11 +311,15 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   store's migration anchor under `anchors/`, and a `verify.sh` that checks
   the lot with coreutils and OpenSSL 3.5 or later (`ssh-keygen` for SSHSIG
   sidecars). Composite `.csig.` signatures (ADR 0055) must verify as their
-  event's actor through `actors`; `verify.sh` fails one it cannot check.
+  event's actor through `actors`. `verify.sh` ends in `bundle: PASS` (exit 0),
+  `bundle: FAIL` (exit 1, some check failed) or `bundle: UNCHECKED` (exit 3,
+  nothing failed but the host's openssl lacks ML-DSA, as macOS's LibreSSL
+  does, so signatures were left unchecked). Exit 3 is not a pass: run it
+  again with OpenSSL 3.5 or later first on `PATH`.
   `verify.sh --expect-anchor <sha256>` and `rederive --expect-anchor` pin
   the anchor, so only it covers events without a composite signature. Post-quantum
   sidecars travel with `pq-signers`; `verify.sh` checks them with OpenSSL 3.5
-  or later and fails, rather than passes, where OpenSSL has no ML-DSA. A
+  or later and leaves them unchecked, never passed, without it. A
   verdict from `tik review --batch` travels with the delegation that covers
   it and the store's `delegation.edn`, so both `verify.sh` and `rederive`
   credit it as the delegating actor.

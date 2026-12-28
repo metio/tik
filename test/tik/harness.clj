@@ -345,6 +345,46 @@
   []
   (assoc (into {} (System/getenv)) "TMPDIR" (str (temp-root!))))
 
+(defn openssl-without-ml-dsa-env
+  "`subprocess-env` with an `openssl` first on PATH that knows no ML-DSA,
+  as the LibreSSL of macOS does not: {:env :version :pkeyutl}. `list` leaves
+  ML-DSA out, `version` answers :version, and `pkeyutl` fails and leaves the
+  file :pkeyutl behind, so a test can tell that nobody called it. Every
+  other command goes to the host's openssl."
+  []
+  (let [dir (temp-dir! "tik-openssl-shim")
+        shim (io/file dir "openssl")
+        called (io/file dir "pkeyutl-called")
+        version "LibreSSL 3.3.6"
+        real (str/trim (:out (sh/sh "sh" "-c" "command -v openssl")))
+        env (subprocess-env)]
+    (spit shim (str "#!/bin/sh\n"
+                    "case $1 in\n"
+                    "  list) '" real "' \"$@\" 2>/dev/null | grep -vi 'ml-dsa'; exit 0 ;;\n"
+                    "  version) echo '" version "' ;;\n"
+                    "  pkeyutl) : > '" called "'; exit 1 ;;\n"
+                    "  *) exec '" real "' \"$@\" ;;\n"
+                    "esac\n"))
+    (.setExecutable shim true)
+    {:env (assoc env "PATH" (str dir File/pathSeparator (get env "PATH")))
+     :version version
+     :pkeyutl called}))
+
+(defn path-without-env
+  "`subprocess-env` whose PATH is one directory of links to every program on
+  this process's PATH except `program`."
+  [program]
+  (let [dir (temp-dir! "tik-path-without")
+        env (subprocess-env)]
+    (doseq [d (str/split (get env "PATH") (re-pattern File/pathSeparator))
+            ^File f (.listFiles (io/file d))
+            :let [link (io/file dir (.getName f))]
+            :when (and (not= program (.getName f)) (.isFile f) (.canExecute f)
+                       (not (Files/exists (.toPath link) (into-array [LinkOption/NOFOLLOW_LINKS]))))]
+      (Files/createSymbolicLink (.toPath link) (.toPath (.getAbsoluteFile f))
+                                (make-array FileAttribute 0)))
+    (assoc env "PATH" (str dir))))
+
 (defn bb-command
   "The argv that starts babashka with `args`. babashka reads its temp
   directory from java.io.tmpdir and ignores TMPDIR, so the run's temp root
