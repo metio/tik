@@ -44,8 +44,15 @@
 
 ;; ------------------------------------------------------------ the checks
 
+(defn abridged
+  "`x` as EDN, cut short after 80 characters: a refusal names the value it
+  refuses without repeating a long one."
+  [x]
+  (let [text (pr-str x)]
+    (if (< 80 (count text)) (str (subs text 0 80) "…") text)))
+
 (defn- refuse [what field & msg]
-  (throw (ex-info (apply str "the " ({:order "order's" :readings "readings'"} what) " " (pr-str field) " " msg)
+  (throw (ex-info (apply str "the " ({:order "order's" :readings "readings'"} what) " " (abridged field) " " msg)
                   {:reason (keyword "rank" (str "bad-" (name what))) :field field})))
 
 (defn- check-fields
@@ -59,7 +66,7 @@
     (when-not ok?
       (refuse what k "is no field of it; it takes " (str/join ", " (sort (keys fields)))))
     (when-not (ok? v)
-      (refuse what k "is " (pr-str v) ", expected " expected)))
+      (refuse what k "is " (abridged v) ", expected " expected)))
   m)
 
 (def ^:private largest-count
@@ -136,21 +143,48 @@
    :unstartable [#(and (map? %) (every? (fn [[k v]] (and (ticket-uuid k) (string? v) (not (str/blank? v)))) %))
                  "a map from full ticket id to a note"]})
 
+(defn- group-name
+  "The one name of the repository `v` names, in a fact or in :open; nil
+  for none. A keyword and a string spell the same name, as in a selector:
+  :tik, \":tik\" and \"tik\" are \"tik\"."
+  [v]
+  (when (some? v) (str/replace (str v) #"^:" "")))
+
+(defn- by-group-name
+  "`open` keyed by `group-name`; refuses two counts for one repository."
+  [open]
+  (let [named (update-keys open group-name)]
+    (when (< (count named) (count open))
+      (refuse :readings :open "names a repository twice, once with a leading colon"))
+    named))
+
 (defn check-readings
-  "`readings` with its ticket ids as uuids. Throws an ex-info {:reason
-  :rank/bad-readings}, whose message names the field, for an unknown field
-  or a value of the wrong type."
+  "`readings` with its ticket ids as uuids and its repositories by
+  `group-name`. Throws an ex-info {:reason :rank/bad-readings}, whose
+  message names the field, for an unknown field, a value of the wrong type
+  or a repository counted twice."
   [readings]
   (cond-> (check-fields :readings (or readings {}) reading-fields)
+    (:open readings) (update :open by-group-name)
     (:running readings) (update :running #(vec (distinct (map ticket-uuid %))))
     (:unstartable readings) (update :unstartable update-keys ticket-uuid)))
 
 ;; ------------------------------------------------------------ whose turn
 
+(defn- stage-index
+  "{stage [place role]} of the ordered pairs `stage-roles`, the first pair
+  of a stage counting, so that a lookup costs the same however many pairs
+  an order holds."
+  [stage-roles]
+  (into {} (map (fn [[i [stage role]]] [stage [i role]])) (rseq (vec (map-indexed vector stage-roles)))))
+
 (defn- stage-pair
-  "The first [stage role] pair of `order` whose stage is among `current`."
-  [order current]
-  (first (filter (comp (set current) first) (:stage-roles order))))
+  "The [stage role] of the first pair in `index` (`stage-index`) whose
+  stage is among `current`."
+  [index current]
+  (when-let [found (seq (keep #(find index %) current))]
+    (let [[stage [_ role]] (apply min-key (comp first val) found)]
+      [stage role])))
 
 (defn- step-roles
   "{:by :stages-of} read off the steps of an acts-next answer, or nil when
@@ -161,16 +195,16 @@
      :stages-of (reduce (fn [m [role stage]] (update m role (fnil conj []) stage)) {}
                         (for [{:keys [stage roles]} steps role roles] [role stage]))}))
 
-(defn turn
-  "Whose turn `ticket` is under `order`: {:by :stages-of {role [stage]}},
-  or nil when nothing gives a role. The first that does decides: the
-  roles its current stages declare (:declared), the first of the order's
-  :stage-roles whose stage is current (:stage), the roles that may sign a
-  next step (:derived)."
-  [order {:keys [current acts-next]}]
+(defn- turn
+  "Whose turn `ticket` is: {:by :stages-of {role [stage]}}, or nil when
+  nothing gives a role. The first that does decides: the roles its current
+  stages declare (:declared), the first of the order's :stage-roles, given
+  as their `index` (`stage-index`), whose stage is current (:stage), the
+  roles that may sign a next step (:derived)."
+  [index {:keys [current acts-next]}]
   (let [{:keys [kind steps]} acts-next]
     (or (when (= :declared kind) (step-roles :declared steps))
-        (when-let [[stage role] (stage-pair order current)]
+        (when-let [[stage role] (stage-pair index current)]
           {:by :stage :stages-of {role [stage]}})
         (when (= :derived kind) (step-roles :derived steps)))))
 
@@ -179,7 +213,7 @@
   the current stages is asked again at every point of the :trail. The
   trail holds no facts to derive a :derived turn from, so that one waits
   since a stage its step leads to has been open."
-  [order {:keys [trail]} role {:keys [by stages-of]} now]
+  [index {:keys [trail]} role {:keys [by stages-of]} now]
   (or (if (= :derived by)
         (->> (stages-of role)
              (keep (fn [stage] (next-lens/holding-since trail #(contains? (:open %) stage) now)))
@@ -189,16 +223,11 @@
                                  (fn [{:keys [current waits-on]}]
                                    (if (seq waits-on)
                                      (contains? waits-on role)
-                                     (= role (second (stage-pair order current)))))
+                                     (= role (second (stage-pair index current)))))
                                  now))
       now))
 
 ;; ------------------------------------------------------------ the ranking
-
-(defn- group-name
-  "The repository a fact value names, as :open spells it; nil for none."
-  [v]
-  (cond (nil? v) nil (string? v) v :else (pr-str v)))
 
 (defn- by-id [t] (str (:ticket t)))
 
@@ -303,6 +332,7 @@
   [tickets role order readings ^Instant now]
   (let [{:keys [begun group limit oldest-after] :as order} (check-order order)
         {:keys [open slots unstartable] :as readings} (check-readings readings)
+        index (stage-index (:stage-roles order))
         running? (set (:running readings))
         blocks (frequencies (mapcat (comp distinct :blocked-by) tickets))
         group-of (fn [t] (when group (group-name (get (:facts t) group))))
@@ -316,13 +346,13 @@
         full? (fn [g] (boolean (and limit open g (>= (long (open-in g)) (long limit)))))
         ks (conj (vec (remove #(and (= :frees-limit %) (not (and limit open))) (:keys order))) :id)
         brief (fn [t] (-> (select-keys t [:ticket :title]) (assoc :current (vec (sort-by str (:current t))))))
-        turns (map (juxt identity #(turn order %)) tickets)
+        turns (map (juxt identity #(turn index %)) tickets)
         candidates (for [[t {:keys [by stages-of] :as whose}] turns
                          :when (contains? stages-of role)
                          :let [begun? (begun? t) g (group-of t)]]
                      (cond-> (assoc (brief t)
                                     :turn {:by by :stages (vec (distinct (stages-of role)))}
-                                    :since (since order t role whose now)
+                                    :since (since index t role whose now)
                                     :blocks (get blocks (:ticket t) 0)
                                     :blocked-by (:blocked-by t)
                                     :frees-limit (and begun? (full? g)))

@@ -138,7 +138,12 @@ applied.
 
 Pass every ticket you will not start as `:unstartable`, such as one whose
 last start failed. A ticket that cannot start and is not named keeps its
-place at the top.
+place at the top. Pass the new tickets of a repository whose pull requests
+you could not count as well: a repository that `:open` does not name counts
+as having none, so the limit would not hold them back.
+
+A repository is compared by its name, so `"shop"` in `:open` also counts for
+tickets whose fact is the keyword `:shop`.
 
 A dispatcher asks again after every start, because the new session changes
 the readings:

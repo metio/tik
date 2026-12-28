@@ -16,6 +16,7 @@
             [tik.cli-core :as core]
             [tik.harness :as h]
             [tik.inspect :as inspect]
+            [tik.ranking :as ranking]
             [tik.remote :as remote]
             [tik.serve :as serve]
             [tik.store-registry :as registry]
@@ -30,7 +31,7 @@
 (def ^:private flow
   {:process/id :flow :process/version 1 :process/guard-vocab 2
    :process/roles {:worker {:members ["alice"]} :verifier {:members ["alice"]}}
-   :process/facts {[:repo] :string [:pr :url] :string [:verdict] [:enum :changes :fine] [:merged] :boolean}
+   :process/facts {[:repo] [:or :string :keyword] [:pr :url] :string [:verdict] [:enum :changes :fine] [:merged] :boolean}
    :process/stages [{:stage/id :todo :waits-on :worker :guards []}
                     {:stage/id :proposed :after [:todo] :guards [[:fact [:pr :url]]]}
                     {:stage/id :changes :after [:proposed] :waits-on :worker :guards [[:fact= [:verdict] :changes]]}
@@ -63,12 +64,12 @@
                    (doseq [f facts] (ok (apply on-store srv "set" id f as-alice)))
                    id))
         pr "pr.url=\"https://x/1\""
-        new (minted "new" "repo=\"tik\"")]
+        new (minted "new" "repo=:tik")]
     (assoc srv
            :ids {:new new
                  :down (minted "down" "repo=\"tik\"" (str "link.depends-on=" new))
                  :other (minted "other" "repo=\"docs\"")
-                 :changes (minted "changes" "repo=\"tik\"" pr "verdict=:changes")
+                 :changes (minted "changes" "repo=:tik" pr "verdict=:changes")
                  :proposed (minted "proposed" "repo=\"tik\"" pr)
                  :done (minted "done" "repo=\"tik\"" pr "merged=true")}
            :router (serve/store-router {:host "127.0.0.1" :port 7777
@@ -229,6 +230,24 @@
             :let [[status msg] (ask srv "alice" (merge whole change))]]
       (is (= [400 error] [status (get msg "error")]) (pr-str change))
       (is (str/includes? (str (get msg "detail")) said) (pr-str change msg)))))
+
+(deftest a-long-role-is-cut-short
+  (let [srv (server)
+        role (str ":" (str/join (repeat 100000 "r")))
+        [status msg] (ask srv "alice" {"role" role "order" "{:preset :finish-first}" "readings" "{}"})]
+    (is (= [400 "read/refused"] [status (get msg "error")]))
+    (is (> 400 (count (get msg "detail"))))))
+
+(deftest reasons-of-a-newer-server-print-as-they-are
+  (let [entry {:ticket (random-uuid) :title "t" :current [:todo] :since (core/now)}
+        text (with-out-str
+               (ranking/print-answer {} {:role :worker
+                                         :ranked [(assoc entry :why {:key :luck})]
+                                         :held [(assoc entry :because {:reason :weather})]
+                                         :unowned [] :unread [] :off [{:part :moon}]}))]
+    (is (str/includes? text "  by :luck\n"))
+    (is (str/includes? text "held back: 1 :weather\n"))
+    (is (str/includes? text "not applied: moon\n"))))
 
 (deftest a-server-without-the-route-is-named-too-old
   (let [srv (server)

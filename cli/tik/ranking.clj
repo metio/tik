@@ -57,8 +57,9 @@
                   (into holds-new)
                   (into (map second) stage-roles))]
     (when-not (contains? known role)
-      (refuse "no open ticket and no field of the order names the role " (pr-str role)
-              (when (seq known) (str "; they name " (str/join ", " (sort-by str known))))))))
+      (refuse "no open ticket and no field of the order names the role " (rank/abridged role)
+              (when (seq known) (str "; they name " (str/join ", " (map rank/abridged (take 20 (sort-by str known))))
+                                     (when (< 20 (count known)) " and others")))))))
 
 (defn answer
   "tik.rank/rank over the open tickets of store `s` at `t`, with :unread,
@@ -85,14 +86,18 @@
       :frees-limit "its repository is full, the next one's is not"
       :blocks-others (str "holds back " this " open ticket(s), the next " next)
       :waited (str "waits since " this ", the next since " next)
-      :id "level with the next, whose id is larger")))
+      :id "level with the next, whose id is larger"
+      ;; a newer server may know more keys
+      (str "by " (pr-str key)))))
 
 (defn- because-text [{:keys [reason group open running limit]}]
   (case reason
     :running "already running"
     :depends-on "waiting on an unsettled ticket (:depends-on)"
     :unstartable "not startable, as the caller says"
-    :limit (str "no free place in " group " (" open " open, " running " running, limit " limit ")")))
+    :limit (str "no free place in " group " (" open " open, " running " running, limit " limit ")")
+    ;; a newer server may know more reasons
+    (pr-str reason)))
 
 (defn- ticket-line [{:keys [ticket title current]} & more]
   (println (apply str (tint "2" (sid ticket)) "  " title "  " (tint "36" (pr-str current)) more)))
@@ -112,9 +117,9 @@
       (doseq [t unowned] (print "  ") (ticket-line t)))
     (doseq [{:keys [part needs slots]} off]
       (println (str "not applied: " (name part)
-                    (if needs
-                      (str ", which needs " (str/join " and " (map name needs)))
-                      (str ", which needs two slots and has " slots)))))
+                    (cond
+                      needs (str ", which needs " (str/join " and " (map name needs)))
+                      slots (str ", which needs two slots and has " slots)))))
     (doseq [{:keys [ticket error]} unread]
       (println (str "unread: " (sid ticket) ": " error)))))
 

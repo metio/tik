@@ -320,6 +320,48 @@
 (defn- refusal [f x]
   (try (f x) nil (catch clojure.lang.ExceptionInfo e [(:reason (ex-data e)) (ex-message e)])))
 
+(deftest a-repository-has-one-name-however-the-fact-spells-it
+  (let [board (into [(ticket 1 {:group :a :begun? true}) (ticket 2 {:group "b" :begun? true :hours 9})]
+                    (for [[n g] [[3 :a] [4 "a"] [5 ":a"] [6 :b] [7 "b"]]] (ticket n {:group g})))
+        order {:preset :finish-first :limit 5 :holds-new [:worker]}]
+    (doseq [full ["a" ":a"]
+            :let [{:keys [ranked held]} (rank/rank board :worker order {:open {full 5}} now)]]
+      (testing full
+        (is (= (map id-of [1 2 6 7]) (map :ticket ranked)))
+        (is (= {:key :frees-limit :this true :next false} (:why (first ranked))))
+        (is (= ["a" "b" "b" "b"] (map :group ranked)))
+        (is (= (set (map id-of [3 4 5])) (set (map :ticket held))))
+        (is (= #{[:limit "a"]} (set (map (comp (juxt :reason :group) :because) held))))))
+    (testing "both spellings share the places of one repository"
+      (is (= 2 (count (remove :begun (:ranked (rank/rank (take-last 5 board) :worker order {:open {"a" 4 "b" 4}} now)))))))
+    (testing "two counts for one repository"
+      (is (= [:rank/bad-readings :open]
+             (try (rank/check-readings {:open {"a" 1 ":a" 2}})
+                  (catch clojure.lang.ExceptionInfo e ((juxt :reason :field) (ex-data e)))))))))
+
+(deftest many-stage-roles-cost-no-more-than-few
+  (let [pairs (into (mapv #(vector (keyword (str "s" %)) :nobody) (range 40000)) stage-roles)
+        board (mapv #(ticket % {:source :stage :role :resolver :hours %}) (range 1 834))
+        ranking (future (rank/rank board :resolver {:preset :finish-first :stage-roles pairs} {} now))
+        answer (deref ranking 20000 ::late)]
+    (future-cancel ranking)
+    (is (not= ::late answer))
+    (is (= 833 (count (:ranked answer)))))
+  (testing "the first pair whose stage is current decides"
+    (is (= [:resolver :worker]
+           (for [pairs [[[:b :resolver] [:a :worker] [:b :worker]] [[:a :worker] [:b :resolver]]]]
+             (first (for [role [:worker :resolver]
+                          :let [order {:preset :oldest-first :stage-roles pairs}
+                                t (assoc (ticket 1 {:source :none}) :current #{:a :b})]
+                          :when (seq (:ranked (rank/rank [t] role order {} now)))]
+                      role)))))))
+
+(deftest a-refusal-cuts-a-long-value-short
+  (doseq [f [#(rank/check-order {:preset :finish-first :oldest-after (str/join (repeat 100000 "9"))})
+             #(rank/check-order {(keyword (str/join (repeat 100000 "k"))) 1})
+             #(rank/check-readings {:slots (vec (range 100000))})]]
+    (is (> 400 (count (try (f) (catch clojure.lang.ExceptionInfo e (ex-message e))))))))
+
 (deftest a-bad-order-is-refused-by-the-name-of-its-field
   (doseq [[order field] [[{:preset :nope} ":preset"]
                          [{:preset :finish-first :weights {}} ":weights"]
