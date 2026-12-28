@@ -24,8 +24,8 @@
             [tik.bridge-cursor :as cursor]
             [tik.bridge-pulls :as bp]
             [tik.cli-core :refer [all-ticket-ctx append!* archive-process! cache-flush! claimed-at
-                                  db-path die exit! load-process now repo-key root store-holder
-                                  the-store]]
+                                  db-path die exit! load-process now repo-key role-register root
+                                  store-holder the-store]]
             [tik.commit-plan :as commit-plan]
             [tik.forge :as forge]
             [tik.github :as gh]
@@ -33,6 +33,7 @@
             [tik.gitlab :as gl]
             [tik.odoo :as od]
             [tik.odoo-describe :as odd]
+            [tik.reclaim :as reclaim]
             [tik.redmine :as rm]
             [tik.render :as render :refer [sid]]
             [briko.secret :as secret]
@@ -314,7 +315,8 @@
   tik.bridge-pulls): the probes it runs sign as the bridge actor with the
   key in `opts` and go through the briko.process Runner `runner`.
   `post-for` maps an owner to the GraphQL `post-json` carrying its token.
-  Returns the tally; a :pulls block with an invalid setting dies."
+  Returns the tally; a :pulls block with an invalid setting dies, and so
+  does a :reclaim role the bridge's actor does not hold (tik.reclaim)."
   [s post-for cfg opts runner]
   (let [{:keys [tally bump report]} (tallying)]
     (when (:pulls cfg)
@@ -324,10 +326,16 @@
                       (dissoc :command)
                       (assoc :actor (or (:actor opts) (:actor cfg) "github")))
             holder (store-holder)
-            dflt (bp/default-cursor-file (root))]
-        (bp/sweep! (all-ticket-ctx s)
+            dflt (bp/default-cursor-file (root))
+            ctxs (all-ticket-ctx s)
+            role (:reclaim pcfg)]
+        (when-let [why (when role
+                         (reclaim/refusal role (:actor popts) (role-register)
+                                          (lazy-seq (map :ctx (bp/candidates ctxs (now))))))]
+          (die (str ":pulls :reclaim refused, nothing probed: " why)))
+        (bp/sweep! ctxs
                    {:post-for post-for
-                    :probe! #(storeops/probe-ticket! s holder % popts runner)
+                    :probe! #(storeops/probe-ticket! s holder % popts runner {:reclaim role})
                     :now now
                     :cursor-file (if-let [d (:state-dir pcfg)]
                                    (io/file (str d) (.getName dflt))

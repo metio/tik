@@ -329,16 +329,23 @@
                 nil)))]
     (vec (walk guard false))))
 
-(defn different-person-paths
-  "Every path a [:different-person a b] of `guard` reads, in either
-  polarity, found through combinator positions as positive-signatures
-  walks them."
+(defn different-person-pairs
+  "The path pair [a b] of every [:different-person a b] of `guard`, in
+  either polarity, found through combinator positions as
+  positive-signatures walks them. An operator short of its two arguments
+  yields the ones it has."
   [guard]
   (letfn [(walk [g]
             (when (vector? g)
               (case (first g)
-                :different-person (take 2 (rest g))
+                :different-person [(into [] (take 2) (rest g))]
                 :not (walk (second g))
                 (:and :or) (mapcat walk (rest g))
                 nil)))]
-    (set (walk guard))))
+    (vec (walk guard))))
+
+(defn different-person-paths
+  "Every path a [:different-person a b] of `guard` reads, in either
+  polarity (`different-person-pairs`)."
+  [guard]
+  (into #{} cat (different-person-pairs guard)))

@@ -566,6 +566,29 @@
         (is (not (zero? (:exit r))))
         (is (str/includes? (str (:out r) (:err r)) "serves no probe script probes/missing.sh"))))))
 
+(deftest a-probe-reclaims-through-the-server-for-a-member-of-the-served-register
+  (let [srv (server)
+        reviewed (-> probed-process
+                     (assoc :process/roles {:bridge {:members ["alice"]}})
+                     (assoc-in [:process/stages 1 :guards] [[:signed-by :bridge [:severity]]]))
+        id (with-redefs [probed-process reviewed] (probed-ticket! srv))
+        signers #(vec (for [e (events-of srv id)
+                            :when (= [:severity] (get-in e [:event/body :fact/path]))]
+                        (:event/actor e)))]
+    (binding [core/*root* (:root srv)]
+      (cli/run-argv ["set" (str id) "severity=low" "--actor" "alice" "--key" (get-in srv [:keys "alice"])]))
+    (spit (io/file (:root srv) "roles.edn") (pr-str {:bridge {:members ["bob"]}}))
+    (testing "the register replaces the definition's members, so alice is refused"
+      (let [r ((:tik (host srv "alice")) "probe" id "--reclaim" "bridge")]
+        (is (= 1 (:exit r)))
+        (is (str/includes? (str (:out r) (:err r)) "alice is no member of the role :bridge"))
+        (is (= ["alice"] (signers)))))
+    (testing "and bob takes the fact back, once"
+      (dotimes [_ 2]
+        (let [r ((:tik (host srv "bob")) "probe" id "--reclaim" "bridge")]
+          (is (zero? (:exit r)) (str (:out r) (:err r)))))
+      (is (= ["alice" "bob"] (sort (signers)))))))
+
 (deftest a-probe-script-whose-content-differs-from-the-served-digest-is-refused
   (let [srv (server)
         id (probed-ticket! srv)

@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.guard-test
   "The guard walkers the re-admission rule reads: positive-signatures
-  and different-person-paths descend only through combinator positions
+  and different-person-pairs with its paths descend only through combinator positions
   and keep polarity. Schema answers are computed once per evaluation."
   (:require [clojure.test :refer [deftest is]]
             [tik.guard :as guard]
@@ -62,6 +62,20 @@
            ["text" []]
            [[] []]]]
     (is (= expected (guard/positive-signatures g)) (pr-str g))))
+
+(deftest different-person-pairs-keep-which-path-stands-against-which
+  (doseq [[g expected]
+          [[[:different-person [:a] [:b]] [[[:a] [:b]]]]
+           [[:not [:or [:different-person [:a] [:b]] [:and [:different-person [:c] [:a]]]]]
+            [[[:a] [:b]] [[:c] [:a]]]]
+           [[:not [:not [:different-person [:a] [:b]]]] [[[:a] [:b]]]]
+           [[:different-person [:a]] [[[:a]]]]
+           [[:fact [:different-person [:a] [:b]]] []]
+           [[:signed-by :r [:a]] []]
+           [nil []]
+           ["text" []]
+           [7 []]]]
+    (is (= expected (guard/different-person-pairs g)) (pr-str g))))
 
 (deftest different-person-paths-are-read-in-either-polarity
   (is (= #{[:a] [:b]} (guard/different-person-paths [:different-person [:a] [:b]])))
