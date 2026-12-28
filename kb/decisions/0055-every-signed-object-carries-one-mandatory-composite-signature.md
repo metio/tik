@@ -254,8 +254,11 @@ keeps Ed448 among the rejected alternatives with its reasons.
 11. **Checkable without tik.** The bundle's `verify.sh` verifies
     composite signatures with OpenSSL 3.5 or later: it builds `M'` with
     `openssl dgst -sha512`, verifies the ML-DSA-87 half with the label as
-    context string and the ECDSA P-384 half over `M'` with SHA-384, and
-    fails a signature it cannot check. The bundle format takes a version
+    context string and the ECDSA P-384 half over `M'` with SHA-384. It
+    never passes a signature it cannot check: where the host's `openssl`
+    has no ML-DSA, it runs every other check, fails the bundle when one
+    fails, and otherwise ends in `bundle: UNCHECKED` with exit status 3.
+    The bundle format takes a version
     step (ADR 0025).
 
 12. **The construction lives in briko.** tik and kajero both sign
@@ -656,8 +659,12 @@ declares a version it does not know.
 `M'` with `openssl dgst -sha512 -binary`, wraps each half of the key in its
 SubjectPublicKeyInfo with `printf`, verifies the ML-DSA-87 half with
 `openssl pkeyutl -verify -rawin -pkeyopt hexcontext-string:<label>` and the
-P-384 half with `openssl dgst -sha384 -verify` against a PEM key, and fails
-a signature when the host's OpenSSL lists no ML-DSA-87. It reads composite
+P-384 half with `openssl dgst -sha384 -verify` against a PEM key. The P-384
+half comes first, since one bad half refuses the signature on any host.
+When it verifies and the host's OpenSSL lists no ML-DSA-87, the signature
+is left unchecked: `verify.sh` counts it, runs every other check, and ends
+in `bundle: FAIL` with exit status 1 when one failed and in
+`bundle: UNCHECKED` with exit status 3 otherwise. It reads composite
 `actors` lines by the rules of `tik.composite-key`: exact namespaces from
 the closed set, canonical base64 of 2689 bytes with an uncompressed P-384
 point, and no key named on two lines.
@@ -686,6 +693,11 @@ Decided in this ticket, most secure first:
   they claim, and what it contributes to a derivation is ticket 10's to
   decide. A composite signature that travels and fails is a failure, as an
   SSHSIG one is.
+- A missing tool and a forged signature get different answers from
+  `verify.sh`, and neither passes. Stock macOS ships LibreSSL, which has
+  no ML-DSA, so one verdict for both would call every honest bundle forged
+  there. A caller that tests only for a non-zero status still rejects an
+  unchecked bundle.
 - One map keyed by event id lists every ticket's events, since an event
   id commits to its ticket; both verifiers find an event's verdict
   without parsing per-ticket structure, and the canonical bytes put the
