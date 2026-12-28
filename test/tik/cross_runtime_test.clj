@@ -15,9 +15,10 @@
   and must re-emit to the very same bytes. Events cross as a real file
   store both runtimes read identically."
   (:require [tik.harness :as h]
+            [clojure.java.io :as io]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [clojure.test.check.generators :as gen]
             [tik.canonical :as canonical]
             [tik.event :as event]
@@ -154,3 +155,31 @@
             (str dir))]
     (is (= [jvm] bb)
         "ticket-state diverged across runtimes over the same store")))
+
+(defn- openssl-has-ml-dsa-87?
+  "Whether the openssl on PATH, which babashka signs through, has ML-DSA-87."
+  []
+  (let [r (sh/sh "openssl" "list" "-signature-algorithms")]
+    (and (zero? (:exit r)) (str/includes? (:out r) "ML-DSA-87"))))
+
+(deftest babashka_writes_verifies_and_bundles_a_ticket
+  ;; the whole path a user of `bb tik` takes, in babashka processes: it
+  ;; signs and verifies through openssl, where every in-JVM test uses the
+  ;; JVM's own code. CI always runs it; a host without the openssl skips it
+  (if-not (or (openssl-has-ml-dsa-87?) (System/getenv "CI"))
+    (do (println "SKIPPED: this openssl has no ML-DSA-87; babashka cannot sign")
+        (is (nil? (System/getenv "CI")) "CI never skips this"))
+    (let [root (h/temp-dir! "tik-bb-write")
+          opts {:root root :actor "seb"}
+          id (h/new-ticket! (partial h/tik-process! opts) "track" "--title" "written by babashka")
+          bundle (io/file (h/temp-dir! "tik-bb-bundle") "evidence.tgz")]
+      (h/tik-process! opts "set" id "outcome=done")
+      (is (str/includes? (:out (h/tik-process! opts "verify" id)) "verify: PASS"))
+      (h/tik-process! opts "bundle" id "--out" bundle)
+      (testing "the JVM verifies the store and rederives the bundle"
+        (is (str/includes? (:out (h/tik! opts "verify" id)) "verify: PASS"))
+        (let [r (h/run-tik! opts "rederive" bundle)]
+          (is (zero? (:exit r)) (str (:out r) (:err r)))))
+      (testing "babashka verifies a ticket the JVM wrote"
+        (let [theirs (h/new-ticket! (partial h/tik! opts) "track" "--title" "written by the JVM")]
+          (is (str/includes? (:out (h/tik-process! opts "verify" theirs)) "verify: PASS")))))))
