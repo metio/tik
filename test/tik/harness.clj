@@ -1,7 +1,8 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.harness
-  "Shared test plumbing: temp stores, the `bb tik` shell runner, and the
+  "Shared test plumbing: temp stores, the two ways to run a tik command
+  (in this JVM, or as a babashka process), and the
   clean-output predicate. Every integration test builds the same three
   things — a temp dir, an env map carrying TIK_ROOT/TIK_ACTOR, and a
   stack-trace regex — and each had drifted apart across files; one home
@@ -16,7 +17,8 @@
             [tik.process :as process]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store])
-  (:import (java.io File)
+  (:import (clojure.lang LineNumberingPushbackReader)
+           (java.io File StringReader)
            (java.nio.file Files LinkOption)
            (java.nio.file.attribute FileAttribute)))
 
@@ -46,6 +48,12 @@
 ;; exits (a shutdown hook, which runs after a failing or throwing test as
 ;; well as a passing one) and when kaocha finishes a run (`post-run`, for a
 ;; REPL that keeps the JVM alive); the next temp-dir! makes a fresh one.
+;;
+;; A command that `run-tik!` runs in this JVM makes its own temp files in the
+;; JVM's java.io.tmpdir, which is fixed when the JVM starts: they land beside
+;; the root, and removing them is up to the command. A test of that removal
+;; looks where the command put them, or uses `run-tik-process!`, whose
+;; process has the root as its temp directory.
 
 (defn delete-tree!
   "Remove `f` and everything below it. Symbolic links are removed, never
@@ -60,7 +68,7 @@
 
 (defn temp-root!
   "This run's temp root as a File, made on first use. Subprocesses the
-  suite starts get it as their temp directory (run-tik!)."
+  suite starts get it as their temp directory (run-tik-process!)."
   ^File []
   (locking root-state
     (let [^File r @root-state]
@@ -267,6 +275,117 @@
         (alter-var-root v (fn [given]
                             (with-meta (fn [] (assoc (given) :uid uid)) {::by-uid true})))))))
 
+(defn subprocess-env
+  "This process's environment with TMPDIR pointing at the run's temp root,
+  so `mktemp`, ssh-keygen and the shell scripts a test starts leave their
+  temp files where the run removes them."
+  []
+  (assoc (into {} (System/getenv)) "TMPDIR" (str (temp-root!))))
+
+;; ---- running a command in this JVM: what a process would not share ----
+;;
+;; A babashka process starts with its own environment, no bindings and empty
+;; caches. `run-tik!` gives a command the same inside the test JVM: the
+;; environment through *invocation* and the seams below, the bindings through
+;; a thread of its own, the caches through `empty-caches!`.
+
+(def ^:dynamic *invocation*
+  "The environment {name value} of the command `run-tik!` runs on this
+  thread, or nil outside one. Futures and `pmap` of the command inherit
+  it, so two commands on two threads each see their own."
+  nil)
+
+(def cli-entry
+  "The entry namespace of the shipped CLI. The harness loads it, so a
+  command in this JVM finds every namespace the binary holds loaded,
+  cheshire's among them, whatever the test run loaded before."
+  'tik.main.cli)
+
+(def emptied-atoms
+  "The atoms a command keeps readings in, with the value a process starts
+  with. `empty-caches!` puts it back around every call."
+  '{tik.cli-core/cache-state {}
+    tik.credit/caches {}
+    tik.credit/contexts {}
+    tik.derivation-cache/state {}
+    tik.remote/assertions {}
+    tik.store-registry/cache nil
+    tik.store-registry/remote-keys {}
+    tik.store.sqlite/ensured {}})
+
+(def closed-pools
+  "The atom of open SQLite connections, with the function that closes and
+  forgets them."
+  '{tik.store.sqlite-jdbc/pools tik.store.sqlite-jdbc/close-kept!})
+
+(def kept-atoms
+  "The atoms of the CLI that outlive a command run in this JVM, each with
+  the reason it carries nothing from one call into the next."
+  '{tik.cli-core/last-now "a clock that only moves forward"
+    tik.context/strict "the seam on tik.context/env answers a call itself"
+    tik.bridge-commit/claimed "the locks held at this moment"
+    tik.self/configured-exec "only a server reads it, and server verbs are refused"
+    tik.self/verify-cli-build "only a server reads it, and server verbs are refused"})
+
+(defn- resolved
+  "The var `sym` names, its namespace loaded; throws when there is none."
+  [sym]
+  (or (requiring-resolve sym)
+      (throw (ex-info (str sym " does not resolve") {:var sym}))))
+
+(defn- empty-caches!
+  "Leave every in-memory cache of the CLI as a new process has it."
+  []
+  (doseq [[sym v] emptied-atoms] (reset! @(resolved sym) v))
+  (doseq [close! (vals closed-pools)] ((resolved close!))))
+
+(defn- wrap-once!
+  "Replace the root value f of the var `sym` by (wrap f), once per JVM."
+  [sym wrap]
+  (let [v (resolved sym)]
+    (when-not (::seam (meta @v))
+      (alter-var-root v (fn [given] (with-meta (wrap given) {::seam true}))))))
+
+(defn- context-env
+  "tik.context/env, `given`, answering the store variables from the call;
+  inside a store context, that stays the only source."
+  [given]
+  (let [store (resolved 'tik.context/*store*)
+        variables @(resolved 'tik.context/store-variables)]
+    (fn [n]
+      (if (and *invocation* (not @store) (variables n))
+        (get *invocation* n)
+        (given n)))))
+
+(defn- context-child-env
+  "tik.context/child-env, `given`, giving the programs a command starts the
+  call's environment."
+  [given]
+  (let [store (resolved 'tik.context/*store*)
+        variables @(resolved 'tik.context/store-variables)]
+    (fn []
+      (if (and *invocation* (not @store))
+        (merge (apply dissoc (subprocess-env) variables) *invocation*)
+        (given)))))
+
+(defn- plain-tint
+  "tik.render/tint, `given`, painting nothing in a call, as in a process
+  whose stdout is a pipe."
+  [given]
+  (fn [code s] (if *invocation* s (given code s))))
+
+(def ^:private seam-lock (Object.))
+
+(defn- install-seams!
+  "Load the CLI and make it read the environment of the call it runs for.
+  Each wrapper acts only while *invocation* is bound."
+  []
+  (locking seam-lock
+    (require cli-entry)
+    (wrap-once! 'tik.context/env context-env)
+    (wrap-once! 'tik.context/child-env context-child-env)
+    (wrap-once! 'tik.render/tint plain-tint)))
+
 (defn pre-load
   "kaocha pre-load hook: an in-process write that names no key signs as
   if the test JVM ran with TIK_KEY set (every write needs one, ADR 0055).
@@ -274,9 +393,12 @@
   the store's `actors` when it names none, so derivation credits it; any
   other signature uses this run's composite test key. Inside a store
   context the store's own key stays the only one, and --key and TIK_KEY
-  still win. Before that, file owners compare by uid (`own-files-by-uid!`)."
+  still win. Before that, file owners compare by uid (`own-files-by-uid!`).
+  A command `run-tik!` runs gets none of this: its key is the one its
+  call names, so a write without one is refused as in a process."
   [config]
   (own-files-by-uid!)
+  (install-seams!)
   (let [v (requiring-resolve 'tik.cli-core/signing-key)
         sig (requiring-resolve 'tik.cli-core/event-signature)
         root (requiring-resolve 'tik.cli-core/root)
@@ -284,13 +406,13 @@
         store (requiring-resolve 'tik.context/*store*)]
     (when-not (::test-key (meta @v))
       (alter-var-root v (fn [given]
-                          (with-meta (fn [opts] (or (given opts) (when-not @store (test-key))))
+                          (with-meta (fn [opts] (or (given opts) (when-not (or @store *invocation*) (test-key))))
                             {::test-key true}))))
     (when-not (::test-key (meta @sig))
       (alter-var-root sig (fn [given]
                             (with-meta
                               (fn [event bytes opts]
-                                (if (or (:key opts) (not (str/blank? (@env "TIK_KEY"))) @store)
+                                (if (or *invocation* (:key opts) (not (str/blank? (@env "TIK_KEY"))) @store)
                                   (given event bytes opts)
                                   (let [k (try (actor-key! (@root) (:event/actor event))
                                                (catch Exception _ (composite-key!)))]
@@ -337,13 +459,6 @@
                              {:ticket (or ticket (random-uuid)) :actor actor
                               :at at :title title :process process}))
     sign? (sign-event! s)))
-
-(defn subprocess-env
-  "This process's environment with TMPDIR pointing at the run's temp root,
-  so `mktemp`, ssh-keygen and the shell scripts a test starts leave their
-  temp files where the run removes them."
-  []
-  (assoc (into {} (System/getenv)) "TMPDIR" (str (temp-root!))))
 
 (defn openssl-without-ml-dsa-env
   "`subprocess-env` with an `openssl` first on PATH that knows no ML-DSA,
@@ -410,58 +525,152 @@
                 (.isFile (io/file d "remote.edn"))) d
             :else (recur (.getParentFile d))))))))
 
-(defn run-tik!
-  "Shell `bb tik <args>` against a store; the raw sh/sh map
-  {:exit :out :err}. Always passes --config with the repo's bb.edn, so
-  :dir may point anywhere (store-discovery tests cd INTO stores).
+(defn- with-writer
+  "Call `f` with the {\"TIK_ACTOR\" \"TIK_KEY\"} a command with `args` and
+  the run options `opts` gets by default, and return its result.
 
-  opts: :root  the TIK_ROOT (nil scrubs it from the env — discovery
-               tests must find stores without it)
-        :actor TIK_ACTOR (default \"fuzz\")
-        TIK_KEY is the key `actor-key!` gives the actor the command
-        writes as (--actor, TIK_ACTOR, :actor, else \"fuzz\") in :root,
-        or without one in the store discovered from :dir, registering
-        it there when `actors` names none. Where no store exists yet, the
-        actor's own key signs and is registered in the store the command
-        made. :env or --key may name another key, which is registered
-        nowhere.
-        :dir   cwd for the process (default the repo)
-        :env   extra env entries (merged last)
-        :in    stdin for the process
-        :tmpdir its temp directory (default the run's temp root)
-  Args are str-coerced, so ids/files can be passed as-is."
-  [{:keys [root actor dir env in tmpdir]} & args]
-  (let [repo (System/getProperty "user.dir")
-        tmp (str (or tmpdir (temp-root!)))
-        ;; the actor the command writes as: --actor, else TIK_ACTOR
-        writer (str (or (second (drop-while #(not= "--actor" (str %)) args))
+  TIK_ACTOR is :actor (default \"fuzz\"). TIK_KEY is the key `actor-key!`
+  gives the actor the command writes as (--actor, TIK_ACTOR in :env,
+  :actor, else \"fuzz\") in :root, or without one in the store discovered
+  from :dir, registering it there when `actors` names none. Where no
+  store exists yet, the actor's own key signs and is registered in the
+  store the command made. A key that :env or --key names is registered
+  nowhere, so a test can write with a key only something besides `actors`
+  grants."
+  [{:keys [root actor dir env]} args f]
+  (let [writer (str (or (second (drop-while #(not= "--actor" %) args))
                         (get env "TIK_ACTOR")
                         actor
                         "fuzz"))
-        own-key? (not (or (contains? env "TIK_KEY") (some #{"--key"} (map str args))))
+        own-key? (not (or (contains? env "TIK_KEY") (some #{"--key"} args)))
         store-root (or root (discovered-store dir))
-        ;; a key the caller names is registered nowhere, so a test can
-        ;; write with a key only something besides `actors` grants
         key-file (:file (cond
                           (not own-key?) (composite-key!)
                           store-root (try (actor-key! store-root writer)
                                           (catch Exception _ (composite-key!)))
                           :else (composite-key! (str "actor-" writer))))
-        r (apply sh/sh (concat ["bb" (str "-Djava.io.tmpdir=" tmp)
-                                "--config" (str repo "/bb.edn") "tik"]
-                               (map str args)
-                               (when in [:in in])
-                               [:dir (str (or dir repo))
-                                :env (merge (cond-> (assoc (subprocess-env) "TMPDIR" tmp)
-                                              true (dissoc "TIK_ROOT")
-                                              root (assoc "TIK_ROOT" (str root)))
-                                            {"TIK_ACTOR" (or actor "fuzz")
-                                             "TIK_KEY" (str key-file)}
-                                            env)]))]
+        r (f {"TIK_ACTOR" (str (or actor "fuzz")) "TIK_KEY" (str key-file)})]
     (when-not store-root
       (when-let [made (and own-key? (discovered-store dir))]
         (actor-key! made writer)))
     r))
+
+(def ^:private delivered-variables
+  "The environment variables a command in this JVM reads from its call;
+  every other one it would read from the JVM's own environment."
+  #{"TIK_ROOT" "TIK_STORE" "TIK_KEY" "TIK_PQ_KEY" "TIK_ACTOR" "NO_COLOR"})
+
+(defn- needs-a-process
+  "What of the call (`opts`, `args`) a command in this JVM cannot be given
+  or do as a process would, as words, or nil when there is nothing."
+  [{:keys [root env] :as opts} args]
+  (let [[_ [verb :as command]] ((resolved 'tik.cli/store-prefix) args)
+        options (remove #{:root :actor :env :in} (keys opts))
+        variables (remove delivered-variables (keys env))]
+    (cond
+      (seq options) (str "the option " (first options))
+      (seq variables) (str "the environment variable " (first variables))
+      (= "init" verb) "init, which makes its store in the working directory"
+      ((resolved 'tik.self/server-form) command) (str "the server verb " verb)
+      (and (nil? root) (not (#{"lint" "test"} verb)))
+      "a call without :root, whose store the working directory decides")))
+
+(defn- run-in-thread
+  "The result of the thunk `f`, run on a new thread, which starts with the
+  root value of every dynamic var; what f throws is thrown here."
+  [f]
+  (let [result (promise)]
+    (.join (doto (Thread. ^Runnable (fn [] (deliver result (try [:returned (f)]
+                                                                (catch Throwable t [:threw t]))))
+                          "tik-test-command")
+             (.start)))
+    (let [[how v] @result]
+      (if (= :threw how) (throw v) v))))
+
+(defn run-tik!
+  "Run `tik <args>` in this JVM against a store and return
+  {:exit :out :err}. This is how a test calls the CLI; a test about the
+  process itself uses `run-tik-process!`.
+
+  The command shares nothing with the test or with the call before it: it
+  runs on a thread of its own without the test's bindings, reads the
+  environment of this call, and finds every in-memory cache empty.
+
+  opts: :root  the TIK_ROOT; required, except for `lint` and `test`,
+               which need no store
+        :actor TIK_ACTOR (default \"fuzz\")
+        :env   more variables: TIK_ROOT, TIK_STORE, TIK_KEY, TIK_PQ_KEY,
+               TIK_ACTOR and NO_COLOR (output is never coloured)
+        :in    stdin for the command, a string
+  `with-writer` says which key signs. Args are str-coerced, so ids and
+  files can be passed as-is; a relative path starts at the repository.
+
+  Throws an ex-info of :type ::needs-a-process, before anything runs, for
+  what only a process can do: any other option (a JVM cannot change its
+  working or temp directory), any other variable, a call without a store,
+  `init` and the server verbs."
+  [{:keys [root env in] :as opts} & args]
+  (install-seams!)
+  (let [args (mapv str args)]
+    (when-let [what (needs-a-process opts args)]
+      (throw (ex-info (str "run-tik! runs the command in this JVM and cannot serve " what
+                           "; use tik.harness/run-tik-process!")
+                      {:type ::needs-a-process :needs what :args args})))
+    (with-writer
+      opts args
+      (fn [writer]
+        (let [inherited (select-keys (into {} (System/getenv))
+                                     (disj @(resolved 'tik.context/store-variables) "TIK_ROOT"))
+              invocation (merge inherited
+                                (when root {"TIK_ROOT" (str root)})
+                                writer
+                                env)]
+          (empty-caches!)
+          (try
+            (run-in-thread
+             #(binding [*invocation* invocation
+                        *in* (LineNumberingPushbackReader. (StringReader. (str in)))]
+                (let [r ((resolved 'tik.cli/run-argv) args)]
+                  ;; what a process writes when it exits
+                  ((resolved 'tik.credit/flush!))
+                  r)))
+            (finally (empty-caches!))))))))
+
+(defn run-tik-process!
+  "Run `bb tik <args>` as a process of its own and return the raw sh/sh
+  map {:exit :out :err}. A start costs more than a second, so only a test
+  whose subject is the process uses it, and says why: the working
+  directory, the temp directory, what outlives an exit, a server, or
+  babashka as a runtime. Every other test uses `run-tik!`.
+
+  Always passes --config with the repo's bb.edn, so :dir may point
+  anywhere (store-discovery tests cd INTO stores).
+
+  opts: :root   the TIK_ROOT (nil scrubs it from the env: discovery tests
+                must find stores without it)
+        :actor  TIK_ACTOR (default \"fuzz\")
+        :dir    cwd for the process (default the repo)
+        :env    extra env entries (merged last)
+        :in     stdin for the process
+        :tmpdir its temp directory (default the run's temp root)
+  `with-writer` says which key signs. Args are str-coerced, so ids and
+  files can be passed as-is."
+  [{:keys [root dir env in tmpdir] :as opts} & args]
+  (let [repo (System/getProperty "user.dir")
+        tmp (str (or tmpdir (temp-root!)))
+        args (mapv str args)]
+    (with-writer
+      opts args
+      (fn [writer]
+        (apply sh/sh (concat ["bb" (str "-Djava.io.tmpdir=" tmp)
+                              "--config" (str repo "/bb.edn") "tik"]
+                             args
+                             (when in [:in in])
+                             [:dir (str (or dir repo))
+                              :env (merge (cond-> (dissoc (assoc (subprocess-env) "TMPDIR" tmp) "TIK_ROOT")
+                                            root (assoc "TIK_ROOT" (str root)))
+                                          writer
+                                          env)]))))))
 
 (defn tik-runner
   "A curried run-tik!: (tik-runner root) -> (fn [& args] …). The shape
@@ -469,15 +678,25 @@
   [root]
   (fn [& args] (apply run-tik! {:root root} args)))
 
+(defn- succeeded!
+  "The result `r` of the command `args`, or a throw when it exited
+  non-zero."
+  [r args]
+  (when-not (zero? (:exit r))
+    (throw (ex-info (str "tik " (first args) " failed")
+                    {:args args :exit (:exit r) :err (:err r)})))
+  r)
+
 (defn tik!
   "run-tik! that THROWS on a non-zero exit — for test setup steps whose
   failure should abort the test, not silently produce an empty store."
   [opts & args]
-  (let [r (apply run-tik! opts args)]
-    (when-not (zero? (:exit r))
-      (throw (ex-info (str "tik " (first args) " failed")
-                      {:args args :exit (:exit r) :err (:err r)})))
-    r))
+  (succeeded! (apply run-tik! opts args) args))
+
+(defn tik-process!
+  "run-tik-process! that throws on a non-zero exit, as `tik!` does."
+  [opts & args]
+  (succeeded! (apply run-tik-process! opts args) args))
 
 (defn sshsig!
   "Sign every event of ticket `id` in the file store at `root` with the
