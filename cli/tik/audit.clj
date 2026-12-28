@@ -552,6 +552,13 @@
 # the bundle fails unless it carries that anchor with a verifying witness
 # signature, and no other anchor covers an event.
 #
+# The last line and the exit status say what came of it:
+#   0  bundle: PASS       every check ran and held
+#   1  bundle: FAIL       at least one check failed
+#   2                     wrong arguments
+#   3  bundle: UNCHECKED  nothing failed, and at least one signature needs
+#                         an OpenSSL this host does not have
+#
 # This script is a COPY of the checks the format publishes, shipped for
 # convenience. The checks are what the bundle promises; the script is one
 # implementation of them, and it travels inside the very archive it
@@ -579,6 +586,28 @@ if [ -n \"$expect_anchor\" ] && [ ${#expect_anchor} -ne 64 ]; then
 fi
 cd \"$(dirname \"$0\")\"
 fail=0
+
+# A signature this host's openssl cannot check is neither good nor bad: it
+# is counted here, every other check still runs, and the bundle does not
+# pass. The exit status rests on the counter alone; the file beside it only
+# names the kinds for the message at the end.
+vdir=$(mktemp -d)
+unchecked=0
+unchecked() { # $1 the kind of signature left unchecked
+  unchecked=$((unchecked + 1))
+  echo \"$1\" >> \"$vdir/unchecked\"
+}
+# what the checks below established: the ids whose signatures verified, the
+# anchors that credit events, and beside each set, as <set>.unchecked, what
+# would join it if the signatures left unchecked verify
+for set in classical pq anchors composite anchors_ok; do
+  : > \"$vdir/$set\"
+  : > \"$vdir/$set.unchecked\"
+done
+sig_algs=$(openssl list -signature-algorithms 2>/dev/null)
+openssl_has() { # $1 a signature algorithm: whether the openssl on PATH knows it
+  printf '%s\\n' \"$sig_algs\" | grep -qi -e \"$1\"
+}
 
 # The packaging version. Everything else about this bundle is derived
 # from its files; the manifest declares only which contract they follow.
@@ -689,20 +718,11 @@ epoch_ms() { # $1 an RFC 3339 instant: seconds, at most three fraction digits, Z
 # where the label is COMPSIG-MLDSA87-ECDSA-P384-SHA512 and ctx the
 # object's context string (tik-event, tik-anchor). ML-DSA-87 signs M' with
 # the label as its FIPS 204 context string, ECDSA signs M' with SHA-384, and
-# the signature counts only when both verify. Only OpenSSL 3.5 or later
-# has ML-DSA-87, and a signature nobody here can check fails.
-composite_tool=
-composite_ready() {
-  if [ -z \"$composite_tool\" ]; then
-    if openssl list -signature-algorithms 2>/dev/null | grep -qi 'ml-dsa-87'; then
-      composite_tool=yes
-    else
-      composite_tool=no
-    fi
-  fi
-  [ \"$composite_tool\" = yes ]
-}
-composite_verify() { # $1 base64 composite public key, $2 context string, $3 message file, $4 signature file
+# the signature counts only when both verify. One bad half is enough to
+# refuse it, so the ECDSA half is checked even by an openssl without
+# ML-DSA-87, which only OpenSSL 3.5 or later has.
+composite_verify() { # $1 base64 composite public key, $2 context string, $3 message file, $4 signature file: 0 verifies, 1 does not, 2 cannot be checked here
+  command -v openssl >/dev/null 2>&1 || return 2
   cv=$(mktemp -d)
   cv_ok=1
   printf %s \"$1\" | base64 -d > \"$cv/pk\" 2>/dev/null
@@ -725,12 +745,15 @@ composite_verify() { # $1 base64 composite public key, $2 context string, $3 mes
       echo '-----END PUBLIC KEY-----'; } > \"$cv/ec.pem\"
     head -c 4627 \"$4\" > \"$cv/mldsa.sig\"
     tail -c +4628 \"$4\" > \"$cv/ec.sig\"
-    if openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey \"$cv/mldsa.der\" \\
-         -in \"$cv/m\" -sigfile \"$cv/mldsa.sig\" \\
-         -pkeyopt hexcontext-string:434f4d505349472d4d4c44534138372d45434453412d503338342d534841353132 \\
-         >/dev/null 2>&1 \\
-       && openssl dgst -sha384 -verify \"$cv/ec.pem\" -signature \"$cv/ec.sig\" \"$cv/m\" >/dev/null 2>&1; then
-      cv_ok=0
+    if openssl dgst -sha384 -verify \"$cv/ec.pem\" -signature \"$cv/ec.sig\" \"$cv/m\" >/dev/null 2>&1; then
+      if ! openssl_has ml-dsa-87; then
+        cv_ok=2
+      elif openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey \"$cv/mldsa.der\" \\
+             -in \"$cv/m\" -sigfile \"$cv/mldsa.sig\" \\
+             -pkeyopt hexcontext-string:434f4d505349472d4d4c44534138372d45434453412d503338342d534841353132 \\
+             >/dev/null 2>&1; then
+        cv_ok=0
+      fi
     fi
   fi
   rm -rf \"$cv\"
@@ -778,8 +801,11 @@ composite_keys() { # $1 an actors file
 composite_key_for() { # $1 a fingerprint, $2 the output of composite_keys: its line, if any
   awk -v f=\"$1\" '$1 == f { print; exit }' \"$2\"
 }
+# 0 when a delegation covers the event and everything verifies, 1 when none
+# does, 2 when one would if the signatures left unchecked verify
 delegated() { # $1 sidecar, $2 event .edn, $3 actor, $4 ssh or composite: the kind of $1
   dlg=
+  dlg_status=1
   [ -d identity ] || return 1
   dt=$(mktemp -d)
   sed -n 's/.*:identity\\/public-key \"\\([^\"]*\\)\".*/\\1/p' identity/*.edn 2>/dev/null > \"$dt/earned\"
@@ -816,19 +842,21 @@ delegated() { # $1 sidecar, $2 event .edn, $3 actor, $4 ssh or composite: the ki
     done
     # a composite signature by the delegator trusts it too, unless a touch
     # is required, which only a security key's SSHSIG can show
-    if [ \"$signed\" = no ] && [ \"$touch_needed\" = no ] && composite_ready; then
+    if [ \"$signed\" = no ] && [ \"$touch_needed\" = no ]; then
       for ds in \"${d%.edn}\".csig.*; do
         [ -e \"$ds\" ] || continue
         dk=$(composite_key_for \"${ds##*.csig.}\" \"$dt/ckeys\")
         [ -n \"$dk\" ] || continue
         [ \"$(printf %s \"$dk\" | cut -d' ' -f2)\" = \"$3\" ] || continue
         case \",$(printf %s \"$dk\" | cut -d' ' -f3),\" in *,tik-event,*) ;; *) continue ;; esac
-        if composite_verify \"$(printf %s \"$dk\" | cut -d' ' -f4)\" tik-event \"$d\" \"$ds\"; then
-          signed=yes; break
-        fi
+        composite_verify \"$(printf %s \"$dk\" | cut -d' ' -f4)\" tik-event \"$d\" \"$ds\"
+        case $? in
+          0) signed=yes; break ;;
+          2) signed=unchecked ;;
+        esac
       done
     fi
-    [ \"$signed\" = yes ] || continue
+    [ \"$signed\" != no ] || continue
     dat=$(epoch_ms \"$(sed -n 's/.*:event\\/at #inst \"\\([^\"]*\\)\".*/\\1/p' \"$d\")\")
     dna=$(epoch_ms \"$(sed -n 's/.*:delegation\\/not-after #inst \"\\([^\"]*\\)\".*/\\1/p' \"$d\")\")
     [ -n \"$dat\" ] && [ -n \"$dna\" ] && [ -n \"$eat\" ] || continue
@@ -845,17 +873,21 @@ delegated() { # $1 sidecar, $2 event .edn, $3 actor, $4 ssh or composite: the ki
     pub=$(sed -n 's/.*:delegation\\/public-key \"\\([^\"]*\\)\".*/\\1/p' \"$d\")
     if [ \"$4\" = composite ]; then
       case $pub in \"mldsa87-p384 \"*) ;; *) continue ;; esac
-      if composite_verify \"${pub#mldsa87-p384 }\" tik-event \"$2\" \"$1\"; then
-        dlg=$(basename \"$d\" .edn); rm -rf \"$dt\"; return 0
-      fi
+      composite_verify \"${pub#mldsa87-p384 }\" tik-event \"$2\" \"$1\"
+      by_key=$?
     else
       printf '%s namespaces=\"tik-event\" %s\\n' \"$3\" \"$pub\" > \"$dt/throwaway\"
-      if ssh-keygen -Y verify -f \"$dt/throwaway\" -I \"$3\" -n tik-event -s \"$1\" < \"$2\" >/dev/null 2>&1; then
-        dlg=$(basename \"$d\" .edn); rm -rf \"$dt\"; return 0
-      fi
+      ssh-keygen -Y verify -f \"$dt/throwaway\" -I \"$3\" -n tik-event -s \"$1\" < \"$2\" >/dev/null 2>&1
+      by_key=$?
+      # 2 means unchecked here, which ssh-keygen never leaves
+      [ \"$by_key\" = 0 ] || by_key=1
     fi
+    case $by_key,$signed in
+      0,yes) dlg=$(basename \"$d\" .edn); rm -rf \"$dt\"; return 0 ;;
+      0,unchecked|2,*) dlg_status=2 ;;
+    esac
   done
-  rm -rf \"$dt\"; return 1
+  rm -rf \"$dt\"; return $dlg_status
 }
 # An event names its own author in :event/actor; the signature must
 # verify AS THAT ACTOR, not merely as some registered principal —
@@ -863,8 +895,6 @@ delegated() { # $1 sidecar, $2 event .edn, $3 actor, $4 ssh or composite: the ki
 # still passes. This binds -I to the claimed author, matching the
 # in-process L1 check (sign/verify-bytes uses -I actor). Canonical
 # bytes sort :event/actor first, so it always leads the file.
-# the ids whose signatures verified, for the signature policy below
-vdir=$(mktemp -d)
 check_event_sig() { # $1 sidecar, $2 event .edn
   actor=$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$2\")
   if [ -z \"$actor\" ]; then
@@ -874,12 +904,14 @@ check_event_sig() { # $1 sidecar, $2 event .edn
   # the verification DECISION binds to the claimed actor below, never to
   # whoever happened to sign — that is the whole point.
   if ! ssh-keygen -Y find-principals -f actors -n tik-event -s \"$1\" < \"$2\" >/dev/null 2>&1; then
-    if delegated \"$1\" \"$2\" \"$actor\" ssh; then
-      echo \"ok    $(basename \"$1\") verifies as $actor (delegated by $(printf %s \"$dlg\" | cut -c1-19)…)\"
-      basename \"$2\" .edn >> \"$vdir/classical\"
-    else
-      echo \"FAIL  $1 signed by a key the registry does not grant\"; fail=1
-    fi
+    delegated \"$1\" \"$2\" \"$actor\" ssh
+    case $? in
+      0) echo \"ok    $(basename \"$1\") verifies as $actor (delegated by $(printf %s \"$dlg\" | cut -c1-19)…)\"
+         basename \"$2\" .edn >> \"$vdir/classical\" ;;
+      2) unchecked 'event signature'
+         basename \"$2\" .edn >> \"$vdir/classical.unchecked\" ;;
+      *) echo \"FAIL  $1 signed by a key the registry does not grant\"; fail=1 ;;
+    esac
     return
   fi
   if sk_untouched \"$1\"; then
@@ -909,7 +941,6 @@ done
 # raw bytes hash to <fpr>. It must verify as the event's own actor, through
 # a key actors grants tik-event or through a delegation in identity/.
 composite_keys actors > \"$vdir/ckeys\"
-: > \"$vdir/composite\"
 check_csig() { # $1 sidecar, $2 event .edn
   actor=$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$2\")
   fpr=${1##*.csig.}
@@ -922,17 +953,16 @@ check_csig() { # $1 sidecar, $2 event .edn
   if [ -z \"$actor\" ]; then
     echo \"FAIL  $2 has no :event/actor to bind its signature to\"; fail=1; return
   fi
-  if ! composite_ready; then
-    echo \"FAIL  $1 needs OpenSSL 3.5 or later (ML-DSA-87) to check\"; fail=1; return
-  fi
   reg=$(composite_key_for \"$fpr\" \"$vdir/ckeys\")
   if [ -z \"$reg\" ]; then
-    if delegated \"$1\" \"$2\" \"$actor\" composite; then
-      echo \"ok    $(basename \"$1\") verifies as $actor (composite, delegated by $(printf %s \"$dlg\" | cut -c1-19)…)\"
-      basename \"$2\" .edn >> \"$vdir/composite\"
-    else
-      echo \"FAIL  $1 names a key actors does not register\"; fail=1
-    fi
+    delegated \"$1\" \"$2\" \"$actor\" composite
+    case $? in
+      0) echo \"ok    $(basename \"$1\") verifies as $actor (composite, delegated by $(printf %s \"$dlg\" | cut -c1-19)…)\"
+         basename \"$2\" .edn >> \"$vdir/composite\" ;;
+      2) unchecked 'event signature'
+         basename \"$2\" .edn >> \"$vdir/composite.unchecked\" ;;
+      *) echo \"FAIL  $1 names a key actors does not register\"; fail=1 ;;
+    esac
     return
   fi
   if [ \"$(printf %s \"$reg\" | cut -d' ' -f2)\" != \"$actor\" ]; then
@@ -943,12 +973,14 @@ check_csig() { # $1 sidecar, $2 event .edn
     *,tik-event,*) ;;
     *) echo \"FAIL  $1 names a key actors does not grant tik-event\"; fail=1; return ;;
   esac
-  if composite_verify \"$(printf %s \"$reg\" | cut -d' ' -f4)\" tik-event \"$2\" \"$1\"; then
-    echo \"ok    $(basename \"$1\") verifies as $actor (composite)\"
-    basename \"$2\" .edn >> \"$vdir/composite\"
-  else
-    echo \"FAIL  $1 does not verify as its event's actor ($actor) under the key it names\"; fail=1
-  fi
+  composite_verify \"$(printf %s \"$reg\" | cut -d' ' -f4)\" tik-event \"$2\" \"$1\"
+  case $? in
+    0) echo \"ok    $(basename \"$1\") verifies as $actor (composite)\"
+       basename \"$2\" .edn >> \"$vdir/composite\" ;;
+    2) unchecked 'event signature'
+       basename \"$2\" .edn >> \"$vdir/composite.unchecked\" ;;
+    *) echo \"FAIL  $1 does not verify as its event's actor ($actor) under the key it names\"; fail=1 ;;
+  esac
 }
 for sig in tickets/*/events/*.csig.*; do
   [ -e \"$sig\" ] || continue
@@ -979,9 +1011,6 @@ for m in tickets/*/events/*.cwitness.*; do
   if [ -z \"$at\" ] || [ \"$mhead\" != \"$head\" ] || [ \"$mticket\" != \"$ticket\" ] || [ \"$(wc -l < \"$m\" | tr -d ' ')\" != 0 ]; then
     echo \"FAIL  $m is not a witness mark over this head\"; fail=1; continue
   fi
-  if ! composite_ready; then
-    echo \"FAIL  $m needs OpenSSL 3.5 or later (ML-DSA-87) to check\"; fail=1; continue
-  fi
   reg=$(composite_key_for \"$fpr\" \"$vdir/ckeys\")
   nss=$(printf %s \"$reg\" | cut -d' ' -f3)
   witness=no
@@ -997,11 +1026,12 @@ for m in tickets/*/events/*.cwitness.*; do
   fi
   sed -n 's/^.* :witness\\/signature \"\\([^\"]*\\)\".*$/\\1/p' \"$m\" | base64 -d > \"$vdir/msig\" 2>/dev/null
   printf '{:witness/at #inst \"%s\" :witness/head \"%s\" :witness/ticket #uuid \"%s\"}' \"$at\" \"$head\" \"$ticket\" > \"$vdir/mbody\"
-  if composite_verify \"$(printf %s \"$reg\" | cut -d' ' -f4)\" tik-witness \"$vdir/mbody\" \"$vdir/msig\"; then
-    echo \"ok    $(printf %s \"$head\" | cut -c1-15)… witnessed by $(printf %s \"$reg\" | cut -d' ' -f2) at $at with a composite key (whole ancestry)\"
-  else
-    echo \"FAIL  $m does not verify under the key it names\"; fail=1
-  fi
+  composite_verify \"$(printf %s \"$reg\" | cut -d' ' -f4)\" tik-witness \"$vdir/mbody\" \"$vdir/msig\"
+  case $? in
+    0) echo \"ok    $(printf %s \"$head\" | cut -c1-15)… witnessed by $(printf %s \"$reg\" | cut -d' ' -f2) at $at with a composite key (whole ancestry)\" ;;
+    2) unchecked 'witness mark' ;;
+    *) echo \"FAIL  $m does not verify under the key it names\"; fail=1 ;;
+  esac
 done
 
 # L1, composite definitions (ADR 0055 point 2): <hash>.csig.<fpr> beside a
@@ -1017,9 +1047,6 @@ for s in processes/by-hash/*.csig.*; do
   if [ ${#fpr} -ne 64 ] || [ ! -f \"$def\" ]; then
     echo \"FAIL  $s is not named <hash>.csig.<fingerprint> beside its definition\"; fail=1; continue
   fi
-  if ! composite_ready; then
-    echo \"FAIL  $s needs OpenSSL 3.5 or later (ML-DSA-87) to check\"; fail=1; continue
-  fi
   reg=$(composite_key_for \"$fpr\" \"$vdir/ckeys\")
   if [ -z \"$reg\" ]; then
     echo \"FAIL  $s names a key actors does not register\"; fail=1; continue
@@ -1028,11 +1055,12 @@ for s in processes/by-hash/*.csig.*; do
     *,tik-process,*) ;;
     *) echo \"FAIL  $s names a key actors does not grant tik-process\"; fail=1; continue ;;
   esac
-  if composite_verify \"$(printf %s \"$reg\" | cut -d' ' -f4)\" tik-process \"$def\" \"$s\"; then
-    echo \"ok    $(basename \"$s\") publishes the definition as $(printf %s \"$reg\" | cut -d' ' -f2) (composite)\"
-  else
-    echo \"FAIL  $s does not verify under the key it names\"; fail=1
-  fi
+  composite_verify \"$(printf %s \"$reg\" | cut -d' ' -f4)\" tik-process \"$def\" \"$s\"
+  case $? in
+    0) echo \"ok    $(basename \"$s\") publishes the definition as $(printf %s \"$reg\" | cut -d' ' -f2) (composite)\" ;;
+    2) unchecked 'definition publication' ;;
+    *) echo \"FAIL  $s does not verify under the key it names\"; fail=1 ;;
+  esac
 done
 
 # The migration anchor (ADR 0055 points 8 and 9): anchors/<instant>.edn is
@@ -1044,7 +1072,6 @@ done
 # a key actors grants tik-anchor and nothing beyond tik-anchor and
 # tik-witness. An anchor that verifies covers each event it lists
 # :verified for that event's own actor.
-: > \"$vdir/anchors_ok\"
 pinned=no
 for a in anchors/*.edn; do
   [ -e \"$a\" ] || continue
@@ -1061,9 +1088,6 @@ for a in anchors/*.edn; do
   fi
   if [ \"$at\" != \"$stem\" ]; then
     echo \"FAIL  $a is named $stem but made at $at\"; fail=1; continue
-  fi
-  if ! composite_ready; then
-    echo \"FAIL  $a needs OpenSSL 3.5 or later (ML-DSA-87) to check\"; fail=1; continue
   fi
   signed=0
   good=yes
@@ -1083,22 +1107,30 @@ for a in anchors/*.edn; do
       echo \"FAIL  $s names a key actors does not register\"; fail=1; good=no
     elif [ \"$witness\" = no ]; then
       echo \"FAIL  $s names a key actors does not grant tik-anchor as a witness key\"; fail=1; good=no
-    elif composite_verify \"$(printf %s \"$sreg\" | cut -d' ' -f4)\" tik-anchor \"$a\" \"$s\"; then
-      echo \"ok    $(basename \"$s\") verifies as the witness $(printf %s \"$sreg\" | cut -d' ' -f2)\"
     else
-      echo \"FAIL  $s does not verify under the key it names\"; fail=1; good=no
+      composite_verify \"$(printf %s \"$sreg\" | cut -d' ' -f4)\" tik-anchor \"$a\" \"$s\"
+      case $? in
+        0) echo \"ok    $(basename \"$s\") verifies as the witness $(printf %s \"$sreg\" | cut -d' ' -f2)\" ;;
+        2) unchecked 'anchor signature'
+           [ \"$good\" = no ] || good=unchecked ;;
+        *) echo \"FAIL  $s does not verify under the key it names\"; fail=1; good=no ;;
+      esac
     fi
   done
   if [ \"$signed\" = 0 ]; then
     echo \"FAIL  $a carries no witness signature\"; fail=1; continue
   fi
-  [ \"$good\" = yes ] || continue
+  case $good in
+    yes) credits=$vdir/anchors_ok ;;
+    unchecked) credits=$vdir/anchors_ok.unchecked ;;
+    *) continue ;;
+  esac
   if [ -z \"$expect_anchor\" ]; then
     echo \"note  $a is unpinned ($digest): its witness key is one this bundle's actors names, so pin the digest you trust\"
-    echo \"$a\" >> \"$vdir/anchors_ok\"
+    echo \"$a\" >> \"$credits\"
   elif [ \"$digest\" = \"$expect_anchor\" ]; then
-    pinned=yes
-    echo \"$a\" >> \"$vdir/anchors_ok\"
+    pinned=$good
+    echo \"$a\" >> \"$credits\"
   else
     echo \"note  $a is not the anchor you pinned and credits nothing\"
   fi
@@ -1106,6 +1138,8 @@ done
 if [ -n \"$expect_anchor\" ]; then
   if [ \"$pinned\" = yes ]; then
     echo \"ok    the anchor you pinned ($(printf %s \"$expect_anchor\" | cut -c1-16)…) travels and verifies\"
+  elif [ \"$pinned\" = unchecked ]; then
+    echo \"note  the anchor you pinned ($(printf %s \"$expect_anchor\" | cut -c1-16)…) travels, and its witness signature is left unchecked\"
   else
     echo \"FAIL  you pinned the anchor $expect_anchor, and no anchor in this bundle with that digest verifies\"; fail=1
   fi
@@ -1113,8 +1147,8 @@ fi
 
 # L1, post-quantum half (ADR 0036): <id>.pqsig.<fpr> is the raw FIPS 204
 # ML-DSA-65 signature over the bytes tik-event-v1, a NUL, then the event,
-# by the pq-signers key whose DER hashes to <fpr>. Only OpenSSL 3.5 or
-# later can check one, and a signature nobody here can check fails.
+# by the pq-signers key whose DER hashes to <fpr>. The key is judged by
+# any host; the signature needs an openssl with ML-DSA-65.
 # A pq-signers pattern knows one wildcard, `*`, for any run of characters;
 # every other character is literal. Each pattern becomes an anchored
 # basic regular expression, so the shell never globs it against files.
@@ -1122,21 +1156,10 @@ pq_allows() { # $1 the comma-separated namespaces= patterns, $2 a namespace, $3 
   printf %s \"$1\" | tr ',' '\\n' | sed -e '/^$/d' -e 's/[].[\\^$]/\\\\&/g' -e 's/\\*/.*/g' > \"$3/pats\"
   printf '%s\\n' \"$2\" | grep -qx -f \"$3/pats\"
 }
-pq_tool=
 for sig in tickets/*/events/*.pqsig.*; do
   [ -e \"$sig\" ] || continue
   if [ ! -f pq-signers ]; then
     echo \"FAIL  $sig travels without the pq-signers registry that checks it\"; fail=1; continue
-  fi
-  if [ -z \"$pq_tool\" ]; then
-    if openssl list -signature-algorithms 2>/dev/null | grep -qi 'ml-dsa-65'; then
-      pq_tool=yes
-    else
-      pq_tool=no
-    fi
-  fi
-  if [ \"$pq_tool\" = no ]; then
-    echo \"FAIL  $sig needs OpenSSL 3.5 or later (ML-DSA-65) to check\"; fail=1; continue
   fi
   ev=\"${sig%%.pqsig.*}.edn\"
   fpr=\"${sig##*.pqsig.}\"
@@ -1164,6 +1187,9 @@ for sig in tickets/*/events/*.pqsig.*; do
     echo \"FAIL  $sig is a post-quantum key of $holder, not of its event's actor ($actor)\"; fail=1
   elif [ -z \"$allowed\" ]; then
     echo \"FAIL  $sig is a post-quantum key pq-signers does not allow to sign events\"; fail=1
+  elif ! openssl_has ml-dsa-65; then
+    unchecked 'event signature'
+    basename \"$ev\" .edn >> \"$vdir/pq.unchecked\"
   elif openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey \"$t/k.der\" \\
          -in \"$t/m\" -sigfile \"$sig\" >/dev/null 2>&1; then
     echo \"ok    $(basename \"$sig\") verifies post-quantum as $actor\"
@@ -1183,16 +1209,6 @@ for sig in tickets/*/events/*.pqwitness.*; do
   [ -e \"$sig\" ] || continue
   if [ ! -f pq-signers ]; then
     echo \"FAIL  $sig travels without the pq-signers registry that checks it\"; fail=1; continue
-  fi
-  if [ -z \"$pq_tool\" ]; then
-    if openssl list -signature-algorithms 2>/dev/null | grep -qi 'ml-dsa-65'; then
-      pq_tool=yes
-    else
-      pq_tool=no
-    fi
-  fi
-  if [ \"$pq_tool\" = no ]; then
-    echo \"FAIL  $sig needs OpenSSL 3.5 or later (ML-DSA-65) to check\"; fail=1; continue
   fi
   ev=\"${sig%%.pqwitness.*}.edn\"
   fpr=\"${sig##*.pqwitness.}\"
@@ -1215,6 +1231,9 @@ for sig in tickets/*/events/*.pqwitness.*; do
   { printf 'tik-witness-v1\\000'; cat \"$ev\"; } > \"$t/m\"
   if [ -z \"$holder\" ] || [ -z \"$allowed\" ]; then
     echo \"FAIL  $sig is not by a key pq-signers allows to witness\"; fail=1
+  elif ! openssl_has ml-dsa-65; then
+    unchecked 'witness mark'
+    basename \"$ev\" .edn >> \"$vdir/anchors.unchecked\"
   elif openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey \"$t/k.der\" \\
          -in \"$t/m\" -sigfile \"$sig\" >/dev/null 2>&1; then
     echo \"ok    $(basename \"$sig\") witnesses post-quantum as $holder (whole ancestry)\"
@@ -1264,7 +1283,7 @@ if [ -d identity ]; then
       echo \"FAIL  $b is not a readable key binding\"; fail=1; continue
     fi
     if ! command -v openssl >/dev/null 2>&1; then
-      echo \"FAIL  openssl is needed to check the binding in $b\"; fail=1; continue
+      unchecked 'key binding'; continue
     fi
     hdr=${tok%%.*}; rest=${tok#*.}; pay=${rest%%.*}; sig=${rest#*.}
     kid=$(b64url \"$hdr\" | sed -n 's/.*\"kid\":\"\\([^\"]*\\)\".*/\\1/p')
@@ -1401,41 +1420,54 @@ if [ -f signatures.edn ]; then
   else
     need_pq=no
     printf %s \"$req\" | grep -q ':ml-dsa-65' && need_pq=yes
-    touch \"$vdir/classical\" \"$vdir/pq\" \"$vdir/anchors\"
     # the ancestry of every anchor, walked through :event/parents
-    : > \"$vdir/sealed\"
-    cp \"$vdir/anchors\" \"$vdir/frontier\"
-    while [ -s \"$vdir/frontier\" ]; do
-      : > \"$vdir/next\"
-      while read -r a; do
-        grep -qxF \"$a\" \"$vdir/sealed\" && continue
-        echo \"$a\" >> \"$vdir/sealed\"
-        for f in tickets/*/events/\"$a\".edn; do
-          [ -f \"$f\" ] || continue
-          sed -n 's/.*:event\\/parents #{\\([^}]*\\)}.*/\\1/p' \"$f\" | tr -d '\"' | tr ' ' '\\n' \\
-            | grep -v '^$' >> \"$vdir/next\"
-        done
-      done < \"$vdir/frontier\"
-      mv \"$vdir/next\" \"$vdir/frontier\"
-    done
+    ancestry() { # $1 a file of event ids, $2 the file that gets them and all their ancestors
+      : > \"$2\"
+      cp \"$1\" \"$vdir/frontier\"
+      while [ -s \"$vdir/frontier\" ]; do
+        : > \"$vdir/next\"
+        while read -r a; do
+          grep -qxF \"$a\" \"$2\" && continue
+          echo \"$a\" >> \"$2\"
+          for f in tickets/*/events/\"$a\".edn; do
+            [ -f \"$f\" ] || continue
+            sed -n 's/.*:event\\/parents #{\\([^}]*\\)}.*/\\1/p' \"$f\" | tr -d '\"' | tr ' ' '\\n' \\
+              | grep -v '^$' >> \"$vdir/next\"
+          done
+        done < \"$vdir/frontier\"
+        mv \"$vdir/next\" \"$vdir/frontier\"
+      done
+    }
+    ancestry \"$vdir/anchors\" \"$vdir/sealed\"
+    ancestry \"$vdir/anchors.unchecked\" \"$vdir/sealed.unchecked\"
+    policy_open=no
+    lacks() { # $1 an event id, $2 a set: true when no signature here can put the id in it
+      grep -qxF \"$1\" \"$vdir/$2\" && return 1
+      grep -qxF \"$1\" \"$vdir/$2.unchecked\" || return 0
+      policy_open=yes; return 1
+    }
     policy_failed=0
     for f in tickets/*/events/*.edn; do
       [ -e \"$f\" ] || continue
       id=$(basename \"$f\" .edn)
       at_ms=$(epoch_ms \"$(sed -n 's/.*:event\\/at #inst \"\\([^\"]*\\)\".*/\\1/p' \"$f\")\")
       if [ -n \"$at_ms\" ] && [ \"$at_ms\" -lt \"$from_ms\" ]; then before=yes; else before=no; fi
-      if ! grep -qxF \"$id\" \"$vdir/classical\"; then
+      if lacks \"$id\" classical; then
         echo \"FAIL  $id lacks a verifying ssh-ed25519 signature by its actor, which signatures.edn requires\"
         fail=1; policy_failed=1
-      elif [ \"$before\" = no ] && [ \"$need_pq\" = yes ] && ! grep -qxF \"$id\" \"$vdir/pq\"; then
+      elif [ \"$before\" = no ] && [ \"$need_pq\" = yes ] && lacks \"$id\" pq; then
         echo \"FAIL  $id is claimed from $from_text on and lacks a verifying ml-dsa-65 signature by its actor\"
         fail=1; policy_failed=1
-      elif [ \"$before\" = yes ] && [ \"$need_pq\" = yes ] && ! grep -qxF \"$id\" \"$vdir/sealed\"; then
+      elif [ \"$before\" = yes ] && [ \"$need_pq\" = yes ] && lacks \"$id\" sealed; then
         echo \"FAIL  $id is claimed before $from_text and no post-quantum witness anchors it\"
         fail=1; policy_failed=1
       fi
     done
-    [ \"$policy_failed\" = 0 ] && echo \"ok    every event meets signatures.edn\"
+    if [ \"$policy_failed\" = 0 ] && [ \"$policy_open\" = yes ]; then
+      echo 'note  whether every event meets signatures.edn depends on signatures left unchecked'
+    elif [ \"$policy_failed\" = 0 ]; then
+      echo 'ok    every event meets signatures.edn'
+    fi
   fi
 fi
 
@@ -1443,33 +1475,58 @@ fi
 # by its own actor covers it, or a crediting anchor lists it as verified
 # for that actor. Every other event contributes nothing; that is a note
 # rather than a failure, since its bytes are still what they claim to be.
-covered=0; anchored=0; neither=0
+# An event only an unchecked signature would cover is counted apart.
+listed() { # $1 an event id, $2 its actor, $3 a file of anchors: whether one lists the event as verified for that actor
+  [ -n \"$2\" ] || return 1
+  while read -r a; do
+    entry=$(grep -o \"\\\"$1\\\" {[^}]*}\" \"$a\" | head -n 1)
+    case $entry in
+      \"\\\"$1\\\" {:actor \\\"$2\\\" :key \\\"\"*\"\\\" :verdict :verified}\") return 0 ;;
+    esac
+  done < \"$3\"
+  return 1
+}
+covered=0; anchored=0; open=0; neither=0
 for f in tickets/*/events/*.edn; do
   [ -e \"$f\" ] || continue
   id=$(basename \"$f\" .edn)
   actor=$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$f\")
   if grep -qxF \"$id\" \"$vdir/composite\"; then
-    covered=$((covered + 1)); continue
-  fi
-  credited=no
-  while read -r a; do
-    entry=$(grep -o \"\\\"$id\\\" {[^}]*}\" \"$a\" | head -n 1)
-    case $entry in
-      \"\\\"$id\\\" {:actor \\\"$actor\\\" :key \\\"\"*\"\\\" :verdict :verified}\") credited=yes; break ;;
-    esac
-  done < \"$vdir/anchors_ok\"
-  if [ -n \"$actor\" ] && [ \"$credited\" = yes ]; then
+    covered=$((covered + 1))
+  elif listed \"$id\" \"$actor\" \"$vdir/anchors_ok\"; then
     anchored=$((anchored + 1))
+  elif grep -qxF \"$id\" \"$vdir/composite.unchecked\" \\
+       || listed \"$id\" \"$actor\" \"$vdir/anchors_ok.unchecked\"; then
+    open=$((open + 1))
   else
     neither=$((neither + 1))
   fi
 done
 [ \"$covered\" = 0 ] || echo \"note  $covered event(s) carry a composite signature by their own actor\"
 [ \"$anchored\" = 0 ] || echo \"note  $anchored event(s) are covered by the migration anchor\"
+[ \"$open\" = 0 ] || echo \"note  $open event(s) are covered only by signatures left unchecked\"
 [ \"$neither\" = 0 ] || echo \"note  $neither event(s) carry no composite signature and no anchor lists them verified — ADR 0055 credits them nothing\"
+
+if [ \"$unchecked\" != 0 ]; then
+  echo
+  echo \"UNCHECKED  $unchecked signature(s) need OpenSSL 3.5 or later (ML-DSA) to check:\"
+  sort \"$vdir/unchecked\" | uniq -c | sed 's/^ */             /'
+  if command -v openssl >/dev/null 2>&1; then
+    echo \"           The openssl here is $(command -v openssl) ($(openssl version 2>/dev/null)).\"
+  else
+    echo '           There is no openssl on PATH.'
+  fi
+  echo '           Run this again with OpenSSL 3.5 or later first on PATH. The openssl of'
+  echo '           macOS is LibreSSL, which has no ML-DSA; Homebrew has one that does:'
+  echo '             brew install openssl@3'
+  echo '             PATH=\"$(brew --prefix openssl@3)/bin:$PATH\" ./verify.sh'
+  echo
+fi
 rm -rf \"$vdir\"
 
-if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1; fi
+if [ \"$fail\" != 0 ]; then echo 'bundle: FAIL'; exit 1; fi
+if [ \"$unchecked\" != 0 ]; then echo 'bundle: UNCHECKED'; exit 3; fi
+echo 'bundle: PASS'
 ")
 
 
@@ -1522,7 +1579,20 @@ if [ \"$fail\" = 0 ]; then echo 'bundle: PASS'; else echo 'bundle: FAIL'; exit 1
        "## Verify\n\n"
        "```sh\n./verify.sh [--expect-anchor <sha256>]\n```\n\n"
        "coreutils and OpenSSL 3.5 or later, plus ssh-keygen when this\n"
-       "bundle carries SSHSIG signatures.\n\n"
+       "bundle carries SSHSIG signatures. The last line and the exit\n"
+       "status give the result:\n\n"
+       "- 0, `bundle: PASS` — every check ran and held.\n"
+       "- 1, `bundle: FAIL` — at least one check failed.\n"
+       "- 2 — wrong arguments.\n"
+       "- 3, `bundle: UNCHECKED` — nothing failed, and at least one\n"
+       "  signature needs an OpenSSL this host does not have. This is\n"
+       "  not a pass.\n\n"
+       "The `openssl` of macOS is LibreSSL, which has no ML-DSA.\n"
+       "Homebrew's `openssl@3` does, and has to come first on `PATH`:\n\n"
+       "```sh\nbrew install openssl@3\n"
+       "PATH=\"$(brew --prefix openssl@3)/bin:$PATH\" ./verify.sh\n```\n\n"
+       "The released `tik` binary checks the same signatures without\n"
+       "openssl: `tik rederive <this bundle>`.\n\n"
        "## Re-derive\n\n"
        "Checking the bytes says these facts are genuine. Re-deriving says\n"
        "what they add up to — which stages the pinned rules grant, and\n"

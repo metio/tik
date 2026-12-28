@@ -72,14 +72,14 @@
         :head (first (dag/heads (store/events s ticket)))}))))
 
 (defn delegate!
-  "Append seb's delegation to the throwaway key on the registry, signed with `key`, scoped to the ticket's head unless `scope` and `facts` say otherwise."
+  "Append seb's delegation to the throwaway key on the registry, signed with `key`, scoped to the ticket's head unless `scope` and `facts` say otherwise. `public-key` replaces the throwaway's public key line."
   [{:keys [s registry registry-head ticket head throwaway]} key
-   & {:keys [at not-after scope facts]}]
+   & {:keys [at not-after scope facts public-key]}]
   (let [at (or at (now))
         e (event/add-attestation
            {:ticket registry :actor "seb" :at at :parents [registry-head]
             :claim {:claim :delegation
-                    :delegation/public-key (sign/pubkey throwaway)
+                    :delegation/public-key (or public-key (sign/pubkey throwaway))
                     :delegation/not-after (or not-after (.plusSeconds ^Instant at 240))
                     :delegation/scope (or scope #{[ticket head]})
                     :delegation/facts (or facts #{[:review :verdict]})}})]
@@ -87,12 +87,13 @@
     e))
 
 (defn verdict!
-  "Append a review verdict on the ticket's head signed with the throwaway key."
+  "Append a review verdict on the ticket's head signed with the throwaway key; returns the event."
   [{:keys [s ticket head throwaway]} & {:keys [at path actor]}]
-  (append-signed! s (event/assert-fact {:ticket ticket :actor (or actor "seb")
-                                        :at (or at (now)) :parents [head]
-                                        :path (or path [:review :verdict]) :value :approved})
-                  throwaway))
+  (let [e (event/assert-fact {:ticket ticket :actor (or actor "seb")
+                              :at (or at (now)) :parents [head]
+                              :path (or path [:review :verdict]) :value :approved})]
+    (append-signed! s e throwaway)
+    e))
 
 (defn delegate-with-security-key!
   "Register seb's security key `signer` in actors and append a delegation it signs with the authenticator `flags`."
