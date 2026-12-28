@@ -41,7 +41,7 @@
                  :when (nil? (:error (core/ticket-row s (Instant/now) id)))]
              id)))))
 
-(deftest explain-over-a-given-state-is-explain-over-the-log
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} explain-over-a-given-state-is-explain-over-the-log
   (doseq [root (fixture-stores)]
     (testing (str root)
       (derives
@@ -57,7 +57,7 @@
                     (explain/explain process events t roles reached state))
                  (str id)))))))))
 
-(deftest contributions-over-given-blocks-are-contributions-over-the-log
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} contributions-over-given-blocks-are-contributions-over-the-log
   (doseq [root (fixture-stores)]
     (testing (str root)
       (derives
@@ -73,7 +73,7 @@
                     (next-lens/contributions id process events t roles reached (vec blocks)))
                  (str id)))))))))
 
-(deftest unmet-deps-over-a-given-state-are-unmet-deps-of-the-ticket
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} unmet-deps-over-a-given-state-are-unmet-deps-of-the-ticket
   (doseq [root (fixture-stores)]
     (testing (str root)
       (derives

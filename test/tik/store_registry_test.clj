@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.store-registry-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.store-registry-test
   "The host's store registry: what it accepts, the order in which the CLI
   resolves a store (TIK_ROOT, then --store or TIK_STORE by name, then the
   directory walk), the actor an entry supplies, every refusal of a name,

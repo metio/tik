@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.bridge-pulls-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.bridge-pulls-test
   "The pulls source of `bridge github` over a real store: GitHub answers
   through a briko.http fake, the probe through a briko.process fake, and
   each sweep is checked for what it asked, what it probed, the facts that

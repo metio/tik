@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.odoo-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.odoo-test
   "The Odoo bridge: a task's opening values recovered from its chatter,
   tracking labels in any installed language, the closed stages the config
   names, coordination-free ingest, and tasks that leave the query staying

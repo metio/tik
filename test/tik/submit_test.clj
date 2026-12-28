@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.submit-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.submit-test
   "prepare and submit (ADR 0038 point 3) with real keys: a client signs
   the bytes the server composed, the server stores them only once the
   admission gate admits them for the actor the connection proved, and

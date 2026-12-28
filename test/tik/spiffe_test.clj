@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.spiffe-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.spiffe-test
   "SPIFFE JWT-SVIDs as rung-2 bindings: ECDSA-signed, with no `iss` (the
   trust domain in `sub` names the issuer) and possibly no `kid`, checked
   against a pinned SPIFFE bundle whose x509-svid keys must not count.

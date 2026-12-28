@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.stage-prop-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.stage-prop-test
   "Differential tests against the reference kernel, plus derivation laws
   the fixpoint must uphold on arbitrary histories."
   (:require [clojure.set :as set]

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.delegation-bundle-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.delegation-bundle-test
   "A bundle carries the delegations that cover its events, and both of its
   verifiers credit a delegated verdict only inside them (ADR 0037 point
   5): `tik rederive` in process, and `verify.sh` with ssh-keygen and

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.derived-read-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.derived-read-test
   "The derived reads of the sync API (ADR 0062 section 3): each answers
   the EDN text the CLI's lens prints against the same store, with
   receipts naming what it was derived from, and only behind the

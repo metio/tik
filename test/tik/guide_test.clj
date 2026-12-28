@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.guide-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.guide-test
   "The getting-started guide, executed. Every `tik …` line inside the
   guide's sh blocks must either run here (in guide order, against a
   fresh store, with real ids substituted) or sit on the explicit

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.info-loop-test
+(ns ^{:ci-full "babashka signs through openssl, and the LibreSSL of macOS has no ML-DSA"} tik.info-loop-test
   "The customer information-request loop end to end: a stage derives,
   the email sink asks the customer (subject routes replies, body
   renders explain and teaches the reply convention), the reply's

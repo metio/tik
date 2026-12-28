@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.review-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.review-test
   "tik review offers a ticket only when the reviewer alone completes its
   next stage: every missing reason is the reviewer's signature on a
   recorded fact or a fact the reviewer passes, and the dry run lands the

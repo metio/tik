@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.mint-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.mint-test
   "Minting from somewhere other than the ticket's repository: tik new
   --repo and --no-repo name the context, --published-only refuses a
   definition nobody but the minter signed (ADR 0054), and tik_new speaks both over

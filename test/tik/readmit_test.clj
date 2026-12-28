@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.readmit-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.readmit-test
   "Re-admission through the gated surface, on verbatim copies of the
   feature v1 and v2 definitions the metio store pins: a fact an unreached
   stage reads through a positive [:signed-by role path] that holds is

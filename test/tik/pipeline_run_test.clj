@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.pipeline-run-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.pipeline-run-test
   "Running a multi-store backend's pipelines as child processes: the
   labelled journal lines, the command a run is started with and the
   environment it gets, the timeout that kills a stuck run, no

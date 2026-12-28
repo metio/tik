@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.import-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.import-test
   "Import is how evidence produced somewhere else reaches a store: a
   release records itself where CI can write, and the store that cares
   reads it in. Merge is union by content address, so the cases that

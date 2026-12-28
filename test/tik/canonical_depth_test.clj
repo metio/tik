@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.canonical-depth-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.canonical-depth-test
   "The nesting scan briko.edn runs in front of the EDN reader, as
   tik.canonical/parse uses it. clojure.edn recurses once
   per collection and once per prefix it reads further forms for (tags,

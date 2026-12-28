@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.api-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.api-test
   "tik.api reads, verifies and derives one ticket of a store in process,
   read-only, and agrees with `tik status --edn` and `tik verify` on every
   ticket of the corpus stores, a copy of the repository's own store and

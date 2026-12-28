@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.github-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.github-test
   "CI failure streaks through the GitHub adapter: streak partitioning over
   run histories, coordination-free ingest (two stores syncing the same
   history mint the same event ids), the stage path a streak walks,

@@ -184,7 +184,7 @@
                             extra))
     (ids (stdio-fake/written port))))
 
-(deftest no-answer-is-lost-when-stdin-closes
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} no-answer-is-lost-when-stdin-closes
   (let [expected (set (range 1 32))]
     (is (= expected (piped-answers 30 60 nil))
         "30 calls of 60 ms behind one lock outlast briko's default second of grace, and every one is answered")

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.sigpolicy-store-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.sigpolicy-store-test
   "signatures.edn in a store (ADR 0036 points 4 and 7): writes it would
   reject are refused, `tik anchor` seals classical history, and `tik
   verify`, `tik rederive` and the bundle's verify.sh agree on what the

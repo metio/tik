@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.pqsig-verify-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.pqsig-verify-test
   "`tik verify` checks every `.pqsig.` sidecar of a ticket against
   `pq-signers` (ADR 0036): a valid one is reported, and a tampered one, an
   unregistered key or a key registered for somebody else fails the audit."

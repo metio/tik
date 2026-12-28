@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.admit-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.admit-test
   "The admission gate of ADR 0050 part 3. Every refusal it can give has a
   test here that provokes exactly that refusal, because a gate is judged
   by what it keeps out: a check that never refuses passes every positive

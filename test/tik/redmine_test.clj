@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.redmine-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.redmine-test
   "The Redmine bridge: the issue's opening values recovered from its
   journal, coordination-free ingest, stages following the mirrored
   status, and issues that leave the query staying mirrored."

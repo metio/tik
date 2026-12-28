@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.derivation-count-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.derivation-count-test
   "Each lens derives a ticket once per call: it reads the ticket's log
   once, folds it once and runs the stage evolution once, and hands what
   it derived to every later step instead of deriving it again. These

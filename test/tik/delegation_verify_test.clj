@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.delegation-verify-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.delegation-verify-test
   "`tik verify` credits a verdict signed by a throwaway key to the
   reviewer who delegated to it, and only inside the delegation (ADR 0037):
   the delegation must be the reviewer's own rung-1 signature, touched

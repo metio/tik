@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.pqsig-sign-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.pqsig-sign-test
   "TIK_PQ_KEY makes every write carry an ML-DSA-65 sidecar beside its
   composite one (ADR 0036 point 5, ADR 0055), and a key pq-signers does not grant the
   actor refuses the write before anything is stored."

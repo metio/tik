@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.bridge-pimdir-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.bridge-pimdir-test
   "`tik bridge pimdir` end to end against synthetic pimdir stores: the
   change feed followed from a cursor, a full read on every reset the
   spec names, idempotent and effect-free re-reads, the shared ingest's

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.verify-principal-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.verify-principal-test
   "Verifying a signature AS somebody needs a somebody. A principal that is
   not a non-blank string names nobody, so it verifies nothing: neither in
   process, nor through the ssh-keygen fallback, where `-I \"\"` matches a

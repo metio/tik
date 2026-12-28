@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.roles-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.roles-test
   "Who is in a role is store state, not a rule frozen into the pinned
   definition: the register decides, and it decides for tickets that
   already exist."

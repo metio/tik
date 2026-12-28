@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.bundle-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.bundle-test
   "The evidence bundle end to end: bundle a signed ticket, extract it
   somewhere tik-less, and require verify.sh (coreutils + ssh-keygen
   only) to pass on honest bytes and fail on one flipped byte or an

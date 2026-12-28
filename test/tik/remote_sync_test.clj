@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.remote-sync-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.remote-sync-test
   "The sync API and the CLI's remote mode (ADR 0050 step 4) with real
   keys, a real store behind the multi-store router, and replicas that
   reach it through a briko.http transport which hands each request to the

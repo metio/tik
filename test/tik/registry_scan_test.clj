@@ -175,7 +175,7 @@
         "each other task ticket costs the parse of its create event only")
     (is (= (count others) (count (distinct others))))))
 
-(deftest bundle-scans-the-store-once
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} bundle-scans-the-store-once
   (let [{:keys [root tasks registry unusual]} @store-fixture
         own (first tasks)
         out (io/file (h/temp-dir! "tik-registry-scan-bundle") "b.tgz")

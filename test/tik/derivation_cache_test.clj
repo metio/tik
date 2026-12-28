@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.derivation-cache-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.derivation-cache-test
   "The warm derivation cache of a long-running server answers exactly
   what a fresh derivation would, and re-derives a ticket whenever one of
   its inputs changed: a new event, the role register, the actors file,

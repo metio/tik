@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.read-model-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.read-model-test
   "What a long-running server keeps between requests answers as a server
   that keeps nothing: the trust inputs it remembers (tik.trust-memory)
   follow every change of their files, and a status answered from warm

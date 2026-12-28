@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.gitlab-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.gitlab-test
   "CI failure streaks through the GitLab adapter: pipelines in the run
   shape, retried pipelines closing the ticket opened on them, project
   discovery, and the SSH forward's command and URL rewriting."

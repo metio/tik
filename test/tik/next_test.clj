@@ -180,7 +180,7 @@
                                              {:include-settled? true})]
         (is (= [[:set [:parked :reason]]] (mapv :action items)))))))
 
-(defspec inbox-is-sound-and-complete 60
+(defspec ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} inbox-is-sound-and-complete 60
   ;; sound: every item's unlock corresponds to a frontier stage whose
   ;; explain block contains a reason this action satisfies.
   ;; complete: every actionable explain reason appears under some item.
@@ -680,7 +680,7 @@
                  (conj (stage/ancestor-closure process id) id))]
     (distinct (concat closed (for [a closed b closed] (into a b))))))
 
-(deftest a-declared-answer-is-waits-on
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} a-declared-answer-is-waits-on
   (doseq [f ["test/tik/feature/feature-v2.edn" "test/tik/feature/feature-v1.edn"
              "processes/support-request.edn" "processes/tik-dev.edn"]
           :let [p (edn/read-string {:default (fn [_ v] v)} (slurp f))
@@ -728,7 +728,7 @@
                  :when why]
              [stage actor why])))))
 
-(defspec a-derived-answer-names-whom-explain-shows-a-step 100
+(defspec ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} a-derived-answer-names-whom-explain-shows-a-step 100
   (prop/for-all [events ge/gen-events
                  t ge/gen-now]
     (= [] (or (disagreements ge/process events t ge/roles) []))))

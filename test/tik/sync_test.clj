@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.sync-test
+(ns ^{:ci-full "its git commits take the signing configuration of the host"} tik.sync-test
   "H2 over a real replication path: the file store in git clones. Merge
   is set union because events are add-only, content-addressed files —
   two replicas appending divergently merge without a single git

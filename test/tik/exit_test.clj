@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.exit-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.exit-test
   "The process boundary of the binary: what a command wrote must reach
   its reader before the process ends. These run a real JVM, because
   System/exit is the thing under test and would end the test runner."

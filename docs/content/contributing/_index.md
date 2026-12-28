@@ -17,6 +17,55 @@ assumes that environment.
 
 ## The gate
 
+Two commands hold the gate, split by how long a check runs:
+
+```sh
+breto run ci-local   # before every push
+breto run ci-full    # ci-local and the long-running checks
+```
+
+`ci-local` runs clj-kondo, the shared lints, the process tests, the format
+check and every test that carries no `:ci-full` marker. Its budget is 15
+minutes in a build slot of a loaded macOS host and 5 minutes on a Linux
+development host. `ci-full` adds eastwood and splint, the TLA+ and Lean
+checks, the marked tests and the controls of the native smoke test. Each
+part is a command of its own (`breto run ci-tla`, `breto run ci-slow-tests`,
+…), so a change runs the part it touches. Run all of `ci-full` on a Linux
+host with OpenSSL 3.5, `sqlite3` and Lean; CI's Verify workflow runs the
+same checks in jobs of its own, and the test `tik.ci-tasks-test` fails
+when the two differ.
+
+**The marker.** A namespace or a single test leaves `ci-local` with a
+reason:
+
+```clojure
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.rederive-test …)
+(deftest ^{:ci-full "flock(1) is util-linux; macOS has none"} the-lock-excludes …)
+```
+
+Mark a namespace that takes 10 seconds or more in a build slot. Where at
+most three tests hold most of that time, mark those tests. Mark a test that
+fails on a supported development host on unmodified main with its cause; the
+change that repairs the cause removes the marker. A test without a marker
+runs in `ci-local`, so a new namespace is never left out by default.
+
+**Lean** is not in `.breto.edn`, because it is about 3 GB unpacked. A
+machine that runs `ci-lean` names `lean4@<version of formal/lean/lean-toolchain>`
+in the `:packages` of its `.breto.local.edn`, which git ignores.
+
+**Only CI runs** these jobs of the Verify workflow:
+
+| Job | Reason |
+|---|---|
+| `evidence` | installs the released tik and reads release files from GitHub |
+| `native-builds` | builds per platform on runners of that platform |
+| `image` | needs a container engine |
+| `changes`, `verify` | choose and collect the other jobs |
+| vulnerabilities (in `clojure`) | needs a GitHub token and the advisory service |
+| Baseline workflow | REUSE and the secret scan, shared with every repository |
+
+The single checks:
+
 ```sh
 bb test        # JVM test suite (kaocha + test.check)
 bb lint        # clj-kondo: 0 errors, 0 warnings

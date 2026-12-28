@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.store-lock-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.store-lock-test
   "The store's lock a committing bridge takes (tik.bridge-commit). The
   in-process file lock is what a host without the `flock` program, such
   as macOS, relies on, so its tests run committers as separate JVMs: the

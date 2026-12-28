@@ -78,7 +78,7 @@
              [t {:current (set (stage/current-stages proc reached))
                  :title (str "ticket " t)}])))
 
-(defspec diff_reports_exactly_the_tickets_whose_derived_stages_moved 100
+(defspec ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} diff_reports_exactly_the_tickets_whose_derived_stages_moved 100
   (prop/for-all [steps (gen/vector gen-step 0 25)]
     (let [views (map view (logs-after steps))]
       (every? true?
@@ -91,7 +91,7 @@
                   (= {:from (get-in a [t :current]) :to (get-in b [t :current])}
                      (select-keys (by-id t) [:from :to]))))))))
 
-(defspec coalescing_a_run_of_diffs_equals_the_diff_across_the_run 100
+(defspec ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} coalescing_a_run_of_diffs_equals_the_diff_across_the_run 100
   (prop/for-all [steps (gen/vector gen-step 0 25)]
     (let [views (vec (map view (logs-after steps)))
           co (reduce (fn [co [i [a b]]]

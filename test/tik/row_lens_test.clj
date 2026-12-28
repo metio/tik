@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.row-lens-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.row-lens-test
   "The lenses that read a ticket's settled state, title or links from its
   derivation cache row (unmet dependencies, plan) answer exactly what
   deriving the ticket answers: with a warm

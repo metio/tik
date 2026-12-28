@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.stage-order-prop-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.stage-order-prop-test
   "Generative tests of the order stages derive in, over random processes and
    random logs. A stage outside the sticky carry derives only when every
    stage it names in :after has derived and its guards hold; the reached set

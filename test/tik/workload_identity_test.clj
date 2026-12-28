@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.workload-identity-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.workload-identity-test
   "The claim rung 2 exists to make good on, end to end: a pipeline holds
   no long-lived secret, generates a keypair for one run, binds it with
   the OIDC token its platform already issues, signs its work with it —

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.store-export-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.store-export-test
   "The git export job against real repositories: a served store's
   checkout, a bare remote, and a second clone that pushes behind the
   server's back. Each test checks what the remote ends up holding, what

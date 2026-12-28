@@ -34,9 +34,10 @@ run_oracle() {
 }
 
 toolchain() {
-  command -v lean > /dev/null || fail "lean is not on PATH (breto installs it)"
   local want have
   want=$(sed -n 's/^leanprover\/lean4:v//p' "${dir}/lean-toolchain")
+  command -v lean > /dev/null \
+    || fail "lean is not on PATH: add lean4@${want} to the :packages of .breto.local.edn"
   have=$(lean --version | sed -n 's/^Lean (version \([^,]*\),.*/\1/p')
   [ -n "${want}" ] || fail "lean-toolchain names no version"
   [ "${want}" = "${have}" ] || fail "lean ${have} on PATH, lean-toolchain pins ${want}"

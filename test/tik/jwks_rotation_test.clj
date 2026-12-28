@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.jwks-rotation-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.jwks-rotation-test
   "Pinned issuer keys are identified by kid and key material together.
   An issuer that publishes new material under a kid it used before
   leaves both keys pinned, and a token either one signed verifies."

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.dependency-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.dependency-test
   "Cross-ticket dependency links: a ticket that `[:link :depends-on]`s
   another is held back by `next` until that upstream ticket is settled.
   Pure porcelain over the store — dependency-readiness needs many logs,
