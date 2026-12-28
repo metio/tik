@@ -1239,7 +1239,8 @@
   ;; the process is still answering after the whole barrage
   (let [root (h/temp-dir! "tik-serve")
         repo (System/getProperty "user.dir")
-        port 7801
+        port (with-open [s (java.net.ServerSocket. 0 1 (java.net.InetAddress/getLoopbackAddress))]
+               (.getLocalPort s))
         _ (h/tik! {:root root} "new" "track" "--title" "served")
         cmd ^"[Ljava.lang.String;" (into-array
                                     String
@@ -1251,8 +1252,8 @@
                        (.. environment (put "TIK_ROOT" (str root)))
                        (.. environment (put "TIK_ACTOR" "fuzz"))))]
     (try
-      ;; wait for the port to answer
-      (loop [tries 60]
+      ;; wait up to 60 s for the port to answer
+      (loop [tries 240]
         (when (and (pos? tries) (neg? (http-status port "/")))
           (Thread/sleep 250)
           (recur (dec tries))))

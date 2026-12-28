@@ -94,14 +94,18 @@
   (let [lock (ReentrantLock. true)
         calls (atom 0)
         cancelled (atom false)
-        holder (future (.lock lock) (Thread/sleep 400) (.unlock lock))]
-    (await-until #(.isLocked lock) 1000)
-    (let [run (future (mcp/run-locked lock (counting-cli calls) ["ls"] #(deref cancelled)))]
-      (Thread/sleep 100)
-      (is (not (realized? run)) "the positive control: it waits while the lock is held")
-      (reset! cancelled true)
-      (is (= :cancelled (deref run 300 ::timeout)) "it stops before the lock is free")
-      (is (.isLocked lock) "while the other run still holds the lock"))
+        release (promise)
+        holder (future (.lock lock) (deref release) (.unlock lock))]
+    (try
+      (is (await-until #(.isLocked lock) 10000))
+      (let [run (future (mcp/run-locked lock (counting-cli calls) ["ls"] #(deref cancelled)))]
+        (is (await-until #(.hasQueuedThreads lock) 10000)
+            "the positive control: it waits while the lock is held")
+        (is (not (realized? run)))
+        (reset! cancelled true)
+        (is (= :cancelled (deref run 10000 ::timeout)) "it stops before the lock is free")
+        (is (.isLocked lock) "while the other run still holds the lock"))
+      (finally (deliver release true)))
     @holder
     (is (zero? @calls) "and runs nothing")))
 

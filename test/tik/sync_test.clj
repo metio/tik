@@ -27,11 +27,15 @@
   ;; Pin init.defaultBranch so the bare origin's HEAD is `main` regardless of
   ;; the host/CI git default (unset → `master`), which would otherwise make a
   ;; clone track `master` while the replica pushes `main` — `git pull` then
-  ;; fails with "no such ref". A command-line -c outranks any global/env config.
+  ;; fails with "no such ref". The host's git config stays out: an account
+  ;; that signs its commits would fail every commit here for want of its key.
   (let [r (apply sh/sh "git" "-C" (str dir)
                  "-c" "user.email=replica@test" "-c" "user.name=replica"
                  "-c" "init.defaultBranch=main"
-                 args)]
+                 (concat args
+                         [:env (assoc (into {} (System/getenv))
+                                      "GIT_CONFIG_GLOBAL" "/dev/null"
+                                      "GIT_CONFIG_NOSYSTEM" "1")]))]
     (when-not (zero? (:exit r))
       (throw (ex-info (str "git " (first args) " failed")
                       {:args args :err (:err r) :out (:out r)})))
