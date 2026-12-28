@@ -104,12 +104,12 @@
   (let [{:keys [root]} (dependency-store!)]
     (binding [core/*root* (str root)]
       (let [s (core/the-store)
-            [{:keys [rows]} counts] (tally (conj derivation-vars #'dc/derive-record)
+            [{:keys [rows]} counts] (tally (conj derivation-vars #'stage/evolve #'dc/derive-record)
                                            #(dc/records s (Instant/now)))
             n (get counts 'tik.derivation-cache/derive-record)]
         (is (= 5 (count rows) n) "every ticket is derived, none from the cache")
         (is (= n (get counts 'tik.reduce/ticket-state)) "one fold per ticket")
-        (is (= n (get counts 'tik.stage/effective-reached)) "one stage evolution per ticket")
+        (is (= n (get counts 'tik.stage/evolve)) "one stage evolution per ticket")
         (is (= n (get counts 'tik.cli-core/ticket-ctx)) "one log read per ticket")))))
 
 (deftest a-warm-listing-derives-nothing

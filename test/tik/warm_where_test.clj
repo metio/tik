@@ -292,7 +292,7 @@
                 (= per-role (roles-of-one-listing warm-listing t roles)))))))))
 
 (deftest warm-records-carry-every-field-a-selector-reads
-  (let [fields (conj (disj dc/selector-only-keys :lens) :current :facts :process)]
+  (let [fields (conj (disj dc/selector-only-keys :lens :trail) :current :facts :process)]
     (in-store
      (h/credited-copy! repo)
      (fn [s]
@@ -457,7 +457,7 @@
        (dc/records s t)
        (with-redefs-fn {#'dc/derive-record (counted @#'dc/derive-record)
                         #'core/ticket-ctx (counted core/ticket-ctx)
-                        #'stage/effective-reached (counted stage/effective-reached)}
+                        #'stage/evolve (counted stage/evolve)}
          #(doseq [where (every-way term-classes)]
             (warm-listing t {:edn true :all true :where where})))
        (is (zero? @calls))))))
