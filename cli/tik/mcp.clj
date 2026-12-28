@@ -101,6 +101,16 @@
   whether its request was cancelled."
   50)
 
+(def child-deadline-ms
+  "How long one CLI child may run before it is stopped. The child runs
+  under cli-lock, and the request deadline of briko.mcp.inflight abandons
+  a request without stopping its thread or its child, so a hung child
+  without a deadline of its own would keep every later tool call waiting
+  until the server restarts. It is shorter than the request deadline, so
+  a child that begins at once is stopped, and its error answered, before
+  its request is abandoned."
+  240000)
+
 (defn run-locked
   "Runs `argv` with `cli` (argv -> {:exit :out :err}) while holding
   `lock`, a java.util.concurrent.locks.Lock. Returns what `cli`
@@ -109,9 +119,10 @@
   run waited for the lock, checked every lock-poll-ms, and once it held
   the lock, just before `cli` starts.
 
-  A run that has begun is never interrupted, so a write either lands
-  whole or never starts: the CLI checks the frontier and appends its
-  event as one step, which a cancellation inside it would cut in two.
+  A run that has begun is never cancelled: the CLI checks the frontier
+  and appends its event as one step, which a cancellation inside it would
+  cut in two. `cli` may bound its own run, as child-cli does with
+  child-deadline-ms, which also bounds how long one run holds the lock.
   The second check runs under the lock, so no other run can begin
   between it and the start of this one."
   [^java.util.concurrent.locks.Lock lock cli argv cancelled?]
@@ -128,11 +139,17 @@
   "Runs `argv` with this build's tik CLI as a child process (ADR 0048),
   with the environment of this thread's store context, and returns
   {:exit :out :err}. What a tool may do is decided by the CLI's gate in
-  that child, the one place it is decided; this server parses no verb."
+  that child, the one place it is decided; this server parses no verb.
+
+  A child still running after child-deadline-ms is stopped with its
+  process tree and answered with exit 124 and an :err naming the
+  deadline. A write stopped that way may have stored its event without
+  its signature, so its caller checks with tik_explain whether it
+  landed."
   [argv]
   (if-let [cmd (self/cli-command!)]
     (self/run-captured (self/argv cmd (self/runtime-properties) (mapv str argv))
-                       (context/child-env-options))
+                       (merge (context/child-env-options) {:timeout-ms child-deadline-ms}))
     {:exit 1 :out ""
      :err "tik: this server cannot name the tik executable to run; put tik beside tik-server or on PATH\n"}))
 

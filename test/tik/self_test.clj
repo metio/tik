@@ -2,7 +2,8 @@
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.self-test
   "How a tik process names the tik CLI and tik-server of its own build."
-  (:require [clojure.string :as str]
+  (:require [briko.process :as process]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.self :as self]))
 
@@ -51,7 +52,21 @@
   (testing "a program that cannot start"
     (let [r (self/run-captured ["/nonexistent/tik"] {})]
       (is (= 127 (:exit r)))
-      (is (str/includes? (:err r) "cannot start /nonexistent/tik")))))
+      (is (str/includes? (:err r) "cannot start /nonexistent/tik"))))
+  (testing "a program past its deadline"
+    (let [r (self/run-captured ["sh" "-c" "echo begun; echo warned >&2; sleep 5"] {:timeout-ms 300})]
+      (is (= {:exit 124 :out "begun\n" :err "warned\nsh ran longer than 300 ms and was stopped\n"} r))))
+  (testing "a deadline of whole seconds is named in seconds"
+    (is (= "sh ran longer than 2 s and was stopped\n"
+           (:err (self/run-captured ["sh" "-c" "sleep 5"] {:timeout-ms 2000}))))))
+
+(deftest a-captured-run-has-the-callers-deadline-or-the-default
+  (let [seen (atom nil)]
+    (with-redefs [process/run (fn [_ opts] (reset! seen opts) {:launched? true :exit 0 :out "" :err ""})]
+      (self/run-captured ["x"] {})
+      (is (= self/default-timeout-ms (:timeout-ms @seen)))
+      (self/run-captured ["x"] {:timeout-ms 7})
+      (is (= 7 (:timeout-ms @seen))))))
 
 (deftest a-server-verb-goes-to-tik-server
   (is (= ["serve" "--port" "7777"] (self/server-form ["serve" "--port" "7777"])))
