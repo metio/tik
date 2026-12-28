@@ -760,3 +760,99 @@
       (is (= [{:waits-for [:other]} true] (answer [[:not [:stage-reached :open]]]))))
     (testing "a schema tik does not evaluate: explain shows it, no action answers it"
       (is (= [{:waits-for [:other]} true] (answer [[:fact [:odd]]] (assert-step [:odd] 1)))))))
+
+;; trail and holding-since: whose turn it was, and since when
+
+(def ^:private handover
+  "A worker's two stages, then the boss's; one more stage of the worker
+  opens by time alone."
+  {:process/id :m :process/version 1
+   :process/stages [{:stage/id :open :guards []}
+                    {:stage/id :build :after [:open] :waits-on :worker :guards [[:fact [:plan]]]}
+                    {:stage/id :fix :after [:build] :waits-on :worker :guards [[:fact [:finding]]]}
+                    {:stage/id :sign :after [:fix] :waits-on :boss :guards [[:fact [:fixed]]]}
+                    {:stage/id :late :after [:open] :waits-on :worker
+                     :guards [[:elapsed-since :ticket/create "PT5H"]]}]})
+
+(def ^:private hour (at "2026-07-08T10:00:00Z"))
+(defn- plus-h [n] (.plusSeconds ^Instant hour (* 3600 (long n))))
+
+(defn- history
+  "The events of one ticket created at hour 0: each step [hour path] sets
+  the fact, [hour path :retract] takes it back."
+  [& steps]
+  (reduce (fn [evs [h path op]]
+            (let [arg {:ticket ge/tid :actor "seb" :at (plus-h h) :parents #{(:event/id (peek evs))} :path path}]
+              (conj evs (if (= :retract op)
+                          (event/retract-fact (assoc arg :reason "back"))
+                          (event/assert-fact (assoc arg :value true))))))
+          [(event/create-ticket {:ticket ge/tid :actor "seb" :at (plus-h 0) :title "t" :process :m})]
+          steps))
+
+(defn- trail-at [process events roles t]
+  (let [{:keys [timeline]} (stage/evolve process events roles t)]
+    (next-lens/trail process timeline (stage/effective-reached process events t roles))))
+
+(defn- worker-since [t events]
+  (next-lens/holding-since (trail-at handover events {} t) #(contains? (:waits-on %) :worker) t))
+
+(deftest a-wait-starts-with-the-unbroken-run-it-ends
+  (let [t (plus-h 4)]
+    (is (nil? (worker-since t (history))) "nobody is waited on yet")
+    (is (= (plus-h 1) (worker-since t (history [1 [:plan]]))))
+    (is (= (plus-h 1) (worker-since t (history [1 [:plan]] [2 [:note]])))
+        "a fact that moves no stage does not restart it")
+    (is (= (plus-h 1) (worker-since t (history [1 [:plan]] [2 [:finding]])))
+        "nor does a change between two stages of the role")
+    (is (nil? (worker-since t (history [1 [:plan]] [2 [:finding]] [3 [:fixed]]))) "it left the role")
+    (is (= (plus-h 4) (worker-since t (history [1 [:plan]] [2 [:finding]] [3 [:fixed]] [4 [:fixed] :retract])))
+        "leaving and returning restarts it")))
+
+(deftest a-wait-time-alone-began-counts-from-the-last-event
+  (let [events (history [1 [:note]] [2 [:other]])]
+    (is (nil? (worker-since (plus-h 4) events)))
+    (is (= (plus-h 2) (worker-since (plus-h 6) events)))
+    (is (= [{:at (plus-h 0) :current #{:open} :waits-on #{} :open #{:build :late}}
+            {:at (plus-h 2) :current #{:late} :waits-on #{:worker} :open #{:build}}]
+           (trail-at handover events {} (plus-h 6))))))
+
+(deftest a-wait-a-future-event-began-counts-from-now
+  (is (= (plus-h 2) (worker-since (plus-h 2) (history [1 [:note]] [3 [:plan]])))))
+
+(deftest a-derived-step-waits-since-its-stage-is-open
+  (let [open-since (fn [stage events]
+                     (next-lens/holding-since (trail-at handover events {} (plus-h 4)) #(contains? (:open %) stage) (plus-h 4)))]
+    (is (= (plus-h 0) (open-since :build (history [1 [:note]]))))
+    (is (= (plus-h 1) (open-since :fix (history [1 [:plan]] [2 [:note]]))))
+    (is (nil? (open-since :build (history [1 [:plan]]))) "a reached stage is open to nobody")
+    (is (nil? (open-since :sign (history [1 [:plan]]))) "nor is one whose prerequisite is missing")))
+
+(deftest a-ticket-without-events-has-no-trail
+  (is (= [] (next-lens/trail handover [] #{:open})))
+  (is (nil? (next-lens/holding-since [] any? now))))
+
+(defn- slow-trail
+  "`next-lens/trail` by definition: every prefix of the log evolved on its
+  own, one entry per change of the reached set."
+  [process events roles t]
+  (let [ordered (red/ordered events)
+        reached-by (for [n (range 1 (inc (count ordered)))
+                         :let [prefix (take n ordered)]]
+                     [(:event/at (last prefix)) (:reached (stage/evolve process prefix roles t))])
+        points (concat reached-by [[(:event/at (last ordered)) (stage/effective-reached process events t roles)]])
+        changes (cons (first points)
+                      (for [[[_ before] [_ after :as point]] (partition 2 1 points) :when (not= before after)] point))]
+    (vec (for [[at reached] changes]
+           {:at at
+            :current (stage/current-stages process reached)
+            :waits-on (set (map :role (next-lens/waits-on process reached roles)))
+            :open (set (for [{:stage/keys [id] :keys [after]} (:process/stages process)
+                             :when (and (not (reached id)) (every? reached after))]
+                         id))}))))
+
+(defspec the-trail-is-the-replay-of-every-prefix 100
+  (let [waiting (update ge/process :process/stages
+                        #(mapv (fn [s role] (assoc s :waits-on role)) % (cycle [:triager :customer])))]
+    (prop/for-all [events ge/gen-events
+                   t ge/gen-now]
+      (= (slow-trail waiting events ge/roles t) (trail-at waiting events ge/roles t)))))

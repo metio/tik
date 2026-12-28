@@ -307,6 +307,54 @@
            {:kind :derived :steps steps}
            {:kind :nobody :waits-for (waits-for blocks way)}))))))
 
+(defn- trail-entry
+  "What a ticket standing at `reached` since `at` answers a question about
+  its turn with: the stages it stands in, the roles they declare, and the
+  stages open to it, whose every :after is reached and which are not
+  reached themselves."
+  [process at reached]
+  {:at at
+   :current (stage/current-stages process reached)
+   :waits-on (into #{} (map :role) (waits-on process reached nil))
+   :open (into #{} (comp (remove #(contains? reached (:stage/id %)))
+                         (filter #(every? reached (:after % [])))
+                         (map :stage/id))
+               (:process/stages process))})
+
+(defn trail
+  "The history of whose turn a ticket was: one entry {:at :current
+  :waits-on :open} per change of the reached set in `timeline`, the
+  timeline of stage/evolve, with :at the instant the changing event
+  claims. A `reached` set at now that differs from the last one came about
+  by time alone, so it adds an entry at the last event's instant. Empty
+  for an empty timeline."
+  [process timeline reached]
+  (shape/process process)
+  (shape/maps :timeline timeline)
+  (shape/plain-set :reached reached)
+  (doseq [e timeline]
+    (shape/instant :at (:at e))
+    (shape/plain-set :reached (:reached e)))
+  (if (empty? timeline)
+    []
+    (let [points (concat (map (juxt :at #(or (:reached %) #{})) timeline)
+                         [[(:at (last timeline)) (or reached #{})]])]
+      (mapv (fn [run] (let [[at reached] (first run)] (trail-entry process at reached)))
+            (partition-by second points)))))
+
+(defn holding-since
+  "Since when `holds?` has been true of a ticket without a break up to
+  `now`: the :at of the first entry of the last unbroken run of `trail`
+  entries satisfying it, or nil when the last entry does not. An instant
+  after `now` counts as `now`."
+  [trail holds? now]
+  (shape/maps :trail trail)
+  (shape/function :holds? holds?)
+  (shape/instant :now now)
+  (when-let [{:keys [at]} (last (take-while holds? (reverse trail)))]
+    (shape/instant :at at)
+    (if (pos? (compare at now)) now at)))
+
 (defn- action!
   "An action's :who is nil, :anyone, or a plain set of actor names."
   [action]
