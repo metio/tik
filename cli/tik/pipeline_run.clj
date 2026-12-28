@@ -21,7 +21,8 @@
             [clojure.string :as str]
             [tik.context :as context]
             [tik.schedule :as schedule]
-            [tik.self :as self])
+            [tik.self :as self]
+            [tik.text :as text])
   (:import (java.time LocalDate ZoneOffset)
            (java.util.concurrent LinkedBlockingQueue TimeUnit)))
 
@@ -154,7 +155,7 @@
   "Milliseconds as seconds for a person: whole when they are whole."
   [ms]
   (let [ms (long ms)]
-    (if (zero? (rem ms 1000)) (str (quot ms 1000)) (format "%.1f" (/ (double ms) 1000)))))
+    (if (zero? (rem ms 1000)) (str (quot ms 1000)) (text/fmt "%.1f" (/ (double ms) 1000)))))
 
 (defn reason
   "One sentence on how a run ended, or nil when it succeeded."
@@ -239,7 +240,7 @@
                   (emit! (if why :err :info) (label p)
                          (str (str/join " " (tick-argv (today) p)) " -> "
                               (if why (str "exit " (:exit r)) "ok")
-                              " (" (format "%.1f" (/ (double (:ms r 0)) 1000)) " s)"))
+                              " (" (text/fmt "%.1f" (/ (double (:ms r 0)) 1000)) " s)"))
                   (when report? (report! env p r why))
                   (when (and (not why) last-o (not (:ok? last-o)))
                     (emit! :info (label p) "recovered"))
@@ -278,7 +279,7 @@
                                 report? (schedule/report? @last-o (some? why) t repeat-ms)]
                             (emit! (if why :err :notice) (label p)
                                    (str "exited with code " (:exit r) " after "
-                                        (format "%.1f" (/ (double (:ms r 0)) 1000)) " s; restarting in "
+                                        (text/fmt "%.1f" (/ (double (:ms r 0)) 1000)) " s; restarting in "
                                         (quot (long wait-ms) 1000) " s"))
                             (when report? (report! env p r why))
                             (reset! last-o {:ok? (nil? why)

@@ -25,7 +25,8 @@
             [tik.select :as select]
             [tik.stage :as stage]
             [tik.stats :as stats]
-            [tik.store.protocol :as store]))
+            [tik.store.protocol :as store]
+            [tik.text :as text]))
 
 (defn- row-title
   "A row's title as its derivation renders it: the cache stores a text
@@ -372,9 +373,9 @@
 (defn- human-ms [ms]
   (when ms
     (let [h (/ (double ms) 3600000.0)]
-      (cond (< h 1.0) (format "%.0fm" (* h 60.0))
-            (< h 48.0) (format "%.1fh" h)
-            :else (format "%.1fd" (/ h 24.0))))))
+      (cond (< h 1.0) (text/fmt "%.0fm" (* h 60.0))
+            (< h 48.0) (text/fmt "%.1fh" h)
+            :else (text/fmt "%.1fd" (/ h 24.0))))))
 
 (defn cmd-stats
   "stats --by <fact> [--split <fact>] [--until :stage] [--where SEL]

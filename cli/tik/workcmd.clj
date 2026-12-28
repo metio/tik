@@ -13,6 +13,7 @@
             [tik.event :as event]
             [tik.render :refer [emit-data sid tint]]
             [tik.store.protocol :as store]
+            [tik.text :as text]
             [tik.work :as work]))
 (defn cmd-work
   "The work-evidence surface (H6):
@@ -53,7 +54,7 @@
                          {:ticket id :title (:title state) :events events})
             d (work/draft per-ticket who from to)]
         (when-not (emit-data opts d)
-                    (println (tint "1" (str "activity draft — " who))
+          (println (tint "1" (str "activity draft — " who))
                    (tint "2" (str "(" (get-in d [:method :statement]) ")")))
           (doseq [{:keys [ticket title sessions duration evidence]}
                   (:tickets d)]
@@ -91,13 +92,13 @@
             agent-runs (filter :usage records)
             totals (work/usage-totals agent-runs pricing)]
         (when-not (emit-data opts totals)
-                    (doseq [[model u] (:observations totals)]
+          (doseq [[model u] (:observations totals)]
             (println (tint "1" (str model)))
             (doseq [[k v] (sort u)]
-              (println (format "    %-20s %,d" (name k) (long v))))
+              (println (text/fmt "    %-20s %,d" (name k) (long v))))
             (when-let [cost (get-in totals [:priced model])]
-              (println (tint "33" (format "    ≈ %.2f (per --pricing table, today)"
-                                          (double cost))))))
+              (println (tint "33" (text/fmt "    ≈ %.2f (per --pricing table, today)"
+                                            (double cost))))))
           (when (empty? agent-runs)
             (println "no agent-run work records yet — tik work record"))
           (when-not pricing
