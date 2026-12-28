@@ -6,7 +6,8 @@
   covers the frontier, and an empty frontier means either a finished
   ticket or a definition whose remaining stages can never be enabled;
   printing neither leaves the reader unable to tell which."
-  (:require [clojure.java.io :as io]
+  (:require [briko.json :as json]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.cli :as cli]
@@ -107,17 +108,17 @@
       (is (not (re-find #"no stage is reachable" (:out r)))))))
 
 (defn- role-bound-store!
-  "A store whose one stage needs [:evidence] asserted by a :handlers member."
-  []
+  "A store whose one stage waits on `guard`, with `roles` staffed."
+  [roles guard]
   (System/setProperty "user.name" "tester")
   (let [root (h/temp-dir! "tik-explain-roles")]
     (.mkdirs (io/file root "processes"))
     (spit (io/file root "processes" "handled.edn")
           (pr-str {:process/id :handled :process/version 1
-                   :process/roles {:handlers {:members ["seb"]}}
+                   :process/roles roles
                    :process/stages [{:stage/id :open}
                                     {:stage/id :delivered :after [:open]
-                                     :guards [[:signed-by :handlers [:evidence]]]}]}))
+                                     :guards [guard]}]}))
     (in root "new" "handled" "--title" "a role-bound step")
     {:root root
      :id (->> (str/split (:out (in root "ls" "--all" "--edn")) #"[^0-9a-f-]")
@@ -125,7 +126,8 @@
               first)}))
 
 (deftest explain_names_who_may_set_a_role_bound_fact
-  (let [{:keys [root id]} (role-bound-store!)]
+  (let [{:keys [root id]} (role-bound-store! {:handlers {:members ["seb"]}}
+                                             [:signed-by :handlers [:evidence]])]
     (testing "without --actor the step names its role and members"
       (is (re-find #"set fact \[:evidence\] — by a member of :handlers \(seb\)"
                    (:out (in root "explain" id)))))
@@ -141,3 +143,34 @@
         (is (= [] (:missing b)))
         (is (= 1 (:hidden b)))
         (is (= [{:role :handlers :members ["seb"]}] (:waiting-on b)))))))
+
+(deftest explain_names_who_may_take_a_role_bound_step_inside_a_choice
+  (let [{:keys [root id]} (role-bound-store!
+                           {:lead {:members ["lea"]} :admin {:members ["adm"]}}
+                           [:or [:signed-by :lead [:ok]]
+                            [:or [:signed-by :admin [:ok]]
+                             [:elapsed-since :ticket/create "P7D"]]])]
+    (testing "the text names the members at both depths"
+      (let [out (:out (in root "explain" id))]
+        (is (str/includes? out "by a member of :lead (lea)"))
+        (is (str/includes? out "by a member of :admin (adm)"))
+        (is (not (str/includes? out "nobody holds it")))))
+    (testing "the EDN carries them, in vectors"
+      (let [[b] (read-string (:out (in root "explain" id "--edn")))
+            [{:keys [options]}] (:missing b)]
+        (is (vector? options))
+        (is (= ["lea"] (get-in options [0 0 :members])))
+        (is (= ["adm"] (get-in options [1 0 :options 0 0 :members])))))
+    (testing "the JSON carries them"
+      (let [b (json/parse-string (:out (in root "explain" id "--format" "json")))
+            b (if (map? b) b (first b))
+            options (get-in b ["missing" 0 "options"])]
+        (is (= ["lea"] (get-in options [0 0 "members"])))
+        (is (= ["adm"] (get-in options [1 0 "options" 0 0 "members"])))))
+    (testing "anyone else is told whom the choice waits on"
+      (is (str/includes? (:out (in root "explain" id "--actor" "rando"))
+                         "waiting on :admin (adm), :lead (lea)"))
+      (let [[b] (read-string (:out (in root "explain" id "--actor" "rando" "--edn")))]
+        (is (= [] (:missing b)))
+        (is (= [{:role :admin :members ["adm"]} {:role :lead :members ["lea"]}]
+               (:waiting-on b)))))))
