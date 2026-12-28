@@ -155,17 +155,41 @@
   silently shortened answer."
   (* 64 1024 1024))
 
+(def default-timeout-ms
+  "How long a captured run whose caller names no :timeout-ms may take."
+  60000)
+
+(defn- timeout-line
+  "What a run of `program` stopped at its deadline of `timeout-ms` says
+  on stderr: the deadline in seconds when it is a whole number of them,
+  else in milliseconds."
+  [program timeout-ms]
+  (let [ms (long timeout-ms)]
+    (str program " ran longer than "
+         (if (zero? (rem ms 1000)) (str (quot ms 1000) " s") (str ms " ms"))
+         " and was stopped\n")))
+
 (defn run-captured
   "Run `argv` with `opts` (briko.process options, such as the
   :extra-env and :unset-env of tik.context/child-env-options) and return
   {:exit :out :err}, both outputs whole. A program that cannot start is
-  exit 127 and an output past max-output-bytes exit 1, each saying so on
-  :err."
+  exit 127, one stopped at its deadline exit 124 and an output past
+  max-output-bytes exit 1, each saying so on :err; a stopped program's
+  :out and :err also hold what it had printed. The deadline is the
+  :timeout-ms of `opts`, default-timeout-ms without one."
   [argv opts]
-  (let [r (process/run
-           argv (merge {:max-out-bytes max-output-bytes :max-err-bytes max-output-bytes} opts))]
+  (let [bounded (merge {:max-out-bytes max-output-bytes :max-err-bytes max-output-bytes
+                        :timeout-ms default-timeout-ms}
+                       opts)
+        r (process/run argv bounded)]
     (cond
       (not (:launched? r)) {:exit 127 :out "" :err (str "cannot start " (first argv) ": " (:err r))}
+      (:timed-out? r)
+      (let [err (str (:err r))]
+        {:exit 124 :out (str (:out r))
+         :err (str err
+                   (when-not (or (str/blank? err) (str/ends-with? err "\n")) "\n")
+                   (timeout-line (first argv) (:timeout-ms bounded)))})
       (or (:out-truncated? r) (:err-truncated? r))
       {:exit 1 :out "" :err (str (first argv) " printed more than " max-output-bytes " bytes")}
       :else {:exit (:exit r) :out (str (:out r)) :err (str (:err r))})))
