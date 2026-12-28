@@ -22,8 +22,7 @@
             [tik.store.protocol :as store]
             [tik.verify :as verify])
   (:import (java.io File)
-           (java.nio.file Files)
-           (java.time Instant)))
+           (java.nio.file Files)))
 
 (def ^:private repo (System/getProperty "user.dir"))
 
@@ -328,5 +327,4 @@
                                               {eid {:verdict :verified :actor "seb"
                                                     :key (get-in (first (anchors digest))
                                                                  [:verdicts eid 2])}}})]
-                    e name sig))))
-    (is (instance? Instant (:event/at e)))))
+                    e name sig))))))

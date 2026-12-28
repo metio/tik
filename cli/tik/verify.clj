@@ -104,8 +104,9 @@
   "The part of the ladder that is the same for every ticket of a store:
   the identity-registry events, the signer view rung 1 and rung 2 grant,
   the composite keys `actors` registers, the composite keys a verified
-  binding grants at each instant, and every delegation on the
-  registry with its verdict. A caller that verifies many tickets builds it
+  binding grants at each instant, every delegation on the registry with
+  its verdict, and as :known-keys a delay of the text of `actors` and of
+  every key a verified binding names, whatever its window. A caller that verifies many tickets builds it
   once and passes it to `ticket-ladder` as :trust; it is a function of
   `actors`, `oidc.edn`, `jwks/` and the registry tickets' events and
   sidecars, and of nothing else, so it stays valid for as long as those
@@ -115,7 +116,11 @@
    :signers-at (identity-trust/signer-view root registry-events)
    :composite (composite-registry root)
    :composite-bound-at (identity-trust/composite-view root registry-events)
-   :delegations (delegation-trust/assess root s registry-events)})
+   :delegations (delegation-trust/assess root s registry-events)
+   :known-keys (delay (let [f (io/file root "actors")]
+                        (str/join "\n" (cons (if (.isFile f) (slurp f) "")
+                                             (map :public-key (identity-trust/verified-bindings
+                                                               root registry-events))))))})
 
 (defn signature-verdict
   "How one classical sidecar `sig` over event `e`, whose stored bytes are
@@ -349,7 +354,7 @@
   "The check of one classical `.sig.` sidecar `name` of event `e`, as
   [ok? text extra]. A sidecar a crediting anchor stands for is not
   verified (ADR 0055 point 8); any other is judged by `trust`, and one by
-  a key `trust` does not know at the event's instant still passes when
+  a key the store names nowhere (:known-keys) still passes when
   `composite?` says a composite signature by the event's own actor
   verifies, since derivation credits that signature alone."
   [{:keys [store id] :as ctx} trust e name composite?]
@@ -367,7 +372,7 @@
             (signature-verdict trust e (store/event-bytes store id (:event/id e)) sig)
             counts? (contains? #{:verified :delegated} verdict)]
         (if (and (not counts?) composite?
-                 (credit/supersedable? (when-let [f (:signers-at trust)] (f (:event/at e))) name sig))
+                 (credit/supersedable? (force (:known-keys trust)) name sig))
           (item true :superseded
                 (str "classical signature not judged: its composite signature by " actor " verifies"))
           (item counts? verdict

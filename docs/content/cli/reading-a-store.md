@@ -284,7 +284,7 @@ mail or archive. `serve` publishes it live, read-only, at `/board`, with
 the inbox of every role at `/` and `/tickets.edn`, `/board.edn` and
 `/explain/<id>.edn` for tools. `bundle` packs one ticket — events,
 signatures, witness marks, the pinned ruleset, and a `verify.sh` — into a
-tarball a third party checks with coreutils and `ssh-keygen`, no tik
-required. `rederive` is the other half: it checks a bundle and recomputes
+tarball a third party checks with coreutils, OpenSSL 3.5 or later and
+`ssh-keygen`, no tik required. `rederive` is the other half: it checks a bundle and recomputes
 what its facts imply under the rules the ticket pinned, at the instant you
 ask. See [Evidence](/evidence/).

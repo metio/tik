@@ -352,14 +352,12 @@
   registered actor forges another's authorship and the audit still
   passes. Which events end up covered is `coverage-checks`' to say.
 
-  `opts` carries what decides which sidecars are still read (ADR 0055
-  point 8), nothing by default: :anchors, the crediting anchors as
-  `tik.credit/anchor-view` shapes them, and :composite, the ids of the
-  events a composite signature by their own actor covers. A sidecar an
-  anchor stands for is not verified, and one by a key `actors` does not
-  name passes beside such a composite signature."
-  ([layout* events] (authorship-checks layout* events {}))
-  ([{:keys [events-dir actors] :as layout*} events {:keys [anchors composite] :or {composite #{}}}]
+  Which sidecars are still read (ADR 0055 point 8) follows from :anchors,
+  the crediting anchors as `tik.credit/anchor-view` shapes them, and
+  :composite, the ids of the events a composite signature by their own
+  actor covers. A sidecar an anchor stands for is not verified, and one by
+  a key `actors` does not name passes beside such a composite signature."
+  [{:keys [events-dir actors] :as layout*} events {:keys [anchors composite]}]
   (cond
     (not (.isFile ^File actors))
     [(note "no actors registry travels with this bundle — authorship is unclaimed")]
@@ -405,7 +403,7 @@
                                        " its event's actor (" actor ")"))))
                  (note (str (.getName sig) " is a key type this"
                             " build cannot check, and no ssh-keygen"
-                            " is here to ask"))))))))))
+                            " is here to ask")))))))))
 
 (defn pq-checks
   "L1, post-quantum half (ADR 0036): every `.pqsig.` sidecar verifies as
@@ -671,10 +669,9 @@
   "What signatures.edn asks of these events (ADR 0036 points 4 and 7):
   every signature it requires, by the event's own actor, and an ML-DSA-65
   witness anchoring each event claimed before it took effect. An event
-  one of the crediting `anchors` (`tik.credit/anchor-view`) lists
+  one of the `crediting` anchors (`tik.credit/anchor-view`) lists
   verified for its own actor is classically signed."
-  ([layout* events] (policy-checks layout* events nil))
-  ([{:keys [signature-policy events-dir] :as layout*} events anchors]
+  [{:keys [signature-policy events-dir] :as layout*} events crediting]
   (if-not (.isFile ^File signature-policy)
     []
     (let [policy (sigpolicy/parse (slurp signature-policy))
@@ -683,21 +680,21 @@
           verified (into {} (for [e events]
                               [(:event/id e)
                                (cond-> #{}
-                                 (classical-verified? layout* delegations anchors e) (conj :ssh-ed25519)
+                                 (classical-verified? layout* delegations crediting e) (conj :ssh-ed25519)
                                  (and registry (pq-verified? layout* registry e)) (conj :ml-dsa-65))]))
-          sealed (for [e events
-                       ^File f (sidecar-files events-dir (:event/id e) "pqwitness")
+          anchors (for [e events
+                        ^File f (sidecar-files events-dir (:event/id e) "pqwitness")
                         :when (and registry
                                    (pqsig/check-witness registry
                                                         {:fpr (pqsig/sidecar-fpr (.getName f))
                                                          :signature (java.nio.file.Files/readAllBytes (.toPath f))
                                                          :event-bytes (event-bytes events-dir (:event/id e))}))]
                     (:event/id e))
-          rows (sigpolicy/judge policy events {:verified verified :anchors sealed})
+          rows (sigpolicy/judge policy events {:verified verified :anchors anchors})
           failed (remove :ok? rows)]
       (if (seq failed)
         (mapv #(bad (:msg %)) failed)
-        [(ok (str "every event meets signatures.edn (" (count events) " checked)"))])))))
+        [(ok (str "every event meets signatures.edn (" (count events) " checked)"))]))))
 
 (defn witness-checks
   "L3: witness marks and countersignatures over a head. One mark
@@ -707,8 +704,7 @@
   (`.witness.`) under a principal it registers for tik-witness, unless
   one of the crediting `anchors` (`tik.credit/anchor-view`) stands for it,
   which leaves it unread and witnessing nobody."
-  ([layout* events] (witness-checks layout* events nil))
-  ([{:keys [events-dir ^File actors]} events anchors]
+  [{:keys [events-dir ^File actors]} events anchors]
   (let [heads (dag/heads events)
         by-id (into {} (map (juxt :event/id identity)) events)
         ticket (some :event/ticket events)
@@ -747,7 +743,7 @@
                     " (whole ancestry)"))
            :else
            (bad (str (subs h 0 15) "… carries a countersignature that"
-                     " does not verify")))))))))
+                     " does not verify"))))))))
 
 ;; ------------------------------------------------------------ rung 2
 

@@ -307,19 +307,24 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   other event as uncredited, with its reason, and it contributes nothing.
   `tik verify`, admission and bundles do not read a classical signature of
   an event the anchor lists verified under the key the sidecar names, and
-  pass one by a key the store does not know beside a composite signature
-  that verifies, so `actors` can drop its `ssh-ed25519` lines.
+  pass one whose key neither `actors` nor an identity binding names beside
+  a composite signature that verifies, so `actors` can drop its
+  `ssh-ed25519` lines.
 - `tik bundle <id> --out ev.tgz` — one ticket as a portable evidence bundle
   (`tik-evidence-bundle` version 2): events, signatures, witness marks, key
   bindings and their issuer keys, the pinned definition, `roles.edn`, the
   store's migration anchor under `anchors/`, and a `verify.sh` that checks
   the lot with coreutils and OpenSSL 3.5 or later (`ssh-keygen` for SSHSIG
   sidecars). Composite `.csig.` signatures (ADR 0055) must verify as their
-  event's actor through `actors`; `verify.sh` fails one it cannot check.
+  event's actor through `actors`. `verify.sh` ends in `bundle: PASS` (exit 0),
+  `bundle: FAIL` (exit 1, some check failed) or `bundle: UNCHECKED` (exit 3,
+  nothing failed but the host's openssl lacks ML-DSA, as macOS's LibreSSL
+  does, so signatures were left unchecked). Exit 3 is not a pass: run it
+  again with OpenSSL 3.5 or later first on `PATH`.
   `verify.sh --expect-anchor <sha256>` and `rederive --expect-anchor` pin
   the anchor, so only it covers events without a composite signature. Post-quantum
   sidecars travel with `pq-signers`; `verify.sh` checks them with OpenSSL 3.5
-  or later and fails, rather than passes, where OpenSSL has no ML-DSA. A
+  or later and leaves them unchecked, never passed, without it. A
   verdict from `tik review --batch` travels with the delegation that covers
   it and the store's `delegation.edn`, so both `verify.sh` and `rederive`
   credit it as the delegating actor.

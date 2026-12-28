@@ -269,19 +269,11 @@
       (Thread/sleep (long (* 1000 (+ 2 (- closes (.getEpochSecond (Instant/now)))))))
       (let [late (ticket-id (:out (h/run-tik! ci-env "new" "identity-registry"
                                               "--title" "after the window")))
-            _ (h/sshsig! root late ci-key)
-            composites (filter #(str/includes? (.getName ^java.io.File %) ".csig.")
-                               (.listFiles (h/events-dir root late)))]
-        (testing "a composite signature by the same actor alone credits the event signed after it"
-          (let [v (h/run-tik! env "verify" late)]
-            (is (zero? (:exit v)) (str (:out v) (:err v)))
-            (is (str/includes? (:out v) "classical signature not judged") (:out v))))
-        (is (seq composites))
-        (run! io/delete-file composites)
+            _ (h/sshsig! root late ci-key)]
         (testing "the event signed while the token was live verifies"
           (let [v (h/run-tik! env "verify" inside)]
             (is (zero? (:exit v)) (str (:out v) (:err v)))))
-        (testing "the event only the expired key signed does not"
+        (testing "the event signed after it does not"
           (let [v (h/run-tik! env "verify" late)]
             (is (pos? (:exit v)) (str (:out v) (:err v)))
             (is (str/includes? (:out v) "FAIL") (:out v))))))))

@@ -158,16 +158,18 @@ it, or run this list yourself.
    and names that composite key; the delegation itself may then be
    trusted through a composite signature by its actor in place of an
    SSHSIG one, except where `delegation.edn` requires a touch.
-   `verify.sh` fails a composite signature it cannot check because the
-   host's OpenSSL is older than 3.5.
+   Where the host's `openssl` has no ML-DSA-87, `verify.sh` still fails
+   a composite signature whose P-384 half does not verify, and leaves any
+   other unchecked, which is not a pass.
 5. **SSHSIG authorship.** Every `.sig.` sidecar verifies *as the actor its own
    event names* — binding `-I` to `:event/actor` rather than accepting
    whoever happened to sign, so a registered actor cannot sign another's
    authorship.
    Every `.pqsig.` sidecar likewise verifies as its event's actor through
    a `pq-signers` line that allows the `tik-event` namespace. A
-   `.pqsig.` sidecar without `pq-signers` fails, and `verify.sh` fails
-   one it cannot check because the host's OpenSSL is older than 3.5.
+   `.pqsig.` sidecar without `pq-signers` fails, and
+   `verify.sh` leaves one unchecked, which is not a pass, where the host's
+   `openssl` has no ML-DSA-65.
    Two kinds of `.sig.` sidecar pass without verifying through `actors`,
    each at most 4096 bytes long and named with the fingerprint of the key
    its bytes embed (`verify.sh` does not read the embedded key):
@@ -176,6 +178,9 @@ it, or run this list yourself.
      hex digits of the digest in the anchor's `:key`. It is not read;
    - one by a key `actors` does not name, beside a composite signature of
      the same event that verifies (check 4).
+
+   Where the anchor's or that composite signature is left unchecked,
+   `verify.sh` notes the sidecar as depending on it.
 
    A `.sig.` sidecar whose key `actors` does not grant still counts when
    a delegation in `identity/` covers it:
@@ -228,6 +233,34 @@ it, or run this list yourself.
    covers; with one, only the pinned anchor. Both verifiers report how
    many events are covered each way, and how many are not, which ADR 0055
    credits with nothing.
+
+### The result of verify.sh
+
+The last line and the exit status of `verify.sh` give its result:
+
+| Exit status | Last line | Meaning |
+| --- | --- | --- |
+| 0 | `bundle: PASS` | every check ran and held |
+| 1 | `bundle: FAIL` | at least one check failed |
+| 2 | the usage, or what `--expect-anchor` takes | wrong arguments |
+| 3 | `bundle: UNCHECKED` | nothing failed, and at least one signature could not be checked on this host |
+
+A host without ML-DSA in its `openssl` still runs every other check, so a
+file whose bytes do not match their name fails there too. A message before
+the last line counts the unchecked signatures by kind and names the
+`openssl` it found. Status 3 vouches for nothing the unchecked signatures
+cover: check the bundle again with OpenSSL 3.5 or later.
+
+The `openssl` of macOS is LibreSSL, which has no ML-DSA. Homebrew's
+`openssl@3` is OpenSSL 3.5. It is keg-only, so it has to be put first on
+`PATH`:
+
+```sh
+brew install openssl@3
+PATH="$(brew --prefix openssl@3)/bin:$PATH" ./verify.sh
+```
+
+### What the checks establish
 
 Check 8 is checkable offline because the issuer's key travels in the
 archive, and it says exactly this much: *whoever built this bundle holds

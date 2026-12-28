@@ -4,13 +4,14 @@
   "The evidence bundle of format version 2 (ADR 0055 point 11): composite
   `.csig.` signatures and the migration anchor travel, and `tik rederive`
   and the bundle's own verify.sh check them, the script with OpenSSL
-  alone. verify.sh needs OpenSSL 3.5 or later for ML-DSA-87; on a host
-  without it every composite signature must fail rather than pass
-  unchecked, which is asserted instead."
+  alone. verify.sh needs OpenSSL 3.5 or later for ML-DSA-87. Without it a
+  bundle nothing else fails ends in `bundle: UNCHECKED` with exit status 3,
+  never in a pass, which a shim openssl without ML-DSA shows on any host."
   (:require [clojure.java.io :as io]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [tik.audit :as audit]
             [tik.bundle :as bundle]
             [tik.cli :as cli]
             [tik.harness :as h]
@@ -148,10 +149,21 @@
   (let [pick (case kind :ok #(true? (:ok? %)) :bad #(false? (:ok? %)) :note :note?)]
     (mapv :msg (filter pick (:checks r)))))
 
+(defn- verify-sh-in
+  "The bundle's own verify.sh run in `dir` with `args` and the environment
+  `env`."
+  [env dir & args]
+  (apply sh/sh (concat ["sh" "./verify.sh"] args [:dir (str dir) :env env])))
+
 (defn- verify-sh
   "The bundle's own verify.sh run in `dir` with `args`."
   [dir & args]
-  (apply sh/sh (concat ["sh" "./verify.sh"] args [:dir (str dir) :env (h/subprocess-env)])))
+  (apply verify-sh-in (h/subprocess-env) dir args))
+
+(defn- last-line
+  "The last line the run `r` printed."
+  [r]
+  (last (str/split-lines (:out r))))
 
 (defn- one-of?
   "Whether some string of `xs` matches `re`."
@@ -275,10 +287,10 @@
 (deftest verify_sh_checks_composite_signatures_with_openssl
   (let [store (store!)]
     (if-not @openssl-has-ml-dsa-87?
-      (testing "without ML-DSA-87 in openssl, a composite signature fails"
+      (testing "without ML-DSA-87 in openssl, an honest bundle is unchecked"
         (let [r (verify-sh (unpacked store))]
-          (is (= 1 (:exit r)))
-          (is (re-find #"needs OpenSSL 3\.5 or later \(ML-DSA-87\)" (:out r)) (:out r))))
+          (is (= 3 (:exit r)) (:out r))
+          (is (= "bundle: UNCHECKED" (last-line r)))))
       (do
         (testing "honest bytes pass, and agree with rederive"
           (let [dir (unpacked store)
@@ -354,6 +366,87 @@
             (let [r (verify-sh dir)]
               (is (= 1 (:exit r)))
               (is (re-find #"does not verify under the key it names" (:out r)) (:out r)))))))))
+
+(deftest verify_sh_leaves_unchecked_what_openssl_cannot_check
+  (let [store (store!)
+        {:keys [env version ^File pkeyutl]} (h/openssl-without-ml-dsa-env)
+        run (partial verify-sh-in env)
+        message #"(?m)^UNCHECKED  \d+ signature\(s\) need OpenSSL 3\.5 or later"]
+    (testing "an honest bundle ends unchecked, with one message"
+      (let [r (run (unpacked store))]
+        (is (= 3 (:exit r)) (:out r))
+        (is (= "bundle: UNCHECKED" (last-line r)))
+        (is (= 1 (count (re-seq #"need OpenSSL 3\.5" (:out r)))) (:out r))
+        (is (str/includes? (:out r) "UNCHECKED  6 signature(s)") (:out r))
+        (doseq [kind ["1 anchor signature" "1 definition publication"
+                      "3 event signature" "1 witness mark"]]
+          (is (str/includes? (:out r) kind) (:out r)))
+        (is (str/includes? (:out r) (str "/openssl (" version ")")) (:out r))
+        (is (str/includes? (:out r) "3 event(s) are covered only by signatures left unchecked") (:out r))
+        (is (not (re-find #"(?m)^FAIL" (:out r))) (:out r))
+        (is (not (str/includes? (:out r) "carry no composite signature")) (:out r))
+        (is (not (str/includes? (:out r) "bundle: PASS")))
+        (is (not (.exists pkeyutl)) "no ML-DSA check is attempted")))
+    (doseq [[why tamper! args expected]
+            [["a flipped event byte"
+              #(let [f (io/file (events-dir %) (str (:anchored store) ".edn"))]
+                 (flip! f (quot (.length f) 2)))
+              [] #"bytes do not match their name"]
+             ["a flipped byte in the ECDSA P-384 half"
+              #(let [f (csig-of % (:anchored store))] (flip! f (- (.length f) 5)))
+              [] #"does not verify as its event's actor \(seb\)"]
+             ["a flipped byte in the ECDSA half of the anchor's signature"
+              #(let [^File f (first (filter (fn [^File f] (str/includes? (.getName f) ".csig."))
+                                            (.listFiles (io/file % anchor/directory))))]
+                 (flip! f (- (.length f) 5)))
+              ["--expect-anchor" (:digest store)] #"no anchor in this bundle with that digest verifies"]
+             ["a key registered for another actor"
+              #(let [f (io/file % "actors")]
+                 (spit f (str/replace (slurp f) #"(?m)^seb namespaces" "eve namespaces")))
+              [] #"registers for another actor"]
+             ["a key actors does not register"
+              #(let [f (io/file % "actors")]
+                 (spit f (str (str/join "\n" (remove (fn [l] (str/starts-with? l "seb "))
+                                                     (str/split-lines (slurp f)))) "\n")))
+              [] #"names a key actors does not register"]
+             ["a pin the bundle does not carry" identity
+              ["--expect-anchor" (str/join (repeat 64 "b"))] #"you pinned the anchor"]]]
+      (testing (str why " still fails, and the message still shows")
+        (let [dir (unpacked store)
+              _ (tamper! dir)
+              r (apply run dir args)]
+          (is (= 1 (:exit r)) (:out r))
+          (is (= "bundle: FAIL" (last-line r)))
+          (is (re-find expected (:out r)) (:out r))
+          (is (re-find message (:out r)) (:out r)))))
+    (testing "a flipped byte in the ML-DSA-87 half stays unchecked, never ok"
+      (let [dir (unpacked store)
+            sig (csig-of dir (:anchored store))
+            _ (flip! sig 10)
+            r (run dir)]
+        (is (= 3 (:exit r)) (:out r))
+        (is (not (str/includes? (:out r) (str "ok    " (.getName sig)))) (:out r))))
+    (testing "the anchor you pinned is a note"
+      (let [r (run (unpacked store) "--expect-anchor" (:digest store))]
+        (is (= 3 (:exit r)) (:out r))
+        (is (re-find #"(?m)^note  the anchor you pinned .* left unchecked$" (:out r)) (:out r))))
+    (testing "an event only the unchecked anchor lists is covered by nothing checked"
+      (let [dir (unpacked store)
+            _ (io/delete-file (csig-of dir (:anchored store)))
+            r (run dir)]
+        (is (= 3 (:exit r)) (:out r))
+        (is (str/includes? (:out r) "3 event(s) are covered only by signatures left unchecked") (:out r))))))
+
+(deftest verify_sh_without_openssl_leaves_signatures_unchecked
+  (let [store (store!)
+        r (verify-sh-in (h/path-without-env "openssl") (unpacked store))]
+    (is (= 3 (:exit r)) (:out r))
+    (is (= "bundle: UNCHECKED" (last-line r)))
+    (is (str/includes? (:out r) "There is no openssl on PATH.") (:out r))
+    (is (not (re-find #"(?m)^FAIL" (:out r))) (:out r))))
+
+(deftest verify_sh_asks_openssl_once_what_it_knows
+  (is (= 1 (count (re-seq #"openssl list" audit/bundle-verify-sh)))))
 
 (deftest verify_sh_refuses_a_pin_that_is_no_digest
   (let [dir (unpacked (store!))]
@@ -438,6 +531,11 @@
                      (msgs (rederive (with-policy :classical) {:anchor digest}) :ok)))
         (is (not (one-of? #"every event meets signatures.edn"
                           (msgs (rederive (with-policy :both) {:anchor digest}) :ok))))))
+    (testing "verify.sh without ML-DSA leaves both to the signatures it left unchecked"
+      (doseq [k [:classical :both]
+              :let [r (verify-sh-in (:env (h/openssl-without-ml-dsa-env)) (dir k) "--expect-anchor" digest)]]
+        (is (= 3 (:exit r)) (:out r))
+        (is (re-find #"(?m)^note  \S+\.sig\.\S+ .*left unchecked" (:out r)) (:out r))))
     (when @openssl-has-ml-dsa-87?
       (testing "verify.sh agrees"
         (let [r (verify-sh (dir :classical) "--expect-anchor" digest)]

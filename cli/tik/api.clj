@@ -35,7 +35,7 @@
     :failed. Each of :signatures names its :sidecar and :verdict, which
     for a classical signature may also be :anchored (the migration anchor
     credits the event, and the signature is not read) or :superseded (the
-    store does not know its key, and a composite signature by the event's
+    store names its key nowhere, and a composite signature by the event's
     actor verifies); :signature counts both as :verified. :ok? is true
     only when no check failed.
   - `(verify-tickets store refs)` verifies every ticket `refs` names at

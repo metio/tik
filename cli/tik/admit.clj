@@ -340,10 +340,12 @@
   the ctx allows it (`:covered-classical?`), or a refusal."
   [{:keys [root trust pq anchors covered-classical?] :as ctx} e ^bytes ev-bytes name ^bytes sig]
   (let [[_ _ kind fpr] (re-matches sidecar-name name)
-        anchored? #(and covered-classical?
-                        (some? (credit/classical-cover (force anchors) e name sig)))
+        anchored? (and covered-classical? (contains? #{"sig" "witness"} kind)
+                       (credit/classical-cover (force anchors) e name sig))
         unverified #(refusal 3 :sidecar/unverified %)]
-    (case kind
+    (case (if anchored? "anchored" kind)
+      "anchored" {:covered :anchor}
+
       "csig"
       (let [{:keys [verdict reason]} (verify/composite-verdict (force trust) e ev-bytes name sig)]
         (if (= :failed verdict)
@@ -353,21 +355,18 @@
           {:algorithm :composite}))
 
       "sig"
-      (if (anchored?)
-        {:covered :anchor}
-        (let [{:keys [verdict]} (verify/signature-verdict (force trust) e ev-bytes sig)]
-          (cond
-            (not (#{:verified :delegated} verdict))
-            (if (and covered-classical?
-                     (credit/supersedable? (when-let [f (:signers-at (force trust))] (f (:event/at e)))
-                                           name sig)
-                     (composite-verifies? ctx e ev-bytes))
-              {:covered :composite}
-              (unverified (str "does not verify as " (:event/actor e))))
-            (and (= :verified verdict) (not= fpr (sign/signature-fingerprint sig)))
-            (unverified (str "its name does not carry the signing key's fingerprint "
-                             (sign/signature-fingerprint sig)))
-            :else {:algorithm :ssh-ed25519})))
+      (let [{:keys [verdict]} (verify/signature-verdict (force trust) e ev-bytes sig)]
+        (cond
+          (and covered-classical? (not (#{:verified :delegated} verdict))
+               (credit/supersedable? (force (:known-keys (force trust))) name sig)
+               (composite-verifies? ctx e ev-bytes))
+          {:covered :composite}
+          (not (#{:verified :delegated} verdict))
+          (unverified (str "does not verify as " (:event/actor e)))
+          (and (= :verified verdict) (not= fpr (sign/signature-fingerprint sig)))
+          (unverified (str "its name does not carry the signing key's fingerprint "
+                           (sign/signature-fingerprint sig)))
+          :else {:algorithm :ssh-ed25519}))
 
       "cwitness"
       (let [{:keys [verdict witness]}
@@ -381,18 +380,16 @@
           (unverified (str "the witness mark " (witness-mark/verdict-text verdict)))))
 
       "witness"
-      (if (anchored?)
-        {:covered :anchor}
-        (let [actors (io/file (str root) "actors")
-              who (when (.isFile actors)
-                    (first (sign/find-principals-bytes actors ev-bytes sig sign/namespace-witness)))]
-          (cond
-            (not (and who (true? (sign/verify-bytes actors ev-bytes sig who sign/namespace-witness))))
-            (unverified "no registered key countersigned these bytes")
-            (not= fpr (sign/signature-fingerprint sig))
-            (unverified (str "its name does not carry the signing key's fingerprint "
-                             (sign/signature-fingerprint sig)))
-            :else {:witness who})))
+      (let [actors (io/file (str root) "actors")
+            who (when (.isFile actors)
+                  (first (sign/find-principals-bytes actors ev-bytes sig sign/namespace-witness)))]
+        (cond
+          (not (and who (true? (sign/verify-bytes actors ev-bytes sig who sign/namespace-witness))))
+          (unverified "no registered key countersigned these bytes")
+          (not= fpr (sign/signature-fingerprint sig))
+          (unverified (str "its name does not carry the signing key's fingerprint "
+                           (sign/signature-fingerprint sig)))
+          :else {:witness who}))
 
       "pqsig"
       (if (and (sequential? pq) (pqsig/check-event pq {:actor (:event/actor e) :fpr fpr :signature sig
