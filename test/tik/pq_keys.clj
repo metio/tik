@@ -2,8 +2,8 @@
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.pq-keys
   "ML-DSA-65 keys made at test time, so no private key is ever committed:
-  one from the JDK always, and one from OpenSSL where the host's OpenSSL
-  has ML-DSA (3.5 or later), for its PKCS#8 encoding."
+  one from the JDK, and one from OpenSSL 3.5 or later for its PKCS#8
+  encoding."
   (:require [clojure.java.io :as io]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
@@ -35,15 +35,14 @@
 
 (defn openssl-key
   "{:pem :public-key :public-key-b64} of a fresh ML-DSA-65 key from
-  `openssl genpkey`, or nil where the host's OpenSSL has no ML-DSA."
+  `openssl genpkey`, which needs OpenSSL 3.5 or later."
   []
-  (when openssl-has-ml-dsa?
-    (let [dir (h/temp-dir! "tik-pq-key")
-          k (io/file dir "k.pem")
-          d (io/file dir "pub.der")]
-      (sh/sh "openssl" "genpkey" "-algorithm" "ML-DSA-65" "-out" (str k))
-      (sh/sh "openssl" "pkey" "-in" (str k) "-pubout" "-outform" "DER" "-out" (str d))
-      (let [pub (java.nio.file.Files/readAllBytes (.toPath d))]
-        {:pem (slurp k)
-         :public-key pub
-         :public-key-b64 (.encodeToString (Base64/getEncoder) pub)}))))
+  (let [dir (h/temp-dir! "tik-pq-key")
+        k (io/file dir "k.pem")
+        d (io/file dir "pub.der")]
+    (sh/sh "openssl" "genpkey" "-algorithm" "ML-DSA-65" "-out" (str k))
+    (sh/sh "openssl" "pkey" "-in" (str k) "-pubout" "-outform" "DER" "-out" (str d))
+    (let [pub (java.nio.file.Files/readAllBytes (.toPath d))]
+      {:pem (slurp k)
+       :public-key pub
+       :public-key-b64 (.encodeToString (Base64/getEncoder) pub)})))

@@ -141,24 +141,23 @@
     (is (nil? (bc/flock-program "")))
     (is (nil? (bc/flock-program nil)))))
 
-(deftest on_linux_only_flock_excludes_a_shell_holding_flock
+(deftest ^{:kaocha/pending (h/untestable-on-macos "flock(1) is util-linux; macOS has none")}
+  on_linux_only_flock_excludes_a_shell_holding_flock
   ;; Why the store lock prefers flock(1) where it exists: on Linux a JVM
   ;; file lock is an fcntl lock, which flock(2) does not see, so the
   ;; in-process lock runs while a shell script holds the same file.
-  (when (and (= "Linux" (System/getProperty "os.name"))
-             (zero? (long (:exit (proc/run ["sh" "-c" "command -v flock"] {:timeout-ms 5000})))))
-    (let [dir (h/temp-dir! "tik-lock-linux")
-          lf (io/file dir "claude-loops.lock")
-          holder (proc/start ["flock" (str lf) "sh" "-c" "echo held && exec sleep 30"])]
-      (try
-        (proc/wait-ready holder {:pattern #"held" :timeout-ms 10000 :settle-ms 0})
-        (is (= :ran ((bc/store-lock lf 1 nil nil) (constantly :ran)))
-            "the in-process lock does not see the shell's flock(2)")
-        (let [r (try ((bc/store-lock lf 1 nil "/usr/bin/flock") (constantly :ran))
-                     (catch clojure.lang.ExceptionInfo e (ex-data e)))]
-          (is (str/includes? (str (::bc/unavailable r)) "not free within 1 s")
-              "flock(1) waits for it"))
-        (finally (proc/close holder))))))
+  (let [dir (h/temp-dir! "tik-lock-linux")
+        lf (io/file dir "claude-loops.lock")
+        holder (proc/start ["flock" (str lf) "sh" "-c" "echo held && exec sleep 30"])]
+    (try
+      (proc/wait-ready holder {:pattern #"held" :timeout-ms 10000 :settle-ms 0})
+      (is (= :ran ((bc/store-lock lf 1 nil nil) (constantly :ran)))
+          "the in-process lock does not see the shell's flock(2)")
+      (let [r (try ((bc/store-lock lf 1 nil "/usr/bin/flock") (constantly :ran))
+                   (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+        (is (str/includes? (str (::bc/unavailable r)) "not free within 1 s")
+            "flock(1) waits for it"))
+      (finally (proc/close holder)))))
 
 (defn- stand-in-flock!
   "An executable in `dir` taking flock-lock's argv, `--exclusive

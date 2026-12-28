@@ -6,6 +6,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.pq-fixture :as fx]
+            [tik.harness :as h]
             [tik.pq-keys :as keys]
             [tik.pqsig :as pqsig]))
 
@@ -85,13 +86,19 @@
   (is (nil? (pqsig/sidecar-fpr "sha256-ab.sig.abc")))
   (is (nil? (pqsig/sidecar-fpr "sha256-ab.pqsig.XYZ"))))
 
+(defn- signs-what-the-verifier-accepts
+  "Check that the verifier accepts what the PKCS#8 private key of `key` signs."
+  [key]
+  (let [sig (pqsig/sign-event (pqsig/read-private-key (:pem key)) fx/event-bytes)]
+    (is (= 3309 (alength ^bytes sig)))
+    (is (true? (pqsig/verify-event (:public-key key) sig fx/event-bytes)))))
+
 (deftest a-pkcs8-private-key-signs-what-the-verifier-accepts
-  (doseq [[source key] [["the JDK" (keys/jdk-key)] ["OpenSSL" (keys/openssl-key)]]
-          :when key]
-    (testing source
-      (let [sig (pqsig/sign-event (pqsig/read-private-key (:pem key)) fx/event-bytes)]
-        (is (= 3309 (alength ^bytes sig)))
-        (is (true? (pqsig/verify-event (:public-key key) sig fx/event-bytes)))))))
+  (signs-what-the-verifier-accepts (keys/jdk-key)))
+
+(deftest ^{:kaocha/pending (h/untestable-on-macos "openssl makes an ML-DSA key from 3.5 on; macOS has LibreSSL")}
+  a-pkcs8-private-key-from-openssl-signs-what-the-verifier-accepts
+  (signs-what-the-verifier-accepts (keys/openssl-key)))
 
 (deftest a-malformed-private-key-is-refused-plainly
   (doseq [pem ["" "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n" "not a pem" nil]]

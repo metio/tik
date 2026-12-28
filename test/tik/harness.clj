@@ -298,6 +298,25 @@
                               {::test-key true})))))
   config)
 
+(defn untestable-on-macos
+  "`reason` on macOS and nil on every other host: the value of a test's
+  :kaocha/pending metadata when its subject does not exist on macOS.
+  kaocha then lists the test as pending there, apart from the passes, and
+  runs it everywhere else. The operating system alone decides: a test
+  never asks which tools the host has, so a Linux host without one fails."
+  ([reason] (untestable-on-macos (System/getProperty "os.name") reason))
+  ([os-name reason] (when (str/starts-with? (str os-name) "Mac") reason)))
+
+(defn report-skips
+  "kaocha post-summary hook: name each skipped test of `result` with its
+  reason, which kaocha itself does not print."
+  [result]
+  (doseq [t (tree-seq map? :kaocha.result/tests result)
+          :let [reason (get-in t [:kaocha.testable/meta :kaocha/pending])]
+          :when reason]
+    (println "SKIPPED" (str (symbol (:kaocha.testable/id t))) "-" reason))
+  result)
+
 (defn temp-store!
   "A fresh file store in a temp dir: {:root File :store EventStore}."
   []

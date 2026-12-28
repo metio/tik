@@ -5,4 +5,6 @@
  ;; through a shutdown hook
  :kaocha.hooks/post-run [tik.harness/post-run]
  ;; in-process writes sign with the run's composite test key (tik.harness)
- :kaocha.hooks/pre-load [tik.harness/pre-load]}
+ :kaocha.hooks/pre-load [tik.harness/pre-load]
+ ;; names each skipped test with its reason (tik.harness)
+ :kaocha.hooks/post-summary [tik.harness/report-skips]}

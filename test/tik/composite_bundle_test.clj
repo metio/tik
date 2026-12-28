@@ -22,12 +22,6 @@
 
 (def ^:private repo (System/getProperty "user.dir"))
 
-(def ^:private openssl-has-ml-dsa-87?
-  "Whether the host's openssl knows ML-DSA-87, which verify.sh needs."
-  (delay (try (boolean (re-find #"(?i)ml-dsa-87"
-                                (:out (sh/sh "openssl" "list" "-signature-algorithms"))))
-              (catch Exception _ false))))
-
 (defn- tik-with!
   "tik with `args` in this JVM against the store at `root`, as seb with
   the composite key named `signer`; throws unless it exits 0."
@@ -282,88 +276,83 @@
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"declares \"tik-evidence-bundle\" version 3"
                           (rederive dir)))))
 
-(deftest verify_sh_checks_composite_signatures_with_openssl
+(deftest ^{:kaocha/pending (h/untestable-on-macos "verify.sh checks ML-DSA with openssl 3.5; macOS has LibreSSL")}
+  verify_sh_checks_composite_signatures_with_openssl
   (let [store (store!)]
-    (if-not @openssl-has-ml-dsa-87?
-      (testing "without ML-DSA-87 in openssl, an honest bundle is unchecked"
-        (let [r (verify-sh (unpacked store))]
-          (is (= 3 (:exit r)) (:out r))
-          (is (= "bundle: UNCHECKED" (last-line r)))))
-      (do
-        (testing "honest bytes pass, and agree with rederive"
-          (let [dir (unpacked store)
-                r (verify-sh dir)]
-            (is (zero? (:exit r)) (:out r))
-            (is (re-find #"verifies as seb \(composite\)" (:out r)))
-            (is (re-find #"verifies as the witness witness" (:out r)))
-            (is (re-find #"witnessed by witness at .* with a composite key" (:out r)))
-            (is (re-find #"publishes the definition as seb \(composite\)" (:out r)))
-            (is (re-find #"is unpinned" (:out r)))))
-        (doseq [[half at] [["ML-DSA-87" (constantly 10)]
-                           ["ECDSA P-384" #(- (.length ^File %) 5)]]]
-          (testing (str "a flipped byte in the " half " half fails")
-            (let [dir (unpacked store)
-                  sig (csig-of dir (:anchored store))]
-              (flip! sig (at sig))
-              (let [r (verify-sh dir)]
-                (is (= 1 (:exit r)))
-                (is (re-find #"does not verify as its event's actor \(seb\)" (:out r)) (:out r))))))
-        (testing "a key registered for another actor fails"
-          (let [dir (unpacked store)
-                f (io/file dir "actors")]
-            (spit f (str/replace (slurp f) #"(?m)^seb namespaces" "eve namespaces"))
-            (let [r (verify-sh dir)]
-              (is (= 1 (:exit r)))
-              (is (re-find #"registers for another actor" (:out r)) (:out r)))))
-        (testing "the anchor covers an event without a composite signature"
-          (let [dir (unpacked store)]
-            (io/delete-file (csig-of dir (:anchored store)))
-            (let [r (verify-sh dir)]
-              (is (zero? (:exit r)) (:out r))
-              (is (re-find #"1 event\(s\) are covered by the migration anchor" (:out r)) (:out r)))
-            (let [r (verify-sh dir "--expect-anchor" (str "sha256-" (:digest store)))]
-              (is (zero? (:exit r)) (:out r))
-              (is (re-find #"the anchor you pinned" (:out r))))
-            (let [r (verify-sh dir "--expect-anchor" (str/join (repeat 64 "b")))]
-              (is (= 1 (:exit r)))
-              (is (re-find #"you pinned the anchor" (:out r)))
-              (is (re-find #"credits them nothing" (:out r))))))
-        (testing "a witness key that may also sign events fails the anchor"
-          (let [dir (unpacked store)
-                f (io/file dir "actors")]
-            (spit f (str/replace (slurp f) "namespaces=\"tik-anchor,tik-witness\""
-                                 "namespaces=\"tik-anchor,tik-event,tik-witness\""))
-            (let [r (verify-sh dir)]
-              (is (= 1 (:exit r)))
-              (is (re-find #"does not grant tik-anchor as a witness key" (:out r)) (:out r)))))
-        (testing "a redated witness mark fails"
-          (let [dir (unpacked store)
-                f (mark-of dir)]
-            (spit f (str/replace (slurp f) #"#inst \"[^\"]*\"" "#inst \"2020-01-01T00:00:00Z\""))
-            (let [r (verify-sh dir)]
-              (is (= 1 (:exit r)))
-              (is (re-find #"cwitness\.[0-9a-f]{64} does not verify under the key it names" (:out r)) (:out r)))))
-        (testing "a mark renamed off its head fails"
-          (let [dir (unpacked store)
-                f (mark-of dir)]
-            (.renameTo f (io/file (.getParentFile f) (str/replace (.getName f) #"^sha256-[0-9a-f]{64}" (str "sha256-" (str/join (repeat 64 "1"))))))
-            (let [r (verify-sh dir)]
-              (is (= 1 (:exit r)))
-              (is (re-find #"is not a witness mark over this head" (:out r)) (:out r)))))
-        (testing "a definition publication that does not verify fails"
-          (let [dir (unpacked store)
-                f (publication-of dir)]
-            (flip! f (- (.length f) 5))
-            (let [r (verify-sh dir)]
-              (is (= 1 (:exit r)))
-              (is (re-find #"by-hash/.*\.csig\.[0-9a-f]{64} does not verify under the key it names" (:out r)) (:out r)))))
-        (testing "an altered anchor fails"
-          (let [dir (unpacked store)
-                f (io/file dir anchor/directory (anchor/file-name anchored-at))]
-            (spit f (str/replace (slurp f) "SHA256:AAAA" "SHA256:AAAB"))
-            (let [r (verify-sh dir)]
-              (is (= 1 (:exit r)))
-              (is (re-find #"does not verify under the key it names" (:out r)) (:out r)))))))))
+    (testing "honest bytes pass, and agree with rederive"
+      (let [dir (unpacked store)
+            r (verify-sh dir)]
+        (is (zero? (:exit r)) (:out r))
+        (is (re-find #"verifies as seb \(composite\)" (:out r)))
+        (is (re-find #"verifies as the witness witness" (:out r)))
+        (is (re-find #"witnessed by witness at .* with a composite key" (:out r)))
+        (is (re-find #"publishes the definition as seb \(composite\)" (:out r)))
+        (is (re-find #"is unpinned" (:out r)))))
+    (doseq [[half at] [["ML-DSA-87" (constantly 10)]
+                       ["ECDSA P-384" #(- (.length ^File %) 5)]]]
+      (testing (str "a flipped byte in the " half " half fails")
+        (let [dir (unpacked store)
+              sig (csig-of dir (:anchored store))]
+          (flip! sig (at sig))
+          (let [r (verify-sh dir)]
+            (is (= 1 (:exit r)))
+            (is (re-find #"does not verify as its event's actor \(seb\)" (:out r)) (:out r))))))
+    (testing "a key registered for another actor fails"
+      (let [dir (unpacked store)
+            f (io/file dir "actors")]
+        (spit f (str/replace (slurp f) #"(?m)^seb namespaces" "eve namespaces"))
+        (let [r (verify-sh dir)]
+          (is (= 1 (:exit r)))
+          (is (re-find #"registers for another actor" (:out r)) (:out r)))))
+    (testing "the anchor covers an event without a composite signature"
+      (let [dir (unpacked store)]
+        (io/delete-file (csig-of dir (:anchored store)))
+        (let [r (verify-sh dir)]
+          (is (zero? (:exit r)) (:out r))
+          (is (re-find #"1 event\(s\) are covered by the migration anchor" (:out r)) (:out r)))
+        (let [r (verify-sh dir "--expect-anchor" (str "sha256-" (:digest store)))]
+          (is (zero? (:exit r)) (:out r))
+          (is (re-find #"the anchor you pinned" (:out r))))
+        (let [r (verify-sh dir "--expect-anchor" (str/join (repeat 64 "b")))]
+          (is (= 1 (:exit r)))
+          (is (re-find #"you pinned the anchor" (:out r)))
+          (is (re-find #"credits them nothing" (:out r))))))
+    (testing "a witness key that may also sign events fails the anchor"
+      (let [dir (unpacked store)
+            f (io/file dir "actors")]
+        (spit f (str/replace (slurp f) "namespaces=\"tik-anchor,tik-witness\""
+                             "namespaces=\"tik-anchor,tik-event,tik-witness\""))
+        (let [r (verify-sh dir)]
+          (is (= 1 (:exit r)))
+          (is (re-find #"does not grant tik-anchor as a witness key" (:out r)) (:out r)))))
+    (testing "a redated witness mark fails"
+      (let [dir (unpacked store)
+            f (mark-of dir)]
+        (spit f (str/replace (slurp f) #"#inst \"[^\"]*\"" "#inst \"2020-01-01T00:00:00Z\""))
+        (let [r (verify-sh dir)]
+          (is (= 1 (:exit r)))
+          (is (re-find #"cwitness\.[0-9a-f]{64} does not verify under the key it names" (:out r)) (:out r)))))
+    (testing "a mark renamed off its head fails"
+      (let [dir (unpacked store)
+            f (mark-of dir)]
+        (.renameTo f (io/file (.getParentFile f) (str/replace (.getName f) #"^sha256-[0-9a-f]{64}" (str "sha256-" (str/join (repeat 64 "1"))))))
+        (let [r (verify-sh dir)]
+          (is (= 1 (:exit r)))
+          (is (re-find #"is not a witness mark over this head" (:out r)) (:out r)))))
+    (testing "a definition publication that does not verify fails"
+      (let [dir (unpacked store)
+            f (publication-of dir)]
+        (flip! f (- (.length f) 5))
+        (let [r (verify-sh dir)]
+          (is (= 1 (:exit r)))
+          (is (re-find #"by-hash/.*\.csig\.[0-9a-f]{64} does not verify under the key it names" (:out r)) (:out r)))))
+    (testing "an altered anchor fails"
+      (let [dir (unpacked store)
+            f (io/file dir anchor/directory (anchor/file-name anchored-at))]
+        (spit f (str/replace (slurp f) "SHA256:AAAA" "SHA256:AAAB"))
+        (let [r (verify-sh dir)]
+          (is (= 1 (:exit r)))
+          (is (re-find #"does not verify under the key it names" (:out r)) (:out r)))))))
 
 (deftest verify_sh_leaves_unchecked_what_openssl_cannot_check
   (let [store (store!)

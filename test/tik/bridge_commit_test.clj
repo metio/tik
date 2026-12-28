@@ -249,20 +249,19 @@
            (bc/written-paths @writes)))
     (is (= 1 (count (store/events s (str t)))) "reads pass through")))
 
-(deftest the_flock_lock_excludes_a_shell_holding_the_same_lock
-  ;; flock(1) is util-linux; a host without it has nothing to exclude
-  (when (zero? (long (:exit (proc/run ["sh" "-c" "command -v flock"] {:timeout-ms 5000}))))
-    (let [dir (h/temp-dir! "tik-lock")
-          lf (io/file dir "claude-loops.lock")
-          holder (proc/start ["flock" (str lf) "sh" "-c" "echo held && exec sleep 30"])]
-      (try
-        (proc/wait-ready holder {:pattern #"held" :timeout-ms 10000 :settle-ms 0})
-        (let [r (try ((bc/flock-lock lf 1 nil "flock") (constantly :ran))
-                     (catch clojure.lang.ExceptionInfo e (ex-data e)))]
-          (is (str/includes? (str (::bc/unavailable r)) "not free within 1 s")))
-        (proc/close holder)
-        (is (= :ran ((bc/flock-lock lf 5 nil "flock") (constantly :ran))) "a free lock runs the thunk")
-        (finally (proc/close holder))))))
+(deftest ^{:kaocha/pending (h/untestable-on-macos "flock(1) is util-linux; macOS has none")}
+  the_flock_lock_excludes_a_shell_holding_the_same_lock
+  (let [dir (h/temp-dir! "tik-lock")
+        lf (io/file dir "claude-loops.lock")
+        holder (proc/start ["flock" (str lf) "sh" "-c" "echo held && exec sleep 30"])]
+    (try
+      (proc/wait-ready holder {:pattern #"held" :timeout-ms 10000 :settle-ms 0})
+      (let [r (try ((bc/flock-lock lf 1 nil "flock") (constantly :ran))
+                   (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+        (is (str/includes? (str (::bc/unavailable r)) "not free within 1 s")))
+      (proc/close holder)
+      (is (= :ran ((bc/flock-lock lf 5 nil "flock") (constantly :ran))) "a free lock runs the thunk")
+      (finally (proc/close holder)))))
 
 (deftest a_bridge_without_git_writes_through_the_plain_store
   (let [{:keys [root]} (h/temp-store!)]
