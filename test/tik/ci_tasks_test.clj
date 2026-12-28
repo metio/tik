@@ -104,7 +104,7 @@
   "Every value a :ci-full marker under test/ carries, read as text: a
   marker is `^{:ci-full <value>}` on a namespace or a test."
   []
-  (for [f (file-seq (io/file "test"))
+  (for [^java.io.File f (file-seq (io/file "test"))
         :when (and (.isFile f) (re-find #"\.cljc?$" (.getName f))
                    (not= "ci_tasks_test.clj" (.getName f)))
         [_ value] (re-seq #"\^\{:ci-full\s+([^}]*)\}" (slurp f))]
