@@ -59,6 +59,12 @@ breto run <cmd>                   # or eval "$(breto env)" once; every command b
 
 - `bb tik <cmd> …` — the CLI (babashka). `bb tik` alone prints usage.
 - `bb test` / `clojure -M:test` — JVM test suite (kaocha + test.check).
+- `bb test-shard <i> <n>` — run part of the suite: shard i of n in one
+  JVM, cut as CI cuts it (CI uses n = 4). `bb test-shard --print <n>`
+  lists the shards without running them. For less than a shard,
+  `bb test --focus a --focus b` runs several namespaces in one JVM. One
+  command holds one build slot (`build-slot bb test-shard 2 4`); never
+  start a JVM per namespace.
 - Single test namespace: `clojure -M:test --focus tik.stage-test`
 - Single test var: `clojure -M:test --focus tik.stage-test/sticky-milestone-survives-retraction`
 - `bb lint` / `clj-kondo --lint src cli test` — must be 0 errors, 0 warnings.

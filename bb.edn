@@ -9,18 +9,14 @@
  {tik  {:doc "Run the tik CLI (bb tik -- status <id>)"
         :requires ([tik.cli])
         :task (apply tik.cli/-main *command-line-args*)}
-  ;; the suite's JVM and every process it starts get one fresh temp
-  ;; directory as java.io.tmpdir and TMPDIR, removed when the run ends
-  ;; whatever its outcome, so even temp files made outside the test
-  ;; harness (a command under test, ssh-keygen, mktemp) cannot outlive it
   test {:doc "Run the JVM test suite (kaocha)"
-        :requires ([babashka.fs :as fs])
-        :task (let [tmp (str (fs/create-temp-dir {:prefix "tik-test-"}))]
-                (try
-                  (apply shell {:extra-env {"TMPDIR" tmp}}
-                         "clojure" (str "-J-Djava.io.tmpdir=" tmp) "-M:test"
-                         *command-line-args*)
-                  (finally (fs/delete-tree tmp))))}
+        :extra-paths ["dev"]
+        :requires ([test-suite])
+        :task (test-suite/run-suite *command-line-args*)}
+  test-shard {:doc "Run shard i of n of the test suite in one JVM, cut as CI cuts it (bb test-shard 2 4); `bb test-shard --print 4` lists the shards"
+              :extra-paths ["dev"]
+              :requires ([test-suite])
+              :task (test-suite/test-shard *command-line-args*)}
   lint {:doc "clj-kondo over the code base"
         :task (shell "clj-kondo --lint src cli test")}
   tla  {:doc "Model-check the TLA+ specs with TLC and prove their inductive invariants with Apalache (spec/); `bb tla tlc` or `bb tla apalache` runs one tool"
