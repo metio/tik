@@ -14,7 +14,9 @@
             [tik.bundle :as bundle]
             [tik.cli :as cli]
             [tik.harness :as h]
-            [tik.migration-anchor :as anchor])
+            [tik.migrate :as migrate]
+            [tik.migration-anchor :as anchor]
+            [tik.sign :as sign])
   (:import (java.io File)
            (java.nio.file Files OpenOption)
            (java.time Instant)))
@@ -359,3 +361,94 @@
       (let [r (verify-sh dir "--expect-anchor" pin)]
         (is (= 2 (:exit r)))
         (is (re-find #"full SHA-256" (:out r)))))))
+
+(defn- classical-store!
+  "A migrated store without ssh-ed25519 lines and a bundle of each of its
+  two tickets: :classical, whose create carries seb's `.sig.` alone and is
+  listed verified in the anchor, and :both, whose create carries seb's
+  composite signature beside the `.sig.`. {:tgz {k file} :digest}."
+  []
+  (let [root (h/temp-dir! "tik-classical-bundle")
+        ssh-key (str (io/file (h/temp-dir! "tik-classical-bundle-ssh") "seb"))
+        fpr (sign/fingerprint (h/keygen! ssh-key))
+        new! #(str/trim (first (str/split-lines (:out (tik! root "new" "support-request" "--title" %)))))]
+    (io/copy (io/file repo "processes" "support-request.edn")
+             (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
+    (h/grant-composite! root "seb" "seb")
+    (spit (io/file root "actors")
+          (str (h/composite-actors-line "witness" "witness" ["tik-anchor" "tik-witness"]) "\n")
+          :append true)
+    (h/signs-no-definitions! root)
+    (let [ids {:classical (new! "classical") :both (new! "both")}
+          creates (update-vals ids (fn [id]
+                                     (some #(second (re-matches #"(sha256-[0-9a-f]{64})\.edn" (.getName ^File %)))
+                                           (.listFiles (h/events-dir root id)))))]
+      (doseq [k [:classical :both]
+              :let [dir (h/events-dir root (ids k))
+                    eid (creates k)]]
+        (io/copy (sign/sign-bytes ssh-key (Files/readAllBytes (.toPath (io/file dir (str eid ".edn")))))
+                 (io/file dir (str eid ".sig." fpr))))
+      (doseq [^File f (.listFiles (h/events-dir root (ids :classical)))
+              :when (str/includes? (.getName f) ".csig.")]
+        (io/delete-file f))
+      (let [key (migrate/ssh-key-fingerprint
+                 (Files/readAllBytes (.toPath (io/file (h/events-dir root (ids :classical))
+                                                       (str (creates :classical) ".sig." fpr)))))
+            bytes (write-anchor! root
+                                 (anchor/body anchored-at (str/join (repeat 64 "a"))
+                                              {(creates :classical)
+                                               {:verdict :verified :actor "seb" :key key}})
+                                 "witness")]
+        {:digest (anchor/digest bytes)
+         :tgz (into {} (for [[k id] ids
+                             :let [tgz (io/file root (str (name k) ".tgz"))]]
+                         (do (tik! root "bundle" id "--out" (str tgz)) [k tgz])))}))))
+
+(deftest a_bundle_leaves_an_anchored_classical_signature_unread
+  (let [{:keys [tgz digest]} (classical-store!)
+        dir #(unpacked {:tgz (tgz %)})]
+    (testing "re-derivation credits by the anchor"
+      (let [r (rederive (dir :classical) {:anchor digest})]
+        (is (:verified? r) (pr-str (msgs r :bad)))
+        (is (one-of? #"\.sig\..* is credited by the migration anchor as seb \(not read\)" (msgs r :ok)))))
+    (testing "a verifying composite signature supersedes"
+      (let [r (rederive (dir :both) {:anchor digest})]
+        (is (:verified? r) (pr-str (msgs r :bad)))
+        (is (one-of? #"is superseded by the composite signature of seb" (msgs r :ok)))))
+    (testing "a key the bundle's actors names for somebody else is not superseded"
+      (let [d (dir :both)
+            mkey (io/file d "id_mallory")
+            mpub (h/keygen! mkey)
+            ^File sig (first (filter #(str/includes? (.getName ^File %) ".sig.") (.listFiles (events-dir d))))
+            event (io/file (str/replace (str sig) #"\.sig\..*$" ".edn"))
+            forged (io/file (str/replace (str sig) #"[0-9a-f]{16}$" (sign/fingerprint mpub)))]
+        (io/delete-file sig)
+        (io/copy (sign/sign-bytes mkey (Files/readAllBytes (.toPath event))) forged)
+        (is (one-of? #"is superseded by" (msgs (rederive d {:anchor digest}) :ok)))
+        (spit (io/file d "actors") (str (sign/allowed-signers-line "mallory" mpub) "\n") :append true)
+        (is (one-of? #"\.sig\..* does not verify as its event's actor \(seb\)"
+                     (msgs (rederive d {:anchor digest}) :bad)))))
+    (testing "without the anchor's credit the same signature fails"
+      (let [r (rederive (dir :classical) {:anchor (str/join (repeat 64 "b"))})]
+        (is (one-of? #"\.sig\..* does not verify as its event's actor \(seb\)" (msgs r :bad)))))
+    (testing "signatures.edn counts the anchor's word and not a superseded signature"
+      (let [policy "{:require #{:ssh-ed25519} :from #inst \"2020-01-01T00:00:00Z\"}"
+            with-policy (fn [k] (doto (dir k) (#(spit (io/file % "signatures.edn") policy))))]
+        (is (one-of? #"every event meets signatures.edn"
+                     (msgs (rederive (with-policy :classical) {:anchor digest}) :ok)))
+        (is (not (one-of? #"every event meets signatures.edn"
+                          (msgs (rederive (with-policy :both) {:anchor digest}) :ok))))))
+    (when @openssl-has-ml-dsa-87?
+      (testing "verify.sh agrees"
+        (let [r (verify-sh (dir :classical) "--expect-anchor" digest)]
+          (is (zero? (:exit r)) (:out r))
+          (is (re-find #"credited by the migration anchor as seb \(not read\)" (:out r)) (:out r)))
+        (let [r (verify-sh (dir :both) "--expect-anchor" digest)]
+          (is (zero? (:exit r)) (:out r))
+          (is (re-find #"superseded by its composite signature" (:out r)) (:out r)))
+        (let [d (dir :classical)
+              ^File sig (first (filter #(str/includes? (.getName ^File %) ".sig.") (.listFiles (events-dir d))))]
+          (.renameTo sig (io/file (.getParentFile sig)
+                                  (str/replace (.getName sig) #"[0-9a-f]{16}$" "0123456789abcdef")))
+          (let [r (verify-sh d "--expect-anchor" digest)]
+            (is (= 1 (:exit r)) "a name the anchor's key does not carry")))))))

@@ -168,6 +168,15 @@ it, or run this list yourself.
    a `pq-signers` line that allows the `tik-event` namespace. A
    `.pqsig.` sidecar without `pq-signers` fails, and `verify.sh` fails
    one it cannot check because the host's OpenSSL is older than 3.5.
+   Two kinds of `.sig.` sidecar pass without verifying through `actors`,
+   each at most 4096 bytes long and named with the fingerprint of the key
+   its bytes embed (`verify.sh` does not read the embedded key):
+   - one whose event a covering anchor (check 10) lists `:verified` for
+     its own actor, under the key the sidecar's name carries: the first 16
+     hex digits of the digest in the anchor's `:key`. It is not read;
+   - one by a key `actors` does not name, beside a composite signature of
+     the same event that verifies (check 4).
+
    A `.sig.` sidecar whose key `actors` does not grant still counts when
    a delegation in `identity/` covers it:
    - the delegation is an attestation by the event's actor, verifying
@@ -186,13 +195,16 @@ it, or run this list yourself.
    composite signature under `tik-witness` over the same line without
    `:witness/signature`, by a key `actors` grants `tik-witness` and
    nothing beyond `tik-witness` and `tik-anchor`. Every `.witness.`
-   sidecar verifies as a registered principal under `tik-witness`. Every `.pqwitness.` sidecar
+   sidecar verifies as a registered principal under `tik-witness`, except
+   one a covering anchor stands for as in check 5, which is not read and
+   witnesses nobody. Every `.pqwitness.` sidecar
    is an ML-DSA-65 signature over `tik-witness-v1\0` followed by the
    event's bytes, by a `pq-signers` key allowed `tik-witness`.
 7. **Signature policy.** Where `signatures.edn` travels, it reads as
    `{:require #{:ssh-ed25519 …} :from <instant>}` over the algorithms
    `:ssh-ed25519` and `:ml-dsa-65`, or the bundle fails. Every event
-   carries a verifying `ssh-ed25519` signature by its actor; from `:from`
+   carries a verifying `ssh-ed25519` signature by its actor, or a covering
+   anchor lists it `:verified` for that actor; from `:from`
    on, also one for every other required algorithm; and where
    `:ml-dsa-65` is required, every event claimed before `:from` is a
    `.pqwitness.` event or one of its ancestors.

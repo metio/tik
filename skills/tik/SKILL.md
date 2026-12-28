@@ -305,6 +305,10 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   signature covers whose key `actors`, a verified binding or a trusted
   delegation grants their own actor; `tik status` and `tik explain` name every
   other event as uncredited, with its reason, and it contributes nothing.
+  `tik verify`, admission and bundles do not read a classical signature of
+  an event the anchor lists verified under the key the sidecar names, and
+  pass one by a key the store does not know beside a composite signature
+  that verifies, so `actors` can drop its `ssh-ed25519` lines.
 - `tik bundle <id> --out ev.tgz` — one ticket as a portable evidence bundle
   (`tik-evidence-bundle` version 2): events, signatures, witness marks, key
   bindings and their issuer keys, the pinned definition, `roles.edn`, the

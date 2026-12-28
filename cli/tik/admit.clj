@@ -37,7 +37,11 @@
   event's bytes for a key the event's actor holds (a witness mark over
   the event as a head, for a dedicated witness key; ADR 0055 point 9),
   its name carries that key's fingerprint, and no other bytes are stored
-  under its name.
+  under its name. A caller copying what another store already holds may
+  also admit a classical sidecar nobody can verify any more, because a
+  migration anchor credits its event or a verifying composite signature
+  stands beside it (`:covered-classical?`); a connection never can, so
+  nobody stores bytes the store cannot check.
 
   The write policy is store policy (ADR 0011): it decides who may append
   at all, never which appended events count. Without a write-policy.edn
@@ -51,6 +55,7 @@
             [clojure.set :as set]
             [clojure.string :as str]
             [tik.canonical :as canonical]
+            [tik.credit :as credit]
             [tik.event :as event]
             [tik.event-signature :as event-signature]
             [tik.explain :as explain]
@@ -319,12 +324,24 @@
       (try (pqsig/parse-registry (slurp f))
            (catch Exception _ ::unreadable)))))
 
+(defn- composite-verifies?
+  "Whether a composite signature of event `e` (stored bytes `ev-bytes`)
+  verifies as its actor, among those `:composites` of the ctx finds."
+  [{:keys [trust composites]} e ev-bytes]
+  (boolean (some (fn [[name sig]]
+                   (not= :failed (:verdict (verify/composite-verdict (force trust) e ev-bytes name sig))))
+                 (when composites (composites e)))))
+
 (defn- judge-sidecar
   "Whether the sidecar `name` with `sig` over event `e` (stored bytes
   `ev-bytes`) verifies: {:algorithm a} for an authorship signature by the
-  event's actor, {:witness who} for a countersignature, or a refusal."
-  [{:keys [root trust pq]} e ^bytes ev-bytes name ^bytes sig]
+  event's actor, {:witness who} for a countersignature, {:covered
+  :anchor|:composite} for a classical one that stands unverified because
+  the ctx allows it (`:covered-classical?`), or a refusal."
+  [{:keys [root trust pq anchors covered-classical?] :as ctx} e ^bytes ev-bytes name ^bytes sig]
   (let [[_ _ kind fpr] (re-matches sidecar-name name)
+        anchored? #(and covered-classical?
+                        (some? (credit/classical-cover (force anchors) e name sig)))
         unverified #(refusal 3 :sidecar/unverified %)]
     (case kind
       "csig"
@@ -336,14 +353,21 @@
           {:algorithm :composite}))
 
       "sig"
-      (let [{:keys [verdict]} (verify/signature-verdict (force trust) e ev-bytes sig)]
-        (cond
-          (not (#{:verified :delegated} verdict))
-          (unverified (str "does not verify as " (:event/actor e)))
-          (and (= :verified verdict) (not= fpr (sign/signature-fingerprint sig)))
-          (unverified (str "its name does not carry the signing key's fingerprint "
-                           (sign/signature-fingerprint sig)))
-          :else {:algorithm :ssh-ed25519}))
+      (if (anchored?)
+        {:covered :anchor}
+        (let [{:keys [verdict]} (verify/signature-verdict (force trust) e ev-bytes sig)]
+          (cond
+            (not (#{:verified :delegated} verdict))
+            (if (and covered-classical?
+                     (credit/supersedable? (when-let [f (:signers-at (force trust))] (f (:event/at e)))
+                                           name sig)
+                     (composite-verifies? ctx e ev-bytes))
+              {:covered :composite}
+              (unverified (str "does not verify as " (:event/actor e))))
+            (and (= :verified verdict) (not= fpr (sign/signature-fingerprint sig)))
+            (unverified (str "its name does not carry the signing key's fingerprint "
+                             (sign/signature-fingerprint sig)))
+            :else {:algorithm :ssh-ed25519})))
 
       "cwitness"
       (let [{:keys [verdict witness]}
@@ -357,16 +381,18 @@
           (unverified (str "the witness mark " (witness-mark/verdict-text verdict)))))
 
       "witness"
-      (let [actors (io/file (str root) "actors")
-            who (when (.isFile actors)
-                  (first (sign/find-principals-bytes actors ev-bytes sig sign/namespace-witness)))]
-        (cond
-          (not (and who (true? (sign/verify-bytes actors ev-bytes sig who sign/namespace-witness))))
-          (unverified "no registered key countersigned these bytes")
-          (not= fpr (sign/signature-fingerprint sig))
-          (unverified (str "its name does not carry the signing key's fingerprint "
-                           (sign/signature-fingerprint sig)))
-          :else {:witness who}))
+      (if (anchored?)
+        {:covered :anchor}
+        (let [actors (io/file (str root) "actors")
+              who (when (.isFile actors)
+                    (first (sign/find-principals-bytes actors ev-bytes sig sign/namespace-witness)))]
+          (cond
+            (not (and who (true? (sign/verify-bytes actors ev-bytes sig who sign/namespace-witness))))
+            (unverified "no registered key countersigned these bytes")
+            (not= fpr (sign/signature-fingerprint sig))
+            (unverified (str "its name does not carry the signing key's fingerprint "
+                             (sign/signature-fingerprint sig)))
+            :else {:witness who})))
 
       "pqsig"
       (if (and (sequential? pq) (pqsig/check-event pq {:actor (:event/actor e) :fpr fpr :signature sig
@@ -420,6 +446,20 @@
                    requirements the writer checks itself and whose
                    classical signature `tik sign` adds after it; checked
                    otherwise
+    :anchors       the store's crediting migration anchors
+                   (tik.credit/anchors), or a delay of them, which is
+                   forced only when a verdict needs one; without them no
+                   event is anchored. An event they list verified for its
+                   own actor counts as :ssh-ed25519 signed for
+                   signatures.edn: the anchor says so, whatever sidecars
+                   the batch carries
+    :covered-classical?
+                   true for a caller that copies what another store
+                   already holds (a replica's pull, a check store, an
+                   import, a judgement of stored history), which admits a
+                   classical sidecar that an anchor or a verifying
+                   composite signature stands for without verifying it;
+                   false by default, for a connection and a local write
     :load-process  state -> the definition a ticket derives under
     :role-register thunk -> the store's role register, or nil
     :now           thunk -> the gate's Instant
@@ -486,6 +526,14 @@
         batch-sidecars (group-by (fn [{:keys [name]}]
                                    (second (re-matches sidecar-name (str name))))
                                  sidecars)
+        ctx (assoc ctx :composites
+                   (fn [e]
+                     (let [tid (:event/ticket e)]
+                       (concat (for [n (event-signature/sidecar-names (:sidecars (known-of tid)) (:event/id e))]
+                                 [n (store/read-sidecar store tid n)])
+                               (for [{:keys [name bytes]} (get batch-sidecars (:event/id e))
+                                     :when (and (bytes? bytes) (event-signature/sidecar? name))]
+                                 [name bytes])))))
         verdicts (atom (into {} (keep-indexed (fn [i r] (when (:verdict r) [i r]))) first-pass))
         ;; an event refused at step 1 refuses its descendants like any other
         refused (atom (into #{} (keep-indexed (fn [i r] (when (= :refused (:verdict r)) (:id (nth events i))))) first-pass))
@@ -519,6 +567,10 @@
                 policy-missing (when-not (false? policy-signatures)
                                  (set/difference (sigpolicy/required sig-policy (:event/at e))
                                                  algorithms))
+                policy-missing (cond-> policy-missing
+                                 (and (contains? policy-missing :ssh-ed25519)
+                                      (credit/classical-anchor (force (:anchors ctx)) e))
+                                 (disj :ssh-ed25519))
                 class (actor-class write-policy (:event/actor e))]
             (cond
               (sigpolicy/malformed sig-policy)
@@ -709,9 +761,11 @@
 
 (defn judge-alone
   "`admit` over `batch` as a replica that holds nothing of its tickets
-  judges it: steps 1 to 3, against an empty store."
+  judges it: steps 1 to 3, against an empty store. `ctx` carries the
+  store's `:anchors`, which its replicas hold too."
   [ctx batch]
-  (admit (assoc ctx :store nothing :store-only true :actor nil :write? nil)
+  (admit (assoc ctx :store nothing :store-only true :actor nil :write? nil
+                :covered-classical? true)
          batch))
 
 (defn inadmissible

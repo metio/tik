@@ -361,6 +361,17 @@ ticket that derivation does not credit, with the reason. The command refuses a r
 store file and a replica's files never reach the server it mirrors; run
 it where the store lives on disk.
 
+Once the anchor is pinned, the `ssh-ed25519` lines of `actors` can go.
+`verify` and admission do not read a classical `.sig.` or `.witness.`
+sidecar whose event the anchor lists `:verified` under the key the
+sidecar names, and `verify` prints `credited by the migration anchor …,
+not read`; such a `.witness.` witnesses nobody. A `.sig.` by a key the
+store does not know, beside a composite signature that verifies, is
+`not judged`. Every other classical sidecar fails as before, and a server
+never accepts one it cannot verify from a connection. Definitions
+published with an `ssh-ed25519` key alone still need its line: publish
+them again with a composite key first.
+
 ## Moving tickets to newer rules
 
 ```sh

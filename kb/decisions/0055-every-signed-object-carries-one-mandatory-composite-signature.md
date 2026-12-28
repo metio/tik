@@ -823,6 +823,54 @@ Decided in this ticket, most secure first:
   rather than a ticket with no stages: its process cannot be chosen by an
   event the store does not credit.
 
+### Ticket 7 follow-up: classical sidecars after the anchor (2026-12-28)
+
+Point 8 says the classical signatures of old events are never read after
+the migration, so that `actors` can drop its `ssh-ed25519` lines. `tik
+verify`, `tik.api`, admission, the bundle's checks and `verify.sh` judge a
+classical sidecar (a `.sig.` over an event, an SSHSIG `.witness.` over a
+head) in this order:
+
+1. A crediting anchor lists the event `:verified` for its own actor, the
+   sidecar's name carries the fingerprint of the key the anchor recorded,
+   its bytes embed that key, and they are at most 4096 bytes: the sidecar
+   is not verified. A `.sig.` passes as credited by the anchor; a
+   `.witness.` witnesses nobody, which is a note.
+2. Otherwise `actors`, live bindings and delegations judge it.
+3. A `.sig.` by a key none of them names at the event's instant is
+   superseded, and passes, when a composite signature of the same event
+   verifies as its actor and the name and size hold as in 1. That includes
+   a key whose identity binding had expired: the composite signature alone
+   credits the event, and without one the event fails. A key `actors`
+   still names has to verify, so a registered actor's signature over
+   somebody else's event fails.
+4. Every other one fails.
+
+`tik.credit/classical-cover` is the one implementation of 1 that the
+in-process verifiers and admission share. `verify.sh` checks the name
+against the anchor and the size, and does not parse the embedded key.
+
+Decided in this ticket, most secure first:
+
+- A connection cannot store a classical sidecar nobody verified. Admission
+  applies 1 and 3 only for callers that copy what a store already holds: a
+  replica's pull, direct mode's check store, an import, and the judgement
+  of stored history. A submit, a push and a local write refuse as before,
+  so a client cannot fill a store with junk under credited names.
+- For `signatures.edn` the anchor's entry counts as the event's
+  `ssh-ed25519` signature, and the sidecar never does. The witness signed
+  that this signature verified at the migration, so a policy that requires
+  it holds without the key, and a planted sidecar adds nothing. A
+  superseded sidecar counts for nothing.
+- `actors` is asked before a composite signature supersedes, so a
+  signature that still verifies is reported as verified.
+- Direct mode's private check store is named by no entry of `stores.edn`,
+  so the acting entry's `:anchor` is bound around the check, and `tik
+  verify` there pins what the entry pins.
+
+Definition publications are not covered: the anchor lists events only, and
+an SSHSIG publication verifies only while `actors` holds its key.
+
 ### The ECDSA nonce
 
 The P-384 half keeps the JDK's ECDSA, which draws each nonce from a
