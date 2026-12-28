@@ -151,12 +151,15 @@
                    options)))))
 
 (defn- reason-roles
-  "Every role a reason names: its own, and those of the reasons inside its
-  :alternatives at any depth."
+  "Every role whose assertion can help discharge a reason: its own, and
+  those of the reasons inside its :alternatives at any depth. A :permanent?
+  choice yields none, since no signature revives it. Only keywords count:
+  the register names no other role, and a guard may carry any value there,
+  which a sorted set could not compare."
   [r]
-  (let [{:keys [reason role options]} r]
-    (concat (when role [role])
-            (when (= :alternatives reason)
+  (let [{:keys [reason role options permanent?]} r]
+    (concat (when (keyword? role) [role])
+            (when (and (= :alternatives reason) (not permanent?))
               (mapcat reason-roles (apply concat (options-of options)))))))
 
 (defn- dead-stages
