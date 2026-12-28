@@ -48,6 +48,12 @@
 ;; exits (a shutdown hook, which runs after a failing or throwing test as
 ;; well as a passing one) and when kaocha finishes a run (`post-run`, for a
 ;; REPL that keeps the JVM alive); the next temp-dir! makes a fresh one.
+;;
+;; A command that `run-tik!` runs in this JVM makes its own temp files in the
+;; JVM's java.io.tmpdir, which is fixed when the JVM starts: they land beside
+;; the root, and removing them is up to the command. A test of that removal
+;; looks where the command put them, or uses `run-tik-process!`, whose
+;; process has the root as its temp directory.
 
 (defn delete-tree!
   "Remove `f` and everything below it. Symbolic links are removed, never

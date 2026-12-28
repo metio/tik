@@ -14,6 +14,7 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [tik.canonical :as canonical]
+            [tik.composite-key :as ck]
             [tik.dag :as dag]
             [tik.delegation :as d]
             [tik.event :as event]
@@ -414,13 +415,29 @@
            (h/tik! {:root root :actor "claude"} "set" id "merge.commit=46db877")
            id))))
 
+(defn- with-throwaway-dirs
+  "Call `f` and return [result dirs], where dirs are the directories of the
+  throwaway keys the batches in `f` generated. The command runs in this JVM
+  and makes them in the JVM's own temp directory, which other processes
+  share, so they are taken from the key generation and not from a listing."
+  [f]
+  (let [generate! ck/generate!
+        dirs (atom [])]
+    (with-redefs [ck/generate! (fn [file & more]
+                                 (let [dir (.getParentFile (io/file (str file)))]
+                                   (when (str/starts-with? (.getName dir) "tik-batch-key")
+                                     (swap! dirs conj dir)))
+                                 (apply generate! file more))]
+      (let [r (f)] [r @dirs]))))
+
 (deftest batch_review_signs_one_delegation_and_the_verdicts_with_a_throwaway_key
   (let [[root key publisher] (store-with-key!)
         registry (with-registry! root key)
         ids (two-merged-changes! root)
         _ (run root "seb" "review" "--yes" "--key" publisher)
-        r (run root "seb" "review" "review.verdict=approved" "--yes" "--batch"
-               "--registry" registry "--key" key)]
+        [r key-dirs] (with-throwaway-dirs
+                       #(run root "seb" "review" "review.verdict=approved" "--yes" "--batch"
+                             "--registry" registry "--key" key))]
     (is (zero? (:exit r)) (:err r))
     (is (re-find #"delegated 2 ticket\(s\) to a throwaway key" (:out r)) (:out r))
     (doseq [id ids]
@@ -444,8 +461,8 @@
         (is (some #(str/includes? % ".csig.") names))
         (is (not-any? #(str/includes? % ".sig.") names))))
     (testing "the throwaway key is gone"
-      (is (empty? (filter #(str/starts-with? (.getName ^java.io.File %) "tik-batch-key")
-                          (file-seq (h/temp-root!))))))))
+      (is (= 1 (count key-dirs)) "the batch made one")
+      (is (not-any? #(.exists ^java.io.File %) key-dirs) (pr-str key-dirs)))))
 
 (deftest a_throwaway_key_that_cannot_be_made_signs_nothing
   (let [[root key publisher] (store-with-key!)
@@ -497,15 +514,14 @@
                      id)))
         _ (as "seb" seb-key "review" "--yes" "--key" seb-publisher)]
     (testing "without the reviewer's ML-DSA key the batch writes nothing and leaves no key behind"
-      (let [batch-dirs #(set (filter (fn [^java.io.File f] (str/starts-with? (.getName f) "tik-batch-key"))
-                                     (.listFiles (h/temp-root!))))
-            before (batch-dirs)
-            r (h/run-tik! {:root root :actor "seb" :env (env "seb" seb-key :pq? false)}
-                          "review" "review.verdict=approved" "--yes" "--batch"
-                          "--registry" registry "--key" (str seb-key))]
+      (let [[r key-dirs] (with-throwaway-dirs
+                           #(h/run-tik! {:root root :actor "seb" :env (env "seb" seb-key :pq? false)}
+                                        "review" "review.verdict=approved" "--yes" "--batch"
+                                        "--registry" registry "--key" (str seb-key)))]
         (is (not (zero? (:exit r))))
         (is (str/includes? (:err r) "signatures.edn") (:err r))
-        (is (= before (batch-dirs)) "the refused batch removed its throwaway key")
+        (is (= 1 (count key-dirs)) "the batch made its key before it was refused")
+        (is (not-any? #(.exists ^java.io.File %) key-dirs) "the refused batch removed its throwaway key")
         (doseq [id ids]
           (is (not (str/includes? (:out (as "seb" seb-key "status" id)) "stage:   reviewed"))))))
     (let [r (as "seb" seb-key "review" "review.verdict=approved" "--yes" "--batch"
