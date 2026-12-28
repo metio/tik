@@ -328,9 +328,9 @@
 
 (def selector-only-keys
   "The keys of a record no board or data body renders: the ones only a
-  selector reads (tik.select), and :lens, which only the single-ticket
-  lenses read."
-  #{:haystack :actors :waits-on :derived-from :disputed? :conflicted? :unsigned? :lens})
+  selector reads (tik.select), :lens, which only the single-ticket
+  lenses read, and :trail, which only a ranking reads (tik.ranking)."
+  #{:haystack :actors :waits-on :derived-from :disputed? :conflicted? :unsigned? :lens :trail})
 
 (defn lens-fields
   "What tik status and tik explain print about a ticket beyond the fields
@@ -360,11 +360,15 @@
   listing render, with no event kept. :registry? says whether the ticket
   is part of the trust base; it is read off the whole log, because
   tik.verify/registry-tickets counts a create event whether or not the
-  fold keeps it."
+  fold keeps it. An unsettled ticket's record holds under :trail the
+  history of whose turn it was (tik.next/trail), read off the fold that
+  gives the reached set."
   [s t id ctx-opts]
   (let [{:keys [events log state process roles heads missing-parents credit-registry? uncredited] :as ctx}
         (core/ticket-ctx s id ctx-opts)
-        reached (stage/effective-reached process events t roles)
+        {:keys [timeline sticky-ever]} (stage/evolve process events roles t)
+        reached (stage/reached-set process state t roles sticky-ever)
+        settled? (next-lens/settled-reached? process reached)
         current (stage/current-stages process reached)
         {:keys [facts] :as fields} (core/selector-fields s id ctx reached)
         ;; explain and the contributions read off it fail together: the
@@ -385,7 +389,7 @@
                         :process-hash (:process-hash state)
                         :current (set current)
                         :reached (set reached)
-                        :settled? (next-lens/settled-reached? process reached)
+                        :settled? settled?
                         :parked? (contains? (set current) :parked)
                         :depth (if (seq current)
                                  (apply min (map #(count (stage/ancestor-closure process %)) current))
@@ -402,6 +406,7 @@
                         :registry? (boolean (some verify/identity-registry-create? log))
                         :lens (lens-fields state process uncredited)
                         :last-event-ms (reduce (fn [acc e] (max acc (inst-ms (:event/at e)))) 0 events)})
+               (not settled?) (assoc :trail (next-lens/trail process timeline reached))
                (:contributions explained) (assoc :contributions (:contributions explained))
                (:blocks-error explained) (assoc :blocks-error (:blocks-error explained))
                (seq missing-parents) (assoc :missing-parents missing-parents))
@@ -612,6 +617,22 @@
                                            #(do (credit/refresh-delegations!) true))
                                    (derive-entry s t id miss p)))))))))
     (record s t id)))
+
+(defn open-records
+  "{:open :settled}: the records of the tickets of store `s` that are not
+  settled at `t`, and the ids of the settled ones. A ticket that does not
+  derive is open and shows its error. Inside a request scope both come
+  from the request's `warm-records`; a one-shot command derives only the
+  tickets whose row in the disk cache is not settled."
+  [s t]
+  (if *warm*
+    (let [{settled true open false} (group-by (comp boolean :settled?) (:rows (warm-records s t)))]
+      {:open (vec open) :settled (mapv :id settled)})
+    (let [settled? #(:settled? (core/ticket-row s t %))
+          {settled true open false} (group-by (comp boolean settled?) (store/ticket-ids s))
+          p (pass)]
+      {:open (into [] (map first) (pmap #(record* s t % p) open))
+       :settled (vec settled)})))
 
 (defn definition-of
   "The pinned definition a derived `record` was derived under, parsed

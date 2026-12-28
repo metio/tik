@@ -401,6 +401,24 @@
     :gen (gen/let [[process events now roles] gen-proc-events-now-roles
                    reached gen-settled]
            [process events now roles reached (red/ticket-state events)])}
+   {:sym 'tik.next/trail :f tik.next/trail
+    :gen (gen/let [[process] gen-proc-events-now-roles
+                   timeline (gen/vector (gen/one-of
+                                         [(gen/let [sec (gen/choose 0 600) reached gen-settled]
+                                            {:at (ge/at-sec sec) :reached reached})
+                                          gen/any-equatable])
+                                        0 4)
+                   reached gen-settled]
+           [process timeline reached])}
+   {:sym 'tik.next/holding-since :f tik.next/holding-since
+    :gen (gen/let [entries (gen/vector (gen/one-of
+                                        [(gen/hash-map :at (gen/fmap ge/at-sec (gen/choose 0 600))
+                                                       :waits-on gen-settled)
+                                         (gen/map gen/keyword gen/any-equatable {:max-elements 3})
+                                         gen/any-equatable])
+                                       0 4)
+                   now ge/gen-now]
+           [entries #(contains? (:waits-on %) :a) now])}
    {:sym 'tik.explain/render :f tik.explain/render
     :gen (gen/fmap (fn [reasons]
                      [[{:stage :fuzz :satisfied [] :missing reasons

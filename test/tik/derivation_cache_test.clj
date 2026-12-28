@@ -572,6 +572,31 @@
       (is (= (str (pr-str [(apply dissoc record :registry? dc/selector-only-keys)]) "\n")
              (body-str (get! root "/board.edn" {})))))))
 
+(deftest an-unsettled-record-holds-its-trail-and-no-listing-prints-it
+  (let [{:keys [root id]} (timed-store!)
+        t (Instant/now)
+        record (in-store root #(dc/record % t (parse-uuid id)))]
+    (is (= [#{:open}] (map :current (:trail record))))
+    (is (= #{:waited :fresh :approved} (:open (peek (:trail record)))))
+    (doseq [uri ["/board.edn" "/tickets.edn"]]
+      (is (not (str/includes? (body-str (get! root uri {})) ":trail")) uri))
+    (doseq [argv [["next" "--edn"] ["ls" "--edn"] ["status" id "--edn"]]]
+      (is (not (str/includes? (apply tik! root argv) ":trail")) (pr-str argv)))))
+
+(deftest open-records-are-the-same-warm-and-cold
+  (let [root (h/credited-copy! (io/file repo))]
+    (in-store
+     root
+     (fn [s]
+       (let [t (core/now)
+             cold (dc/open-records s t)
+             warm (binding [dc/*warm* (dc/request-scope)] (dc/open-records s t))]
+         (is (= cold warm))
+         (is (seq (:settled cold)))
+         (is (< 10 (count (:open cold))))
+         (is (every? :trail (remove :error (:open cold))))
+         (is (not-any? :trail (filter :settled? (:rows (dc/records s t))))))))))
+
 (deftest a-large-answer-is-gzipped-for-a-client-that-accepts-it
   (let [{:keys [root]} (timed-store!)]
     (dotimes [i 40] (new-ticket! root "timed" "--title" (str "ticket number " i) "--actor" "ana"))

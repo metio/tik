@@ -30,6 +30,7 @@
             [tik.passkey :as passkey]
             [tik.quarantine :as quarantine]
             [tik.query :as query]
+            [tik.ranking :as ranking]
             [tik.rederive :as rederive]
             [tik.remote :as remote]
             [tik.reporter-cmd :as reporter-cmd]
@@ -298,6 +299,13 @@
                                                 what I can do, grouped by ticket, --role
                                                 = what a role is being waited on for
                                                 (--all adds settled)
+  tik next --rank <order> --role :r             the tickets the role could start, the next
+           [--readings <file.edn>]              one first, each with the reason for its
+                                                place; <order> = finish-first,
+                                                oldest-first or an EDN file; the readings
+                                                hold what only a dispatcher knows: open
+                                                pull requests, slots, running and
+                                                unstartable tickets. Starts nothing
   tik pack [<id>]                               consolidate settled tickets into one
                                                 content-addressed pack file each —
                                                 fewer inodes and git objects; verify
@@ -519,7 +527,7 @@
     "key"
     "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "origin" "out" "params" "parent" "parent-title"
     "password" "password-command" "password-file" "period" "population" "port" "pricing" "public-key" "published-only"
-    "reason" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
+    "rank" "readings" "reason" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
     "threshold" "title" "touch-key"
     "to" "token-env" "token-file" "ttl" "until" "user" "verbose" "verify" "watch" "webhook" "where"
     "withdraw"
@@ -615,7 +623,7 @@
       "causal"  (inspect/cmd-causal parsed)
       "ls"      (query/cmd-ls parsed)
       "stats"   (query/cmd-stats parsed)
-      "next"    (inspect/cmd-next parsed)
+      "next"    (ranking/cmd-next parsed)
       "search"  (query/cmd-search parsed)
       "dupes"   (query/cmd-dupes parsed)
       "whatif"  (design/cmd-whatif parsed)

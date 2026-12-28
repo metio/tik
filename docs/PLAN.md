@@ -640,8 +640,11 @@ sorted by unlock count, grouped by action, filtered by who-can-act; the
 greedy weighted set-cover across tickets is an optimization of an inbox
 nobody has used yet, and earns its keep only if the sorted list proves
 insufficient — the boundary to respect: next is an *inbox*, and must
-not accidentally become a scheduler. Effort appears only as an optional
-declared annotation (`:effort "PT2H"`), never inferred.
+not accidentally become a scheduler. A dispatcher that needs an order asks
+for one: `tik next --rank` sorts the tickets one role could start by an
+order and readings the caller passes, and it starts nothing and stores
+nothing. Effort appears only as an optional declared annotation
+(`:effort "PT2H"`), never inferred.
 
 **Effects (derived, non-authoritative).** Lenses have an outbound twin:
 derivation is pure, and *effects observe derivation*. An effect planner

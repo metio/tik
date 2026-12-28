@@ -51,6 +51,117 @@ set [:handling :reason]  (claude, seb)     unlocks 6  (overrides a settled fact)
 signature it needs, and which stages it blocks. See
 [Explain](/concepts/explain/) for the model behind them.
 
+## Which ticket should a role start next?
+
+```sh
+tik next --rank finish-first --role :worker
+tik next --rank order.edn --readings readings.edn --role :worker --format json
+```
+
+`tik next` is an inbox. A dispatcher that starts work for a role needs an
+order instead, and `--rank` gives it one: the first line is the ticket the
+role should start next, and every line ends with the reason for its place.
+The command starts nothing and writes nothing.
+
+```text
+7087c27e  fix the login form  [:changes-requested]  begun, the next is new
+52401764  export as CSV  [:approved]  waits since 2026-03-01T09:00:00Z, the next since 2026-03-04T10:30:00Z
+31844c1a  dark mode  [:approved]  last: waits since 2026-03-04T10:30:00Z
+held back: 12 no free place in shop (5 open, 0 running, limit 5)
+held back: 1 waiting on an unsettled ticket (:depends-on)
+```
+
+A ticket is the role's when a current stage declares the role in
+`:waits-on`. Where no stage declares one, the order's `:stage-roles`
+decide, and after them the roles that can sign the next step. A begun
+ticket that none of the three gives to a role is listed on its own,
+whichever role you ask for.
+
+### The order
+
+`--rank` takes `finish-first`, `oldest-first` or an EDN file. A file may
+start from a named order and replace single fields:
+
+```clojure
+{:preset :finish-first
+ :limit 5
+ :holds-new [:worker]
+ :stage-roles [[:conflicting :resolver] [:ci-failing :resolver]]}
+```
+
+| Field | Meaning | `finish-first` |
+|---|---|---|
+| `:keys` | the sort keys, compared one after the other | `[:begun :frees-limit :blocks-others :waited]` |
+| `:begun` | the fact that marks begun work | `[:pr :url]` |
+| `:group` | the fact that names the repository | `[:repo]` |
+| `:oldest-after` | the wait after which one old ticket may move to the front | `"P2D"` |
+| `:limit` | how many open pull requests a repository may hold | |
+| `:holds-new` | the roles whose new tickets the limit holds back | |
+| `:stage-roles` | ordered pairs of a stage and the role whose turn it is there | |
+
+`oldest-first` has only `:keys [:waited]`. The keys mean:
+
+- `:begun`: begun work comes before new work.
+- `:frees-limit`: begun work in a repository that has reached its limit comes
+  first, because finishing it makes room.
+- `:blocks-others`: the ticket that more open tickets `link.depends-on`
+  comes first.
+- `:waited`: the longest unbroken wait for this role comes first. A new fact
+  that leaves the ticket with the role does not restart the wait; leaving
+  the role and coming back does.
+
+Tickets that are level in every key are ordered by id.
+
+So that begun work cannot starve old tickets, the ticket that has waited
+longest moves to the front once it has waited `:oldest-after`, the role has
+two slots or more, and no running ticket of the role is older. At most one
+ticket moves per ranking.
+
+### The readings
+
+`--readings` names an EDN file with what only the dispatcher knows. Every
+field is optional:
+
+```clojure
+{:open {"shop" 5}      ; open pull requests per repository, 0 if not named
+ :slots 3              ; sessions the role may run
+ :running ["3184a0c2-7c1a-4000-8000-000000000000"]
+ :unstartable {"9be6b52c-7c1a-4000-8000-000000000000" "its repository is archived"}}
+```
+
+A ticket that runs, waits on an unsettled ticket, is unstartable, or is new
+in a full repository is held back with that reason. Places are used up from
+the top of the list, so starting any number of tickets from the top stays
+within the limit. A missing reading switches off the part that needs it, and
+the answer names that part: without `:open`, for example, no limit is
+applied.
+
+Pass every ticket you will not start as `:unstartable`, such as one whose
+last start failed. A ticket that cannot start and is not named keeps its
+place at the top. Pass the new tickets of a repository whose pull requests
+you could not count as well: a repository that `:open` does not name counts
+as having none, so the limit would not hold them back.
+
+A repository is compared by its name, so `"shop"` in `:open` also counts for
+tickets whose fact is the keyword `:shop`.
+
+A dispatcher asks again after every start, because the new session changes
+the readings:
+
+```sh
+while free_slot && write_readings > readings.edn &&
+      id=$(tik next --rank order.edn --readings readings.edn \
+             --role :worker --format json | jq -re ".ranked[0].ticket")
+do
+  start_session "$id"
+done
+```
+
+EDN and JSON list each ticket held back; the text form counts them per
+reason. An unknown field, a wrong type or a role nobody names is refused
+before anything is ranked. In direct mode the server ranks, and prints the
+same answer.
+
 ## The board
 
 ```sh

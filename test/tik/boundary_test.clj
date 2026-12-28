@@ -120,6 +120,15 @@
   (is (fails-well? canonical/sha256-hex-bytes "abc"))
   (is (nil? (canonical/parse nil)) "nil reads as empty text, as it always did"))
 
+(deftest a_trail_is_typed
+  (doseq [timeline [5 [5] [{:at 1 :reached #{}}] [{:at now :reached [:a]}] [{:at now :reached (sorted-set 1)}]
+                    (sorted-set 1)]]
+    (is (fails-well? next/trail ge/process timeline #{}) (pr-str timeline)))
+  (is (fails-well? next/trail ge/process [] [:a]))
+  (is (fails-well? next/holding-since [{:at now}] :waits-on now) "a keyword is no function here")
+  (is (fails-well? next/holding-since [{:at "today"}] any? now))
+  (is (fails-well? next/holding-since [{:at now}] any? nil)))
+
 (deftest a_step_must_be_a_function
   (is (fails-well? event/chain [0]))
   (is (fails-well? event/chain :k identity 7)))

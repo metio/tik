@@ -50,6 +50,7 @@
             [tik.object-signature :as object-signature]
             [tik.prepare :as prepare]
             [tik.process :as process]
+            [tik.ranking :as ranking]
             [tik.remote :as remote]
             [tik.sync-wire :as wire]
             [tik.review :as review]
@@ -295,6 +296,21 @@
     (when (seq waiting)
       (println (str "waiting: " (count waiting) " stage(s) gated on time or upstream stages")))))
 
+(defn- print-ranking
+  "The ranked list of the request `asked` (tik.ranking/asked), drawn by
+  the server in one request (POST rank)."
+  [c opts {:keys [role order readings]}]
+  (let [[status _ :as r] (request c :post "rank" {"role" (pr-str role)
+                                                  "order" (canonical/emit order)
+                                                  "readings" (canonical/emit readings)})]
+    (when (= 404 status)
+      (fail! refused (:url c) " is too old to rank: it has no route for tik next --rank"))
+    (let [text (get (answer! c "rank" r) "edn")
+          data (try (canonical/parse text) (catch clojure.lang.ExceptionInfo _ nil))]
+      (if (and (map? data) (every? #(vector? (get data %)) [:ranked :held :unowned :off :unread]))
+        (ranking/print-answer opts data)
+        (unavailable! c "it answered rank with a malformed list")))))
+
 (defn- definitions-of
   "The definition files of the GET definitions answer `msg`:
   {[\"named\"|\"archived\" name] bytes}."
@@ -363,7 +379,9 @@
   (case cmd
     ("ls" "board") (print-ls opts (:data (derived c "tickets" {"where" (:where opts)
                                                                "all" (when (:all opts) "true")})))
-    "next" (print-next opts (:data (derived c "next" {"all" (when (:all opts) "true")})))
+    "next" (if-let [asked (ranking/asked opts)]
+             (print-ranking c opts asked)
+             (print-next opts (:data (derived c "next" {"all" (when (:all opts) "true")}))))
     "status" (print-status opts (:data (ticket-read c "status" (first pos))))
     "explain" (print-explain opts (:data (ticket-read c "explain" (first pos)
                                                       {"actor" (some-> (:actor opts) str)})))
