@@ -69,7 +69,7 @@
 (defn- store! [^File tmp]
   (let [root (h/temp-dir! "tik-cleanup-store")
         env {:root (str root) :dir root :actor "seb" :tmpdir tmp}]
-    (h/tik! env "init")
+    (h/tik-process! env "init")
     (h/grant-composite! root "seb")
     (h/signs-no-definitions! root)
     (let [proc (io/file root "processes" "support-request.edn")]
@@ -81,22 +81,22 @@
   (let [tmp (h/temp-dir! "tik-cleanup-cmds")
         src (store! tmp)
         id (second (re-find #"([0-9a-f]{8}-[0-9a-f-]+)"
-                            (:out (h/tik! src "new" "support-request" "--title" "a report"))))
+                            (:out (h/tik-process! src "new" "support-request" "--title" "a report"))))
         bundle (io/file (:root src) "evidence.tgz")
         dest (store! tmp)]
     (testing "tik bundle"
-      (let [r (h/run-tik! src "bundle" id "--out" (str bundle))]
+      (let [r (h/run-tik-process! src "bundle" id "--out" (str bundle))]
         (is (zero? (:exit r)) (:err r))
         (is (.isFile bundle))
         (is (= [] (entries tmp)))))
     (testing "tik import of an archive"
-      (let [r (h/run-tik! dest "import" (str bundle))]
+      (let [r (h/run-tik-process! dest "import" (str bundle))]
         (is (zero? (:exit r)) (:err r))
         (is (re-find #"imported \d+ event" (:out r)) (:out r))
         (is (= [] (entries tmp)))))
     (testing "tik import of an archive it refuses, which ends the process through die"
       (let [junk (doto (io/file (:root dest) "junk.tgz") (spit "not a gzip stream"))
-            r (h/run-tik! dest "import" (str junk))]
+            r (h/run-tik-process! dest "import" (str junk))]
         (is (= 1 (:exit r)) (:out r))
         (is (re-find #"cannot unpack" (:err r)) (:err r))
         (is (= [] (entries tmp)))))))

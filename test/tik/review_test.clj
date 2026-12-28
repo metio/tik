@@ -295,12 +295,12 @@
   colour, signing with the run's composite test key unless --key names
   another."
   [root who & args]
-  (apply h/run-tik! {:root root :dir root :actor who :env {"NO_COLOR" "1"}} args))
+  (apply h/run-tik! {:root root :actor who :env {"NO_COLOR" "1"}} args))
 
 (deftest review_lists_signs_and_then_finds_nothing
   (let [[root key publisher] (store-with-key!)
         id (str/trim (first (str/split-lines (:out (run root "claude" "new" "change" "--title" "a change")))))
-        _ (h/tik! {:root root :dir root :actor "claude"} "set" id "merge.commit=46db877")
+        _ (h/tik! {:root root :actor "claude"} "set" id "merge.commit=46db877")
         listed (:out (run root "seb" "review" "review.verdict=approved" "--list"))]
     (testing "the list names the definition and the ticket with every value it signs"
       (is (str/includes? listed "definition change"))
@@ -332,7 +332,7 @@
         _ (run root "seb" "review" "--yes" "--key" publisher)
         mint (fn [title]
                (let [id (str/trim (first (str/split-lines (:out (run root "claude" "new" "change" "--title" title)))))]
-                 (h/tik! {:root root :dir root :actor "claude"} "set" id "merge.commit=46db877")
+                 (h/tik! {:root root :actor "claude"} "set" id "merge.commit=46db877")
                  id))
         a (mint "first change")
         b (mint "second change")
@@ -348,7 +348,7 @@
   (let [[root key publisher] (store-with-key!)
         mint (fn [title]
                (let [id (str/trim (first (str/split-lines (:out (run root "claude" "new" "change" "--title" title)))))]
-                 (h/tik! {:root root :dir root :actor "claude"} "set" id "merge.commit=46db877")
+                 (h/tik! {:root root :actor "claude"} "set" id "merge.commit=46db877")
                  id))
         a (mint "first change")
         b (mint "second change")
@@ -363,7 +363,7 @@
         (is (str/includes? out "definition change"))
         (is (not (str/includes? out (subs a 0 8))))
         (is (not (str/includes? out (subs b 0 8))))))
-    (h/tik! {:root root :dir root :actor "claude"} "set" a "merge.commit=46db878")
+    (h/tik! {:root root :actor "claude"} "set" a "merge.commit=46db878")
     (testing "a ticket that moved after its pin was taken is not signed"
       (let [p (run root "seb" "review" "--yes" "--key" publisher defp)
             r (run root "seb" "review" "review.verdict=approved" "--yes" "--key" key pinned-a (pin-of b))]
@@ -376,14 +376,14 @@
 (deftest review_without_the_verdict_offers_only_the_definition
   (let [[root _] (store-with-key!)
         id (str/trim (first (str/split-lines (:out (run root "claude" "new" "change" "--title" "a change")))))
-        _ (h/tik! {:root root :dir root :actor "claude"} "set" id "merge.commit=46db877")
+        _ (h/tik! {:root root :actor "claude"} "set" id "merge.commit=46db877")
         out (:out (run root "seb" "review" "--list"))]
     (is (str/includes? out "definition change"))
     (is (not (str/includes? out (subs id 0 8))))))
 
 (deftest publishing_a_definition_needs_a_key
   (let [[root _] (store-with-key!)
-        r (h/run-tik! {:root root :dir root :actor "seb" :env {"NO_COLOR" "1" "TIK_KEY" ""}} "review" "--yes")]
+        r (h/run-tik! {:root root :actor "seb" :env {"NO_COLOR" "1" "TIK_KEY" ""}} "review" "--yes")]
     (is (= 1 (:exit r)))
     (is (str/includes? (:err r) "needs a key"))))
 
@@ -402,7 +402,7 @@
   [root key]
   (io/copy (io/file (System/getProperty "user.dir") "processes" "identity-registry.edn")
            (io/file root "processes" "identity-registry.edn"))
-  (str/trim (:out (h/tik! {:root root :dir root :actor "seb" :env {"TIK_KEY" (str key)}}
+  (str/trim (:out (h/tik! {:root root :actor "seb" :env {"TIK_KEY" (str key)}}
                           "new" "identity-registry" "--title" "registry"))))
 
 (defn- two-merged-changes!
@@ -411,7 +411,7 @@
   (vec (for [title ["one" "two"]]
          (let [id (str/trim (first (str/split-lines
                                     (:out (run root "claude" "new" "change" "--title" title)))))]
-           (h/tik! {:root root :dir root :actor "claude"} "set" id "merge.commit=46db877")
+           (h/tik! {:root root :actor "claude"} "set" id "merge.commit=46db877")
            id))))
 
 (deftest batch_review_signs_one_delegation_and_the_verdicts_with_a_throwaway_key
@@ -453,11 +453,12 @@
         ids (two-merged-changes! root)
         _ (run root "seb" "review" "--yes" "--key" publisher)
         before (count (store/events (fstore/file-store (str root)) (java.util.UUID/fromString registry)))
-        ;; a temp directory that does not exist, so no key directory can be made in it
-        r (h/run-tik! {:root root :dir root :actor "seb" :env {"NO_COLOR" "1"}
-                       :tmpdir (io/file (h/temp-dir! "no-tmp") "missing")}
-                      "review" "review.verdict=approved" "--yes" "--batch"
-                      "--registry" registry "--key" key)]
+        ;; a temp directory that does not exist, so no key directory can be
+        ;; made in it; a process gets one at its start and never changes it
+        r (h/run-tik-process! {:root root :actor "seb" :env {"NO_COLOR" "1"}
+                               :tmpdir (io/file (h/temp-dir! "no-tmp") "missing")}
+                              "review" "review.verdict=approved" "--yes" "--batch"
+                              "--registry" registry "--key" key)]
     (is (= 1 (:exit r)))
     ;; Under babashka the openssl backend verifies the composite
     ;; publication of the definition through the same missing temporary
@@ -486,7 +487,7 @@
                 "{:require #{:ssh-ed25519 :ml-dsa-65} :from #inst \"2000-01-01T00:00:00Z\"}")
         env (fn [who key & {:keys [pq?] :or {pq? true}}]
               (cond-> {"NO_COLOR" "1" "TIK_KEY" (str key)} pq? (assoc "TIK_PQ_KEY" (get-in pq [who :file]))))
-        as (fn [who key & args] (apply h/run-tik! {:root root :dir root :actor who :env (env who key)} args))
+        as (fn [who key & args] (apply h/run-tik! {:root root :actor who :env (env who key)} args))
         _ (io/copy (io/file (System/getProperty "user.dir") "processes" "identity-registry.edn")
                    (io/file root "processes" "identity-registry.edn"))
         registry (str/trim (:out (as "seb" seb-key "new" "identity-registry" "--title" "registry")))
@@ -499,7 +500,7 @@
       (let [batch-dirs #(set (filter (fn [^java.io.File f] (str/starts-with? (.getName f) "tik-batch-key"))
                                      (.listFiles (h/temp-root!))))
             before (batch-dirs)
-            r (h/run-tik! {:root root :dir root :actor "seb" :env (env "seb" seb-key :pq? false)}
+            r (h/run-tik! {:root root :actor "seb" :env (env "seb" seb-key :pq? false)}
                           "review" "review.verdict=approved" "--yes" "--batch"
                           "--registry" registry "--key" (str seb-key))]
         (is (not (zero? (:exit r))))

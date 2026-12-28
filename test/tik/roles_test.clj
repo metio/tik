@@ -51,8 +51,6 @@
         env {:root (str root) :actor "ana"}
         run (fn [& args] (apply h/run-tik! env args))]
     (write-process! root)
-    (run "init")
-    (write-process! root)
     (let [out (:out (run "new" "approval" "--title" "needs a sign-off"))
           id (second (re-find #"([0-9a-f]{8})" out))
           reached? (fn []
@@ -76,8 +74,6 @@
   (let [root (h/temp-dir! "tik-roles-bad")
         env {:root (str root) :actor "ana"}]
     (write-process! root)
-    (h/run-tik! env "init")
-    (write-process! root)
     (h/run-tik! env "new" "approval" "--title" "t")
     (spit (io/file root "roles.edn") "{:approver [\"ana\"]}")
     (let [{:keys [exit err out]} (h/run-tik! env "ls")]
@@ -88,8 +84,6 @@
   (let [root (h/temp-dir! "tik-roles-board")
         env {:root (str root) :actor "ana"}
         run (fn [& args] (apply h/run-tik! env args))]
-    (write-process! root)
-    (run "init")
     (write-process! root)
     (let [id (second (re-find #"([0-9a-f]{8})" (:out (run "new" "approval" "--title" "board"))))
           ;; a row names :approved as the next step too, so only its
@@ -122,8 +116,6 @@
   (let [root (h/temp-dir! "tik-roles-departed")
         env {:root (str root) :actor "seb"}
         run (fn [& args] (apply h/run-tik! env args))]
-    (write-process! root)
-    (run "init")
     (write-process! root)
     (let [id (second (re-find #"([0-9a-f]{8})" (:out (run "new" "approval" "--title" "t"))))]
       (run "set" id "ok=true")
