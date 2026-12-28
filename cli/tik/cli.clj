@@ -182,7 +182,8 @@
                                                 the ETag of its last sync is skipped;
                                                 with :pulls, an open ticket whose
                                                 github.com pr.url changed re-runs its
-                                                own probe (polled only)
+                                                own probe (polled only); :pulls {:reclaim
+                                                :role} does what tik probe --reclaim does
   tik bridge gitlab [--config gitlab.edn]       failed GitLab pipelines -> the same
                                                 ci-failure tickets; :tunnel holds an SSH
                                                 port forward open for the sweep
@@ -286,13 +287,18 @@
                                                 lives outside the log; tik just derives
                                                 \"does this period exist yet?\" (§19)
   tik probe [<id> | --where SEL] [--command C]  auto-derive facts from the world: run
-                                                each repo ticket's probe (the :probe
+            [--reclaim ROLE]                    each repo ticket's probe (the :probe
                                                 script of its process; any executable
                                                 printing key=value) with cwd in that
                                                 repo; changed values land as signed
                                                 facts and stages derive. Idempotent.
                                                 --where limits the sweep to the tickets
-                                                an ls selector picks (process=<name>)
+                                                an ls selector picks (process=<name>).
+                                                --reclaim names the role the probe speaks
+                                                for: an unchanged value the process wants
+                                                signed by ROLE is signed again when an
+                                                actor outside the roles it trusts for it
+                                                signed it; refused unless you hold ROLE
   tik next [--actor A] [--role :r] [--all]      the inbox: tickets waiting on your
                                                 role first, then what unlocks the most
                                                 work, escape hatches last; --actor =
@@ -527,7 +533,7 @@
     "key"
     "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "origin" "out" "params" "parent" "parent-title"
     "password" "password-command" "password-file" "period" "population" "port" "pricing" "public-key" "published-only"
-    "rank" "readings" "reason" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
+    "rank" "readings" "reason" "reclaim" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
     "threshold" "title" "touch-key"
     "to" "token-env" "token-file" "ttl" "until" "user" "verbose" "verify" "watch" "webhook" "where"
     "withdraw"

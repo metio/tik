@@ -17,14 +17,15 @@
                                   cache-flush! credited-events
                                   db-path die display-title exit! git-tracked? link-lines
                                   load-process load-ticket now parse-instant process-file
-                                  process-name repo-key resolve-file resolve-id root
-                                  store-holder the-store ticket-ctx]]
+                                  process-name repo-key resolve-file resolve-id role-register
+                                  root store-holder the-store ticket-ctx]]
             [tik.dag :as dag]
             [tik.event :as event]
             [tik.next :as next-lens]
             [tik.sync-wire :as wire]
             [tik.process :as process]
             [tik.query :as query]
+            [tik.reclaim :as reclaim]
             [tik.reduce :as red]
             [tik.render :refer [shash sid tint]]
             [tik.verify :as verify]
@@ -51,12 +52,12 @@
    (.getBytes (pr-str (into [(str "tik/" kind)] (map str) parts)) "UTF-8")))
 
 (defn- write-at
-  "The claimed instant of a rollout write onto a log: the run's base
-  instant, or just after the latest event the write observed when that is
-  later. Deterministic for a given log, and never ordered before an event
-  it saw — a backdated re-assert of a link a human retracted later the
-  same day would fold before the retraction, lose, and be written again on
-  every run."
+  "The claimed instant of a rollout or probe write onto a log: the run's
+  base instant, or just after the latest event the write observed when that
+  is later. Deterministic for a given base and log, and never ordered before
+  an event it saw — a backdated re-assert of a link a human retracted later
+  the same day, or a probe's fact over one dated ahead of this host's clock,
+  would fold before that event, lose, and be written again on every run."
   ^Instant [^Instant base events]
   (reduce (fn [^Instant acc e]
             (let [at (:event/at e)]
@@ -760,7 +761,10 @@
 (defn probe-ticket!
   "Run the probe of one ticket, `ctx` as all-ticket-ctx gives it, and
   assert each value it prints that differs from the ticket's current one
-  as a fact signed by (actor opts) with the key in `opts`. The probe
+  as a fact signed by (actor opts) with the key in `opts`. With a role
+  keyword as :reclaim of the last argument, a printed value equal to the
+  current one is asserted again when tik.reclaim takes it back for that
+  role under the ticket's pinned definition. The probe
   comes from (:command opts) or the :probe of the ticket's process
   definition; it runs through the briko.process Runner `runner` (the
   local one when nil) with cwd in the ticket's repository below
@@ -771,10 +775,11 @@
 
     :blocked  the ticket cannot be probed at all; :reason says why
     :failed   the probe ran and answered nothing usable; :problem
-    :ran      the probe ran; :facts [[key value] ...] it asserted,
-              :appended, the ids of the events that hold them, and
+    :ran      the probe ran; :facts [[key value] ...] it asserted because
+              they changed, :reclaimed those it took back for the role,
+              :appended, the ids of the events that hold either, and
               :gained, the stages the ticket reached through them"
-  [s ^File holder {:keys [id events state process roles]} opts runner]
+  [s ^File holder {:keys [id events state process roles]} opts runner & [{role :reclaim}]]
   (let [repo (red/fact-value state [:repo])
         repo-name (when repo (safe-name repo))
         {^File dir :dir dir-error :error} (when repo-name
@@ -824,24 +829,37 @@
             base (assoc base :collisions collisions)]
         (if-let [problem (script-problem r)]
           (assoc base :outcome :failed :problem problem)
-          (let [asserted
-                (vec (for [line (str/split-lines (:out r))
-                           :let [[_ k v] (re-matches #"\s*([^=\s]+)=(.*)" line)]
-                           :when k
-                           :let [path (parse-key k)
-                                 value (typed-value process path (str/trim v))]
-                           :when (not= value (red/fact-value
-                                              (red/ticket-state (credited-events s id))
-                                              path))]
-                       (let [e (append!* s (event/assert-fact
-                                            {:ticket id :actor (actor opts) :at (now)
-                                             :parents (dag/heads (store/events s id))
-                                             :path path :value value})
-                                         opts)]
-                         {:fact [k value] :event (:event/id e)})))
+          (let [printed (vec (for [line (str/split-lines (:out r))
+                                   :let [[_ k v] (re-matches #"\s*([^=\s]+)=(.*)" line)]
+                                   :when k
+                                   :let [path (parse-key k)]]
+                               {:k k :path path :value (typed-value process path (str/trim v))}))
+                current #(red/ticket-state (credited-events s id))
+                write! (fn [{:keys [k path value]}]
+                         (let [log (store/events s id)
+                               e (append!* s (event/assert-fact
+                                              {:ticket id :actor (actor opts)
+                                               :at (write-at (now) log)
+                                               :parents (dag/heads log)
+                                               :path path :value value})
+                                           opts)]
+                           {:fact [k value] :event (:event/id e)}))
+                asserted (vec (for [{:keys [path value] :as line} printed
+                                    :when (not= value (red/fact-value (current) path))]
+                                (write! line)))
+                ;; Judged after every changed value is stored: a probe may
+                ;; print both paths of a [:different-person a b], and a
+                ;; reclaim before the other path's write would leave both
+                ;; with one signer.
+                rule (when role (reclaim/rule process roles role (actor opts)))
+                reclaimed (vec (for [{:keys [path value] :as line} printed
+                                     :when (contains? (:trusted rule) path)
+                                     :when (reclaim/reclaims? rule (current) path value)]
+                                 (write! line)))
                 after (stage/effective-reached process (credited-events s id) (now) roles)]
             (assoc base :outcome :ran :facts (mapv :fact asserted)
-                   :appended (mapv :event asserted)
+                   :reclaimed (mapv :fact reclaimed)
+                   :appended (mapv :event (into asserted reclaimed))
                    :gained (vec (sort-by str (remove before after))))))))))
 
 (defn- where-selection
@@ -862,7 +880,7 @@
           ctxs))
 
 (defn cmd-probe
-  "probe [<id> | --where SELECTOR] [--command C]
+  "probe [<id> | --where SELECTOR] [--command C] [--reclaim ROLE]
   Auto-derive facts from the world: for every open ticket carrying a
   [:repo] fact or the :subject fact its definition declares (or just
   <id>), run the probe — an executable printing key=value lines — with
@@ -875,6 +893,15 @@
   serves beside the definitions, checked against the digest it states. Idempotent by
   construction: unchanged values assert nothing; stages derive from
   whatever landed.
+
+  `--reclaim ROLE` names the role the probe speaks for. A printed value
+  equal to the current one is then signed again when the pinned definition
+  reads its path through [:signed-by ROLE path] and the current signer
+  holds none of the roles that read it that way (tik.reclaim). An actor
+  who may not speak for ROLE is refused before any probe runs. Whoever
+  names a role signs as its member whatever the probe prints, so a member
+  of :verifier passing --reclaim verifier signs as the verifier what the
+  probe reports for another role.
 
   The sweep skips what it cannot probe and counts it; naming an id
   refuses instead, because \"0 fact(s) derived\" for a probe that never
@@ -912,6 +939,9 @@
         ;; the whole store
         _ (when (and (string? where) (str/blank? where))
             (die "probe --where needs a selector; omit --where to probe every open ticket"))
+        role (when (contains? opts :reclaim)
+               (or (reclaim/role-named (:reclaim opts))
+                   (die (str "probe --reclaim needs a role name, not " (pr-str (:reclaim opts))))))
         ;; compiled before the store is read, so a malformed selector
         ;; refuses with nothing probed
         pred (when where (query/compiled-selector where))
@@ -930,16 +960,20 @@
                named [(load-ticket s named)]
                pred selected
                :else (all-ticket-ctx s))
+        ;; the sweep leaves settled tickets alone; a named ticket is
+        ;; probed on request, settled or not
+        probed? (fn [{:keys [events process roles]}]
+                  (or named (not (next-lens/settled? process events t roles))))
+        _ (when-let [why (when role
+                           (reclaim/refusal role (actor opts) (role-register) (filter probed? ctxs)))]
+            (die (str "probe --reclaim refused, nothing probed: " why)))
         changed (atom 0)
         ran (atom 0)
         skipped (atom 0)]
-    (doseq [{:keys [events process roles] :as ctx} ctxs
-            ;; the sweep leaves settled tickets alone; a named ticket is
-            ;; probed on request, settled or not
-            :when (or named
-                      (not (next-lens/settled? process events t roles)))
-            :let [{:keys [id label outcome reason problem facts gained collisions]}
-                  (probe-ticket! s holder ctx opts runner)]]
+    (doseq [ctx ctxs
+            :when (probed? ctx)
+            :let [{:keys [id label outcome reason problem facts reclaimed gained collisions]}
+                  (probe-ticket! s holder ctx opts runner {:reclaim role})]]
       (doseq [[n paths] collisions]
         (binding [*out* *err*]
           (println (str (sid id) " " label ": " n
@@ -959,9 +993,11 @@
                     ;; anything
                     (when named (exit! 1)))
         :ran (do (swap! ran inc)
-                 (doseq [[k value] facts]
+                 (doseq [[facts note] [[facts nil]
+                                       [reclaimed (str " (reclaimed for " role ")")]]
+                         [k value] facts]
                    (swap! changed inc)
-                   (println (str (sid id) " " label ": " k " = " (pr-str value))))
+                   (println (str (sid id) " " label ": " k " = " (pr-str value) note)))
                  (when (seq gained)
                    (println (str (sid id) " " label " -> "
                                  (tint "32" (str/join ", " (map name gained)))))))))

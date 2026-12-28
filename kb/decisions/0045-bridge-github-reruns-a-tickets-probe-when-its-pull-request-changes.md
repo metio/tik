@@ -39,6 +39,30 @@ whoever waits. Agents and
    which the probe route does not: a probe fact counts whoever signs it,
    as it does when an agent runs `tik probe`. That is the trust the
    processes already grant, so the bridge widens nothing.
+   Amended on 2026-12-28 under ticket 085c7451-9f56-4e3a-a479-7e15aed1a907
+   of the metio store: a definition may reserve a probe fact for a role
+   with `[:signed-by role path]`, as version 3 of the `feature` process
+   does for `:bridge`, and there it counts only when a member signed it.
+   A probe asserts only changed values, so a value an outsider had signed
+   first stayed the outsider's and the ticket stood still. With `:pulls
+   {:reclaim ROLE}`, or `tik probe --reclaim ROLE`, a printed value equal
+   to the current one is signed again when a guard of the pinned
+   definition reads its path through a positive `[:signed-by ROLE path]`,
+   the acting actor is a member of ROLE, the current signer is a member of
+   no role that reads the path that way, and the acting actor signed no
+   fact a `[:different-person a b]` sets against it.
+   - *It is an option that names one role.* An actor may hold several
+     roles, and a prober of one must not take over a value printed for
+     another, such as the hand-back only the resolver's role may sign.
+     ROLE is therefore the role the probe speaks for: a member of
+     `:verifier` who names `verifier` signs as the verifier what the probe
+     printed for the bridge. An actor outside ROLE is refused before any
+     probe runs.
+   - *The time of the write is taken from the log.* Reduction orders by
+     `(at, id)`, so a write stamped by a clock behind the outsider's event
+     would lose to it and be repeated on every run. A probe's fact is
+     dated one millisecond after the latest event when the clock is not
+     past it.
 
 2. **The bridge signs as its own actor.** Probe facts carry the bridge's
    actor (`github` by default) and `TIK_KEY`, or the pipeline delegate's
@@ -100,7 +124,8 @@ whoever waits. Agents and
 
 5. **The cursor decides when, never what.** It holds, per ticket, a hash
    of the snapshot (the fingerprint), a digest of the ids of the
-   ticket's events and the last settled mergeability a probe ran on, in a
+   ticket's events, the last settled mergeability a probe ran on and the
+   role that probe reclaimed facts for (point 1), in a
    file under `$XDG_STATE_HOME/tik/bridge-github/`, one per store. A
    ticket is due when any of them differs. The events count
    because a probe also derives facts from the ticket's own facts:
@@ -131,6 +156,12 @@ whoever waits. Agents and
      the ticket is probed once more. A probe that answers `unknown` every
      time records nothing new the second time, and the ticket rests. The
      rule names no fact, so it repeats nothing of the probe's mapping.
+   - *The role is part of the entry.* A sweep without `:reclaim` that ran
+     after an outsider's write has covered that event, so setting the
+     option alone would never probe the ticket again. Setting it costs one
+     probe per watched ticket, and dropping it none. The role is kept per
+     ticket and not once per file, because `:max-probes` spreads that
+     first round over several sweeps.
    - *Two cases stay open* until the next push, event, flip or
      `tik probe <id>`: a probe that reads `unknown` twice in a row on a
      settled snapshot, and a base that moves away and back between two

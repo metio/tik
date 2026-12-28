@@ -82,7 +82,7 @@
 (def cli-only-namespaces
   "What tik-server must not link: the CLI's verb table and what only its
   verbs run, the outbound clients and parsers a request must never reach."
-  '#{tik.cli tik.main.cli tik.write tik.agent tik.storeops tik.audit tik.review
+  '#{tik.cli tik.main.cli tik.write tik.agent tik.storeops tik.reclaim tik.audit tik.review
      tik.author tik.authoring tik.admin tik.design tik.desktop-notifier
      tik.bridge tik.bridge-sync tik.bridge-actions tik.bridge-pulls tik.bridge-pimdir
      tik.github tik.github-actions tik.github-pulls tik.gitlab tik.odoo tik.odoo-describe

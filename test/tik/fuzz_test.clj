@@ -597,6 +597,7 @@
     tik.reduce/fact-value           "lens over a derived state map, not raw input"
     tik.guard/fact-map              "internal to eval-guard (registered)"
     tik.guard/positive-signatures   "walk over an authored guard, not raw input; total over any value (a non-vector yields nothing), exercised via explain (registered)"
+    tik.guard/different-person-pairs "walk over an authored guard, not raw input; total over any value, exercised via different-person-paths and tik.reclaim"
     tik.guard/different-person-paths "walk over an authored guard, not raw input; total over any value, exercised via explain (registered)"
     tik.stage/settled?              "predicate over a derived reached-set, not raw input; shape-checked like settled-reached?, which delegates to it"
     tik.stage/sticky-ids            "internal to the fixpoint; exercised via effective-reached (registered)"
