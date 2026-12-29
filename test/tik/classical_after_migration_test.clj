@@ -47,17 +47,15 @@
   (:event/id (first (filter #(= :ticket/create (:event/type %))
                             (store/events (fstore/file-store (str root)) (parse-uuid id))))))
 
-(defn- drop-csig! [root id eid]
+(defn- drop-sidecars! [root id prefix]
   (doseq [^File f (.listFiles (h/events-dir root id))
-          :when (str/starts-with? (.getName f) (str eid ".csig."))]
+          :when (str/starts-with? (.getName f) prefix)]
     (io/delete-file f)))
 
 (defn- sshsig-of
   "The armored signature by `key-file` over event `eid` in `namespace`."
   ^bytes [root id eid key-file namespace]
-  (let [sig (sign/sign-bytes key-file (file-bytes (io/file (h/events-dir root id) (str eid ".edn")))
-                             namespace)]
-    (if (bytes? sig) sig (.getBytes (str sig) "UTF-8"))))
+  (sign/sign-bytes key-file (file-bytes (io/file (h/events-dir root id) (str eid ".edn"))) namespace))
 
 (defn- put! [root id name ^bytes bytes]
   (io/copy bytes (io/file (h/events-dir root id) name)))
@@ -94,7 +92,7 @@
           sig! (fn [k key-file]
                  (let [b (sshsig-of root (ids k) (creates k) key-file sign/namespace-event)]
                    (put! root (ids k) (str (creates k) ".sig." (sign/signature-fingerprint b)) b)))]
-      (doseq [k [:classical :failed]] (drop-csig! root (ids k) (creates k)))
+      (doseq [k [:classical :failed]] (drop-sidecars! root (ids k) (str (creates k) ".csig.")))
       (sig! :classical ssh-key)
       (sig! :both ssh-key)
       (sig! :failed stranger)
@@ -171,9 +169,7 @@
             id (ids :both)
             eid (creates :both)
             message (file-bytes (io/file (h/events-dir root id) (str eid ".edn")))]
-        (doseq [^File f (.listFiles (h/events-dir root id))
-                :when (str/includes? (.getName f) ".sig.")]
-          (io/delete-file f))
+        (drop-sidecars! root id (str eid ".sig."))
         (put! root id (str eid ".sig." (fpr-of fx))
               (sign/sign-bytes (key-of fx) (plant message) sign/namespace-event))
         (is (zero? (:exit (verify fx :both))) "a key no line names is superseded")
@@ -184,6 +180,16 @@
           (is (re-find #"FAIL  .*signed by seb\n" (:out r)) (:out r)))
         (is (= [:sidecar/unverified]
                (map :reason (admit/refused (admit/judge-alone (admission fx) (batch-of fx :both))))))))))
+
+(deftest the_registry_is_searched_in_linear_time
+  (let [{:keys [root ids creates ssh-key fpr]} @built
+        sig (sshsig-of root (ids :both) (creates :both) ssh-key sign/namespace-event)
+        lines (str/join "\n" (repeat 20 (h/composite-actors-line "seb" "seb")))
+        named (str lines "\n" (sign/allowed-signers-line "eve" (str/trim (slurp (str ssh-key ".pub")))))
+        cpu #(.getCurrentThreadCpuTime (java.lang.management.ManagementFactory/getThreadMXBean))
+        start (cpu)]
+    (is (= [true false] (map #(credit/supersedable? % (str "e.sig." fpr) sig) [lines named])))
+    (is (< (/ (- (cpu) start) 1e9) 2) "seconds of CPU")))
 
 (deftest the_pinned_anchor_is_what_credits
   (testing "another pin"
@@ -232,17 +238,15 @@
       (doseq [k [:classical :both]]
         (is (empty? (admit/refused (admit/judge-alone (admission fx) (batch-of fx k)))) (str k))))
     (testing "a connection may not store what nobody can verify"
-      (let [{:keys [root]} (h/temp-store!)
-            empty-store (fstore/file-store (str root))]
+      (let [empty-store (fstore/file-store (str (:root (h/temp-store!))))]
         (doseq [k [:classical :both]]
           (is (= [:sidecar/unverified]
                  (map :reason (admit/refused (admit/admit (admission fx :store empty-store :store-only true)
                                                           (batch-of fx k)))))
               (str k)))))
     (testing "a stored composite signature supersedes a sidecar that arrives alone"
-      (let [name (some #(when (str/includes? % ".sig.") %)
-                       (map :name (:sidecars (batch-of fx :both))))
-            sidecar (first (filter #(= name (:name %)) (:sidecars (batch-of fx :both))))]
+      (let [{:keys [name] :as sidecar} (first (filter #(str/includes? (:name %) ".sig.")
+                                                      (:sidecars (batch-of fx :both))))]
         (io/delete-file (io/file (h/events-dir (:root fx) (get-in fx [:ids :both])) name))
         (is (= [:admitted]
                (map :verdict (:sidecars (admit/admit (admission fx :store-only true :covered-classical? true)
@@ -308,7 +312,7 @@
         name (str eid ".sig." fpr)
         anchors (fn [pin] (credit/anchors (credit/context s root {:pin pin :cache? false
                                                                   :registry-events (constantly [])})))
-        cover #(credit/classical-cover %1 %2 %3 %4)]
+        cover credit/classical-cover]
     (is (= {:digest digest} (cover (anchors digest) e name sig)))
     (is (= {:digest digest} (cover (anchors nil) e name sig)) "without a pin every valid anchor credits")
     (is (nil? (cover (anchors (str/join (repeat 64 "b"))) e name sig)) "not the pinned anchor")

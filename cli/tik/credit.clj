@@ -427,7 +427,7 @@
                   (not-any? (fn [[_ key-type blob]]
                               (= fpr (try (sign/fingerprint (str key-type " " blob))
                                           (catch IllegalArgumentException _ nil))))
-                            (re-seq #"(\S+)[ \t]+(AAAA[A-Za-z0-9+/]+=*)" (str registry)))))))
+                            (re-seq #"(?<!\S)(\S+)[ \t]+(AAAA[A-Za-z0-9+/]+=*)" (str registry)))))))
 
 (defn classical-anchor
   "The first of the crediting `anchors` that lists event `e` `:verified`
