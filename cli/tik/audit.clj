@@ -1135,7 +1135,7 @@ for a in anchors/*.edn; do
   digest=$(sha256sum \"$a\" | cut -d' ' -f1)
   at=$(sed -n 's/^{:anchor\\/actors \"[0-9a-f]\\{64\\}\" :anchor\\/at #inst \"\\([^\"]*\\)\" :anchor\\/events {.*} :anchor\\/format 1}$/\\1/p' \"$a\")
   entries=$(sed -n 's/^{:anchor\\/actors \"[0-9a-f]\\{64\\}\" :anchor\\/at #inst \"[^\"]*\" :anchor\\/events {\\(.*\\)} :anchor\\/format 1}$/\\1/p' \"$a\" \\
-    | LC_ALL=C sed -e 's/\"sha256-[0-9a-f]\\{64\\}\" {:actor \"[^\"\\\\]\\{1,\\}\" :key \"[A-Za-z0-9+\\/=:._-]\\{1,\\}\" :verdict :verified}//g' \\
+    | LC_ALL=C sed -e 's/\"sha256-[0-9a-f]\\{64\\}\" {:actor \"[A-Za-z0-9._@+:\\/-]\\{1,\\}\" :key \"[A-Za-z0-9+\\/=:._-]\\{1,\\}\" :verdict :verified}//g' \\
           -e 's/\"sha256-[0-9a-f]\\{64\\}\" {:verdict :unsigned}//g' \\
           -e 's/\"sha256-[0-9a-f]\\{64\\}\" {:verdict :failed}//g' \\
     | tr -d ' ')

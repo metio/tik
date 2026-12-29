@@ -18,7 +18,7 @@
 
     <actor> namespaces=\"tik-event,tik-process\" mldsa87-p384 <base64> [comment]
 
-  The actor is one plain principal. The namespaces are listed exactly,
+  The actor is one principal. The namespaces are listed exactly,
   each one of `contexts`: a pattern such as `tik-*` is refused, so a key
   gains `tik-witness` or `tik-anchor` only by naming it. A line that
   breaks any rule grants nothing, and a key named on more than one line

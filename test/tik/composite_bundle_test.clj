@@ -586,7 +586,8 @@
             (is (zero? (:exit r)) (:out r))
             (is (re-find #"1 event\(s\) are covered by the migration anchor" (:out r))
                 (:out r))))))
-    (doseq [other ["spiffe://td/../x" "spiffe://metio.business" " seb" "{:actor " "a b"]]
+    (doseq [other ["spiffe://td/../x" "spiffe://metio.business" " seb" "{:actor " "a b"
+                   "seb\u0000x" "spiffe://td/a\u0000"]]
       (testing (str "an anchor naming " (pr-str other) " is refused by both readers")
         (let [dir (unpacked store)
               f (anchor-file dir)]
