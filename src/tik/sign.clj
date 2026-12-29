@@ -231,13 +231,14 @@
 (defn allowed-signers-line
   "One `actors` registry line binding `actor` to a public key, namespace
   restricted so the binding cannot endorse anything but tik signatures.
-  Refuses an actor that is not a plain principal and a key that is not one
+  Refuses an actor that is not one principal and a key that is not one
   OpenSSH public key (tik.identity/principal?, public-key-line?): this is
   the one place either reaches an allowed-signers file, and a line break
   or a pattern there grants keys to other actors."
   [actor pubkey-line]
   (when-not (identity/principal? actor)
-    (throw (ex-info (str "an actor in an allowed-signers line is letters, digits and ._@+- only: "
+    (throw (ex-info (str "an actor in an allowed-signers line is letters, digits and ._@+-, or a canonical"
+                         " SPIFFE ID spiffe://<trust domain>/<path>, at most 1022 bytes: "
                          (pr-str actor))
                     {:reason :sign/bad-actor :actor actor})))
   (when-not (identity/public-key-line? pubkey-line)

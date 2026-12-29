@@ -760,10 +760,31 @@ composite_verify() { # $1 base64 composite public key, $2 context string, $3 mes
   rm -rf \"$cv\"
   return $cv_ok
 }
+# Whether a name may stand as an actor: at most 1022 bytes, and either
+# letters, digits and ._@+- or a canonical SPIFFE ID, spiffe://<trust
+# domain>/<path>, whose path has at least one segment and none that is
+# empty, . or .. (tik.identity/principal?). The characters are listed one by
+# one because a range such as a-z follows the collation of the locale.
+principal_ok() { # $1 a name
+  case $1 in
+    '') return 1 ;;
+    spiffe://*/*)
+      po_rest=${1#spiffe://}
+      po_td=${po_rest%%/*}
+      po_path=/${po_rest#*/}
+      case $po_td in ''|*[!abcdefghijklmnopqrstuvwxyz0123456789._-]*) return 1 ;; esac
+      [ ${#po_td} -le 255 ] || return 1
+      case $po_path in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-]*) return 1 ;; esac
+      case $po_path/ in *//*|*/./*|*/../*) return 1 ;; esac
+      ;;
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._@+-]*) return 1 ;;
+  esac
+  [ ${#1} -le 1022 ]
+}
 # The composite keys an actors file registers, one line each:
 #   <fingerprint> <actor> <namespaces> <base64 key>
 # A line counts only as `<actor> namespaces=\"<list>\" mldsa87-p384 <base64>
-# [comment]`: no control character, an actor of letters, digits and ._@+-,
+# [comment]`: no control character, an actor principal_ok accepts,
 # namespaces listed exactly, once each, from the closed set, and the key
 # the canonical base64 of 2689 bytes whose P-384 half is uncompressed. A
 # key named on more than one line grants nothing on any of them. The
@@ -774,7 +795,8 @@ composite_keys() { # $1 an actors file
   if [ -f \"$1\" ]; then
     LC_ALL=C grep -v '[[:cntrl:]]' \"$1\" | while read -r ck_who ck_opts ck_alg ck_key ck_rest; do
       [ \"$ck_alg\" = mldsa87-p384 ] || continue
-      case $ck_who in ''|'#'*|*[!A-Za-z0-9._@+-]*) continue ;; esac
+      case $ck_who in ''|'#'*) continue ;; esac
+      principal_ok \"$ck_who\" || continue
       case $ck_opts in 'namespaces=\"'*'\"') ;; *) continue ;; esac
       ck_nss=${ck_opts#namespaces=\\\"}; ck_nss=${ck_nss%\\\"}
       case $ck_nss in ''|,*|*,|*,,*|*[!a-z,-]*) continue ;; esac
@@ -1113,11 +1135,16 @@ for a in anchors/*.edn; do
   digest=$(sha256sum \"$a\" | cut -d' ' -f1)
   at=$(sed -n 's/^{:anchor\\/actors \"[0-9a-f]\\{64\\}\" :anchor\\/at #inst \"\\([^\"]*\\)\" :anchor\\/events {.*} :anchor\\/format 1}$/\\1/p' \"$a\")
   entries=$(sed -n 's/^{:anchor\\/actors \"[0-9a-f]\\{64\\}\" :anchor\\/at #inst \"[^\"]*\" :anchor\\/events {\\(.*\\)} :anchor\\/format 1}$/\\1/p' \"$a\" \\
-    | sed -e 's/\"sha256-[0-9a-f]\\{64\\}\" {:actor \"[A-Za-z0-9._@+-]\\{1,\\}\" :key \"[A-Za-z0-9+\\/=:._-]\\{1,\\}\" :verdict :verified}//g' \\
+    | LC_ALL=C sed -e 's/\"sha256-[0-9a-f]\\{64\\}\" {:actor \"[A-Za-z0-9._@+:\\/-]\\{1,\\}\" :key \"[A-Za-z0-9+\\/=:._-]\\{1,\\}\" :verdict :verified}//g' \\
           -e 's/\"sha256-[0-9a-f]\\{64\\}\" {:verdict :unsigned}//g' \\
           -e 's/\"sha256-[0-9a-f]\\{64\\}\" {:verdict :failed}//g' \\
     | tr -d ' ')
-  if [ -z \"$at\" ] || [ -n \"$entries\" ] || [ \"$(wc -l < \"$a\" | tr -d ' ')\" != 0 ]; then
+  # the actor each entry names: the text between the quotes after {:actor
+  bad_actor=$(LC_ALL=C tr '\"' '\\n' < \"$a\" \\
+    | LC_ALL=C awk 'named { print; named = 0 } $0 == \" {:actor \" || $0 == \"{:actor \" { named = 1 }' \\
+    | LC_ALL=C sort -u \\
+    | while IFS= read -r who; do principal_ok \"$who\" || { echo yes; break; }; done)
+  if [ -z \"$at\" ] || [ -n \"$entries\" ] || [ -n \"$bad_actor\" ] || [ \"$(wc -l < \"$a\" | tr -d ' ')\" != 0 ]; then
     echo \"FAIL  $a is not a migration anchor of format 1\"; fail=1; continue
   fi
   if [ \"$at\" != \"$stem\" ]; then

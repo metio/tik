@@ -32,7 +32,8 @@ composite key (ML-DSA-87 + ECDSA P-384, ADR 0055) from `tik key generate
 public line. Register it with `tik actor add <name> <key.pub> --namespaces
 tik-event` (namespaces listed exactly, no `tik-*`) and check a hand-edited
 registry with `tik actor check`. `TIK_ACTOR` is your actor name (letters,
-digits and `._@+-` only). A write without a key, with an OpenSSH key, with
+digits and `._@+-`, or a canonical SPIFFE ID `spiffe://<trust domain>/<path>`,
+at most 1022 bytes). A write without a key, with an OpenSSH key, with
 a key file others may read or whose signature fails is refused before
 anything is stored; each event gets one `<id>.csig.<fingerprint>` sidecar
 that `tik verify` credits only when `actors` grants that key `tik-event`

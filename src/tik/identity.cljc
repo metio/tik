@@ -30,7 +30,8 @@
   written. Nothing here decides whether a key is CURRENT, because
   nothing here knows when the signature it is judging was made — that
   question belongs to the caller holding the event's own timestamp."
-  (:require [tik.reduce :as red]
+  (:require [clojure.string :as str]
+            [tik.reduce :as red]
             [tik.shape :as shape]))
 
 (def claim-type
@@ -94,13 +95,47 @@
   [s]
   (or (public-key-line? s) (composite-key-line? s)))
 
+(def ^:private max-principal-bytes
+  "The longest principal, in bytes. Every accepted character is ASCII, so
+  the character count of an accepted name is its byte count."
+  1022)
+
+(def ^:private plain-name
+  "A name that is not a URI."
+  #"[A-Za-z0-9._@+-]+")
+
+(def ^:private spiffe-id
+  "A SPIFFE ID in canonical form with at least one path segment. Group 1 is
+  the path, whose dot segments the pattern does not refuse."
+  #"spiffe://[a-z0-9._-]{1,255}((?:/[A-Za-z0-9._-]+)+)")
+
 (defn principal?
-  "Whether `s` may stand as the principal of an allowed-signers line. The
-  field is a comma-separated list of patterns there, so `*`, `?`, `,` and
-  `!` would grant other principals, and whitespace or quotes would start
-  the options field."
+  "Whether `s` may stand as the principal of an allowed-signers line: at
+  most 1022 bytes, and either a plain name of letters, digits and `._@+-`
+  or a canonical SPIFFE ID `spiffe://<trust domain>/<path>`.
+
+  The field is a comma-separated list of patterns there, so `*`, `?`, `,`
+  and `!` would grant other principals, and whitespace or quotes would
+  start the options field. No character of a SPIFFE ID does either: OpenSSH
+  reads `:` and `/` literally.
+
+  The SPIFFE form is the canonical form of the SPIFFE ID standard, narrowed
+  twice. It needs at least one path segment, because the bare ID of a trust
+  domain names no party that signs anything. It is capped at 1022 bytes
+  instead of 2048, as plain names are, because OpenSSH refuses a longer
+  pattern and with it every principal on that line.
+
+  A form that is not canonical (an uppercase trust domain, an empty or dot
+  segment, a trailing slash, percent-encoding) is refused rather than
+  normalised, so one actor is one byte string wherever actors are compared.
+  verify.sh states the same grammar in its principal_ok."
   [s]
-  (boolean (and (string? s) (re-matches #"[A-Za-z0-9._@+-]+" s))))
+  (boolean
+   (and (string? s)
+        (<= (count s) max-principal-bytes)
+        (or (re-matches plain-name s)
+            (when-let [[_ path] (re-matches spiffe-id s)]
+              (not-any? #{"." ".."} (str/split path #"/")))))))
 
 (defn- usable?
   "A binding missing any of the three fields a trust decision needs, or

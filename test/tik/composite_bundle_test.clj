@@ -30,20 +30,24 @@
                                 (:out (sh/sh "openssl" "list" "-signature-algorithms"))))
               (catch Exception _ false))))
 
+(def ^:private ^:dynamic *actor*
+  "The actor who writes the events of a store and whom its anchor names."
+  "seb")
+
 (defn- tik-with!
-  "tik with `args` in this JVM against the store at `root`, as seb with
+  "tik with `args` in this JVM against the store at `root`, as *actor* with
   the composite key named `signer`; throws unless it exits 0."
   [signer root & args]
   (let [r (h/with-cli-root root
             #(cli/run-argv (into (mapv str args)
-                                 ["--actor" "seb" "--key" (:file (h/composite-key! signer))])))]
+                                 ["--actor" *actor* "--key" (:file (h/composite-key! signer))])))]
     (when-not (zero? (:exit r))
       (throw (ex-info (str "tik " (first args) " failed") r)))
     r))
 
 (defn- tik!
-  "tik with `args` against the store at `root`, as seb with seb's
-  composite key."
+  "tik with `args` against the store at `root`, as *actor* with
+  the composite key named seb."
   [root & args]
   (apply tik-with! "seb" root args))
 
@@ -64,19 +68,19 @@
     bytes))
 
 (defn- store!
-  "A store with one support-request ticket, every event signed with seb's
-  composite key, its definition published with seb's composite publisher
+  "A store with one support-request ticket, every event signed by *actor*
+  with a composite key, its definition published with *actor*'s publisher
   key, its head marked by a witness key, and a migration anchor that
-  lists the ticket's newest event as verified for seb. Returns {:root :id
+  lists the ticket's newest event as verified for *actor*. Returns {:root :id
   :tgz :anchored :digest}."
   []
   (let [root (h/temp-dir! "tik-composite-bundle")]
     (io/copy (io/file repo "processes" "support-request.edn")
              (io/file (doto (io/file root "processes") (.mkdirs)) "support-request.edn"))
-    (h/grant-composite! root "seb" "seb")
+    (h/grant-composite! root *actor* "seb")
     (spit (io/file root "actors")
           (str (h/composite-actors-line "witness" "witness" ["tik-anchor" "tik-witness"]) "\n"
-               (h/composite-actors-line "seb" "publisher" ["tik-process"]) "\n")
+               (h/composite-actors-line *actor* "publisher" ["tik-process"]) "\n")
           :append true)
     (h/signs-no-definitions! root)
     (tik-with! "publisher" root "process" "sign" "support-request")
@@ -92,7 +96,7 @@
                       sort first)
           bytes (write-anchor! root
                                (anchor/body anchored-at (str/join (repeat 64 "a"))
-                                            {newest {:verdict :verified :actor "seb"
+                                            {newest {:verdict :verified :actor *actor*
                                                      :key "SHA256:AAAA"}
                                              (str "sha256-" (str/join (repeat 64 "0")))
                                              {:verdict :unsigned}})
@@ -550,3 +554,45 @@
                                   (str/replace (.getName sig) #"[0-9a-f]{16}$" "0123456789abcdef")))
           (let [r (verify-sh d "--expect-anchor" digest)]
             (is (= 1 (:exit r)) "a name the anchor's key does not carry")))))))
+
+(deftest a_spiffe_actor_passes_every_reader
+  (let [actor "spiffe://metio.business/agent/worker"
+        store (binding [*actor* actor] (store!))
+        as-actor (re-pattern (str "verifies as " actor " \\(composite\\)"))
+        bad-anchor #"is not a migration anchor of format 1"
+        anchor-file #(io/file % anchor/directory (anchor/file-name anchored-at))
+        without-ml-dsa (:env (h/openssl-without-ml-dsa-env))]
+    (testing "tik verify"
+      (let [r (h/with-cli-root (:root store) #(cli/run-argv ["verify"]))]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))))
+    (testing "the re-derivation credits the signatures and reads the anchor"
+      (let [r (rederive (unpacked store))]
+        (is (:verified? r) (pr-str (msgs r :bad)))
+        (is (one-of? as-actor (msgs r :ok)))
+        (is (one-of? #"is unpinned" (msgs r :note)))))
+    (testing "verify.sh reads the actors line and the anchor without ML-DSA"
+      (let [r (verify-sh-in without-ml-dsa (unpacked store))]
+        (is (= 3 (:exit r)) (:out r))
+        (is (not (re-find #"(?m)^FAIL" (:out r))) (:out r))))
+    (when @openssl-has-ml-dsa-87?
+      (testing "verify.sh with ML-DSA credits the signatures"
+        (let [r (verify-sh (unpacked store))]
+          (is (zero? (:exit r)) (:out r))
+          (is (re-find as-actor (:out r)) (:out r))))
+      (testing "verify.sh counts an event only the anchor covers"
+        (let [dir (unpacked store)]
+          (io/delete-file (csig-of dir (:anchored store)))
+          (let [r (verify-sh dir)]
+            (is (zero? (:exit r)) (:out r))
+            (is (re-find #"1 event\(s\) are covered by the migration anchor" (:out r))
+                (:out r))))))
+    (doseq [other ["spiffe://td/../x" "spiffe://metio.business" " seb" "{:actor " "a b"
+                   "seb\u0000x" "spiffe://td/a\u0000"]]
+      (testing (str "an anchor naming " (pr-str other) " is refused by both readers")
+        (let [dir (unpacked store)
+              f (anchor-file dir)]
+          (spit f (str/replace (slurp f) (pr-str actor) (pr-str other)))
+          (is (one-of? bad-anchor (msgs (rederive dir) :bad)))
+          (let [r (verify-sh-in without-ml-dsa dir)]
+            (is (= 1 (:exit r)) (:out r))
+            (is (re-find bad-anchor (:out r)) (:out r))))))))

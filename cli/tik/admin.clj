@@ -126,7 +126,7 @@
     (println "attested" (pr-str claim) "as" (actor opts))))
 
 (defn- invalid-actor-name!
-  "Refuse `actor-name` unless it is one plain principal."
+  "Refuse `actor-name` unless it is one principal."
   [actor-name]
   ;; the name is written verbatim into the actors registry
   ;; (`<name> namespaces="…" <key>`); whitespace, a quote, or a newline
@@ -135,7 +135,8 @@
   ;; reject it rather than corrupt the trust base
   (when-not (identity/principal? actor-name)
     (die (str "invalid actor name " (pr-str actor-name)
-              ": letters, digits and ._@+- only (the name is written"
+              ": letters, digits and ._@+-, or a canonical SPIFFE ID"
+              " spiffe://<trust domain>/<path>, at most 1022 bytes (the name is written"
               " verbatim into the allowed-signers registry, where *, ?,"
               " ! and , are principal patterns)"))))
 
