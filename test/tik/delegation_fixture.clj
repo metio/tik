@@ -75,17 +75,18 @@
         :head (first (dag/heads (store/events s ticket)))}))))
 
 (defn delegate!
-  "Append seb's delegation to the throwaway key on the registry, signed with `key`, scoped to the ticket's head unless `scope` and `facts` say otherwise. `public-key` replaces the throwaway's public key line."
+  "Append seb's delegation to the throwaway key on the registry, signed with `key`, scoped to the ticket's head unless `scope` and `facts` say otherwise. `public-key` replaces the throwaway's public key line, and the map `extra` joins the claim."
   [{:keys [s registry registry-head ticket head throwaway]} key
-   & {:keys [at not-after scope facts public-key]}]
+   & {:keys [at not-after scope facts public-key extra]}]
   (let [at (or at (now))
         e (event/add-attestation
            {:ticket registry :actor "seb" :at at :parents [registry-head]
-            :claim {:claim :delegation
-                    :delegation/public-key (or public-key (sign/pubkey throwaway))
-                    :delegation/not-after (or not-after (.plusSeconds ^Instant at 240))
-                    :delegation/scope (or scope #{[ticket head]})
-                    :delegation/facts (or facts #{[:review :verdict]})}})]
+            :claim (merge {:claim :delegation
+                           :delegation/public-key (or public-key (sign/pubkey throwaway))
+                           :delegation/not-after (or not-after (.plusSeconds ^Instant at 240))
+                           :delegation/scope (or scope #{[ticket head]})
+                           :delegation/facts (or facts #{[:review :verdict]})}
+                          extra)})]
     (append-signed! s e key)
     e))
 

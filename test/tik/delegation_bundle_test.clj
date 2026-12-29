@@ -223,6 +223,39 @@
             (is (str/includes? out "2 event(s) carry no composite signature, and no anchor or delegation")
                 out)))))))
 
+(defn- plant-delegation!
+  "Put the delegation `d` and its signatures into the bundle at `dest`, for
+  one the producer does not send because it covers no event."
+  [{:keys [s registry]} dest d]
+  (let [dir (doto (io/file dest "identity") (.mkdirs))]
+    (io/copy (f/bytes-of d) (io/file dir (str (:event/id d) ".edn")))
+    (doseq [n (store/sidecar-names s registry)
+            :when (str/starts-with? n (:event/id d))]
+      (io/copy (store/read-sidecar s registry n) (io/file dir n)))))
+
+(deftest a-body-that-mixes-both-forms-covers-nothing-in-either-verifier
+  (testing "a key delegation that also carries :delegation/events"
+    (doseq [events [#{(str "sha512-" (apply str (repeat 128 "0")))} #{} nil]]
+      (testing (pr-str events)
+        (let [fx (f/fixture)
+              d (f/delegate! fx (:seb fx) :extra {:delegation/events events})
+              e (f/verdict! fx)
+              dest (bundle! fx)]
+          (plant-delegation! fx dest d)
+          (doseq [[verifier out] {"tik rederive" (rederive fx dest) "verify.sh" (verify-sh dest)}]
+            (testing verifier
+              (is (some #(str/includes? % (:event/id e)) (fails out)) out)
+              (is (not (str/includes? out "delegated by")) out)))))))
+  (testing "a key delegation that names :delegation/events only in a path or a string"
+    (let [fx (f/fixture)
+          _ (f/delegate! fx (:seb fx)
+                         :facts #{[:review :verdict] [:a :delegation/events :b]}
+                         :extra {:note "a \"quoted\" { :delegation/events #{"})
+          _ (f/verdict! fx)
+          dest (bundle! fx)]
+      (is (rederive-passes? (rederive fx dest)))
+      (is (empty? (fails (verify-sh dest)))))))
+
 (deftest a-delegation-names-only-exact-bytes-of-its-own-actor
   (testing "an event altered under its new name"
     (let [{:keys [named ticket] :as fx} (named-store! ssh-signed!)
@@ -242,13 +275,7 @@
       (ssh-signed! fx d)
       (store/append! (:s fx) e)
       (let [dest (bundle! fx)]
-        ;; the producer sends no delegation that names nothing here, so it is planted
-        (doseq [n (cons nil (store/sidecar-names (:s fx) (:registry fx)))
-                :let [dir (doto (io/file dest "identity") (.mkdirs))]]
-          (if n
-            (when (str/starts-with? n (:event/id d))
-              (io/copy (store/read-sidecar (:s fx) (:registry fx) n) (io/file dir n)))
-            (io/copy (f/bytes-of d) (io/file dir (str (:event/id d) ".edn")))))
+        (plant-delegation! fx dest d)
         (doseq [[verifier out] {"tik rederive" (rederive fx dest) "verify.sh" (verify-sh dest)}]
           (testing verifier
             (is (not (str/includes? out "named by")) out)

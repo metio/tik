@@ -856,6 +856,20 @@ delegation_trusted() { # $1 a delegation .edn, $2 its actor
   done
   return $dt_status
 }
+# Whether a delegation has the key form: its body holds no :delegation/events
+# key. One that does is a manifest whatever else it holds, so the key it
+# names covers nothing. Strings go first and nested collections after them,
+# which leaves the body's own keys and scalars to read.
+key_form() { # $1 a delegation .edn
+  dbody=$(sed -E -n -e 's/\"([^\"\\\\]|\\\\.)*\"//g' \\
+    -e 's/^[{]:event\\/actor  :event\\/at #inst  :event\\/body [{](.*)[}] :event\\/parents #[{][^}]*[}] :event\\/ticket #uuid  :event\\/type :attestation\\/add[}]$/\\1/p' \"$1\" \\
+    | sed -E -e ':a' -e 's/[[({][^][(){}]*[])}]//g' -e 'ta')
+  case \" $dbody \" in
+    *' :delegation/events '*) return 1 ;;
+    ' :claim :delegation '*) return 0 ;;
+  esac
+  return 1
+}
 # 0 when a delegation covers the event and everything verifies, 1 when none
 # does, 2 when one would if the signatures left unchecked verify
 delegated() { # $1 sidecar, $2 event .edn, $3 actor, $4 ssh or composite: the kind of $1
@@ -872,6 +886,7 @@ delegated() { # $1 sidecar, $2 event .edn, $3 actor, $4 ssh or composite: the ki
   for d in identity/*.edn; do
     [ -e \"$d\" ] || continue
     grep -q ':event/body {:claim :delegation ' \"$d\" || continue
+    key_form \"$d\" || continue
     [ \"$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$d\")\" = \"$3\" ] || continue
     delegation_trusted \"$d\" \"$3\"
     case $? in
