@@ -15,7 +15,7 @@
             [tik.admit :as admit]
             [tik.bundle :as bundle]
             [tik.canonical :as canonical]
-            [tik.cli-core :refer [admission-ctx blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket
+            [tik.cli-core :refer [admission-ctx anchor-pin blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket
                                   cache-flush! now pq-signing-key registry-events
                                   registry-tickets resolve-id
                                   role-register root root-dir-roots
@@ -35,7 +35,6 @@
             [tik.sign :as sign]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
-            [tik.store-registry :as store-registry]
             [tik.verify :as verify]
             [tik.witness-mark :as witness-mark])
   (:import (java.io File)))
@@ -195,7 +194,9 @@
     ;; Sidecars ride along or the import lands unsigned: a signature is a
     ;; separate file over the same bytes (ADR 0007)
     (let [batch (admit/read-batch root-dir)
-          result (admit/admit (assoc (admission-ctx opts) :store-only true :write? true) batch)
+          result (admit/admit (assoc (admission-ctx opts) :store-only true :write? true
+                                     :covered-classical? true)
+                              batch)
           admitted (admit/admitted-events batch result)
           stored (set (map :event/id admitted))
           imported (filter #(stored (:event/id (:event %))) new-events)
@@ -253,7 +254,7 @@
     ;; the gate derives the frontier of gated actors, which needs the
     ;; definitions the tickets pin
     (import-definitions! root-dir)
-    (let [result (admit/admit (assoc (admission-ctx opts) :write? true) batch)]
+    (let [result (admit/admit (assoc (admission-ctx opts) :write? true :covered-classical? true) batch)]
       (doseq [e (admit/admitted-events batch result)]
         (store/append! s e)
         (when (:verbose opts)
@@ -889,6 +890,42 @@ delegated() { # $1 sidecar, $2 event .edn, $3 actor, $4 ssh or composite: the ki
   done
   rm -rf \"$dt\"; return $dlg_status
 }
+listed() { # $1 an event id, $2 its actor, $3 a file of anchors: whether one lists the event as verified for that actor, and the key it recorded, in anchor_key
+  anchor_key=
+  [ -n \"$2\" ] || return 1
+  while read -r a; do
+    entry=$(grep -o \"\\\"$1\\\" {[^}]*}\" \"$a\" | head -n 1)
+    case $entry in
+      \"\\\"$1\\\" {:actor \\\"$2\\\" :key \\\"\"*\"\\\" :verdict :verified}\")
+        anchor_key=$(printf %s \"$entry\" | sed 's/.* :key \"\\([^\"]*\\)\".*/\\1/')
+        return 0 ;;
+    esac
+  done < \"$3\"
+  return 1
+}
+# Whether the anchor stands for a classical sidecar, which is then not read
+# (ADR 0055 point 8): the sidecar's name carries the first 16 hex digits of
+# the key digest the anchor recorded, and it is at most 4096 bytes long.
+# Whether its bytes embed that key is for tik verify and admission to say.
+anchored_sidecar() { # $1 sidecar, $2 event .edn, $3 actor, $4 a file of anchors
+  listed \"$(basename \"$2\" .edn)\" \"$3\" \"$4\" || return 1
+  case $anchor_key in SHA256:*) ;; *) return 1 ;; esac
+  kfpr=$(printf '%s=' \"${anchor_key#SHA256:}\" | base64 -d 2>/dev/null | od -An -tx1 | tr -d ' \\n' | cut -c1-16)
+  [ ${#kfpr} -eq 16 ] && [ \"${1##*.}\" = \"$kfpr\" ] && [ \"$(wc -c < \"$1\" | tr -d ' ')\" -le 4096 ]
+}
+# Whether a classical sidecar by a key the registry does not grant may
+# stand beside a composite signature that verifies, which alone credits
+# the event. One left unchecked keeps the bundle from passing by itself.
+superseded() { # $1 sidecar, $2 event .edn
+  [ \"$(wc -c < \"$1\" | tr -d ' ')\" -le 4096 ] || return 1
+  if grep -qxF \"$(basename \"$2\" .edn)\" \"$vdir/composite\"; then
+    echo \"ok    $(basename \"$1\") superseded by its composite signature\"
+  elif grep -qxF \"$(basename \"$2\" .edn)\" \"$vdir/composite.unchecked\"; then
+    echo \"note  $(basename \"$1\") stands only if the composite signature left unchecked verifies\"
+  else
+    return 1
+  fi
+}
 # An event names its own author in :event/actor; the signature must
 # verify AS THAT ACTOR, not merely as some registered principal —
 # else a registered actor forges another's authorship and the audit
@@ -900,6 +937,11 @@ check_event_sig() { # $1 sidecar, $2 event .edn
   if [ -z \"$actor\" ]; then
     echo \"FAIL  $2 has no :event/actor to bind its signature to\"; fail=1; return
   fi
+  if anchored_sidecar \"$1\" \"$2\" \"$actor\" \"$vdir/anchors_ok\"; then
+    echo \"ok    $(basename \"$1\") credited by the migration anchor as $actor (not read)\"; return
+  elif anchored_sidecar \"$1\" \"$2\" \"$actor\" \"$vdir/anchors_ok.unchecked\"; then
+    echo \"note  $(basename \"$1\") is not read: only the anchor left unchecked credits it\"; return
+  fi
   # find-principals only sharpens the diagnostic (registered? vs bad sig);
   # the verification DECISION binds to the claimed actor below, never to
   # whoever happened to sign — that is the whole point.
@@ -910,7 +952,7 @@ check_event_sig() { # $1 sidecar, $2 event .edn
          basename \"$2\" .edn >> \"$vdir/classical\" ;;
       2) unchecked 'event signature'
          basename \"$2\" .edn >> \"$vdir/classical.unchecked\" ;;
-      *) echo \"FAIL  $1 signed by a key the registry does not grant\"; fail=1 ;;
+      *) superseded \"$1\" \"$2\" || { echo \"FAIL  $1 signed by a key the registry does not grant\"; fail=1; } ;;
     esac
     return
   fi
@@ -923,14 +965,6 @@ check_event_sig() { # $1 sidecar, $2 event .edn
     echo \"FAIL  $1 does not verify as its event's actor ($actor)\"; fail=1
   fi
 }
-for sig in tickets/*/events/*.sig.*; do
-  [ -e \"$sig\" ] || continue
-  check_event_sig \"$sig\" \"${sig%%.sig.*}.edn\"
-done
-for sig in tickets/*/events/*.witness.*; do
-  [ -e \"$sig\" ] || continue
-  check_sig \"$sig\" \"${sig%%.witness.*}.edn\" tik-witness
-done
 for sig in processes/by-hash/*.sig.*; do
   [ -e \"$sig\" ] || continue
   check_sig \"$sig\" \"${sig%%.sig.*}.edn\" tik-process
@@ -1144,6 +1178,25 @@ if [ -n \"$expect_anchor\" ]; then
     echo \"FAIL  you pinned the anchor $expect_anchor, and no anchor in this bundle with that digest verifies\"; fail=1
   fi
 fi
+
+# L1 and L3, classical: an event's .sig. and a head's .witness. sidecars.
+# They come after the composite signatures and the anchor, which decide
+# what of them is still read.
+for sig in tickets/*/events/*.sig.*; do
+  [ -e \"$sig\" ] || continue
+  check_event_sig \"$sig\" \"${sig%%.sig.*}.edn\"
+done
+for sig in tickets/*/events/*.witness.*; do
+  [ -e \"$sig\" ] || continue
+  ev=\"${sig%%.witness.*}.edn\"
+  actor=$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$ev\")
+  if anchored_sidecar \"$sig\" \"$ev\" \"$actor\" \"$vdir/anchors_ok\" \\
+     || anchored_sidecar \"$sig\" \"$ev\" \"$actor\" \"$vdir/anchors_ok.unchecked\"; then
+    echo \"note  $(basename \"$sig\") is not read and witnesses nobody: the migration anchor credits its event\"
+    continue
+  fi
+  check_sig \"$sig\" \"$ev\" tik-witness
+done
 
 # L1, post-quantum half (ADR 0036): <id>.pqsig.<fpr> is the raw FIPS 204
 # ML-DSA-65 signature over the bytes tik-event-v1, a NUL, then the event,
@@ -1446,13 +1499,20 @@ if [ -f signatures.edn ]; then
       grep -qxF \"$1\" \"$vdir/$2.unchecked\" || return 0
       policy_open=yes; return 1
     }
+    lacks_classical() { # $1 an event id, $2 its actor: an anchor's entry counts as the signature
+      listed \"$1\" \"$2\" \"$vdir/anchors_ok\" && return 1
+      lacks \"$1\" classical || return 1
+      listed \"$1\" \"$2\" \"$vdir/anchors_ok.unchecked\" || return 0
+      policy_open=yes; return 1
+    }
     policy_failed=0
     for f in tickets/*/events/*.edn; do
       [ -e \"$f\" ] || continue
       id=$(basename \"$f\" .edn)
       at_ms=$(epoch_ms \"$(sed -n 's/.*:event\\/at #inst \"\\([^\"]*\\)\".*/\\1/p' \"$f\")\")
       if [ -n \"$at_ms\" ] && [ \"$at_ms\" -lt \"$from_ms\" ]; then before=yes; else before=no; fi
-      if lacks \"$id\" classical; then
+      actor=$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$f\")
+      if lacks_classical \"$id\" \"$actor\"; then
         echo \"FAIL  $id lacks a verifying ssh-ed25519 signature by its actor, which signatures.edn requires\"
         fail=1; policy_failed=1
       elif [ \"$before\" = no ] && [ \"$need_pq\" = yes ] && lacks \"$id\" pq; then
@@ -1476,16 +1536,6 @@ fi
 # for that actor. Every other event contributes nothing; that is a note
 # rather than a failure, since its bytes are still what they claim to be.
 # An event only an unchecked signature would cover is counted apart.
-listed() { # $1 an event id, $2 its actor, $3 a file of anchors: whether one lists the event as verified for that actor
-  [ -n \"$2\" ] || return 1
-  while read -r a; do
-    entry=$(grep -o \"\\\"$1\\\" {[^}]*}\" \"$a\" | head -n 1)
-    case $entry in
-      \"\\\"$1\\\" {:actor \\\"$2\\\" :key \\\"\"*\"\\\" :verdict :verified}\") return 0 ;;
-    esac
-  done < \"$3\"
-  return 1
-}
 covered=0; anchored=0; open=0; neither=0
 for f in tickets/*/events/*.edn; do
   [ -e \"$f\" ] || continue
@@ -1772,16 +1822,14 @@ echo 'bundle: PASS'
 
 (defn expected-anchor
   "The migration anchor digest this reader pins (ADR 0055 point 9):
-  --expect-anchor, else :anchor in the entry of the host's stores.edn that
-  names this store; nil when neither does. A pin that is not a full
-  SHA-256 is refused, never ignored."
+  --expect-anchor, else the pin every other reader of this store applies
+  (tik.cli-core/anchor-pin); nil when neither names one. A pin that is not
+  a full SHA-256 is refused, never ignored."
   [opts]
   (try
     (if-some [a (:expect-anchor opts)]
       (bundle/parse-expected-anchor a)
-      (some-> (store-registry/entry-for-root (store-registry/read-registry) (root))
-              :anchor
-              bundle/parse-expected-anchor))
+      (some-> (anchor-pin) bundle/parse-expected-anchor))
     (catch clojure.lang.ExceptionInfo e (die (ex-message e)))))
 
 (defn verify-anchors
@@ -1973,18 +2021,21 @@ echo 'bundle: PASS'
   [{:keys [opts]} id]
   (let [s (the-store)
         trust (delay (verify/trust (root) s (registry-events s)))
+        ;; the verdict cache is never read by an audit (ADR 0013)
+        cctx (credit/context s (root) {:pin (expected-anchor opts)
+                                       :registry-events #(registry-events s)
+                                       :cache? false})
         ladder (verify/ticket-ladder
                 {:root (root) :store s :db (db-path) :id id
                  :trust @trust
-                 ;; the verdict cache is never read by an audit (ADR 0013)
-                 :credit (credit/context s (root) {:pin (expected-anchor opts)
-                                                   :registry-events #(registry-events s)
-                                                   :cache? false})
+                 :credit cctx
                  :load-process load-pinned-process
                  :role-register role-register
                  :now now})
         items (into (vec ladder)
-                    (admit/ladder-items {:root (root) :store s :trust trust} id))
+                    (admit/ladder-items {:root (root) :store s :trust trust
+                                         :anchors (delay (credit/anchors cctx))}
+                                        id))
         failures (count (verify/failures items))]
     (doseq [item items] (println (verify/line item)))
     (if (zero? failures)

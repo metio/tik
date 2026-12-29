@@ -617,13 +617,22 @@
                 (str/join "\n  " (sort hits)))))))
 
 
+(def ^:dynamic *anchor-pin*
+  "The migration anchor digest a caller pins for a root no stores.edn
+  entry names, such as direct mode's private check store, or nil for no
+  pin; ::from-registry reads the entry of the bound root."
+  ::from-registry)
+
 (defn anchor-pin
-  "The migration anchor digest this reader pins (ADR 0055 point 9): :anchor
-  in the entry of the host's stores.edn that names this store, or nil. A
-  registry that does not read is refused rather than read as no pin."
+  "The migration anchor digest this reader pins (ADR 0055 point 9):
+  `*anchor-pin*` when a caller bound it, else :anchor in the entry of the
+  host's stores.edn that names this store, or nil. A registry that does
+  not read is refused rather than read as no pin."
   []
-  (try (some-> (registry/entry-for-root (registry/read-registry) (root)) :anchor)
-       (catch clojure.lang.ExceptionInfo e (die (ex-message e)))))
+  (if (not= ::from-registry *anchor-pin*)
+    *anchor-pin*
+    (try (some-> (registry/entry-for-root (registry/read-registry) (root)) :anchor)
+         (catch clojure.lang.ExceptionInfo e (die (ex-message e))))))
 
 (defn credit-context
   "What derivation in store `s` credits, as tik.credit/context."
@@ -754,6 +763,7 @@
   (let [s (the-store)]
     {:root (root) :store s
      :trust (delay (verify/trust (root) s (registry-events s)))
+     :anchors (delay (credit/anchors (credit-context s)))
      :actor (:as opts)
      :load-process load-pinned-process
      :role-register role-register

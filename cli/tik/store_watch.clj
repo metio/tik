@@ -9,6 +9,7 @@
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.cli-core :as core]
+            [tik.credit :as credit]
             [tik.store.protocol :as store]
             [tik.verify :as verify])
   (:import (java.io File)
@@ -54,6 +55,9 @@
   [s id]
   (verify/ticket-ladder {:root (core/root) :store s :db (core/db-path) :id id
                          :registry-events (core/registry-events s)
+                         :credit (credit/context s (core/root) {:pin (core/anchor-pin)
+                                                                :registry-events #(core/registry-events s)
+                                                                :cache? false})
                          :load-process core/load-pinned-process
                          :role-register core/role-register
                          :now core/now}))

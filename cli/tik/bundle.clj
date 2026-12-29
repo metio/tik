@@ -26,6 +26,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
+            [tik.credit :as credit]
             [tik.dag :as dag]
             [tik.delegation :as delegation]
             [tik.delegation-trust :as delegation-trust]
@@ -349,8 +350,14 @@
   "L1, SSHSIG: each `.sig.` sidecar verifies AS THE EVENT'S OWN
   `:event/actor`, never merely as some registered principal — otherwise a
   registered actor forges another's authorship and the audit still
-  passes. Which events end up covered is `coverage-checks`' to say."
-  [{:keys [events-dir actors] :as layout*} events]
+  passes. Which events end up covered is `coverage-checks`' to say.
+
+  Which sidecars are still read (ADR 0055 point 8) follows from :anchors,
+  the crediting anchors as `tik.credit/anchor-view` shapes them, and
+  :composite, the ids of the events a composite signature by their own
+  actor covers. A sidecar an anchor stands for is not verified, and one by
+  a key `actors` does not name passes beside such a composite signature."
+  [{:keys [events-dir actors] :as layout*} events {:keys [anchors composite]}]
   (cond
     (not (.isFile ^File actors))
     [(note "no actors registry travels with this bundle — authorship is unclaimed")]
@@ -362,15 +369,26 @@
                  :let [bytes (java.nio.file.Files/readAllBytes
                               (.toPath (io/file events-dir (str id ".edn"))))
                        sb (java.nio.file.Files/readAllBytes (.toPath sig))
-                       actor (:event/actor e)]]
+                       actor (:event/actor e)
+                       superseded (when (and (contains? composite id)
+                                             (credit/supersedable? (slurp actors) (.getName sig) sb))
+                                    (ok (str (.getName sig) " is superseded by the composite"
+                                             " signature of " actor)))]]
                         ;; an event names its own author, and the signature
                         ;; must verify AS THAT ACTOR — an event whose actor
                         ;; is missing or is not a name has nothing to bind
                         ;; a signature to, which is a failure and not an
                         ;; error to raise on
-             (if-not (string? actor)
+             (cond
+               (not (string? actor))
                (bad (str (.getName sig) " covers an event with no"
                          " :event/actor to bind it to"))
+
+               (credit/classical-cover anchors e (.getName sig) sb)
+               (ok (str (.getName sig) " is credited by the migration anchor as " actor
+                        " (not read)"))
+
+               :else
                           ;; nil is "could not judge" — an unsupported key type
                           ;; with no ssh-keygen to fall back to — and being
                           ;; unable to check is a note, never a failure
@@ -380,8 +398,9 @@
                  false (if-let [d (delegation-trust/credit @delegations e bytes sb)]
                          (ok (str (.getName sig) " verifies as " actor
                                   " (delegated by " (subs (str (:event d)) 0 (min 19 (count (str (:event d))))) "…)"))
-                         (bad (str (.getName sig) " does not verify as"
-                                   " its event's actor (" actor ")")))
+                         (or superseded
+                             (bad (str (.getName sig) " does not verify as"
+                                       " its event's actor (" actor ")"))))
                  (note (str (.getName sig) " is a key type this"
                             " build cannot check, and no ssh-keygen"
                             " is here to ask")))))))))
@@ -434,18 +453,20 @@
   (java.nio.file.Files/readAllBytes (.toPath (io/file events-dir (str id ".edn")))))
 
 (defn- classical-verified?
-  "Whether some `.sig.` sidecar of `e` verifies as its own actor, directly
+  "Whether one of the crediting `anchors` lists `e` verified for its own
+  actor, or some `.sig.` sidecar of `e` verifies as that actor, directly
   or through a delegation that covers it."
-  [{:keys [events-dir actors]} delegations e]
+  [{:keys [events-dir actors]} delegations anchors e]
   (let [bytes (event-bytes events-dir (:event/id e))]
     (boolean
      (and (string? (:event/actor e)) (.isFile ^File actors)
-          (some (fn [^File sig]
-                  (let [sb (java.nio.file.Files/readAllBytes (.toPath sig))]
-                    (or (true? (try (sign/verify-bytes actors bytes sb (:event/actor e))
-                                    (catch Exception _ false)))
-                        (some? (delegation-trust/credit @delegations e bytes sb)))))
-                (sidecar-files events-dir (:event/id e) "sig"))))))
+          (or (credit/classical-anchor anchors e)
+              (some (fn [^File sig]
+                      (let [sb (java.nio.file.Files/readAllBytes (.toPath sig))]
+                        (or (true? (try (sign/verify-bytes actors bytes sb (:event/actor e))
+                                        (catch Exception _ false)))
+                            (some? (delegation-trust/credit @delegations e bytes sb)))))
+                    (sidecar-files events-dir (:event/id e) "sig")))))))
 
 (defn- pq-verified?
   "Whether some post-quantum sidecar of `e` verifies as its own actor under `registry`."
@@ -647,8 +668,10 @@
 (defn policy-checks
   "What signatures.edn asks of these events (ADR 0036 points 4 and 7):
   every signature it requires, by the event's own actor, and an ML-DSA-65
-  witness anchoring each event claimed before it took effect."
-  [{:keys [signature-policy events-dir] :as layout*} events]
+  witness anchoring each event claimed before it took effect. An event
+  one of the `crediting` anchors (`tik.credit/anchor-view`) lists
+  verified for its own actor is classically signed."
+  [{:keys [signature-policy events-dir] :as layout*} events crediting]
   (if-not (.isFile ^File signature-policy)
     []
     (let [policy (sigpolicy/parse (slurp signature-policy))
@@ -657,7 +680,7 @@
           verified (into {} (for [e events]
                               [(:event/id e)
                                (cond-> #{}
-                                 (classical-verified? layout* delegations e) (conj :ssh-ed25519)
+                                 (classical-verified? layout* delegations crediting e) (conj :ssh-ed25519)
                                  (and registry (pq-verified? layout* registry e)) (conj :ml-dsa-65))]))
           anchors (for [e events
                         ^File f (sidecar-files events-dir (:event/id e) "pqwitness")
@@ -678,9 +701,12 @@
   timestamps the whole ancestry that head commits to. A composite mark
   (`.cwitness.`, ADR 0055 point 9) counts under a dedicated witness key
   the bundle's `actors` registers; an SSHSIG countersignature
-  (`.witness.`) under a principal it registers for tik-witness."
-  [{:keys [events-dir ^File actors]} events]
+  (`.witness.`) under a principal it registers for tik-witness, unless
+  one of the crediting `anchors` (`tik.credit/anchor-view`) stands for it,
+  which leaves it unread and witnessing nobody."
+  [{:keys [events-dir ^File actors]} events anchors]
   (let [heads (dag/heads events)
+        by-id (into {} (map (juxt :event/id identity)) events)
         ticket (some :event/ticket events)
         registry (if (.isFile actors) (event-signature/registry (slurp actors)) {})
         marks (for [h heads, ^File sc (sidecar-files events-dir h witness-mark/kind)]
@@ -705,12 +731,17 @@
              :let [ev (io/file events-dir (str h ".edn"))
                    bytes (java.nio.file.Files/readAllBytes (.toPath ev))
                    sb (java.nio.file.Files/readAllBytes (.toPath sc))
-                   who (first (sign/find-principals-bytes
-                               actors bytes sb sign/namespace-witness))]]
-         (if (and who (sign/verify-bytes actors bytes sb who
-                                         sign/namespace-witness))
-           (ok (str (subs h 0 15) "… witnessed by " who
+                   who (delay (first (sign/find-principals-bytes
+                                      actors bytes sb sign/namespace-witness)))]]
+         (cond
+           (credit/classical-cover anchors (by-id h) (.getName sc) sb)
+           (note (str (subs h 0 15) "… carries a classical countersignature that is not read"
+                      " and witnesses nobody: the migration anchor credits the event"))
+           (and @who (sign/verify-bytes actors bytes sb @who
+                                        sign/namespace-witness))
+           (ok (str (subs h 0 15) "… witnessed by " @who
                     " (whole ancestry)"))
+           :else
            (bad (str (subs h 0 15) "… carries a countersignature that"
                      " does not verify"))))))))
 
@@ -909,18 +940,23 @@
   ([layout* events] (checks layout* events {}))
   ([layout* events {:keys [anchor]}]
    (let [verdicts (composite-verdicts layout* events)
-         report (anchor-report layout*)]
+         report (anchor-report layout*)
+         crediting (crediting-anchors report anchor)
+         anchors (mapv #(credit/anchor-view (:digest %) (:body %)) crediting)
+         composite (into #{} (comp (filter #(#{:verified :delegated} (:verdict %)))
+                                   (map (comp :event/id :event)))
+                         verdicts)]
      (vec (concat (integrity-checks layout*)
                   (dag-checks events)
                   (composite-checks verdicts)
                   (anchor-checks report anchor)
-                  (authorship-checks layout* events)
+                  (authorship-checks layout* events {:anchors anchors :composite composite})
                   (pq-checks layout* events)
-                  (policy-checks layout* events)
+                  (policy-checks layout* events anchors)
                   (binding-checks layout*)
-                  (witness-checks layout* events)
+                  (witness-checks layout* events anchors)
                   (pq-witness-checks layout* events)
-                  (coverage-checks events verdicts (crediting-anchors report anchor)))))))
+                  (coverage-checks events verdicts crediting))))))
 
 ;; --------------------------------------------------- what a consumer expects
 

@@ -104,8 +104,9 @@
   "The part of the ladder that is the same for every ticket of a store:
   the identity-registry events, the signer view rung 1 and rung 2 grant,
   the composite keys `actors` registers, the composite keys a verified
-  binding grants at each instant, and every delegation on the
-  registry with its verdict. A caller that verifies many tickets builds it
+  binding grants at each instant, every delegation on the registry with
+  its verdict, and as :known-keys a delay of the text of `actors` and of
+  every key a verified binding names, whatever its window. A caller that verifies many tickets builds it
   once and passes it to `ticket-ladder` as :trust; it is a function of
   `actors`, `oidc.edn`, `jwks/` and the registry tickets' events and
   sidecars, and of nothing else, so it stays valid for as long as those
@@ -115,7 +116,11 @@
    :signers-at (identity-trust/signer-view root registry-events)
    :composite (composite-registry root)
    :composite-bound-at (identity-trust/composite-view root registry-events)
-   :delegations (delegation-trust/assess root s registry-events)})
+   :delegations (delegation-trust/assess root s registry-events)
+   :known-keys (delay (let [f (io/file root "actors")]
+                        (str/join "\n" (cons (if (.isFile f) (slurp f) "")
+                                             (map :public-key (identity-trust/verified-bindings
+                                                               root registry-events))))))})
 
 (defn signature-verdict
   "How one classical sidecar `sig` over event `e`, whose stored bytes are
@@ -315,12 +320,14 @@
   "The checks of event `e`'s composite signature sidecars `names`
   (ADR 0055): each verifies as `e`'s own actor through the composite keys
   of `actors`, or through a trusted delegation that covers `e` and names
-  a composite key."
+  a composite key. Returns whether one of them did."
   [{:keys [store id]} trust e names check]
-  (let [ev-bytes (store/event-bytes store id (:event/id e))]
+  (let [ev-bytes (store/event-bytes store id (:event/id e))
+        verified? (volatile! false)]
     (doseq [name names]
       (let [sig (store/read-sidecar store id name)
             {:keys [verdict reason delegation]} (composite-verdict trust e ev-bytes name sig)]
+        (when (not= :failed verdict) (vreset! verified? true))
         (check (not= :failed verdict) :signature (:event/id e)
                (str (shash (:event/id e)) "… signed by " (:event/actor e)
                     (case verdict
@@ -333,16 +340,55 @@
                 :scheme :composite
                 :verdict verdict
                 :reason reason
-                :delegation (:event delegation)})))))
+                :delegation (:event delegation)})))
+    @verified?))
+
+(defn- crediting-anchors
+  "The migration anchors that credit under the credit context of `ctx`,
+  none without one. An anchor lists every event of the store it migrated,
+  so a caller asks only when a verdict needs it."
+  [ctx]
+  (when-let [c (:credit ctx)] (credit/anchors c)))
+
+(defn- classical-item
+  "The check of one classical `.sig.` sidecar `name` of event `e`, as
+  [ok? text extra]. A sidecar a crediting anchor stands for is not
+  verified (ADR 0055 point 8); any other is judged by `trust`, and one by
+  a key the store names nowhere (:known-keys) still passes when
+  `composite?` says a composite signature by the event's own actor
+  verifies, since derivation credits that signature alone."
+  [{:keys [store id] :as ctx} trust e name composite?]
+  (let [sig (store/read-sidecar store id name)
+        actor (:event/actor e)
+        prefix (str (shash (:event/id e)) "… ")
+        item (fn [ok? verdict text & [extra]]
+               [ok? (str prefix text) (merge {:actor actor :sidecar name :verdict verdict} extra)])]
+    (if-let [{:keys [digest]} (credit/classical-cover (crediting-anchors ctx) e name sig)]
+      (item true :anchored
+            (str "signed by " actor " (classical, credited by the migration anchor "
+                 (subs digest 0 16) "…, not read)")
+            {:anchor digest})
+      (let [{:keys [verdict delegation]}
+            (signature-verdict trust e (store/event-bytes store id (:event/id e)) sig)
+            counts? (contains? #{:verified :delegated} verdict)]
+        (if (and (not counts?) composite?
+                 (credit/supersedable? (force (:known-keys trust)) name sig))
+          (item true :superseded
+                (str "classical signature not judged: its composite signature by " actor " verifies"))
+          (item counts? verdict
+                (str "signed by " actor
+                     (when delegation
+                       (str " (delegated by " (shash (:event delegation)) "…)")))
+                {:delegation (:event delegation)}))))))
 
 (defn- l1-signatures
   "Rung 1 (the curated actors registry) plus rung 2: keys a verified
   identity binding grants, each only for events claimed inside the window
   of the token that bound it. A composite `.csig.` sidecar (ADR 0055)
   verifies through the composite keys of `actors` or a delegation; an
-  SSHSIG `.sig.` sidecar through the signer view. Returns the ids of the
-  events an SSHSIG signature by their own actor verified, for the
-  signature policy of ADR 0036."
+  SSHSIG `.sig.` sidecar as `classical-item` judges it. Returns the ids
+  of the events an SSHSIG signature by their own actor verified, or that
+  a crediting anchor lists so, for the signature policy of ADR 0036."
   [{:keys [root store id registry-events] :as ctx} evs item! check]
   (let [classical-ok (atom #{})
         ;; ADR 0037: a key outside the registry still counts for a
@@ -364,25 +410,13 @@
                       cnames (event-signature/sidecar-names all-names (:event/id e))]]
           (when (and (empty? names) (empty? cnames))
             (swap! unsigned inc))
-          (when (seq cnames)
-            (composite-items ctx trust* e cnames check))
-          (when (seq names)
-            (let [ev-bytes (store/event-bytes store id (:event/id e))]
-              (doseq [name names
-                      :let [sig (store/read-sidecar store id name)
-                            {:keys [verdict delegation]} (signature-verdict trust* e ev-bytes sig)
-                            counts? (contains? #{:verified :delegated} verdict)]]
-                (when counts?
-                  (swap! classical-ok conj (:event/id e)))
-                (check counts? :signature (:event/id e)
-                       (str (shash (:event/id e)) "… signed by "
-                            (:event/actor e)
-                            (when delegation
-                              (str " (delegated by " (shash (:event delegation)) "…)")))
-                       {:actor (:event/actor e)
-                        :sidecar name
-                        :verdict verdict
-                        :delegation (:event delegation)})))))
+          (let [composite? (when (seq cnames)
+                             (composite-items ctx trust* e cnames check))]
+            (doseq [name names
+                    :let [[ok? text extra] (classical-item ctx trust* e name composite?)]]
+              (when (#{:verified :delegated :anchored} (:verdict extra))
+                (swap! classical-ok conj (:event/id e)))
+              (check ok? :signature (:event/id e) text extra))))
         (when (pos? @unsigned)
           (item! {:kind :note :level :l1 :note :unsigned :count @unsigned
                   :text (str @unsigned " event(s) unsigned"
@@ -393,7 +427,7 @@
   "ADR 0036: every post-quantum sidecar present is checked against
   pq-signers, a countersignature seals its ancestry, and the store policy
   says which events must carry which signatures."
-  [{:keys [root store id]} evs classical-ok item! check]
+  [{:keys [root store id] :as ctx} evs classical-ok item! check]
   (let [pq-ok (atom #{})
         pq-file (io/file root "pq-signers")
         pq-sidecars (for [e (red/ordered evs)
@@ -448,7 +482,9 @@
       (let [verified (into {} (for [e evs
                                     :let [i (:event/id e)]]
                                 [i (cond-> #{}
-                                     (classical-ok i) (conj :ssh-ed25519)
+                                     (or (classical-ok i)
+                                         (credit/classical-anchor (crediting-anchors ctx) e))
+                                     (conj :ssh-ed25519)
                                      (@pq-ok i) (conj :ml-dsa-65))]))
             rows (sigpolicy/judge policy evs {:verified verified :anchors @anchors})
             failed (remove :ok? rows)]
@@ -457,8 +493,9 @@
           (check true :policy nil (str "every event meets signatures.edn ("
                                        (count evs) " checked)")))))))
 
-(defn- l3-witnesses [{:keys [root store id]} evs item! check]
+(defn- l3-witnesses [{:keys [root store id] :as ctx} evs item! check]
   (let [signers (io/file root "actors")
+        by-id (into {} (map (juxt :event/id identity)) evs)
         registry (or (composite-registry root) {})
         heads (dag/heads evs)
         marks (for [head heads
@@ -486,19 +523,26 @@
     ;; SSHSIG countersignatures stay readable until every store has
     ;; migrated (ADR 0055 point 8)
     (doseq [[head name] witnessed
-            :let [ev-bytes (store/event-bytes store id head)
-                  sig (store/read-sidecar store id name)
-                  who (and (.exists signers) ev-bytes sig
-                           (first (sign/find-principals-bytes
-                                   signers ev-bytes sig
-                                   sign/namespace-witness)))]]
-      (check (boolean (and who (sign/verify-bytes signers ev-bytes sig who
-                                                  sign/namespace-witness)))
-             :witness head
-             (str (shash head) "… witnessed by "
-                  (or who "<unregistered key>")
-                  " (whole ancestry)")
-             {:sidecar name :witness who}))))
+            :let [sig (store/read-sidecar store id name)
+                  cover (credit/classical-cover (crediting-anchors ctx) (by-id head) name sig)]]
+      (if cover
+        (item! {:kind :note :level :l3 :note :witness-not-read :event head :sidecar name
+                :anchor (:digest cover)
+                :text (str (shash head) "… carries a classical countersignature that is not read"
+                           " and witnesses nobody: the migration anchor "
+                           (subs (:digest cover) 0 16) "… credits the event")})
+        (let [ev-bytes (store/event-bytes store id head)
+              who (and (.exists signers) ev-bytes sig
+                       (first (sign/find-principals-bytes
+                               signers ev-bytes sig
+                               sign/namespace-witness)))]
+          (check (boolean (and who (sign/verify-bytes signers ev-bytes sig who
+                                                      sign/namespace-witness)))
+                 :witness head
+                 (str (shash head) "… witnessed by "
+                      (or who "<unregistered key>")
+                      " (whole ancestry)")
+                 {:sidecar name :witness who}))))))
 
 (defn- credit-items
   "What derivation credits of the ticket's events `evs` under the credit
@@ -563,7 +607,8 @@
     :credit          the credit context (tik.credit/context, built with
                      :cache? false so no verdict cache is read), or nil;
                      with it, L1 names every event derivation does not
-                     credit and L2 derives over the credited events alone"
+                     credit, L2 derives over the credited events alone, and
+                     a classical signature its anchors credit is not read"
   [{:keys [root store db id now] :as ctx}]
   (let [items (transient [])
         item! (fn [m] (conj! items m))

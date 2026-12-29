@@ -136,7 +136,8 @@
     (when (str/blank? key)
       (fail! 1 "store " (:name e) " signs every request with its actor's key: :key in the registry, --key or TIK_KEY"))
     (let [url (str/replace (:url e) #"/+$" "")]
-      {:url url :origin url :actor actor :key conn :signing-key key :transport transport})))
+      {:url url :origin url :actor actor :key conn :signing-key key :transport transport
+       :anchor (:anchor e)})))
 
 (defn- unavailable!
   [c why]
@@ -614,7 +615,7 @@
                    :sidecars (vec (for [{:strs [ticket sidecars]} tickets
                                         {:strs [name bytes]} sidecars]
                                     {:ticket (parse-uuid ticket) :name name :bytes bytes}))}
-            result (admit/admit (assoc (core/admission-ctx {}) :store-only true) batch)]
+            result (admit/admit (assoc (core/admission-ctx {}) :store-only true :covered-classical? true) batch)]
         (doseq [e (admit/admitted-events batch result)] (store/append! s e))
         (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars batch result)]
           (store/put-sidecar! s ticket name bytes))
@@ -625,7 +626,9 @@
   tickets `ts` as the server serves them, checked; the directory is
   removed when `f` returns or ends the command. `f` gets the refusals of
   the check and the heads the server's receipt names for the first of
-  `ts`. A command `f` ends with exit 0 counts as a return."
+  `ts`. A command `f` ends with exit 0 counts as a return. The check and
+  `f` pin the migration anchor the acting entry pins, which the private
+  root itself names nowhere."
   [c ts f]
   (let [d (private-dir)
         served (fetched c ts)
@@ -633,12 +636,13 @@
                   (set (get-in (derived c (str "status/" t)) [:receipts 0 "heads"])))
         code (volatile! nil)]
     (try
-      (let [refusals (checked-store! d served)]
-        (binding [core/*root* (str d)
-                  core/*exit-fn* (fn [n] (vreset! code n) (throw (ex-info "exit" {::exit n})))]
-          (try (f refusals receipt)
-               (catch clojure.lang.ExceptionInfo e
-                 (when-not (contains? (ex-data e) ::exit) (throw e))))))
+      (binding [core/*anchor-pin* (:anchor c)]
+        (let [refusals (checked-store! d served)]
+          (binding [core/*root* (str d)
+                    core/*exit-fn* (fn [n] (vreset! code n) (throw (ex-info "exit" {::exit n})))]
+            (try (f refusals receipt)
+                 (catch clojure.lang.ExceptionInfo e
+                   (when-not (contains? (ex-data e) ::exit) (throw e)))))))
       (finally (bfs/delete-tree! d)))
     (when (and @code (not (zero? (long @code)))) (core/exit! @code))))
 
