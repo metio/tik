@@ -8,7 +8,9 @@
   settled tickets), gc (drop unpinned archived definitions), init (mark a
   directory a store), and store migrate (convert the backend in place).
   Porcelain over tik.cli-core."
-  (:require [briko.process :as proc]
+  (:require [briko.fs :as bfs]
+            [briko.paths :as paths]
+            [briko.process :as proc]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.context :as context]
@@ -21,6 +23,7 @@
                                   root store-holder the-store ticket-ctx]]
             [tik.dag :as dag]
             [tik.event :as event]
+            [tik.lint :as lint]
             [tik.next :as next-lens]
             [tik.sync-wire :as wire]
             [tik.process :as process]
@@ -102,10 +105,11 @@
            {:subject r :repo r}))))
 
 (defn- below-holder
-  "The canonical directory `c` as {:repo rel}, rel its path relative to
-  the holder, or {:error msg} when it is not strictly below the holder or
-  does not exist. A probe runs in the directory a ticket names, so this
-  is the one check between a fact and a working directory."
+  "The canonical file `c` as {:repo rel}, rel its path relative to the
+  holder, or {:error msg} when it is not strictly below the holder. A
+  probe runs in the directory a ticket names, so this is the one check
+  between a fact and a working directory; whether the directory exists is
+  `missing-directory`'s question."
   [^File holder ^File c shown]
   (let [h (str (.getCanonicalFile holder) File/separator)]
     (cond
@@ -113,14 +117,18 @@
       {:error (str shown " is outside " holder)}
       (= (str c File/separator) h)
       {:error (str shown " is the store holder itself, not a directory below it")}
-      (not (.isDirectory c))
-      {:error (str "no such directory: " c)}
       :else {:repo (subs (str c) (count h))})))
+
+(defn- missing-directory
+  "Why no program can run in the directory `d` on this host, or nil."
+  [^File d]
+  (when-not (.isDirectory d) (str "no such directory: " d)))
 
 (defn repo-under-holder
   "Where a ticket's [:repo] value `repo` points: {:dir File} for a
-  relative path that resolves strictly below the holder, else {:error
-  msg}. An absolute path or one that climbs out is refused."
+  relative path that resolves strictly below the holder, whether or not
+  the directory exists, else {:error msg}. An absolute path or one that
+  climbs out is refused."
   [^File holder repo]
   (let [f (io/file (str repo))]
     (if (.isAbsolute f)
@@ -137,8 +145,11 @@
   [^File holder dir]
   (if (nil? dir)
     {}
-    (let [f (io/file dir)]
-      (below-holder holder (.getCanonicalFile (if (.isAbsolute f) f (io/file holder dir))) dir))))
+    (let [f (io/file dir)
+          c (.getCanonicalFile (if (.isAbsolute f) f (io/file holder dir)))
+          r (below-holder holder c dir)
+          missing (when (:repo r) (missing-directory c))]
+      (if missing {:error missing} r))))
 
 (def script-timeout-ms
   "How long a probe, a scope script or a population command may run
@@ -750,6 +761,25 @@
       ;; absolute path
       (if (.exists f) ["sh" (.getPath (.getAbsoluteFile f))] ["sh" "-c" probe]))))
 
+(def ^:dynamic *acting-entry*
+  "The registry entry a command in direct mode acts through, {:name :actor
+  :key}, or nil. Its store is on a server, and the bound root is a private
+  copy of the fetched tickets that no probe may take for a store."
+  nil)
+
+(defn- store-variables
+  "The variables that tell a probe its store, {:set {name value} :unset
+  #{name}}. In direct mode they name the acting entry together with its
+  actor and key, because an inherited TIK_ACTOR or TIK_KEY can belong to
+  another actor, whom the server would answer or refuse instead."
+  []
+  (if-let [{:keys [name actor key]} *acting-entry*]
+    {:set {"TIK_STORE" (str name)
+           "TIK_ACTOR" (str actor)
+           "TIK_KEY" (.getAbsolutePath (io/file (str key)))}
+     :unset #{"TIK_ROOT"}}
+    (cli-core/store-variables-of-probe)))
+
 (defn current-definition
   "The process definition named by the ticket `state`, as it stands in
   processes/ now (the definition a probe is looked up in, not the one the
@@ -757,6 +787,160 @@
   [state]
   (let [f (process-file (process-name state))]
     (when (.exists f) (read-edn-file f))))
+
+(defn- scratch-parent!
+  "The directory below tik's state home that holds the scratch
+  directories, made private to this account; throws an ex-info when that
+  is not possible."
+  []
+  (bfs/ensure-private-directory! (str (io/file (paths/state-home) "tik" "probe"))
+                                 {:existing :narrow}))
+
+(defn- no-scratch
+  "The reason a ticket is blocked by `e`, what creating its scratch
+  directory threw."
+  [e]
+  (str "no scratch directory: " (ex-message e)))
+
+(defn- missing-scratch
+  "Why no scratch directory can be created and removed on this host, or
+  nil."
+  []
+  (try (bfs/with-private-temp-dir {:dir (scratch-parent!) :prefix "check-"} (constantly nil))
+       (catch clojure.lang.ExceptionInfo e (no-scratch e))))
+
+(defn- in-scratch
+  "Call `f` with the path of a new directory rwx------ named after ticket
+  `id`, which is removed with everything in it when f returns or throws, or
+  when the JVM exits first. {:result r}, with :left-behind, the path, when
+  the removal failed after f returned; or {:problem why} when no directory
+  could be created and f was not called."
+  [id f]
+  (let [dir (volatile! nil)
+        result (volatile! nil)]
+    (try
+      (bfs/with-private-temp-dir {:dir (scratch-parent!) :prefix (str (sid id) "-")}
+        (fn [d]
+          (vreset! dir d)
+          (vreset! result (f d))))
+      {:result @result}
+      (catch clojure.lang.ExceptionInfo e
+        (cond
+          (nil? @dir) {:problem (no-scratch e)}
+          @result {:result @result :left-behind @dir}
+          :else (throw e))))))
+
+(def ^:private needs-in-order
+  "What a probe can need of this host or its configuration, in the order
+  an unmet need is reported in."
+  [:definition :script :checkout :scratch])
+
+(defn probe-plan
+  "What running the probe of the ticket context `ctx` takes, decided
+  without running it and without writing to the store:
+
+    {:nothing reason}  there is nothing to probe: neither a [:repo] fact
+                       nor a declared subject, or no probe
+    {:refused reason}  the ticket's [:repo] value names no directory below
+                       `holder`, which is the ticket's own fault
+    {:needs {need problem} :argv :cwd :label :repo-name :subject}
+                       otherwise; a problem of nil says this host meets
+                       the need
+
+  A need is this host's or its configuration's to meet. A plan holds only
+  the needs its ticket has:
+
+    :definition  the definition's :probe-cwd is one tik knows
+    :script      the server serves the script a definition names in direct
+                 mode
+    :checkout    the ticket's repository directory exists
+    :scratch     a scratch directory can be created and removed
+
+  :cwd is the repository directory, the holder for a ticket whose subject
+  has no repository, which needs no checkout, or :scratch when the
+  definition as it stands in processes/ now says :probe-cwd :scratch. That
+  key describes the script beside it, so it is read where the script is
+  named and not from the definition the ticket pins, and a --command
+  ignores it."
+  [^File holder {:keys [state]} opts]
+  (let [repo (red/fact-value state [:repo])
+        repo-name (when repo (safe-name repo))
+        definition (current-definition state)
+        command (:command opts)
+        probe (or command (:probe definition))
+        placed? (and (nil? command) (map? definition) (contains? definition :probe-cwd))
+        place (if placed? (:probe-cwd definition) :repo)
+        known? (contains? lint/probe-cwds place)
+        ;; only a :subject the definition declares lets a ticket
+        ;; without a repository be probed
+        spath (when (some? (:subject definition))
+                (:path (subject-path definition true)))
+        subject (when (and spath (not= spath [:repo]))
+                  (some-> (red/fact-value state spath) safe-name))]
+    (cond
+      (and (nil? repo) (nil? subject))
+      {:nothing (str "no [:repo] fact"
+                     (when spath (str " and no " (pr-str spath) " subject"))
+                     " — a probe runs for a ticket's repository or declared subject")}
+      (nil? probe)
+      {:nothing (str "process " (process-name state)
+                     " declares no :probe — pass --command to run one")}
+      :else
+      (let [{:keys [dir error]} (when repo-name (repo-under-holder holder repo-name))]
+        (if error
+          {:refused error}
+          (let [argv (probe-argv probe (some? command))]
+            {:needs (cond-> {}
+                      placed? (assoc :definition
+                                     (when-not known?
+                                       (str "process " (process-name state) " says :probe-cwd "
+                                            (pr-str place) ", which is none of "
+                                            (str/join ", " (sort (map pr-str lint/probe-cwds))))))
+                      (and *served-probes* (nil? command)) (assoc :script (:blocked argv))
+                      (and dir (= :repo place)) (assoc :checkout (missing-directory dir))
+                      (= :scratch place) (assoc :scratch (missing-scratch)))
+             :argv argv
+             :cwd (if (= :scratch place) :scratch (or dir holder))
+             :label (or repo-name subject)
+             :repo-name repo-name
+             :subject subject}))))))
+
+(defn- unmet
+  "The first need of the probe plan `plan` this host does not meet, as
+  [need problem], or nil."
+  [plan]
+  (some (fn [need] (when-let [problem (get-in plan [:needs need])] [need problem]))
+        needs-in-order))
+
+(def ^:private stranded-lines
+  "What a sweep says about a need that no open ticket has met."
+  {:definition "the definition of none of the %d open ticket(s) whose process sets :probe-cwd holds a value tik knows"
+   :scratch "this host can create a scratch directory for none of the %d open ticket(s) whose probe runs in one"
+   :script "the server serves the probe script of none of the %d open ticket(s) that name one"
+   :checkout "this host holds the repository directory of none of the %d open ticket(s) whose probe runs in one"})
+
+(defn stranded
+  "One message for each of `needs`, the needs that blocked a ticket of a
+  sweep, that this host meets for no ticket of `ctxs` unsettled at `t`
+  that has it. A need is judged against its own tickets only: a missing
+  clone never blocks a ticket that runs in the holder, so such a ticket
+  says nothing about the clones. Runs no probe, and stops at the first
+  ticket whose need is met. A ticket whose definition cannot be read is
+  left out, because what it needs is unknown."
+  [holder ctxs opts t needs]
+  (vec (for [need needs-in-order
+             :when (contains? needs need)
+             :let [unmet-by (reduce (fn [n {:keys [events process roles] :as ctx}]
+                                      (let [plan (when-not (next-lens/settled? process events t roles)
+                                                   (try (probe-plan holder ctx opts)
+                                                        (catch clojure.lang.ExceptionInfo _ nil)))]
+                                        (cond
+                                          (not (contains? (:needs plan) need)) n
+                                          (get-in plan [:needs need]) (inc (long n))
+                                          :else (reduced nil))))
+                                    0 ctxs)]
+             :when (and unmet-by (pos? (long unmet-by)))]
+         (format (stranded-lines need) unmet-by))))
 
 (defn probe-ticket!
   "Run the probe of one ticket, `ctx` as all-ticket-ctx gives it, and
@@ -768,67 +952,66 @@
   comes from (:command opts) or the :probe of the ticket's process
   definition; it runs through the briko.process Runner `runner` (the
   local one when nil) with cwd in the ticket's repository below
-  `holder`, or `holder` itself for a ticket whose subject has no
-  repository. Never prints and never exits, so a sweep, `tik probe` and
+  `holder`, in `holder` itself for a ticket whose subject has no
+  repository, or in a scratch directory with TMPDIR set to it when the
+  definition says :probe-cwd :scratch (`in-scratch`). Its environment
+  names the store (`store-variables`) and lacks tik.context/bridge-secret-variables and the names in :withhold of
+  the last argument, so a probe never sees the token of the bridge that
+  started it. That hides variables and is no sandbox: the probe runs as
+  this account. Never prints and never exits, so a sweep, `tik probe` and
   `bridge github` share it. Returns a map with :id, :label, :collisions
   (fact names exported for neither path, see `fact-env`) and :outcome:
 
-    :blocked  the ticket cannot be probed at all; :reason says why
-    :failed   the probe ran and answered nothing usable; :problem
-    :ran      the probe ran; :facts [[key value] ...] it asserted because
-              they changed, :reclaimed those it took back for the role,
-              :appended, the ids of the events that hold either, and
-              :gained, the stages the ticket reached through them"
-  [s ^File holder {:keys [id events state process roles]} opts runner & [{role :reclaim}]]
-  (let [repo (red/fact-value state [:repo])
-        repo-name (when repo (safe-name repo))
-        {^File dir :dir dir-error :error} (when repo-name
-                                            (repo-under-holder holder repo-name))
-        definition (current-definition state)
-        probe (or (:command opts) (:probe definition))
-        argv (when probe (probe-argv probe (some? (:command opts))))
-        ;; only a :subject the definition declares lets a ticket
-        ;; without a repository be probed
-        spath (when (some? (:subject definition))
-                (:path (subject-path definition true)))
-        subject (when (and spath (not= spath [:repo]))
-                  (some-> (red/fact-value state spath) safe-name))
-        label (or repo-name subject)
-        ;; why this ticket cannot be probed AT ALL, or nil when it can.
-        ;; Distinct from "probed and nothing changed": conflating the two
-        ;; reports an unperformed measurement as a clean one.
-        blocked (cond
-                  (and (nil? repo) (nil? subject))
-                  (str "no [:repo] fact"
-                       (when spath (str " and no " (pr-str spath) " subject"))
-                       " — a probe runs for a ticket's repository or declared subject")
-                  (nil? probe)
-                  (str "process " (process-name state)
-                       " declares no :probe — pass --command to run one")
-                  dir-error dir-error
-                  (map? argv) (:blocked argv)
-                  :else nil)
+    :unprobeable  there is nothing to probe; :reason says why
+    :blocked      the probe did not run; :reason says why, and :need names
+                  the unmet need of `probe-plan` when the cause is this
+                  host's or its configuration's and not the ticket's
+    :failed       the probe ran and answered nothing usable; :problem
+    :ran          the probe ran; :facts [[key value] ...] it asserted
+                  because they changed, :reclaimed those it took back for
+                  the role, :appended, the ids of the events that hold
+                  either, and :gained, the stages the ticket reached
+                  through them
+
+  :left-behind is the path of a scratch directory that could not be
+  removed after the probe ran."
+  [s ^File holder {:keys [id events state process roles] :as ctx} opts runner & [{role :reclaim :keys [withhold]}]]
+  (let [{:keys [nothing refused argv cwd label repo-name subject] :as plan} (probe-plan holder ctx opts)
+        [need problem] (unmet plan)
         base {:id id :label label :collisions []}]
-    (if blocked
-      (assoc base :outcome :blocked :reason blocked)
+    (cond
+      nothing (assoc base :outcome :unprobeable :reason nothing)
+      refused (assoc base :outcome :blocked :reason refused)
+      need (assoc base :outcome :blocked :reason problem :need need)
+      :else
       (let [{facts :env collisions :collisions} (fact-env state)
             before (stage/effective-reached process events (now) roles)
-            r (proc/run argv
-                        (merge (context/child-env-options
-                                ;; the reserved names land LAST: a fact can
-                                ;; add to the probe's world, never rewrite
-                                ;; which ticket it is
-                                (cond-> (merge facts {"TIK_TICKET" (str id)})
-                                  repo-name (assoc "TIK_REPO" repo-name)
-                                  subject (assoc "TIK_SUBJECT" subject)))
-                               {:dir (str (or dir holder))
-                                :timeout-ms script-timeout-ms
-                                :max-out-bytes probe-max-bytes
-                                :err-keep :tail
-                                :runner runner}))
-            base (assoc base :collisions collisions)]
-        (if-let [problem (script-problem r)]
-          (assoc base :outcome :failed :problem problem)
+            {store :set other-store :unset} (store-variables)
+            run (fn [dir more]
+                  (proc/run argv
+                            (merge (context/child-env-options
+                                    ;; the reserved names land LAST: a fact can
+                                    ;; add to the probe's world, never rewrite
+                                    ;; which ticket it is
+                                    (cond-> (merge facts store more {"TIK_TICKET" (str id)})
+                                      repo-name (assoc "TIK_REPO" repo-name)
+                                      subject (assoc "TIK_SUBJECT" subject))
+                                    (into context/bridge-secret-variables (concat withhold other-store)))
+                                   {:dir (str dir)
+                                    :timeout-ms script-timeout-ms
+                                    :max-out-bytes probe-max-bytes
+                                    :err-keep :tail
+                                    :runner runner})))
+            {r :result :keys [problem left-behind]}
+            (if (= :scratch cwd)
+              (in-scratch id (fn [d] (run d {"TMPDIR" d})))
+              {:result (run cwd nil)})
+            base (cond-> (assoc base :collisions collisions)
+                   left-behind (assoc :left-behind left-behind))]
+        (cond
+          problem (assoc base :outcome :blocked :reason problem :need :scratch)
+          (script-problem r) (assoc base :outcome :failed :problem (script-problem r))
+          :else
           (let [printed (vec (for [line (str/split-lines (:out r))
                                    :let [[_ k v] (re-matches #"\s*([^=\s]+)=(.*)" line)]
                                    :when k
@@ -862,6 +1045,27 @@
                    :appended (mapv :event (into asserted reclaimed))
                    :gained (vec (sort-by str (remove before after))))))))))
 
+(defn left-behind-line
+  "The warning about the scratch directory the probe-ticket! result
+  `result` left, or nil."
+  [{:keys [id left-behind]}]
+  (when left-behind
+    (str "warning: the scratch directory of " (sid id) " could not be removed: " left-behind)))
+
+(def ^:private ids-shown
+  "How many tickets a line about one host cause names."
+  20)
+
+(defn- print-causes!
+  "Print one line per host cause of `blocked`, probe-ticket! results that
+  name a :need: how many tickets it blocks and which."
+  [blocked]
+  (doseq [[reason results] (sort-by key (group-by :reason blocked))
+          :let [more (- (count results) (long ids-shown))]]
+    (println (str "cannot probe " (count results) " ticket(s): " reason ": "
+                  (str/join ", " (map (comp sid :id) (take ids-shown results)))
+                  (when (pos? more) (str " and " more " more"))))))
+
 (defn- where-selection
   "The ticket contexts of `ctxs` whose row (`row-of` applied to the
   context) satisfies the selector predicate `pred`, in their order, as
@@ -879,13 +1083,16 @@
           {:matched [] :unreadable []}
           ctxs))
 
-(defn cmd-probe
+(defn probe!
   "probe [<id> | --where SELECTOR] [--command C] [--reclaim ROLE]
   Auto-derive facts from the world: for every open ticket carrying a
   [:repo] fact or the :subject fact its definition declares (or just
   <id>), run the probe — an executable printing key=value lines — with
   cwd set to that ticket's repository under the store holder, or the
-  holder itself for a ticket whose subject has no repository, and assert
+  holder itself for a ticket whose subject has no repository, or, when the
+  definition as it stands now says :probe-cwd :scratch, a new directory
+  below $XDG_STATE_HOME/tik/probe that TMPDIR names too and that is removed
+  after the run, and assert
   each CHANGED value as an ordinary signed fact. The probe comes from --command or the :probe field of the
   ticket's process definition (looked up by name — a porcelain
   convenience, never derivation semantics). In direct mode a
@@ -903,21 +1110,35 @@
   of :verifier passing --reclaim verifier signs as the verifier what the
   probe reports for another role.
 
-  The sweep skips what it cannot probe and counts it; naming an id
-  refuses instead, because \"0 fact(s) derived\" for a probe that never
-  ran is an unperformed measurement wearing the shape of a clean one.
-  A ticket is unprobeable when it carries neither a [:repo] fact nor its
-  definition's :subject fact, when its process declares no :probe and no
-  --command supplies one, or when the repository is absent under the
-  store holder. A ticket without either fact stays unprobeable on
-  purpose: a change minted with --no-repo has nowhere its probe means
-  anything.
+  Naming an id refuses with exit 1 and the reason when its probe cannot
+  run, because \"0 fact(s) derived\" for a probe that never ran is an
+  unperformed measurement wearing the shape of a clean one. A sweep goes
+  on, counts and tells three cases apart:
+
+  - nothing to probe: the ticket carries neither a [:repo] fact nor its
+    definition's :subject fact, or its process declares no :probe and no
+    --command supplies one. A ticket without either fact stays
+    unprobeable on purpose: a change minted with --no-repo has nowhere its
+    probe means anything.
+  - the ticket's own fault: its [:repo] value is absolute or not strictly
+    below the store holder. Each such ticket gets a line.
+  - this host or its configuration: the repository is absent under the
+    store holder although the probe runs in it, no scratch directory can
+    be created, the server serves no such script, or :probe-cwd holds a
+    value tik does not know. Each cause gets one line with its tickets.
+
+  Blocked tickets alone do not fail a sweep. It exits 1 when a need that
+  blocked one of its tickets is met here for no open ticket of the store
+  that has it (`stranded`), whatever --where selected: this host can then
+  run no such probe at all. In direct mode a sweep with --where fetches
+  only the matching tickets and cannot tell, so it prints the causes and
+  exits 0. A failed probe leaves the exit code of a sweep at 0.
 
   `--where SELECTOR` restricts the sweep to the tickets the selector
   picks, in the grammar of `tik ls --where` (tik.select), so a schedule
   for one process (`--where process=tls-chain`) runs no other process's
   probe. Everything else stays as in the whole-store sweep: settled
-  tickets are left alone, unprobeable ones are skipped and counted. A
+  tickets are left alone, unprobeable and blocked ones are counted. A
   selector that picks nothing is a clean run that says so. A blank
   selector is refused, because it would match every ticket, and so is a
   selector together with an id, since the id already chooses the one
@@ -927,7 +1148,14 @@
   has a repository, TIK_SUBJECT when it has a declared subject, and every
   present fact as TIK_FACT_<PATH> (see `fact-env`) — the facts are the
   ergonomic path, the id the escape hatch for a probe that needs more
-  than them (`tik status \"$TIK_TICKET\" --format json`)."
+  than them (`tik status \"$TIK_TICKET\" --format json`). TIK_STORE or
+  TIK_ROOT names the store this command acts on, so that a bare tik in the
+  probe reads the same one, and the variables a bridge falls back to for
+  its token are removed.
+
+  Returns the exit code of a sweep, so that a caller with work left after
+  the last probe ends the command itself. Naming an id whose probe did not
+  run or failed ends the command here."
   [{:keys [pos opts runner]}]
   (let [named (first pos)
         where (:where opts)
@@ -950,16 +1178,17 @@
         holder (store-holder)
         ;; a named ticket derives strictly (die if it cannot); the whole
         ;; store isolates per ticket, so one poison never aborts the sweep
+        all (when-not named (all-ticket-ctx s))
         {selected :matched unreadable :unreadable}
         (when pred
-          (where-selection pred #(query/selector-row t %) (all-ticket-ctx s)))
+          (where-selection pred #(query/selector-row t %) all))
         _ (doseq [[id message] unreadable]
             (binding [*out* *err*]
               (println (str "skipping " (sid id) ": " message))))
         ctxs (cond
                named [(load-ticket s named)]
                pred selected
-               :else (all-ticket-ctx s))
+               :else all)
         ;; the sweep leaves settled tickets alone; a named ticket is
         ;; probed on request, settled or not
         probed? (fn [{:keys [events process roles]}]
@@ -969,11 +1198,16 @@
             (die (str "probe --reclaim refused, nothing probed: " why)))
         changed (atom 0)
         ran (atom 0)
-        skipped (atom 0)]
+        failed (atom 0)
+        unprobeable (atom 0)
+        blocked (atom [])]
     (doseq [ctx ctxs
             :when (probed? ctx)
-            :let [{:keys [id label outcome reason problem facts reclaimed gained collisions]}
+            :let [{:keys [id label outcome reason need problem facts reclaimed gained collisions]
+                   :as result}
                   (probe-ticket! s holder ctx opts runner {:reclaim role})]]
+      (when-let [line (left-behind-line result)]
+        (binding [*out* *err*] (println line)))
       (doseq [[n paths] collisions]
         (binding [*out* *err*]
           (println (str (sid id) " " label ": " n
@@ -983,10 +1217,14 @@
       (case outcome
         ;; Naming an id asks for THIS ticket's probe; when it cannot run,
         ;; the answer is why, not a summary line that reads like success.
-        :blocked (if named
-                   (die (str "cannot probe " (sid id) " — " reason))
-                   (swap! skipped inc))
-        :failed (do (swap! ran inc)
+        (:unprobeable :blocked)
+        (cond
+          named (die (str "cannot probe " (sid id) " — " reason))
+          (= :unprobeable outcome) (swap! unprobeable inc)
+          :else (do (swap! blocked conj result)
+                    (when-not need
+                      (println (str "cannot probe " (sid id) ": " reason)))))
+        :failed (do (swap! failed inc)
                     (println (str (sid id) " " label ": probe failed — " problem))
                     ;; one bad repo must not abort a store sweep, but a
                     ;; named ticket whose probe failed did not measure
@@ -1001,6 +1239,7 @@
                  (when (seq gained)
                    (println (str (sid id) " " label " -> "
                                  (tint "32" (str/join ", " (map name gained)))))))))
+    (print-causes! (filter :need @blocked))
     ;; the count of facts alone cannot separate "every probe ran and the
     ;; world had not moved" from "no probe ran"; both are 0, and only one
     ;; of them measured anything
@@ -1009,11 +1248,28 @@
       (println (str @changed " fact(s) derived from the world — signed like"
                     " any other claim"
                     " (" @ran " probe(s) ran"
-                    (when (pos? @skipped)
-                      (str ", " @skipped " ticket(s) had nothing to probe"))
+                    (when (pos? @failed)
+                      (str ", " @failed " failed"))
+                    (when (seq @blocked)
+                      (str ", " (count @blocked) " ticket(s) blocked"))
+                    (when (pos? @unprobeable)
+                      (str ", " @unprobeable " ticket(s) had nothing to probe"))
                     (when pred
                       (str ", " (count ctxs) " ticket(s) matched --where"))
-                    ")")))))
+                    ")")))
+    (let [needs (into #{} (keep :need) @blocked)
+          messages (when-not (and *acting-entry* pred)
+                     (stranded holder all opts t needs))]
+      (binding [*out* *err*]
+        (doseq [m messages] (println (str "tik: " m))))
+      (if (seq messages) 1 0))))
+
+(defn cmd-probe
+  "probe [<id> | --where SELECTOR] [--command C] [--reclaim ROLE]
+  `probe!`, ending the command with its exit code when that is not 0."
+  [parsed]
+  (let [code (probe! parsed)]
+    (when-not (zero? (long code)) (exit! code))))
 
 (defn cmd-pack
   "pack [<id>]: consolidate settled tickets' loose event files into

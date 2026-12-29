@@ -199,6 +199,12 @@
                      (:stage/id s)))]
       (if (= r' reached) reached (recur r')))))
 
+(def probe-cwds
+  "The values of :probe-cwd, where a definition's :probe runs: :repo, in
+  the ticket's repository, which is the default, and :scratch, in a
+  directory of its own that is removed afterwards."
+  #{:repo :scratch})
+
 (defn lint
   "Vector of {:level :error|:warning :msg}. Empty means clean."
   [process]
@@ -223,6 +229,19 @@
                        " with extra steps. Prefer a fact useful"
                        " downstream, or set {:lint {:boolean-facts"
                        " :off}} to accept this explicitly.")}))
+        ;; tik probe refuses to run a probe whose :probe-cwd it does not
+        ;; know, so the ticket would never be probed
+        (when (contains? process :probe-cwd)
+          (concat
+           (when-not (contains? probe-cwds (:probe-cwd process))
+             [{:level :error
+               :msg (str ":probe-cwd is " (pr-str (:probe-cwd process))
+                         ", but must be one of "
+                         (str/join ", " (sort (map pr-str probe-cwds))) ".")}])
+           (when (nil? (:probe process))
+             [{:level :error
+               :msg (str ":probe-cwd says where the :probe runs, and this"
+                         " definition declares no :probe.")}])))
         ;; runbooks: every stage carries authored how-to knowledge
         ;; (:hint), or the process opts out. explain answers WHAT is
         ;; missing; the runbook answers HOW one produces it — and a

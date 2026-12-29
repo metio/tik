@@ -42,6 +42,10 @@ lines, and is chosen with `--population` or the definition's
    declares a `:subject` and the ticket carries that fact. A ticket with
    neither stays unprobeable, so a change minted with `--no-repo` never
    runs a probe that assumes a repository.
+   Amended on 2026-12-29 under ticket a01ddb50-c6e5-4d4e-8b0b-3ee1e49af9e1
+   of the metio store: when the definition says `:probe-cwd :scratch`, such
+   a ticket is probed in a scratch directory and not from the holder (ADR
+   0067).
 
 ## Context
 

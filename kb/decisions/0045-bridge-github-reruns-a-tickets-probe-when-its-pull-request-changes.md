@@ -214,6 +214,11 @@ whoever waits. Agents and
   their GitHub token from pasejo, so the bridge's service needs that
   token reachable, or the probes would have to take one from the
   environment.
+  Amended on 2026-12-29 under ticket a01ddb50-c6e5-4d4e-8b0b-3ee1e49af9e1
+  of the metio store: the probe's environment is the bridge's without the
+  variables the bridge reads a secret from, and it names the store (ADR
+  0067). A probe takes its token from a secret store or from a variable the
+  bridge does not use.
 - `--webhook` still serves only Actions deliveries.
 - A change that the probe reads but the snapshot does not (the files of
   a pull request, for `pr.skill`) is noticed only together with a head

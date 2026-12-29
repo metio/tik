@@ -199,6 +199,13 @@ deliveries and nothing else. Run the sweep from a timer or a `tik-server backend
   the token gains access or the tickets settle; their cursor entries are kept.
 - When every repository a sweep reads is unreadable, the sweep exits 1: the
   token has probably lost its access.
+- A ticket whose probe this host cannot run is counted as `:blocked` and
+  named with the cause, such as a missing repository directory, and the
+  sweep prints `github sweep incomplete`. It exits 1 only when the cause
+  blocks every open ticket of the store it can block, watched or not.
+- A ticket with neither a `[:repo]` fact nor its process's `:subject` has
+  nothing to probe. It is counted as `:unprobeable` and leaves the sweep
+  complete.
 - A failing probe is reported and the sweep exits 1. Its cursor entry is
   left as it was, so the next sweep runs it again. The report is one line,
   `exited <n> — <cause>`: the last three non-empty lines the probe wrote to
@@ -210,6 +217,9 @@ deliveries and nothing else. Run the sweep from a timer or a `tik-server backend
   to the next sweep.
 
 The probe runs with the bridge's `TIK_KEY` and actor, in the ticket's
-repository below the store holder, with the environment `tik probe` gives
-it. A probe that reads its own GitHub token, as the metio change probes
-do, needs that token reachable from the bridge's environment.
+repository below the store holder or in a scratch directory, with the
+environment `tik probe` gives it (see [Recording work](/cli/recording-work/)).
+It does not receive the bridge's token: `GITHUB_TOKEN` and every variable the
+config names with `{:env …}` are removed. A probe that asks GitHub reads a token
+of its own from a secret store, or from a variable the bridge does not use,
+which for `gh` is `GH_TOKEN`.

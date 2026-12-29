@@ -221,7 +221,7 @@
   events the probe appended. The probe's own facts therefore do not make
   the ticket due again, while an event that somebody else stored in the
   meantime does; reading the log again after the probe would hide it."
-  [{:keys [post-for probe! now cursor-file bump report] :as env} pcfg
+  [{:keys [post-for probe! stranded now cursor-file bump report] :as env} pcfg
    {:keys [batches watch cursor attempted by-id ^Instant t0]}]
   (let [deadline (.plus t0 ^Duration (:budget pcfg))
         replies (vec (keep (fn [b] (when-let [a (read-repo! post-for b report)] [b a]))
@@ -245,7 +245,8 @@
                      :max-probes (:max-probes pcfg)
                      :reclaim (:reclaim pcfg)})
         probed (atom {})
-        tried (atom [])]
+        tried (atom [])
+        needs (atom #{})]
     (doseq [_ unchanged] (bump :unchanged))
     (doseq [{:keys [id url fingerprint mergeable due]} probe]
       (if (.isAfter ^Instant (now) deadline)
@@ -253,7 +254,10 @@
             (println (str "defer " (sid id) ": the sweep's :budget is spent")))
         (let [ctx (by-id id)
               _ (swap! tried conj id)
-              {:keys [outcome reason problem facts reclaimed appended gained label]} (probe! ctx)]
+              {:keys [outcome reason need problem facts reclaimed appended gained label] :as result}
+              (probe! ctx)]
+          (when-let [line (storeops/left-behind-line result)]
+            (binding [*out* *err*] (println line)))
           (case outcome
             :ran (do (bump :probed)
                      (swap! probed assoc id
@@ -271,7 +275,9 @@
                                      (str ": " (str/join ", " landed)))
                                    (when (seq gained)
                                      (str " -> " (str/join ", " (map name gained)))))))
-            :blocked (do (bump :blocked)
+            (:unprobeable :blocked)
+                     (do (bump outcome)
+                         (when need (swap! needs conj need))
                          (println (str "cannot probe " (sid id) ": " reason)))
             (report (str "probe of " (sid id)) (ex-info (str problem) {}))))))
     (doseq [id deferred]
@@ -280,14 +286,19 @@
     (write-cursor! cursor-file
                    (pulls/next-cursor cursor watch @probed)
                    (pulls/next-attempted attempted watch @tried t0)
-                   t0)))
+                   t0)
+    (when (seq @needs)
+      (doseq [message (stranded @needs)]
+        (report "pulls" (ex-info message {}))))))
 
 (defn sweep!
   "One sweep of the pulls source over the store contexts `ctxs`: a ticket
   is probed when its pull request, GitHub's settled answer on whether it
   conflicts, or its own events changed, or when :reclaim names another role
   than its last probe ran with. `env` holds :post-for (owner -> post-json), :probe! (ticket context -> a tik.storeops/probe-ticket!
-  result), :now (-> Instant), :cursor-file and
+  result), :stranded (the needs that blocked a ticket -> a message per
+  need this host meets for no open ticket, tik.storeops/stranded), :now
+  (-> Instant), :cursor-file and
   the tally functions :bump and :report. Prints one line per skipped,
   unresolved, probed or deferred ticket and per unreadable repository, and
   returns nothing; the tally carries the outcome.
@@ -299,7 +310,9 @@
 
   A repository that cannot be read, and a probe that fails, count as
   errors and leave their tickets' cursor entries as they were, so the next
-  sweep tries again. A pull request GitHub cannot resolve counts as
+  sweep tries again. A ticket whose probe this host cannot run
+  counts as :blocked, and one with nothing to probe as :unprobeable;
+  neither fails the sweep, but each message of :stranded is an error. A pull request GitHub cannot resolve counts as
   :unresolved without failing the sweep: it is a fact of one ticket, which
   its own probe reports too, and must not hide every other failure.
 
