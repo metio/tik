@@ -146,9 +146,11 @@
   --namespaces text), refusing a key the registry already names."
   [actor-name pubkey pubkey-file nss]
   (let [pk (or (ck/parse-public-key-line pubkey)
-               (die (str pubkey-file " is not one " ck/key-type " public key line ("
-                         ck/key-type ", base64 of " (:public-key-bytes ck/scheme)
-                         " bytes, optional comment) - `tik key generate` prints one")))
+               (die (str pubkey-file " is not one " (str/join " or " (map :type ck/key-types))
+                         " public key line ("
+                         (str/join " or " (for [{:keys [type scheme]} ck/key-types]
+                                            (str type ", base64 of " (:public-key-bytes scheme) " bytes")))
+                         ", optional comment) - `tik key generate` prints one")))
         _ (when-not (string? nss)
             (die (str "a composite key is granted namespaces exactly: pass --namespaces"
                       " with one or more of " (str/join "," (sort ck/contexts)))))
@@ -170,7 +172,7 @@
   [actor-name pubkey-file opts]
   (invalid-actor-name! actor-name)
   (let [pubkey (str/trim (slurp-existing "public key" pubkey-file))
-        composite? (str/starts-with? pubkey "mldsa")
+        composite? (ck/composite-type? (first (str/split pubkey #"\s+" 2)))
         {:keys [line fingerprint]}
         (if composite?
           (composite-registration actor-name pubkey pubkey-file (:namespaces opts))

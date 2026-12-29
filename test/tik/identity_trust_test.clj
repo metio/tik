@@ -466,7 +466,8 @@
                                             e ev-bytes name signature))]
     (is (= :trusted (status root evs)) "the token commits to the composite key line")
     (is (= #{fpr} (set (keys (view live-at)))))
-    (is (= {:actor "ci" :namespaces #{"tik-event"}} (select-keys (get (view live-at) fpr) [:actor :namespaces])))
+    (is (= {:type "mldsa87-p384" :actor "ci" :namespaces #{"tik-event"}}
+           (select-keys (get (view live-at) fpr) [:type :actor :namespaces])))
     (is (empty? (view (Instant/ofEpochSecond 1790000000))) "after the token's window the key grants nothing")
     (is (not (re-find #"mldsa87-p384" (or ((trust/signer-view root evs) live-at) "")))
         "a composite key never enters the SSHSIG signer view")

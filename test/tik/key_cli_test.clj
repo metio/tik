@@ -146,6 +146,17 @@
       (is (zero? (:exit (run d "actor" "add" "seb" (str ssh ".pub")))))
       (is (str/includes? (actors d) (str "seb namespaces=\"tik-*\" " (str/trim ssh-pub)))))))
 
+(deftest actor-add-takes-the-composite-types-from-the-table
+  (let [d (h/temp-dir! "store")
+        pub (io/file d "key.pub")
+        add #(run d "actor" "add" "alice" pub "--namespaces" "tik-event")]
+    (spit pub "slhdsa-x AAAA\n")
+    (is (str/includes? (:err (add)) "is not one OpenSSH public key"))
+    (with-redefs [ck/key-types (conj ck/key-types {:type "slhdsa-x" :scheme {:public-key-bytes 64}
+                                                   :fingerprint :typed})]
+      (is (str/includes? (:err (add)) "is not one mldsa87-p384 or slhdsa-x public key line")))
+    (is (not (.exists (io/file d "actors"))) "nothing was registered")))
+
 (deftest actor-check-reports-composite-lines-that-grant-nothing
   (let [d (h/temp-dir! "store")
         {:keys [line]} (key-pair! d)]

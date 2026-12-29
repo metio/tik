@@ -537,10 +537,10 @@
   "A function from an event's claimed instant to the composite keys a
   verified binding grants at that instant (ADR 0055 point 2), by
   fingerprint, each as a registration of tik.event-signature/registry:
-  {:actor :namespaces #{\"tik-event\"} :public-key :fingerprint}. A key
-  bound to more than one actor at that instant grants nothing, as a key
-  named on two `actors` lines does. The instant is the claimed one, as
-  for `signer-view`."
+  {:type :actor :namespaces #{\"tik-event\"} :public-key :fingerprint}. A
+  key bound to more than one actor at that instant grants nothing, as a
+  key named on two `actors` lines does. The instant is the claimed one,
+  as for `signer-view`."
   ([root registry-events]
    (composite-view root registry-events default-leeway-seconds))
   ([root registry-events leeway]
@@ -556,7 +556,7 @@
                           k keys*
                           :let [pk (ck/parse-public-key-line k)]
                           :when pk]
-                      {:actor actor :namespaces #{"tik-event"} :public-key pk
+                      {:type ck/key-type :actor actor :namespaces #{"tik-event"} :public-key pk
                        :fingerprint (ck/fingerprint pk)})
                by-fpr (group-by :fingerprint regs)]
            (into {} (for [[fpr rs] by-fpr

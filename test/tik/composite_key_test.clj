@@ -4,18 +4,20 @@
   "Composite keys (ADR 0055, points 4 and 5): key files, public key lines
   and the composite lines of `actors`."
   (:require [briko.composite :as composite]
+            [briko.digest :as digest]
             [briko.process :as proc]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.composite-key :as ck]
+            [tik.event-signature :as es]
             [tik.harness :as h]
             [tik.sign :as sign])
   (:import (java.nio.file Files LinkOption Path)
            (java.nio.file.attribute FileAttribute PosixFilePermissions)
            (java.security KeyPairGenerator)
            (java.security.spec ECGenParameterSpec)
-           (java.util Base64)))
+           (java.util Arrays Base64)))
 
 (def ^:private pk-a (delay (:public-key (composite/generate-key ck/scheme))))
 (def ^:private pk-b (delay (:public-key (composite/generate-key ck/scheme))))
@@ -24,7 +26,8 @@
 
 (defn- line
   ([actor nss] (line actor nss @pk-a))
-  ([actor nss pk] (str actor " namespaces=\"" nss "\" mldsa87-p384 " (b64 pk))))
+  ([actor nss pk] (line actor nss pk "mldsa87-p384"))
+  ([actor nss pk type] (str actor " namespaces=\"" nss "\" " type " " (b64 pk))))
 
 (defn- path ^Path [f] (.toPath (io/file f)))
 
@@ -172,12 +175,111 @@
                (str "mldsa87-p384 " good "\u0000")]]
       (is (nil? (ck/parse-public-key-line s)) (pr-str (some-> s (subs 0 (min 30 (count s)))))))))
 
+;; golden bytes
+
+(def ^:private golden-keys
+  "Per composite key type, a fixed public key and the bytes tik writes for
+  it. The key need not verify anything: byte i is i mod 251, except the
+  0x04 that marks the uncompressed P-384 point. The literals come from
+  shasum and base64, so they hold tik to bytes it did not compute."
+  {"mldsa87-p384"
+   {:public-key (doto (byte-array (map #(unchecked-byte (mod % 251)) (range 2689)))
+                  (aset-byte 2592 (byte 4)))
+    :fingerprint "f6d305e5af2e962d273c99fe9c0c002ac600d0e9d721ba9f681674683a854315"
+    :public-key-line-sha256 "3e135ae2cadffc6554cbe665462e48d05acb68d6c1bf7be4422f58409dfcf734"
+    :actors-line-sha256 "f37b9a454bbd1bc2e7c08d1c74a35eefc7ddecffc4dafad3de0e4ccb5627b488"}})
+
+(deftest the-bytes-of-a-composite-key-are-golden
+  (let [{:keys [public-key fingerprint public-key-line-sha256 actors-line-sha256]}
+        (golden-keys "mldsa87-p384")
+        event-id (str "sha256-" (str/join (repeat 64 "0")))
+        l (ck/public-key-line public-key)]
+    (is (= fingerprint (ck/fingerprint public-key)))
+    (is (= fingerprint (digest/sha256-hex public-key)) "the sha256sum verify.sh takes of the raw key")
+    (is (= 3601 (count l)))
+    (is (= public-key-line-sha256 (digest/sha256-hex l)))
+    (is (= actors-line-sha256
+           (digest/sha256-hex (ck/actors-line "alice" ["tik-event" "tik-process"] public-key))))
+    (is (= (str event-id ".csig." fingerprint) (es/sidecar-name event-id (ck/fingerprint public-key))))
+    (is (= (seq public-key) (seq (ck/parse-public-key-line l))))))
+
+(deftest every-type-of-the-table-has-golden-bytes-and-reads-back
+  (is (= (set (keys golden-keys)) (set (map :type ck/key-types))))
+  (doseq [[type {:keys [public-key fingerprint]}] golden-keys]
+    (is (= {:type type :fingerprint fingerprint}
+           (select-keys (ck/parse-actors-line (line "alice" "tik-event" public-key type))
+                        [:type :fingerprint]))
+        type)))
+
+;; the table of key types
+
+(def ^:private sound-row
+  "A later row that keeps every clause of the fingerprint rule."
+  {:type "slhdsa-x" :scheme {:public-key-bytes 64} :fingerprint :typed})
+
+(defn- broken-clauses
+  "The clauses of the fingerprint rule that the table `rows` breaks."
+  [rows]
+  (let [size #(get-in % [:scheme :public-key-bytes])
+        [row-one & later] rows
+        types (map :type rows)]
+    (cond-> #{}
+      (not (and (= :raw (:fingerprint row-one)) (every? #(= :typed (:fingerprint %)) later)))
+      (conj :rule)
+      (not (and (= (count types) (count (set types)))
+                (every? #(re-matches #"[a-z0-9]+(-[a-z0-9]+)*" %) types)
+                (not-any? #(re-matches @#'ck/openssh-key-type %) types)))
+      (conj :type)
+      (not (every? #(pos-int? (size %)) rows))
+      (conj :size)
+      (some #(and (size %) (= (size row-one) (+ (count (:type %)) 1 (size %)))) later)
+      (conj :length))))
+
+(deftest the-table-keeps-the-fingerprint-rule
+  (is (= #{} (broken-clauses ck/key-types)))
+  (is (= #{} (broken-clauses (conj ck/key-types sound-row))))
+  (doseq [[clause row] [[:rule (assoc sound-row :fingerprint :raw)]
+                        [:type (assoc sound-row :type "slhdsa x")]
+                        [:type (assoc sound-row :type "slhdsä")]
+                        [:type (assoc sound-row :type "")]
+                        [:type (assoc sound-row :type "ssh-mldsa87")]
+                        [:type (assoc sound-row :type ck/key-type)]
+                        [:size (assoc sound-row :scheme {})]
+                        [:length (assoc sound-row :scheme {:public-key-bytes 2680})]]]
+    (is (= #{clause} (broken-clauses (conj ck/key-types row))) (pr-str row))))
+
+(deftest a-later-type-is-part-of-its-fingerprint
+  (let [row-fingerprint @#'ck/row-fingerprint
+        row {:type "test-scheme" :scheme {:public-key-bytes 64} :fingerprint :typed}]
+    (is (= "feb8070447597f54dcfe6536c4973a0d6dc3876793eda58ba08c0c61c868bf8a"
+           (row-fingerprint row (byte-array (range 64)))))
+    (is (= :composite-key/bad-public-key
+           (:reason (reason #(row-fingerprint row (byte-array (range 63))))))))
+  (testing "without the length clause a key of the first row could share it"
+    (let [^bytes pk (aclone ^bytes (:public-key (golden-keys "mldsa87-p384")))
+          prefix (.getBytes "slhdsa-x " "US-ASCII")]
+      (System/arraycopy prefix 0 pk 0 (alength prefix))
+      (is (= (ck/fingerprint pk)
+             (@#'ck/row-fingerprint (assoc sound-row :scheme {:public-key-bytes 2680})
+                                    (Arrays/copyOfRange pk (alength prefix) (alength pk))))))))
+
+(deftest a-type-of-the-table-is-never-skipped
+  (let [l "alice namespaces=\"tik-event\" slhdsa-x AAAA"]
+    (is (false? (ck/composite-line? l)))
+    (is (nil? (ck/parse-actors-line l)) "a type outside the table is no composite line")
+    (with-redefs [ck/key-types (conj ck/key-types sound-row)]
+      (is (true? (ck/composite-line? l)))
+      (is (= {:error "unknown composite key type slhdsa-x; tik reads mldsa87-p384 or slhdsa-x only"}
+             (ck/parse-actors-line l)))))
+  (is (= {:error "unknown composite key type mldsa87-ed448; tik reads mldsa87-p384 only"}
+         (ck/parse-actors-line "alice namespaces=\"tik-event\" mldsa87-ed448 AAAA"))))
+
 ;; actors lines
 
 (deftest a-composite-actors-line-grants-exactly-its-namespaces
   (let [text (str (line "alice" "tik-event,tik-process") " alice@laptop\n")
         [r] (:keys (ck/read-actors text))]
-    (is (= {:actor "alice" :namespaces #{"tik-event" "tik-process"} :comment "alice@laptop" :line 1}
+    (is (= {:type "mldsa87-p384" :actor "alice" :namespaces #{"tik-event" "tik-process"} :comment "alice@laptop" :line 1}
            (dissoc r :public-key :fingerprint)))
     (is (= (ck/fingerprint @pk-a) (:fingerprint r)))
     (is (= [(seq @pk-a)] (map seq (ck/keys-for text "alice" "tik-event"))))
