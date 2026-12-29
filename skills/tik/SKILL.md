@@ -169,7 +169,7 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
 - `tik plan [<file.html>]` — the dependency-link roadmap: ready / blocked /
   done / cyclic, the critical path, and each item's unlock impact — all
   derived, never stale. A `.html` argument writes a fancy self-contained page.
-- `tik probe [<id> | --where SELECTOR] [--command C]` — re-derive facts from the world instead of
+- `tik probe [<id> | --where SELECTOR] [--command C] [--reclaim ROLE]` — re-derive facts from the world instead of
   remembering them: run the process's `:probe` (an executable printing
   `key=value` lines) with cwd in the ticket's `[:repo]` repository (or the
   store's holder for a ticket that has only its definition's `:subject`
@@ -189,6 +189,14 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   "--where" "process=tls-chain"]` in a backend pipeline. A selector that
   picks nothing says so and exits 0; a blank selector, and a selector
   together with an id, are refused.
+  An unchanged value asserts nothing, even when its signer does not count.
+  `--reclaim ROLE` signs it again when the pinned process reads the path
+  through a positive `[:signed-by ROLE path]`, you are a member of ROLE, the
+  current signer holds no role the process trusts for that path, and you did
+  not sign the other path of a `[:different-person a b]`. ROLE is the role the
+  probe speaks for: a member of `:verifier` passing `--reclaim verifier` signs
+  as the verifier what the probe printed for the bridge. An actor outside ROLE,
+  and a ROLE nothing names, are refused with nothing probed.
   A probe, a scope script and a population command each have ten minutes;
   past that the script and its process tree are killed and it counts as
   failed. A probe printing more than 1 MiB fails instead of being cut.
@@ -504,7 +512,9 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   conflict with a moved base needs no push; `UNKNOWN` alone probes nothing) or when the
   ticket gained an event (a review verdict, say) since its last probe, so its stages move with nobody polling GitHub and nobody pushing.
   Due tickets past `:max-probes` wait for the next sweep, the longest waiting
-  first.
+  first. `:pulls {:reclaim :bridge}` makes these probes do what `tik probe
+  --reclaim bridge` does; setting it probes every watched ticket once, and an
+  actor outside the role is refused with exit 1.
   The cursors of both sources live outside the store
   (`$XDG_STATE_HOME/tik/bridge-github/`); losing the `:pulls` one costs one
   probe per ticket. Each source reads GitHub at most once per its
@@ -629,15 +639,18 @@ which admits exactly the actions its actor may take on a ticket right now.
   title`), as is a blank one (`missing required argument(s): …`). Over
   stdio, answers arrive in the order requests finish (match them by `id`),
   and `notifications/cancelled` stops a call still waiting for its turn at
-  the CLI: it runs nothing and is answered nothing. A call whose CLI run
-  has begun completes whole, so after cancelling a write, check with
-  `tik_explain` whether it landed. A client that pipes its requests and
-  closes stdin still reads every answer. Over HTTP the same holds for a
-  call of a legacy session (one opened with `initialize`), cancelled by a
-  `notifications/cancelled` sent with that session's `Mcp-Session-Id`; a
-  2026-07-28 call carries no session, so no notification can cancel it,
-  and it runs until it ends or its five-minute deadline passes. At most
-  64 calls run at once over HTTP; one more is answered with HTTP 503.
+  the CLI: it runs nothing and is answered nothing. A cancellation never
+  interrupts a CLI run that has begun, so after cancelling a write, check
+  with `tik_explain` whether it landed. A CLI run longer than four minutes
+  is stopped and answers an error naming the deadline; check a write
+  stopped that way too, as it may have landed in whole or in part. A client
+  that pipes its requests and closes stdin still reads every answer. Over
+  HTTP the same holds for a call of a legacy session (one opened with
+  `initialize`), cancelled by a `notifications/cancelled` sent
+  with that session's `Mcp-Session-Id`; a 2026-07-28 call carries no
+  session, so no notification can cancel it, and it runs until it ends or
+  its five-minute deadline passes. At most 64 calls run at once over HTTP;
+  one more is answered with HTTP 503.
   A refused call is also sent as a `warning` log message, and what a
   successful call printed on stderr (a similar-ticket note, say) as a
   `notice`, once the client has set a log level.

@@ -9,9 +9,14 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.cli :as cli]
-            [tik.cli-core]
+            [tik.cli-core :as core]
+            [tik.dag :as dag]
+            [tik.event :as event]
             [tik.harness :as h]
-            [tik.storeops]))
+            [tik.reduce :as red]
+            [tik.store.protocol :as store]
+            [tik.storeops])
+  (:import (java.time Instant)))
 
 (defn- in
   [root & argv]
@@ -336,3 +341,175 @@
     (is (= 1 (:exit r)))
     (is (re-find #"either a ticket id or --where" (str (:out r) (:err r))))
     (is (not (.exists (io/file (str root) "left" "probed"))))))
+
+(def ^:private reviewed-process
+  {:process/id :reviewed :process/version 1 :process/guard-vocab 2
+   :lint {:runbooks :off}
+   :process/roles {:bridge {:members ["github" "mini"]}
+                   :resolver {:members ["mini"]}
+                   :maintainer {:members ["seb"]}}
+   :process/facts {[:standing] [:enum :current :detached]
+                   [:head] [:string {:min 3}]
+                   [:handback] [:enum :due :done]
+                   [:actors] [:enum :ready :missing]
+                   [:verdict] [:enum :ok :bad]}
+   :process/stages [{:stage/id :opened :guards []}
+                    {:stage/id :reviewed :after [:opened] :guards [[:signed-by :bridge [:standing]]]}
+                    {:stage/id :headed :after [:opened]
+                     :guards [[:or [:signed-by :maintainer [:head]] [:signed-by :bridge [:head]]]]}
+                    {:stage/id :handed :after [:opened] :guards [[:signed-by :resolver [:handback]]]}
+                    {:stage/id :published :after [:opened]
+                     :guards [[:signed-by :bridge [:actors]]
+                              [:different-person [:actors] [:verdict]]]}]})
+
+(defn- reviewed-ticket!
+  "A store with one ticket of `reviewed-process` in the repository `app`,
+  holding each [actor fact] of `facts`: {:root :id}."
+  [& facts]
+  (System/setProperty "user.name" "tester")
+  (let [root (h/temp-dir! "tik-probe-reclaim")]
+    (.mkdirs (io/file root "app"))
+    (.mkdirs (io/file root "processes"))
+    (spit (io/file root "processes" "reviewed.edn") (pr-str reviewed-process))
+    (in root "new" "reviewed" "--title" "a change")
+    (let [id (sole-id root)]
+      (in root "set" id "repo=app")
+      (doseq [[actor kv] facts] (in root "set" id kv "--actor" actor))
+      {:root root :id id})))
+
+(defn- probe-as
+  "Probe ticket `id` as `actor` with the shell command `command`; `more`
+  are further arguments."
+  [{:keys [root id]} actor command & more]
+  (apply in root "probe" id "--actor" actor "--command" command more))
+
+(defn- log-of
+  "The events of ticket `id`."
+  [{:keys [root id]}]
+  (h/with-cli-root root #(store/events (core/the-store) (parse-uuid id))))
+
+(defn- signer
+  "Who signed the current value of `path`."
+  [ticket path]
+  (:by (red/fact-status (red/ticket-state (log-of ticket)) path)))
+
+(deftest an-equal-value-asserts-nothing-without-reclaim
+  (let [t (reviewed-ticket! ["sup" "standing=current"])
+        before (count (log-of t))
+        r (probe-as t "github" "echo standing=current")]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (re-find #"0 fact\(s\) derived" (:out r)))
+    (is (= before (count (log-of t))))
+    (is (= "sup" (signer t [:standing])))))
+
+(deftest reclaim-takes-an-outsiders-equal-value-back-once
+  (let [t (reviewed-ticket! ["sup" "standing=current"])
+        before (count (log-of t))
+        r (probe-as t "github" "echo standing=current" "--reclaim" "bridge")]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (re-find #"app: standing = :current \(reclaimed for :bridge\)" (:out r)) (:out r))
+    (is (re-find #"app -> .*reviewed" (:out r)) "the stage that waited for the role is reached")
+    (is (re-find #"1 fact\(s\) derived" (:out r)))
+    (is (= "github" (signer t [:standing])))
+    (is (= (inc before) (count (log-of t))))
+    (testing "neither the next run nor another member of the role writes it again"
+      (doseq [actor ["github" "mini"]]
+        (is (re-find #"0 fact\(s\) derived"
+                     (:out (probe-as t actor "echo standing=current" "--reclaim" ":bridge")))))
+      (is (= (inc before) (count (log-of t)))))))
+
+(deftest reclaim-leaves-the-maintainers-signature
+  (let [t (reviewed-ticket! ["seb" "head=\"abcdef1\""])]
+    (is (re-find #"0 fact\(s\) derived"
+                 (:out (probe-as t "github" "echo head=abcdef1" "--reclaim" "bridge"))))
+    (is (= "seb" (signer t [:head])))))
+
+(deftest an-actor-of-several-roles-reclaims-for-the-one-named
+  (let [t (reviewed-ticket! ["sup" "standing=current"] ["sup" "handback=due"])
+        command "echo standing=current; echo handback=due"]
+    (probe-as t "mini" command "--reclaim" "bridge")
+    (is (= ["mini" "sup"] (map #(signer t %) [[:standing] [:handback]])))
+    (probe-as t "mini" command "--reclaim" "resolver")
+    (is (= ["mini" "mini"] (map #(signer t %) [[:standing] [:handback]])))))
+
+(deftest the-role-register-decides-who-reclaims-and-whom-from
+  (let [t (reviewed-ticket! ["mini" "standing=current"])]
+    (spit (io/file (:root t) "roles.edn") (pr-str {:bridge {:members ["newcomer"]}}))
+    (testing "a member of the definition alone is refused"
+      (let [r (probe-as t "github" "echo standing=current" "--reclaim" "bridge")]
+        (is (= 1 (:exit r)))
+        (is (re-find #"github is no member of the role :bridge" (str (:out r) (:err r))))))
+    (testing "a member of the register alone takes back what a departed one signed"
+      (is (re-find #"reclaimed for :bridge"
+                   (:out (probe-as t "newcomer" "echo standing=current" "--reclaim" "bridge"))))
+      (is (= "newcomer" (signer t [:standing]))))))
+
+(defn- append-ahead!
+  "Store `path` = `value` signed by an outsider, dated five hours ahead of
+  this host's clock."
+  [{:keys [root id] :as t} path value]
+  (let [log (log-of t)]
+    (h/with-cli-root root
+      #(core/append!* (core/the-store)
+                      (event/assert-fact {:ticket (parse-uuid id) :actor "sup"
+                                          :at (.plusSeconds (Instant/now) 18000)
+                                          :parents (dag/heads log) :path path :value value})
+                      {:actor "sup"}))))
+
+(deftest a-value-dated-ahead-is-replaced-once-and-not-on-every-run
+  (testing "an equal value is reclaimed"
+    (let [t (reviewed-ticket!)]
+      (append-ahead! t [:standing] :current)
+      (is (re-find #"1 fact\(s\)" (:out (probe-as t "github" "echo standing=current" "--reclaim" "bridge"))))
+      (is (= "github" (signer t [:standing])))
+      (is (re-find #"0 fact\(s\)" (:out (probe-as t "github" "echo standing=current" "--reclaim" "bridge"))))))
+  (testing "a changed value lands without the option"
+    (let [t (reviewed-ticket!)]
+      (append-ahead! t [:standing] :detached)
+      (is (re-find #"1 fact\(s\)" (:out (probe-as t "github" "echo standing=current"))))
+      (is (= "github" (signer t [:standing])))
+      (is (re-find #"0 fact\(s\)" (:out (probe-as t "github" "echo standing=current")))))))
+
+(deftest reclaim-never-gives-both-sides-of-a-different-person-pair-to-one-actor
+  (let [t (reviewed-ticket! ["sup" "actors=ready"] ["sup" "verdict=bad"])
+        ;; the unchanged side is printed first
+        r (probe-as t "github" "echo actors=ready; echo verdict=ok" "--reclaim" "bridge")]
+    (is (re-find #"verdict = :ok" (:out r)) (:out r))
+    (is (not (re-find #"reclaimed" (:out r))))
+    (is (= ["sup" "github"] (map #(signer t %) [[:actors] [:verdict]])))
+    (testing "another member of the role takes the unchanged side back"
+      (is (re-find #"reclaimed" (:out (probe-as t "mini" "echo actors=ready" "--reclaim" "bridge"))))
+      (is (= "mini" (signer t [:actors]))))))
+
+(deftest a-refused-reclaim-probes-nothing
+  (let [t (reviewed-ticket! ["sup" "standing=current"])
+        marker (io/file (str (:root t)) "app" "probed")
+        before (count (log-of t))
+        refused (fn [pattern argv]
+                  (let [r (apply in (:root t) "probe" argv)
+                        text (str (:out r) (:err r))]
+                    (is (= 1 (:exit r)) text)
+                    (is (re-find pattern text) (pr-str argv))
+                    (is (not (.exists marker)) (pr-str argv))
+                    (is (= before (count (log-of t))) (pr-str argv))))
+        command ["--command" "touch probed; echo standing=current"]]
+    (testing "for an actor outside the role, by id and in a sweep"
+      (doseq [where [[(:id t)] [] ["--where" "process=reviewed"]]]
+        (refused #"probe --reclaim refused, nothing probed: sup is no member of the role :bridge"
+                 (concat where ["--reclaim" "bridge" "--actor" "sup"] command))))
+    (testing "for a role nothing names"
+      (refused #"neither roles.edn nor the definition of a selected ticket names the role :gateway"
+               (into [(:id t) "--reclaim" "gateway" "--actor" "github"] command)))
+    (testing "for a missing, blank or malformed name"
+      (refused #"--reclaim needs a value" (concat [(:id t)] command ["--reclaim"]))
+      (refused #"--reclaim needs a role name" (into [(:id t) "--reclaim="] command))
+      (refused #"--reclaim needs a role name" (into [(:id t) "--reclaim" "the bridge"] command)))))
+
+(deftest a-selector-that-matches-nothing-succeeds-for-a-member
+  (let [{:keys [root]} (reviewed-ticket!)
+        sweep #(in root "probe" "--where" "process=tls-chain" "--reclaim" "bridge" "--actor" %)]
+    (testing "without a register nothing can be said about the role"
+      (is (zero? (:exit (sweep "sup")))))
+    (spit (io/file root "roles.edn") (pr-str {:bridge {:members ["github"]}}))
+    (is (zero? (:exit (sweep "github"))))
+    (is (= 1 (:exit (sweep "sup"))))))

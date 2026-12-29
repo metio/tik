@@ -266,6 +266,30 @@
   (is (= "fp:seen:CONFLICTING" (pulls/cursor-key "fp" "seen" "CONFLICTING")))
   (is (= "fp:seen" (pulls/cursor-key "fp" "seen" nil))))
 
+(deftest the_cursor_key_names_the_role_last
+  (is (= "fp:seen" (pulls/cursor-key "fp" "seen" nil nil)))
+  (is (= "fp:seen:MERGEABLE" (pulls/cursor-key "fp" "seen" "MERGEABLE" nil)))
+  (is (= "fp:seen:MERGEABLE:bridge" (pulls/cursor-key "fp" "seen" "MERGEABLE" :bridge)))
+  (is (= "fp:seen::bridge" (pulls/cursor-key "fp" "seen" nil :bridge))))
+
+(deftest a_role_the_cursor_does_not_hold_is_due
+  (let [w (watched "https://github.com/metio/tik/pull/1")
+        fp (pulls/fingerprint (pulls/snapshot open-pr))
+        plan (fn [answered stored role]
+               (pulls/plan {:watch w :events {"id0" "seen"} :attempted {} :max-probes 10
+                            :snapshots {(pulls/snapshot-key "metio" "tik" 1)
+                                        (pulls/snapshot (assoc open-pr :mergeable answered))}
+                            :cursor {"id0" (pulls/cursor-key fp "seen"
+                                                             (when (not= "UNKNOWN" answered) answered)
+                                                             stored)}
+                            :reclaim role}))]
+    (doseq [answered ["MERGEABLE" "UNKNOWN"]]
+      (testing answered
+        (doseq [[stored role] [[nil :bridge] [:resolver :bridge] [nil :team/bridge]]]
+          (is (= [#{:reclaim}] (map :due (:probe (plan answered stored role)))) (pr-str stored role)))
+        (doseq [[stored role] [[:bridge :bridge] [:team/bridge :team/bridge] [nil nil] [:bridge nil]]]
+          (is (= ["id0"] (:unchanged (plan answered stored role))) (pr-str stored role)))))))
+
 (deftest the_events_digest_names_a_set_of_ids
   (is (= (pulls/events-digest ["a" "b"]) (pulls/events-digest ["b" "a" "b"])))
   (is (not= (pulls/events-digest ["a" "b"]) (pulls/events-digest ["a" "b" "c"])))

@@ -238,6 +238,14 @@ authoritative state. (Someone will eventually propose `:ticket/current-stage`
   `:kernel/malformed-argument`), and `test/tik/boundary_test.clj` pins
   each class of escape by name.
 
+Tests call the CLI through `h/run-tik!` (`test/tik/harness.clj`), which
+runs the command inside the test JVM with its own environment, no
+inherited bindings and empty caches, and refuses what only a process can
+do. `h/run-tik-process!` starts babashka, which costs more than a second
+a call: use it only for a test whose subject is the process (the working
+or temp directory, a server, babashka as a runtime), say why there, and
+list the file in `test/tik/harness_test.clj`.
+
 Each layer has caught at least one real bug the others missed; when
 touching kernel semantics, extend the layer that would have caught your
 bug.

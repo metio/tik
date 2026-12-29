@@ -14,12 +14,16 @@
   still stands for the current head), so an event the ticket gained makes
   it due as much as a change on GitHub does.
 
-  The cursor, {ticket-id \"<fingerprint>:<events digest>:<mergeable>\"},
+  The cursor, {ticket-id \"<fingerprint>:<events digest>:<mergeable>:<role>\"},
   lives outside the store and only decides WHEN to run a probe; it is
   never evidence. Its third part is the last settled answer GitHub gave
-  about mergeability that a probe ran on, and is left out when there is
-  none. GitHub's UNKNOWN never makes a ticket due: merged, closed and
-  queued pull requests may answer it for good.
+  about mergeability that a probe ran on, and is empty or left out when
+  there is none. Its fourth is the role that probe reclaimed facts for
+  (tik.reclaim), left out when there was none: a sweep that reclaims for
+  another role probes the ticket once more, or a fact an outsider signed
+  before the role was configured would stay with the outsider. GitHub's
+  UNKNOWN never makes a ticket due: merged, closed and queued pull requests
+  may answer it for good.
   Losing it costs one probe per watched ticket, and a stale one at worst
   one probe too many or a change noticed one sweep late, never a wrong
   fact."
@@ -180,10 +184,14 @@
 (defn cursor-key
   "What the cursor keeps for a ticket: the fingerprint of its pull
   request, the digest of its events and, unless nil, the settled
-  mergeability `mergeable`, as one string."
-  [fingerprint digest mergeable]
-  (cond-> (str fingerprint ":" digest)
-    mergeable (str ":" mergeable)))
+  mergeability `mergeable` and the keyword `role` the probe reclaimed
+  facts for, as one string. With a role, an unsettled mergeability is an
+  empty third part."
+  ([fingerprint digest mergeable] (cursor-key fingerprint digest mergeable nil))
+  ([fingerprint digest mergeable role]
+   (cond-> (str fingerprint ":" digest)
+     (or mergeable role) (str ":" mergeable)
+     role (str role))))
 
 (defn settled-mergeable
   "The mergeability the cursor keeps after a probe that ran on a snapshot
@@ -191,19 +199,20 @@
   which makes the next settled answer due, when the probe newly recorded
   a fact as unknown: the base moved between the snapshot and the probe,
   so the probe read less than the snapshot says. `facts` holds only what
-  changed, so a probe that answers unknown every time runs once more and
-  then rests."
+  changed, never a reclaimed fact, so a probe that answers unknown every
+  time runs once more and then rests."
   [answer facts]
   (when-not (some (comp #{:unknown "unknown"} second) facts)
     answer))
 
 (defn- read-cursor-key
-  "[fingerprint digest mergeable] of a cursor entry. An entry without a
-  digest is a fingerprint alone, and its nil digest matches no ticket; a
-  nil mergeable means no settled answer is known."
+  "[fingerprint digest mergeable role] of a cursor entry. An entry without
+  a digest is a fingerprint alone, and its nil digest matches no ticket; a
+  nil mergeable means no settled answer is known, a nil role that the
+  probe reclaimed nothing."
   [s]
-  (let [[fp digest mergeable] (str/split s #":" 3)]
-    [fp digest mergeable]))
+  (let [[fp digest mergeable role] (str/split s #":" 4)]
+    [fp digest (not-empty mergeable) (some-> (not-empty role) keyword)]))
 
 (defn subs-safe
   "`s` cut to at most `n` characters, on one line."
@@ -265,17 +274,19 @@
 
 (defn- due-reasons
   "Why a ticket is due: #{:new} when the cursor has no `entry` for it,
-  otherwise :pull, :events and :mergeable for the parts of the entry that
-  differ. A nil `mergeable`, which GitHub has not settled, never differs.
-  Empty when nothing changed."
-  [entry fingerprint digest mergeable]
+  otherwise :pull, :events, :mergeable and :reclaim for the parts of the
+  entry that differ. A nil `mergeable`, which GitHub has not settled, and a
+  nil `role`, a sweep that reclaims nothing, never differ. Empty when
+  nothing changed."
+  [entry fingerprint digest mergeable role]
   (if (nil? entry)
     #{:new}
-    (let [[fp seen settled] (read-cursor-key entry)]
+    (let [[fp seen settled reclaimed] (read-cursor-key entry)]
       (cond-> #{}
         (not= fp fingerprint) (conj :pull)
         (not= seen digest) (conj :events)
-        (and mergeable (not= settled mergeable)) (conj :mergeable)))))
+        (and mergeable (not= settled mergeable)) (conj :mergeable)
+        (and role (not= reclaimed role)) (conj :reclaim)))))
 
 (defn plan
   "Which watched tickets a sweep probes, from
@@ -288,10 +299,13 @@
     :attempted   {ticket-id Instant}, when each ticket was last probed,
                  whatever came of it
     :max-probes  the most tickets to probe
+    :reclaim     the role keyword the probes reclaim facts for, or nil
 
   A ticket whose pull request was read is due when the cursor does not
-  know it, or when its pull request, its events or its settled
-  mergeability differ from the cursor's. Tickets never attempted go first,
+  know it, or when its pull request, its events, its settled mergeability
+  or the role to reclaim for differ from the cursor's. The role is kept per
+  ticket, so a first round spread over several sweeps by :max-probes
+  reaches every ticket. Tickets never attempted go first,
   then the oldest attempt, then by id, so a ticket that stays due
   because its probe is blocked or fails cannot keep the others from their
   turn. The due tickets past :max-probes are deferred, their cursor
@@ -299,8 +313,8 @@
 
   Returns {:probe [{… :fingerprint :events :mergeable :due reasons}]
   :unchanged [ids] :deferred [ids]}, reasons a non-empty subset of #{:new
-  :pull :events :mergeable}."
-  [{:keys [watch snapshots events cursor attempted max-probes]}]
+  :pull :events :mergeable :reclaim}."
+  [{:keys [watch snapshots events cursor attempted max-probes reclaim]}]
   (let [rows (for [{:keys [id owner name number] :as w} watch
                    :let [snap (get snapshots [(owner-key owner) name number])]
                    :when snap
@@ -308,7 +322,7 @@
                          digest (get events (str id))
                          mergeable (:mergeable snap)]]
                (assoc w :fingerprint fp :events digest :mergeable mergeable
-                      :due (due-reasons (get cursor (str id)) fp digest mergeable)))
+                      :due (due-reasons (get cursor (str id)) fp digest mergeable reclaim)))
         due (->> (filter (comp seq :due) rows)
                  ;; nil, a ticket never attempted, sorts before any Instant
                  (sort-by (juxt #(get attempted (str (:id %))) (comp str :id))))]

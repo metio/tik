@@ -522,7 +522,6 @@
   them. A key registered for two actors speaks for neither."
   [prefix]
   (let [root (h/temp-dir! prefix)]
-    (h/run-tik! {:root (str root)} "init")
     (spit (io/file root "actors")
           (str (h/composite-actors-line "fuzz") "\n"))
     (h/signs-no-definitions! root)

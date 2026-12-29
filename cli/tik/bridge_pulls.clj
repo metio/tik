@@ -4,7 +4,8 @@
   "The `:pulls` source of `tik bridge github`: every unsettled ticket with
   a github.com [:pr :url] is watched, one GraphQL query per repository
   reads its pull request, and a ticket whose pull request, its
-  mergeability or whose own events changed since its last probe has its
+  mergeability or whose own events changed since its last probe, or whose
+  last probe reclaimed facts for another role than :reclaim names, has its
   process probe run again (tik.storeops/probe-ticket!).
   The probe asserts what it reads as facts signed by the bridge actor, so
   the ticket's stages move without anybody polling GitHub, and `tik
@@ -54,8 +55,13 @@
   filled in. :owners defaults to the :orgs entries and the owners of the
   :repos entries: the accounts the bridge was set up to read. A bound that
   is not a positive integer, a :budget or :min-interval that is not an
-  ISO-8601 duration, and a :min-interval below `floor-interval` throw."
+  ISO-8601 duration, a :min-interval below `floor-interval`, and a
+  :reclaim that is not a keyword throw. So does a :reclaim beside :pulls
+  instead of in it, which would leave facts with their signers silently."
   [cfg]
+  (when (contains? cfg :reclaim)
+    (throw (ex-info "the github config takes :reclaim in the :pulls block, not beside it"
+                    {:reason :pulls/config})))
   (let [p (merge defaults (:pulls cfg))
         owners (or (:owners p)
                    (distinct (concat (:orgs cfg) (map repo-owner (:repos cfg)))))]
@@ -64,6 +70,9 @@
       (when-not (and (int? v) (pos? (long v)))
         (throw (ex-info (str ":pulls " k " must be a positive integer, not " (pr-str v))
                         {:reason :pulls/config}))))
+    (when (and (contains? p :reclaim) (not (keyword? (:reclaim p))))
+      (throw (ex-info (str ":pulls :reclaim must be a role keyword, not " (pr-str (:reclaim p)))
+                      {:reason :pulls/config})))
     (when-not (and (sequential? owners) (every? string? owners))
       (throw (ex-info ":pulls :owners must be a list of account names" {:reason :pulls/config})))
     (let [duration (fn [k]
@@ -199,7 +208,8 @@
   (when-not (some due [:new :pull])
     (str " (" (str/join ", " (cond-> []
                                (:events due) (conj "ticket events")
-                               (:mergeable due) (conj (str "mergeable " mergeable))))
+                               (:mergeable due) (conj (str "mergeable " mergeable))
+                               (:reclaim due) (conj "reclaim")))
          ")")))
 
 (defn- read-and-probe!
@@ -232,7 +242,8 @@
                                         [(str id) (pulls/events-digest (log-ids (by-id id)))]))
                      :cursor cursor
                      :attempted attempted
-                     :max-probes (:max-probes pcfg)})
+                     :max-probes (:max-probes pcfg)
+                     :reclaim (:reclaim pcfg)})
         probed (atom {})
         tried (atom [])]
     (doseq [_ unchanged] (bump :unchanged))
@@ -242,18 +253,22 @@
             (println (str "defer " (sid id) ": the sweep's :budget is spent")))
         (let [ctx (by-id id)
               _ (swap! tried conj id)
-              {:keys [outcome reason problem facts appended gained label]} (probe! ctx)]
+              {:keys [outcome reason problem facts reclaimed appended gained label]} (probe! ctx)]
           (case outcome
             :ran (do (bump :probed)
                      (swap! probed assoc id
                             (pulls/cursor-key fingerprint
                                               (pulls/events-digest (concat (log-ids ctx) appended))
-                                              (pulls/settled-mergeable mergeable facts)))
+                                              (pulls/settled-mergeable mergeable facts)
+                                              (:reclaim pcfg)))
                      (println (str "probed " (sid id) " " label " for " url
                                    (due-note due mergeable)
-                                   (when (seq facts)
-                                     (str ": " (str/join ", " (for [[k v] facts]
-                                                                (str k "=" (pr-str v))))))
+                                   (when-let [landed (seq (concat
+                                                           (for [[k v] facts]
+                                                             (str k "=" (pr-str v)))
+                                                           (for [[k v] reclaimed]
+                                                             (str k "=" (pr-str v) " (reclaimed)"))))]
+                                     (str ": " (str/join ", " landed)))
                                    (when (seq gained)
                                      (str " -> " (str/join ", " (map name gained)))))))
             :blocked (do (bump :blocked)
@@ -270,8 +285,8 @@
 (defn sweep!
   "One sweep of the pulls source over the store contexts `ctxs`: a ticket
   is probed when its pull request, GitHub's settled answer on whether it
-  conflicts, or its own events changed. `env` holds :post-for (owner ->
-  post-json), :probe! (ticket context -> a tik.storeops/probe-ticket!
+  conflicts, or its own events changed, or when :reclaim names another role
+  than its last probe ran with. `env` holds :post-for (owner -> post-json), :probe! (ticket context -> a tik.storeops/probe-ticket!
   result), :now (-> Instant), :cursor-file and
   the tally functions :bump and :report. Prints one line per skipped,
   unresolved, probed or deferred ticket and per unreadable repository, and
