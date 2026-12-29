@@ -149,6 +149,19 @@
     (is (not-any? #(re-find #":elapsed-since reference" (:msg %))
                   (errors good)))))
 
+(deftest probe-cwd-takes-two-values-and-needs-a-probe
+  (let [p {:process/id :p :process/version 1 :lint {:runbooks :off}
+           :process/stages [{:stage/id :a :guards []}]}
+        msgs #(map :msg (errors %))]
+    (doseq [v [:repo :scratch]]
+      (is (empty? (lint/lint (assoc p :probe "p.sh" :probe-cwd v))) v))
+    (doseq [v [:tmp "scratch" nil [:repo]]]
+      (let [[m :as ms] (msgs (assoc p :probe "p.sh" :probe-cwd v))]
+        (is (= 1 (count ms)) (pr-str v))
+        (is (= (str ":probe-cwd is " (pr-str v) ", but must be one of :repo, :scratch.") m))))
+    (is (= [":probe-cwd says where the :probe runs, and this definition declares no :probe."]
+           (msgs (assoc p :probe-cwd :scratch))))))
+
 (deftest pathless-signed-by-is-a-lint-error
   ;; a :signed-by with no over-path ranges over the fact at path nil,
   ;; whose status is always :absent — the guard can never pass, so the

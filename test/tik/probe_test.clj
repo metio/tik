@@ -5,7 +5,10 @@
   so its failure modes matter more than most: a probe that could not run
   must never render as a probe that found nothing changed. Both are zero
   facts; only one of them measured the world."
-  (:require [briko.process.fake :as fake]
+  (:require [briko.exit :as exit]
+            [briko.fs :as bfs]
+            [briko.paths :as paths]
+            [briko.process.fake :as fake]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -19,7 +22,10 @@
             [tik.store.protocol :as store]
             [tik.store-registry :as registry]
             [tik.storeops])
-  (:import (java.time Instant)))
+  (:import (java.io File)
+           (java.nio.file Files LinkOption)
+           (java.nio.file.attribute FileAttribute PosixFilePermissions)
+           (java.time Instant)))
 
 (defn- in
   [root & argv]
@@ -717,3 +723,174 @@
       (let [r (in root "probe" "--where" "fact:repo=gone" "--command" "true")]
         (is (zero? (:exit r)) (str (:out r) (:err r)))
         (is (str/includes? (:out r) (short-id id)))))))
+
+;; ------------------------------------------------- :probe-cwd :scratch
+
+(def ^:private scratch-process
+  "A process whose probe needs no checkout."
+  {:process/id :light :process/version 1 :process/guard-vocab 1
+   :lint {:runbooks :off} :probe "echo seen=yes" :probe-cwd :scratch
+   :process/stages [{:stage/id :opened :guards []}]})
+
+(defn- scratch-probe
+  "Run `tik <argv>` over the store at `root` with an empty state home and
+  a probe that answers what `during`, called with its working directory
+  and its variables, returns: {:exit :out :err :parent :dirs}, :dirs being
+  the working directories in the order they were used."
+  [root during & argv]
+  (let [state (h/temp-dir! "tik-probe-state")
+        dirs (atom [])
+        runner (fake/runner [[(constantly true)
+                              (fn [_ {:keys [dir extra-env]}]
+                                (swap! dirs conj dir)
+                                (or (during dir extra-env) {}))]])
+        r (with-redefs [paths/state-home (constantly (str state))]
+            (h/with-cli-root root #(cli/run-argv (mapv str argv) {:runner runner})))]
+    (assoc r :parent (io/file state "tik" "probe") :dirs @dirs)))
+
+(defn- light-store!
+  "A store with the definition `proc` (scratch-process unless given) and
+  one ticket of it in the repository `gone`, which has no directory: {:root :id}."
+  ([] (light-store! scratch-process))
+  ([proc]
+   (System/setProperty "user.name" "tester")
+   (let [root (h/temp-dir! "tik-probe-light")]
+     (define! root proc)
+     {:root root :id (mint! root (name (:process/id proc)) "repo=gone")})))
+
+(deftest a_scratch_probe_runs_without_a_checkout_in_a_directory_of_its_own
+  (let [{:keys [root id]} (light-store!)
+        other (mint! root "light" "repo=gone-too")
+        seen (atom [])
+        r (scratch-probe root
+                         (fn [dir env]
+                           (swap! seen conj {:mode (PosixFilePermissions/toString
+                                                    (Files/getPosixFilePermissions
+                                                     (.toPath (io/file dir)) (make-array LinkOption 0)))
+                                             :tmpdir (get env "TMPDIR")
+                                             :repo (get env "TIK_REPO")
+                                             :registered (exit/registered)})
+                           {:out "seen=yes\n"})
+                         "probe")]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (str/includes? (:out r) "(2 probe(s) ran)") (:out r))
+    (is (= 2 (count (distinct (:dirs r)))))
+    (is (= #{(subs id 0 8) (subs other 0 8)} (set (map #(subs (.getName (io/file %)) 0 8) (:dirs r)))))
+    (is (every? #(= (str (:parent r)) (.getParent (io/file %))) (:dirs r)))
+    (is (= ["rwx------" "rwx------"] (map :mode @seen)))
+    (is (= (:dirs r) (map :tmpdir @seen)))
+    (is (= #{"gone" "gone-too"} (set (map :repo @seen))))
+    (testing "the removal is registered for an exit while the probe runs, and not afterwards"
+      (doseq [[dir {:keys [registered]}] (map vector (:dirs r) @seen)]
+        (is (some #{(str "remove " dir)} registered))
+        (is (not-any? #{(str "remove " dir)} (exit/registered)))))
+    (is (empty? (.list ^File (:parent r))) "nothing is left")))
+
+(deftest a_scratch_directory_is_gone_however_the_probe_ends
+  (doseq [[why answer code] [["success" {:out "seen=yes\n"} 0]
+                             ["failure" {:exit 3} 1]
+                             ["timeout" (fake/timed-out) 1]]]
+    (testing why
+      (let [{:keys [root id]} (light-store!)
+            outside (io/file (h/temp-dir! "tik-probe-outside") "kept")
+            _ (spit outside "kept")
+            r (scratch-probe root
+                             (fn [dir _]
+                               (spit (io/file (doto (io/file dir "sub") (.mkdirs)) "f") "x")
+                               (Files/createSymbolicLink (.toPath (io/file dir "file-link")) (.toPath outside)
+                                                         (make-array FileAttribute 0))
+                               (Files/createSymbolicLink (.toPath (io/file dir "dir-link"))
+                                                         (.toPath (.getParentFile outside))
+                                                         (make-array FileAttribute 0))
+                               answer)
+                             "probe" id)]
+        (is (= code (:exit r)) (str (:out r) (:err r)))
+        (is (= 1 (count (:dirs r))))
+        (is (empty? (.list ^File (:parent r))))
+        (is (= "kept" (slurp outside)))))))
+
+(deftest a_scratch_directory_that_stays_behind_is_named_and_the_facts_are_kept
+  (let [{:keys [root id]} (light-store!)
+        real bfs/with-private-temp-dir
+        r (with-redefs [bfs/with-private-temp-dir
+                        (fn [opts f]
+                          (let [answer (real opts f)]
+                            (if (= "check-" (:prefix opts))
+                              answer
+                              (throw (ex-info "cannot be removed" {})))))]
+            (scratch-probe root (constantly {:out "seen=yes\n"}) "probe" id))]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (re-find #"seen = :yes" (:out r)))
+    (is (str/includes? (:err r) (str "warning: the scratch directory of " (subs id 0 8)
+                                     " could not be removed: " (first (:dirs r)))) (:err r))))
+
+(deftest the_current_definition_decides_where_a_probe_runs
+  (let [bare (dissoc scratch-process :probe-cwd)
+        no-answer (constantly {})]
+    (testing "without the key, a missing directory blocks"
+      (let [{:keys [root id]} (light-store! bare)
+            r (scratch-probe root no-answer "probe" id)]
+        (is (= 1 (:exit r)))
+        (is (str/includes? (:err r) "no such directory"))
+        (is (empty? (:dirs r)))
+        (testing "and a ticket pinned to that version runs in scratch once the current file declares it"
+          (define! root (assoc scratch-process :process/version 2))
+          (let [r (scratch-probe root no-answer "probe" id)]
+            (is (zero? (:exit r)) (str (:out r) (:err r)))
+            (is (= 1 (count (:dirs r))))))))
+    (testing "a ticket pinned to a version with the key needs its checkout when the current file has none"
+      (let [{:keys [root id]} (light-store!)]
+        (define! root (assoc bare :process/version 2))
+        (is (= 1 (:exit (scratch-probe root no-answer "probe" id))))))
+    (testing ":repo is the default spelled out"
+      (let [{:keys [root id]} (light-store! (assoc scratch-process :probe-cwd :repo))]
+        (is (= 1 (:exit (scratch-probe root no-answer "probe" id))))
+        (.mkdirs (io/file root "gone"))
+        (is (= [(.getCanonicalPath (io/file root "gone"))]
+               (:dirs (scratch-probe root no-answer "probe" id))))))
+    (testing "--command ignores the key, sound or not"
+      (doseq [proc [scratch-process (assoc scratch-process :probe-cwd :tmp)]
+              :let [{:keys [root id]} (light-store! proc)]]
+        (is (str/includes? (:err (scratch-probe root no-answer "probe" id "--command" "true"))
+                           "no such directory"))))
+    (testing "another value runs nothing"
+      (let [{:keys [root id]} (light-store! (assoc scratch-process :probe-cwd :tmp))
+            named (scratch-probe root no-answer "probe" id)
+            swept (scratch-probe root no-answer "probe")]
+        (is (= [1 1] (map :exit [named swept])))
+        (is (empty? (concat (:dirs named) (:dirs swept))))
+        (is (str/includes? (:err named) "process light says :probe-cwd :tmp, which is none of :repo, :scratch"))
+        (is (str/includes? (:out swept) (str "none of :repo, :scratch: " (subs id 0 8))) (:out swept))
+        (is (str/includes? (:err swept) "holds a value tik knows") (:err swept))))))
+
+(deftest a_repo_value_that_leaves_the_holder_is_refused_in_scratch_too
+  (doseq [proc [scratch-process (dissoc scratch-process :probe-cwd)]
+          repo ["../x" "/etc" "."]]
+    (let [{:keys [root]} (light-store! proc)
+          id (mint! root "light" (str "repo=\"" repo "\""))
+          r (scratch-probe root (constantly {}) "probe" id)]
+      (is (= 1 (:exit r)) repo)
+      (is (empty? (:dirs r)) repo))))
+
+(deftest a_subject_without_a_repository_runs_where_its_process_says
+  (let [root (h/temp-dir! "tik-probe-hosted")
+        _ (define! root hosted-process)
+        id (mint! root "hosted" "host=web-1")
+        dirs #(:dirs (scratch-probe root (constantly {}) "probe" id))]
+    (is (= [(.getCanonicalPath (io/file root))] (map #(.getCanonicalPath (io/file %)) (dirs))) "the holder")
+    (define! root (assoc hosted-process :probe-cwd :scratch))
+    (is (str/starts-with? (.getName (io/file (first (dirs)))) (subs id 0 8)))))
+
+(deftest a_host_without_scratch_directories_fails_the_sweep
+  (let [{:keys [root id]} (light-store!)
+        state (h/temp-file! "tik-probe-state" "")
+        _ (define! root (-> scratch-process (dissoc :probe-cwd) (assoc :process/id :heavy)))
+        _ (mint! root "heavy" "repo=widget")
+        _ (.mkdirs (io/file root "widget"))
+        r (with-redefs [paths/state-home (constantly (str state))]
+            (in root "probe"))]
+    (is (str/includes? (:out r) "(1 probe(s) ran, 1 ticket(s) blocked)") (:out r))
+    (is (= 1 (:exit r)) (str (:out r) (:err r)))
+    (is (re-find (re-pattern (str "cannot probe 1 ticket\\(s\\): no scratch directory: .*: " (subs id 0 8))) (:out r))
+        (:out r))
+    (is (str/includes? (:err r) "a scratch directory for none of the 1 open ticket(s)") (:err r))))

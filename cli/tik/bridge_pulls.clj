@@ -254,7 +254,10 @@
             (println (str "defer " (sid id) ": the sweep's :budget is spent")))
         (let [ctx (by-id id)
               _ (swap! tried conj id)
-              {:keys [outcome reason need problem facts reclaimed appended gained label]} (probe! ctx)]
+              {:keys [outcome reason need problem facts reclaimed appended gained label] :as result}
+              (probe! ctx)]
+          (when-let [line (storeops/left-behind-line result)]
+            (binding [*out* *err*] (println line)))
           (case outcome
             :ran (do (bump :probed)
                      (swap! probed assoc id
