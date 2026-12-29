@@ -125,7 +125,8 @@
         (conj (str p ": needs :org, the organisation the store belongs to"))
 
         (not (identity/principal? (:actor e)))
-        (conj (str p ": needs :actor, a principal of letters, digits and ._@+-"))
+        (conj (str p ": needs :actor, a principal of letters, digits and ._@+-, or a canonical"
+                   " SPIFFE ID spiffe://<trust domain>/<path>, at most 1022 bytes"))
 
         (and (contains? e :anchor) (not (and (string? (:anchor e)) (re-matches #"[0-9a-f]{64}" (:anchor e)))))
         (conj (str p ": :anchor must be the migration anchor's SHA-256, 64 lower-case hex characters"))))))

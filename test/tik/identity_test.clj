@@ -7,7 +7,8 @@
   sign as whom."
   (:require [clojure.test :refer [deftest is testing]]
             [tik.event :as event]
-            [tik.identity :as identity])
+            [tik.identity :as identity]
+            [tik.principal-cases :as cases])
   (:import (java.time Instant)))
 
 (def ^:private tid #uuid "018f2f6e-7c1a-7000-8000-00000000010d")
@@ -96,3 +97,27 @@
     (is (= #{"ssh-ed25519 AAAAseb"} (get keys* "seb")))
     (is (nil? (get keys* "nobody"))
         "an actor nobody vouched for is absent, not empty")))
+
+(deftest a-principal-is-a-plain-name-or-a-canonical-spiffe-id
+  (doseq [[why s] cases/accepted]
+    (is (true? (identity/principal? s)) why))
+  (doseq [[why s] cases/refused]
+    (is (false? (identity/principal? s)) why))
+  (testing "a line break, which would start another grant"
+    (doseq [s ["seb\n" "spiffe://td/a\n" "spiffe://td/a\nseb"]]
+      (is (false? (identity/principal? s)) (pr-str s))))
+  (testing "what is not a string"
+    (doseq [x [nil :seb 7 ["seb"]]]
+      (is (false? (identity/principal? x)) (pr-str x)))))
+
+(deftest a-binding-may-name-a-spiffe-actor
+  (let [actor "spiffe://metio.business/agent/worker"
+        grants (fn [who]
+                 (identity/signing-keys
+                  (identity/verified
+                   (identity/bindings
+                    (bind! base 1 {:actor who :key "ssh-ed25519 AAAAKci" :token "jwt"}))
+                   (constantly true))))]
+    (is (= {actor #{"ssh-ed25519 AAAAKci"}} (grants actor)))
+    (is (= {} (grants (str actor "/")))
+        "a form that is not canonical is refused, not normalised")))

@@ -160,7 +160,8 @@
             (cond
               (not (identity/principal? actor))
               {:error (str "the actor " (pr-str actor)
-                           " is not one principal: letters, digits and ._@+- only")}
+                           " is not one principal: letters, digits and ._@+-, or a canonical"
+                           " SPIFFE ID spiffe://<trust domain>/<path>, at most 1022 bytes")}
               error {:error error}
               (not= key-type t)
               {:error (str "unknown composite key type " t "; tik reads " key-type " only")}

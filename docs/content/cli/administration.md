@@ -13,12 +13,15 @@ tik witness 3184
 ```
 
 `actor add` registers a signer in the store's allowed-signers registry. An
-actor name is letters, digits and `._@+-`, and the key file holds one
-OpenSSH public key on one line; anything else is refused, because the name
-and key are written verbatim into the registry, where `*`, `?`, `!` and `,`
-are principal patterns and a line break starts another grant. A rung-2
-binding (`tik bridge oidc`, `tik bridge workload`) whose actor or key fails
-the same check grants nothing.
+actor name is letters, digits and `._@+-`, or a canonical SPIFFE ID
+`spiffe://<trust domain>/<path>`, at most 1022 bytes, and the key file
+holds one OpenSSH public key on one line; anything else is refused, because
+the name and key are written verbatim into the registry, where `*`, `?`,
+`!` and `,` are principal patterns and a line break starts another grant.
+A SPIFFE ID needs a path, and one that is not canonical (an uppercase trust
+domain, a trailing slash, percent-encoding) is refused, not normalised. A
+rung-2 binding (`tik bridge oidc`, `tik bridge workload`) whose actor or key
+fails the same check grants nothing.
 
 The registry may also be edited by hand, with OpenSSH's allowed-signers
 options. tik reads Ed25519 signatures in process and honours them as
