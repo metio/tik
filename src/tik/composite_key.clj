@@ -27,6 +27,7 @@
   lines as keys they cannot read, so the file still serves the SSHSIG
   readers until a store migrates."
   (:require [briko.composite :as composite]
+            [briko.digest :as digest]
             [clojure.string :as str]
             [tik.identity :as identity])
   (:import (java.nio.charset StandardCharsets)
@@ -35,13 +36,44 @@
 
 (set! *warn-on-reflection* true)
 
+(def key-types
+  "The closed table of composite key types, one row per type: its :type,
+  the :scheme of its keys and the rule of its :fingerprint.
+
+  The type names the scheme of a key wherever the key is written, and no
+  setting chooses one. A row is added with a release and an ADR, never by
+  a store, and a type without a row grants nothing.
+
+  A fingerprint is the hex SHA-256 of the raw key (:raw, the first row
+  only) or of the type, a space and the raw key (:typed, every later
+  row). Three clauses leave a SHA-256 collision as the only way for two
+  different keys to share one:
+
+  - A type is unique, matches [a-z0-9]+(-[a-z0-9]+)* and is no OpenSSH
+    key type, so the first space ends it.
+  - A type has one raw key size, the :public-key-bytes of its scheme.
+  - For a later row, the length of the type plus one plus its raw key
+    size differs from the raw key size of the first row, 2689. Otherwise
+    a key of the first row that begins with the type and a space has the
+    fingerprint of the later key made of the bytes after them."
+  [{:type "mldsa87-p384" :scheme composite/mldsa87-ecdsa-p384-sha512 :fingerprint :raw}])
+
 (def scheme
-  "The one composite tik signs with."
-  composite/mldsa87-ecdsa-p384-sha512)
+  "The one composite tik signs with, that of the first row of `key-types`."
+  (:scheme (first key-types)))
 
 (def key-type
   "The key type that names `scheme` in `actors` and in a public key line."
-  "mldsa87-p384")
+  (:type (first key-types)))
+
+(defn composite-type?
+  "Whether the key type `token` names a composite key: one of `key-types`,
+  or any other that starts with `mldsa`, which is reported as unknown
+  instead of being taken for an OpenSSH key."
+  [token]
+  (let [token (str token)]
+    (or (str/starts-with? token "mldsa")
+        (boolean (some #(= token (:type %)) key-types)))))
 
 (def contexts
   "Every context string a composite key may be granted in `actors`, one
@@ -62,10 +94,24 @@
 
 ;; Public keys
 
+(defn- row-fingerprint
+  "The fingerprint of the raw public key `public-key` under the rule of
+  `row`, a row of `key-types`."
+  ^String [{:keys [type scheme fingerprint]} ^bytes public-key]
+  (case fingerprint
+    :raw (composite/fingerprint scheme public-key)
+    :typed (let [prefix (.getBytes (str type " ") StandardCharsets/US_ASCII)
+                 size (:public-key-bytes scheme)]
+             (when-not (and (bytes? public-key) (= size (alength public-key)))
+               (refuse! :composite-key/bad-public-key
+                        (str "not a " type " public key: it must be " size " bytes")))
+             (digest/sha256-hex (byte-array (concat prefix public-key))))))
+
 (defn fingerprint
-  "The hex SHA-256 of the raw composite public key `public-key`."
+  "The hex SHA-256 of the raw composite public key `public-key`, a key of
+  the first row of `key-types`."
   ^String [public-key]
-  (composite/fingerprint scheme public-key))
+  (row-fingerprint (first key-types) public-key))
 
 (defn- encode
   "The standard base64 text of the bytes b."
@@ -132,22 +178,27 @@
 (defn composite-line?
   "Whether the `actors` line `line` names a composite key, the line
   `parse-actors-line` judges: its first key type token after the
-  principal starts with `mldsa`. Every other line is an OpenSSH
+  principal is a `composite-type?`. Every other line is an OpenSSH
   allowed-signers line, a blank line or a comment."
   [line]
   (let [[principal & more] (str/split (str/trim (str line)) #"\s+")]
     (boolean
      (and (seq principal)
           (not (str/starts-with? principal "#"))
-          (some-> (some #(when (or (str/starts-with? % "mldsa") (re-matches openssh-key-type %)) %)
+          (some-> (some #(when (or (composite-type? %) (re-matches openssh-key-type %)) %)
                         more)
-                  (str/starts-with? "mldsa"))))))
+                  composite-type?)))))
+
+(defn- type-names
+  "The types of `key-types` as a refusal lists them."
+  []
+  (str/join " or " (map :type key-types)))
 
 (defn parse-actors-line
   "The composite key registration of the `actors` line `line`:
-  {:actor :namespaces :public-key :fingerprint :comment}, {:error why}
-  when it names a composite key and breaks a rule, or nil when it names
-  none (a blank line, a comment, an OpenSSH key)."
+  {:type :actor :namespaces :public-key :fingerprint :comment}, {:error
+  why} when it names a composite key and breaks a rule, or nil when it
+  names none (a blank line, a comment, an OpenSSH key)."
   [line]
   (when (composite-line? line)
     (let [l (str/trim (str line))]
@@ -164,13 +215,13 @@
                            " SPIFFE ID spiffe://<trust domain>/<path>, at most 1022 bytes")}
               error {:error error}
               (not= key-type t)
-              {:error (str "unknown composite key type " t "; tik reads " key-type " only")}
+              {:error (str "unknown composite key type " t "; tik reads " (type-names) " only")}
               (nil? pk)
               {:error (str "not a " key-type " public key: it must be the canonical base64 of "
                            (:public-key-bytes scheme) " bytes")}
-              :else {:actor actor :namespaces namespaces :public-key pk
+              :else {:type t :actor actor :namespaces namespaces :public-key pk
                      :fingerprint (fingerprint pk) :comment (some-> comment str/trim not-empty)}))
-          {:error (str "a composite key line reads <actor> namespaces=\"<list>\" " key-type
+          {:error (str "a composite key line reads <actor> namespaces=\"<list>\" " (type-names)
                        " <base64> [comment], with no other options")})))))
 
 (defn read-actors
@@ -278,7 +329,7 @@
           (str "an OpenSSH private key" (when (string? kt) (str " (" kt ")"))))
         (str/starts-with? t "-----BEGIN SSH2 ") "an SSH2 key"
         (some #{first-word} openssh-types) (str "an OpenSSH public key (" first-word ")")
-        (= key-type first-word) "a composite public key, not its private key"
+        (some #(= first-word (:type %)) key-types) "a composite public key, not its private key"
         (str/starts-with? t (armor "EC PRIVATE KEY")) "a PEM EC private key"
         (str/starts-with? t (armor "ENCRYPTED PRIVATE KEY")) "an encrypted PKCS#8 key"
         (str/starts-with? t (armor "RSA PRIVATE KEY")) "a PEM RSA private key"))))
