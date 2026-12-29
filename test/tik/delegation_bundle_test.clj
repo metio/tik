@@ -235,7 +235,7 @@
 
 (deftest a-body-that-mixes-both-forms-covers-nothing-in-either-verifier
   (testing "a key delegation that also carries :delegation/events"
-    (doseq [events [#{(str "sha512-" (apply str (repeat 128 "0")))} #{} nil]]
+    (doseq [events [#{(str "sha512-" (str/join (repeat 128 "0")))} #{} nil]]
       (testing (pr-str events)
         (let [fx (f/fixture)
               d (f/delegate! fx (:seb fx) :extra {:delegation/events events})
