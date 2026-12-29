@@ -173,7 +173,8 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   remembering them: run the process's `:probe` (an executable printing
   `key=value` lines) with cwd in the ticket's `[:repo]` repository (or the
   store's holder for a ticket that has only its definition's `:subject`
-  fact, with `TIK_SUBJECT` set), and assert
+  fact, with `TIK_SUBJECT` set; or in a private scratch directory, removed
+  after the run, when the current definition says `:probe-cwd :scratch`), and assert
   each **changed** value as an ordinary signed fact, so a ticket regresses on
   its own when reality does. `[:repo]` must be a relative path strictly below
   the store holder (`app`, `group/app`); an absolute or climbing value blocks
@@ -181,8 +182,15 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   `TIK_REPO`, and every present fact as `TIK_FACT_<PATH>` (`[:candidate :repo]`
   → `TIK_FACT_CANDIDATE__REPO`) — that is what lets one repository hold many
   subjects, a package or tenant or workload per ticket, each probe told which
-  subject it is running for. Naming an id refuses with a reason when that
-  ticket cannot be probed; the whole-store sweep skips and counts instead.
+  subject it is running for. It also names the store (`TIK_STORE` or
+  `TIK_ROOT`), so a bare `tik` in the probe reads the same one, and lacks
+  `GITHUB_TOKEN` and the other variables a bridge reads a secret from: hand a
+  probe that calls `gh` its token in `GH_TOKEN`. Declare `:probe-cwd :scratch`
+  only when the script needs no checkout for every version with open tickets.
+  Naming an id refuses with a reason when that ticket cannot be probed. The
+  whole-store sweep counts blocked, failed and unprobeable tickets apart,
+  names each cause of a block, and exits 1 only when what blocked a ticket is
+  missing for every open ticket that needs it (no clone at all, say).
   `--where SELECTOR` (the `ls --where` grammar) restricts the sweep to the
   tickets it picks, so a schedule for one process runs only that process's
   probes: `tik probe --where 'process=tls-chain'`, or `:run ["probe"
@@ -520,7 +528,10 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   probe per ticket. Each source reads GitHub at most once per its
   `:min-interval` (PT1M, the floor). Bounds: `:max-tickets` 200,
   `:max-probes` 20, `:batch` 50, `:budget` PT5M, answers over 1 MiB
-  refused. A failed query or probe exits 1 and is retried next sweep; an
+  refused. A ticket whose probe this host cannot run is `:blocked`, the sweep
+  then says `incomplete`, and it exits 1 only when the cause blocks every open
+  ticket it can block. A probe never receives the token the bridge reads from
+  the environment. A failed query or probe exits 1 and is retried next sweep; an
   unresolvable pull request is reported as `unresolved`. A repository GitHub
   cannot resolve is reported as `unreadable` and skipped without failing the
   sweep; a sweep whose every repository is unreadable exits 1. To wait for a pull

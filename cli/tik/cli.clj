@@ -290,8 +290,12 @@
             [--reclaim ROLE]                    each repo ticket's probe (the :probe
                                                 script of its process; any executable
                                                 printing key=value) with cwd in that
-                                                repo; changed values land as signed
-                                                facts and stages derive. Idempotent.
+                                                repo, or in a scratch directory when
+                                                the process says :probe-cwd :scratch;
+                                                changed values land as signed facts
+                                                and stages derive. Idempotent. Exits 1
+                                                when this host lacks what blocked a
+                                                ticket for every open one needing it.
                                                 --where limits the sweep to the tickets
                                                 an ls selector picks (process=<name>).
                                                 --reclaim names the role the probe speaks

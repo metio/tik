@@ -162,16 +162,80 @@ tik probe 3184
 A probe is any executable that prints `key=value` lines. It runs with its
 working directory in the ticket's `[:repo]` repository, and changed values
 land as ordinary signed facts, so a ticket regresses on its own when
-reality does. The environment carries `TIK_TICKET`, `TIK_REPO`, and every
-present fact as `TIK_FACT_<PATH>`, which is what lets one repository hold
-many subjects — a package, tenant, or workload per ticket. A probe has ten
+reality does. A probe has ten
 minutes and 1 MiB of output: past the deadline it and every process it
 started are killed and the probe counts as failed, and longer output is
 refused rather than cut. Scope scripts and population commands get the same
 ten minutes.
 
+The probe's environment is the one `tik probe` was started with, and these
+variables:
+
+| Variable | Value |
+| --- | --- |
+| `TIK_TICKET` | The ticket's id. |
+| `TIK_REPO` | The `[:repo]` value, when the ticket has one. |
+| `TIK_SUBJECT` | The subject, when the process declares a `:subject` and the ticket carries it. |
+| `TIK_FACT_<PATH>` | Every present fact, `[:candidate :repo]` as `TIK_FACT_CANDIDATE__REPO`. One repository can therefore hold many subjects: a package, tenant, or workload per ticket. |
+| `TIK_STORE` or `TIK_ROOT` | The store tik was started for, so a `tik` in the probe reads the same one: `TIK_STORE` for a store chosen by name, an absolute `TIK_ROOT` for any other. The one that is not set is removed. In a multi-store backend both are set. |
+| `TIK_ACTOR`, `TIK_KEY` | As you exported them. In direct mode, the actor and key of the registry entry the command acts through. |
+| `TMPDIR` | The scratch directory, for a probe that runs in one. |
+
+`GITHUB_TOKEN`, `GITHUB_WEBHOOK_SECRET`, `GITLAB_TOKEN`, `REDMINE_API_KEY` and
+`ODOO_PASSWORD` are removed, because a bridge reads its own secret from them.
+Give a probe that calls `gh` its token in `GH_TOKEN`, or let it read one from a
+secret store. This hides variables and is no sandbox: a probe runs as your
+account and can read what you can.
+
+### Probe without a checkout
+
+A probe that asks a forge or a server reads nothing from a checkout. Its
+process can say so:
+
+```clojure
+{:process/id :release
+ :probe "probes/release.sh"
+ :probe-cwd :scratch                 ; default :repo, the ticket's repository
+ ...}
+```
+
+Each run then gets a new, empty directory below `$XDG_STATE_HOME/tik/probe`
+that only your account can enter. `TMPDIR` names it as well, and it is removed
+when the probe ends. The ticket's repository directory may be missing, while
+its `[:repo]` value must still be a relative path below the store's holder. A
+ticket that has only a declared subject runs there too.
+
+`tik probe` reads `:probe-cwd` from the definition in `processes/` as it stands
+now, like `:probe`, so it also applies to tickets that pin an older version.
+Before you declare it, make sure the script works without a checkout for every
+version that still has open tickets. `--command` ignores the key, and `tik
+lint` refuses any other value and the key without a `:probe`.
+
+A `tik` that is killed with SIGKILL leaves the directory behind, and a probe
+that is still writing while `tik` is being stopped can leave files in it. On
+macOS a bare `mktemp` ignores `TMPDIR`, so name the directory there:
+`mktemp "$TMPDIR/out.XXXXXX"`.
+
+### Sweep the store
+
 Without an id, `tik probe` sweeps every open ticket that has a repository or
-a declared subject, and counts the tickets it had nothing to probe for.
+a declared subject. The summary counts the probes that ran, those that failed,
+the tickets that were blocked and those with nothing to probe. A blocked ticket
+is also named with its cause:
+
+- Its `[:repo]` value is absolute or leaves the store's holder. The fact needs
+  a correction.
+- This host or its configuration lacks something: the repository directory,
+  a scratch directory, the script on the server in direct mode, or a valid
+  `:probe-cwd`. One line per cause lists the tickets.
+
+A blocked ticket does not fail the sweep, and neither does a failed probe. The
+sweep exits 1 when what blocked a ticket is missing for every open ticket of the
+store that needs it, for example when no repository directory is there at all.
+In direct mode a sweep with `--where` fetches only the matching tickets, so it
+names the causes and exits 0. With an id, `tik probe` exits 1 whenever that
+ticket's probe did not run or failed.
+
 `--where` narrows that sweep to the tickets a selector picks, in the grammar
 of `tik ls --where` (see [Reading a store](/cli/reading-a-store/)):
 
@@ -309,7 +373,8 @@ The definition's `:subject` names the fact each child carries, such as
 `:host` or `[:project]`; it defaults to `[:project]` for a population and
 `[:repo]` for the git walk. A member whose directory lies below the store's
 holder also gets `[:repo]`, so its probe runs there. A member without a
-directory is probed from the holder, with `TIK_SUBJECT` naming it. A member
+directory is probed from the holder, with `TIK_SUBJECT` naming it, and with
+`:probe-cwd :scratch` every member is probed in a scratch directory. A member
 whose directory is missing or outside the holder is reported and left out of
 the run, and `rollout` exits 1.
 
