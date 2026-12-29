@@ -29,20 +29,52 @@
 (defn- jobs
   "The jobs of the workflow, parsed by lines since the test classpath holds
   no YAML parser: the id of each job to the lines below it. A job id is a
-  key indented by two spaces under `jobs:`."
+  key indented by two spaces under `jobs:`, whatever its spelling, so that
+  no job disappears into the lines of the one above it."
   []
   (let [body (rest (drop-while #(not= "jobs:" %) workflow))]
     (loop [lines body id nil acc (array-map)]
       (if-let [line (first lines)]
-        (if-let [[_ job] (re-matches #"  ([a-z][a-z0-9-]*):\s*" line)]
+        (if-let [[_ job] (re-matches #"  ([^\s#][^:]*):.*" line)]
           (recur (rest lines) job (assoc acc job []))
           (recur (rest lines) id (if id (update acc id conj line) acc)))
         acc))))
 
+(defn- step-run
+  "What the step of `lines` runs: the command of its one-line `run:`, nil
+  for a step that uses an action, and [:unreadable lines] for anything else,
+  a `run:` over several lines included. The lines start with the `- ` of the
+  step, whose keys all stand at the same column."
+  [lines]
+  (let [lines (remove #(re-matches #"\s*(?:#.*)?" %) lines)
+        lines (cons (str/replace-first (first lines) "- " "  ") (rest lines))
+        keyed (map #(re-matches #" {8}([a-z-]+):(?: (.*))?" %) lines)
+        nested? #(re-matches #" {9,}.*" %)
+        [[_ _ command] & after] (drop-while #(not= "run" (second %)) keyed)]
+    (cond
+      (some nil? (map #(or %1 (nested? %2)) keyed lines)) [:unreadable lines]
+      (some #(= "uses" (second %)) keyed) nil
+      (and command (re-matches #"[A-Za-z].*" command)
+           (or (empty? after) (first after)))
+      command
+      :else [:unreadable lines])))
+
 (defn- run-steps
-  "The one-line `run:` steps of a job, in order."
+  "What the steps of a job run, in order; a step nobody can read stays in
+  the list as [:unreadable lines], which equals no command."
   [job]
-  (keep #(second (re-matches #"\s+- run: (.+)" %)) (get (jobs) job)))
+  (let [below (rest (drop-while #(not= "    steps:" %) (get (jobs) job)))
+        ;; a comment or an item at a column of its own belongs to the steps
+        steps (take-while #(not (re-matches #" {4}[^\s#-].*" %)) below)
+        [stray items] (split-with #(not (re-matches #" {6}- .*" %)) steps)
+        stray (remove #(re-matches #"\s*(?:#.*)?" %) stray)]
+    (concat (when (seq stray) [[:unreadable stray]])
+            (keep step-run
+                  (reduce (fn [found line]
+                            (if (re-matches #" {6}- .*" line)
+                              (conj found [line])
+                              (conj (pop found) (conj (peek found) line))))
+                          [] items)))))
 
 ;; Every job of the workflow is either run by commands ci-full reaches or
 ;; left to CI for the reason given here.
@@ -90,8 +122,7 @@
   (doseq [[job command] {"tla" "ci-tla" "lean" "ci-lean"
                          "process-tests" "ci-process-tests" "native-smoke" "ci-native-smoke"}]
     (is (= (run-steps job) (run-lines command)) (str job " and " command)))
-  (is (= ["breto run ci-lint"]
-         (keep #(second (re-matches #"\s+run: (breto run .+)" %)) (get (jobs) "lint")))))
+  (is (= ["breto run ci-lint"] (run-steps "lint"))))
 
 (deftest clj-kondo-lints-the-paths-ci-lints
   (let [ci (some #(second (re-matches #"\s+kondo-paths: (.+)" %)) (get (jobs) "clojure"))
@@ -100,21 +131,20 @@
     (is (= ci bb))
     (is (= ["bb lint"] (run-lines "ci-kondo")))))
 
-(defn- marker-reasons
-  "Every value a :ci-full marker under test/ carries, read as text: a
-  marker is `^{:ci-full <value>}` on a namespace or a test."
-  []
-  (for [^java.io.File f (file-seq (io/file "test"))
-        :when (and (.isFile f) (re-find #"\.cljc?$" (.getName f))
-                   (not= "ci_tasks_test.clj" (.getName f)))
-        [_ value] (re-seq #"\^\{:ci-full\s+([^}]*)\}" (slurp f))]
-    [(str f) value]))
-
 (deftest the-two-test-commands-split-the-suite-on-one-marker
-  (is (= ["bb test --skip-meta ci-full"] (run-lines "ci-fast-tests")))
-  (is (= ["bb test --focus-meta ci-full"] (run-lines "ci-slow-tests")))
-  (let [markers (marker-reasons)]
-    (is (seq markers))
-    (doseq [[file value] markers]
-      (is (re-matches #"\"[^\"]*\S[^\"]*\"" value)
-          (str file " gives its :ci-full marker a reason")))))
+  (let [[_ skipped] (re-matches #"bb test --skip-meta (\S+)" (str/join "\n" (run-lines "ci-fast-tests")))
+        [_ focused] (re-matches #"bb test --focus-meta (\S+)" (str/join "\n" (run-lines "ci-slow-tests")))]
+    (is (= "ci-full" skipped focused))))
+
+(deftest every-marker-gives-its-reason
+  ;; The key is put together here, so that this file, which is searched like
+  ;; any other, holds it only where it marks a test.
+  (let [marker-key (str ":" "ci-full")
+        with-reason (re-pattern (str "\\^\\{" marker-key "\\s+\"[^\"]*[^\"\\s][^\"]*\"\\}"))
+        sources (for [^java.io.File f (file-seq (io/file "test"))
+                      :when (and (.isFile f) (re-find #"\.cljc?$" (.getName f)))]
+                  [(str f) (slurp f)])]
+    (is (some #(re-find with-reason (second %)) sources) "the markers are found")
+    (doseq [[file text] sources]
+      (is (not (str/includes? (str/replace text with-reason "") marker-key))
+          (str file " uses " marker-key " only as ^{" marker-key " \"<reason>\"}")))))

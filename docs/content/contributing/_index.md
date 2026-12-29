@@ -33,7 +33,8 @@ part is a command of its own (`breto run ci-tla`, `breto run ci-slow-tests`,
 …), so a change runs the part it touches. Run all of `ci-full` on a Linux
 host with OpenSSL 3.5, `sqlite3` and Lean; CI's Verify workflow runs the
 same checks in jobs of its own, and the test `tik.ci-tasks-test` fails
-when the two differ.
+when the two differ. The TLA+, Lean, process test and native smoke jobs run
+in the merge queue only, so a green pull request has not passed them.
 
 **The marker.** A namespace or a single test leaves `ci-local` with a
 reason:

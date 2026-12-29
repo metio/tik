@@ -98,10 +98,12 @@ The gate has two scopes, both commands of `.breto.edn`:
   `breto run ci-slow-tests`, …) and every marked test the change adds or
   alters.
 
-Work is done when `ci-local` is green locally and CI's Verify is green for
-the commit. A test that takes 10 s or more, or that fails on a development
-host on unmodified main, carries `^{:ci-full "<reason>"}`; see "The gate"
-in `docs/content/contributing/_index.md`.
+Work is done when `ci-local` is green locally and the merge-queue run of
+CI's Verify is green for the commit; a pull request's own run skips tla,
+lean, the process tests and the native smoke controls. A test that takes
+10 s or more, or that fails on a development host on unmodified main,
+carries `^{:ci-full "<reason>"}`; see "The gate" in
+`docs/content/contributing/_index.md`.
 
 ## Dogfood store (H1)
 
