@@ -223,6 +223,22 @@
             (is (str/includes? out "2 event(s) carry no composite signature, and no anchor or delegation")
                 out)))))))
 
+(deftest a-delegation-by-a-spiffe-id-names-events-in-both-verifiers
+  (let [{:keys [root s throwaway] :as fx} (f/fixture)
+        who "spiffe://example.org/agent/reviewer"
+        _ (spit (io/file root "actors")
+                (str who " namespaces=\"tik-event\" " (sign/pubkey throwaway) "\n") :append true)
+        e (f/fact fx [:category] :billing :actor who)
+        d (f/manifest! fx [e] nil :actor who)]
+    (ssh-signed! (assoc fx :seb throwaway) d)
+    (store/append! s e)
+    (let [dest (bundle! fx)]
+      (doseq [[verifier out] {"tik rederive" (rederive fx dest) "verify.sh" (verify-sh dest)}]
+        (testing verifier
+          (is (empty? (fails out)) out)
+          (is (str/includes? out (str (:event/id e) " is named by the delegation ")) out)
+          (is (str/includes? out (str " as " who " (by digest)")) out))))))
+
 (defn- plant-delegation!
   "Put the delegation `d` and its signatures into the bundle at `dest`, for
   one the producer does not send because it covers no event."

@@ -1255,8 +1255,8 @@ for d in identity/*.edn; do
   sed -n 's/^{:event\\/actor \"[^\"]*\" :event\\/at #inst \"[^\"]*\" :event\\/body {:claim :delegation :delegation\\/events #{\\([^}]*\\)}} :event\\/parents #{[^}]*} :event\\/ticket #uuid \"[^\"]*\" :event\\/type :attestation\\/add}$/\\1/p' \"$d\" \\
     | tr ' ' '\\n' > \"$vdir/names\"
   [ -s \"$vdir/names\" ] || continue
-  dactor=$(sed -n 's/^{:event\\/actor \"\\([A-Za-z0-9._@+-]\\{1,\\}\\)\".*/\\1/p' \"$d\")
-  if [ -z \"$dactor\" ] || grep -qv '^\"sha512-[0-9a-f]\\{128\\}\"$' \"$vdir/names\" \\
+  dactor=$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$d\")
+  if ! principal_ok \"$dactor\" || grep -qv '^\"sha512-[0-9a-f]\\{128\\}\"$' \"$vdir/names\" \\
      || [ \"$(wc -l < \"$vdir/names\" | tr -d ' ')\" -gt 4096 ]; then
     echo \"note  $d is not a well-formed delegation and names nothing\"; continue
   fi
@@ -1272,7 +1272,7 @@ elif [ -s \"$vdir/listed\" ]; then
   # <file> <actor> of every fact assertion by a well-formed actor, and <digest> <file> of every
   # event, each from as few processes as the argument limit allows
   find tickets -path '*/events/*.edn' -exec awk '
-    / :event\\/type :fact\\/assert[}]$/ && match($0, /^[{]:event\\/actor \"[A-Za-z0-9._@+-]+\"/) {
+    / :event\\/type :fact\\/assert[}]$/ && match($0, /^[{]:event\\/actor \"[A-Za-z0-9._@+:\\/-]+\"/) {
       print FILENAME, substr($0, 16, RLENGTH - 16) }' {} + > \"$vdir/asserts\"
   find tickets -path '*/events/*.edn' -exec openssl dgst -sha512 -r {} + \\
     | sed 's/^\\([0-9a-f]\\{128\\}\\) [* ]/sha512-\\1 /' > \"$vdir/digests\"
