@@ -755,7 +755,8 @@
 
 (defn- probe-verb [c {:keys [pos opts] :as parsed}]
   (let [ts (if-let [ref (first pos)] [(ticket-id c ref)] (open-ids c (:where opts)))
-        here (.getCanonicalFile (io/file "."))]
+        here (.getCanonicalFile (io/file "."))
+        code (volatile! 0)]
     ;; the probe runs in this host's checkout: the ticket's repository is
     ;; the directory of its name below the working directory, as below a
     ;; store holder
@@ -764,9 +765,13 @@
                     (binding [core/*holder* here
                               storeops/*served-probes* true
                               storeops/*acting-entry* {:name (:store c) :actor (:actor c) :key (:key c)}]
-                      (storeops/cmd-probe
-                       (cond-> (assoc p :pos (mapv str (take 1 pos)))
-                         (first pos) (update :opts dissoc :where))))))))
+                      (vreset! code
+                               (storeops/probe!
+                                (cond-> (assoc p :pos (mapv str (take 1 pos)))
+                                  (first pos) (update :opts dissoc :where)))))))
+    ;; only now, when the facts of the probes that did run are stored on
+    ;; the server
+    (when-not (zero? (long @code)) (core/exit! @code))))
 
 (defn- review-candidates
   "The tickets a review with the positionals `pos` has to look at, as

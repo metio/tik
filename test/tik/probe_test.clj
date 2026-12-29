@@ -633,3 +633,87 @@
         (is (re-find #"token = :none" (:out r)) (:out r))
         (is (not (str/includes? (str (:out r) (:err r)) "canary")))
         (is (not (str/includes? (pr-str (log-of {:root root :id id})) "canary")))))))
+
+;; ------------------------------------------------- what could not be probed
+
+(defn- mint!
+  "A further ticket of process `proc` in the store at `root` with the
+  facts `kvs`; its id."
+  [root proc & kvs]
+  (let [id (first (str/split-lines (:out (in root "new" proc "--title" proc "--no-repo"))))]
+    (doseq [kv kvs] (in root "set" id kv))
+    id))
+
+(def ^:private hosted-process
+  "A process whose tickets name a host instead of a repository."
+  {:process/id :hosted :process/version 1 :process/guard-vocab 1
+   :lint {:runbooks :off} :subject :host :probe "echo seen=yes"
+   :process/facts {[:host] :string}
+   :process/stages [{:stage/id :opened :guards []}]})
+
+(defn- define!
+  "Write the definition `proc` to processes/ of the store at `root`."
+  [root proc]
+  (let [f (io/file root "processes" (str (name (:process/id proc)) ".edn"))]
+    (io/make-parents f)
+    (spit f (pr-str proc))))
+
+(defn- short-id [id] (subs id 0 8))
+
+(deftest a_sweep_names_what_it_could_not_probe_and_why
+  (let [{:keys [root id]} (widget-store! "tik-probe-causes")
+        loose (mint! root "track")
+        escaping (mint! root "track" "repo=\"../x\"")
+        gone (sort [(mint! root "track" "repo=gone") (mint! root "track" "repo=gone")])
+        lost (mint! root "track" "repo=lost")
+        r (in root "probe" "--command" "echo seen=yes")]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (re-find (re-pattern (str "(?m)^cannot probe " (short-id escaping) ": ../x is outside ")) (:out r)))
+    (let [[_ n ids] (re-find #"(?m)^cannot probe (\d+) ticket\(s\): no such directory: \S+/gone: (.*)$" (:out r))]
+      (is (= "2" n))
+      (is (= (map short-id gone) (sort (str/split (str ids) #", ")))))
+    (is (re-find (re-pattern (str "cannot probe 1 ticket\\(s\\): no such directory: \\S+/lost: " (short-id lost))) (:out r)))
+    (is (not (str/includes? (:out r) (short-id loose))) "a ticket with nothing to probe is only counted")
+    (is (str/includes? (:out r) "(1 probe(s) ran, 4 ticket(s) blocked, 1 ticket(s) had nothing to probe)") (:out r))
+    (is (str/includes? (:out r) (short-id id)))))
+
+(deftest a_line_about_one_cause_names_at_most_twenty_tickets
+  (let [line (fn [n]
+               (with-out-str (#'tik.storeops/print-causes!
+                              (for [i (range n)] {:id (format "%08d" i) :reason "no such directory: /x"}))))]
+    (is (str/ends-with? (line 20) ", 00000019\n"))
+    (is (str/starts-with? (line 23) "cannot probe 23 ticket(s): no such directory: /x: 00000000, "))
+    (is (str/ends-with? (line 23) ", 00000019 and 3 more\n"))))
+
+(deftest a_failed_probe_is_counted_apart_and_does_not_fail_a_sweep
+  (let [{:keys [root]} (widget-store! "tik-probe-sweep-failed")
+        r (in root "probe" "--command" "exit 3")]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (str/includes? (:out r) "(0 probe(s) ran, 1 failed)") (:out r))))
+
+(deftest one_blocked_ticket_does_not_fail_a_sweep
+  (let [{:keys [root]} (widget-store! "tik-probe-one-blocked")
+        _ (mint! root "track" "repo=gone" "lane=tls")]
+    (doseq [argv [[] ["--where" "fact:lane=tls"]]]
+      (let [r (apply in root "probe" "--command" "echo seen=yes" argv)]
+        (is (zero? (:exit r)) (str argv (:out r) (:err r)))
+        (is (str/includes? (:out r) "1 ticket(s) blocked") (:out r))))))
+
+(deftest a_sweep_fails_when_every_checkout_is_missing
+  ;; the ticket about a host runs in the holder, so it stays probeable and
+  ;; says nothing about the clones
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-no-clones" "repo=gone")
+        _ (define! root hosted-process)
+        hosted (mint! root "hosted" "host=web-1")
+        r (in root "probe" "--command" "echo seen=yes")]
+    (is (= 1 (:exit r)) (str (:out r) (:err r)))
+    (is (re-find (re-pattern (str (short-id hosted) " .*seen = :yes")) (:out r)) (:out r))
+    (is (str/includes? (:err r) "the repository directory of none of the 1 open ticket(s)") (:err r))
+    (testing "a selector that leaves those tickets out blocks nothing"
+      (is (zero? (:exit (in root "probe" "--where" "process=hosted")))))
+    (testing "the first checkout ends it"
+      (mint! root "track" "repo=widget")
+      (.mkdirs (io/file root "widget"))
+      (let [r (in root "probe" "--where" "fact:repo=gone" "--command" "true")]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (str/includes? (:out r) (short-id id)))))))

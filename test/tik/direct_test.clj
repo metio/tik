@@ -600,6 +600,36 @@
             (is (not-any? (fn [[_ v]] (some #(str/includes? v %) @roots)) (seen))
                 "no value names the private root")))))))
 
+(deftest a-sweep-that-fails-for-its-host-has-stored-what-its-probes-found
+  (let [srv (server)
+        t (:ticket srv)
+        id (probed-ticket! srv)
+        hosted (assoc probed-process :process/id :hosted :subject :host)
+        k (get-in srv [:keys "alice"])
+        _ (spit (io/file (:root srv) "processes" "hosted.edn") (pr-str hosted))
+        host-id (binding [core/*root* (:root srv)]
+                  (let [id (first (str/split-lines
+                                   (:out (cli/run-argv ["new" "hosted" "--no-repo" "--title" "a host"
+                                                        "--actor" "alice" "--key" k]))))]
+                    (cli/run-argv ["set" id "host=web-1" "--actor" "alice" "--key" k])
+                    (cli/run-argv ["set" (str t) "repo=absent-too" "--actor" "alice" "--key" k])
+                    (parse-uuid id)))
+        {:keys [tik]} (host srv "alice")
+        severity (fn [id] (some #(when (= [:severity] (get-in % [:event/body :fact/path]))
+                                   (get-in % [:event/body :fact/value]))
+                                (events-of srv id)))]
+    (binding [core/*root* (:root srv)]
+      (cli/run-argv ["set" (str id) "repo=absent" "--actor" "alice" "--key" k]))
+    (testing "with --where the other tickets are unknown, so the cause is printed and the exit stays 0"
+      (let [r (tik "probe" "--where" "process=probed")]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (re-find #"cannot probe 1 ticket\(s\): no such directory: \S+/absent: " (:out r)) (:out r))))
+    (is (nil? (severity host-id)))
+    (let [r (tik "probe")]
+      (is (= 1 (:exit r)) (str (:out r) (:err r)))
+      (is (str/includes? (:err r) "the repository directory of none of the") (:err r))
+      (is (= :low (severity host-id)) "the fact of the probe that ran is on the server"))))
+
 (deftest a-probe-reclaims-through-the-server-for-a-member-of-the-served-register
   (let [srv (server)
         reviewed (-> probed-process

@@ -150,11 +150,14 @@
 (defn- finish!
   "Flush the derivation cache, commit what the sweep wrote through
   `commit!` (see bridge-store), print the sweep's tally under `label`
-  and exit 1 when it counted an error."
+  and exit 1 when it counted an error. A sweep that counted a :blocked
+  ticket is reported as incomplete: a probe is left undone that another
+  host, or this one once repaired, can run."
   [label commit! tally]
   (cache-flush!)
   (let [tally (commit! label tally)]
-    (println (str label " sweep complete: " (into (sorted-map) tally)))
+    (println (str label (if (:blocked tally) " sweep incomplete: " " sweep complete: ")
+                  (into (sorted-map) tally)))
     (exit! (if (:error tally) 1 0))))
 
 (defn- outcome-line
@@ -348,6 +351,7 @@
                    {:post-for post-for
                     :probe! #(storeops/probe-ticket! s holder % popts runner
                                                       {:reclaim role :withhold (config-variables cfg)})
+                    :stranded #(storeops/stranded holder ctxs popts (now) %)
                     :now now
                     :cursor-file (if-let [d (:state-dir pcfg)]
                                    (io/file (str d) (.getName dflt))

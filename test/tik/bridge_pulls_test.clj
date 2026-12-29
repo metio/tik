@@ -131,6 +131,8 @@
                                                                      {:transport transport}))
                                 :probe! #(storeops/probe-ticket! s holder % {:actor "github"} runner
                                                                  {:reclaim (:reclaim cfg)})
+                                :stranded #(storeops/stranded holder (core/all-ticket-ctx s)
+                                                              {:actor "github"} (deref clock) %)
                                 :now #(deref clock)
                                 :cursor-file cursor
                                 :bump #(swap! tally update % (fnil inc 0))
@@ -363,7 +365,8 @@
   (let [root (store!)
         ids (sort (repeatedly 2 #(mint! root)))
         env (harness root)]
-    ;; the lower id has no repository, so its probe stays blocked
+    ;; the lower id names a repository this host lacks, so its probe stays blocked
+    (in root "set" (first ids) "repo=gone")
     (in root "set" (first ids) "pr.url=\"https://github.com/metio/widget/pull/1\"")
     (in root "set" (second ids) "repo=widget")
     (in root "set" (second ids) "pr.url=\"https://github.com/metio/widget/pull/2\"")
@@ -372,6 +375,20 @@
     (is (= {:blocked 1 :deferred 1} (:tally (sweep! root env :max-probes 1))))
     (is (= {:probed 1 :deferred 1} (:tally (sweep! root env :max-probes 1))))
     (is (= "aaaaaaa" (:head (facts root (second ids)))))))
+
+(deftest a_ticket_with_nothing_to_probe_does_not_hold_the_probe_slot
+  (let [root (store!)
+        ids (sort (repeatedly 2 #(mint! root)))
+        env (harness root)]
+    (in root "set" (first ids) "pr.url=\"https://github.com/metio/widget/pull/1\"")
+    (in root "set" (second ids) "repo=widget")
+    (in root "set" (second ids) "pr.url=\"https://github.com/metio/widget/pull/2\"")
+    (reset! (:github env) (answer (node {:n 1 :head head-a}) (node {:n 2 :head head-a})))
+    (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\n"})
+    (let [{:keys [tally out]} (sweep! root env :max-probes 1)]
+      (is (= {:unprobeable 1 :deferred 1} tally) out)
+      (is (re-find #"cannot probe \S+: no \[:repo\] fact" out) out))
+    (is (= {:probed 1 :deferred 1} (:tally (sweep! root env :max-probes 1))))))
 
 (deftest a_cursor_of_bare_fingerprints_costs_one_probe
   (let [{:keys [root id env]} (watched-pr-7)]
@@ -649,6 +666,39 @@
               "the bridge itself still reads its token")
           (is (not (str/includes? (str (:text r) argv) "canary")))
           (is (= (apply dissoc (select-keys given named) lost) (select-keys got named))))))))
+
+(deftest bridge_github_says_incomplete_and_fails_only_when_no_checkout_is_left
+  (let [root (store!)
+        url (fn [n] (str "pr.url=\"https://github.com/metio/widget/pull/" n "\""))
+        config {:orgs ["metio"] :token "t0ken"
+                :pulls {:state-dir (str (io/file root "state")) :min-interval "PT1M"}}
+        subject-only (assoc process-def :process/id :hosted :subject :host)
+        run! (fn []
+               (let [env (harness root)]
+                 (.delete (io/file root "state" (.getName (bp/default-cursor-file root))))
+                 (reset! (:github env) (apply answer (for [n [1 2 3]] (node {:n n :head head-a}))))
+                 (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\n"})
+                 (bridge! root env config)))]
+    (spit (io/file root "processes" "hosted.edn") (pr-str subject-only))
+    (testing "a ticket with nothing to probe leaves the sweep complete"
+      (mint! root (url 1))
+      (let [r (run!)]
+        (is (zero? (:exit r)) (:text r))
+        (is (str/includes? (:out r) "github sweep complete: {:unprobeable 1}") (:out r))))
+    (let [hosted (first (str/split-lines (:out (in root "new" "hosted" "--title" "a host" "--no-repo"))))]
+      (in root "set" hosted "host=web-1")
+      (in root "set" hosted (url 2)))
+    (testing "every checkout missing fails the sweep, although a ticket without one was probed"
+      (mint! root "repo=gone" (url 3))
+      (let [r (run!)]
+        (is (= 1 (:exit r)) (:text r))
+        (is (str/includes? (:out r) "github sweep incomplete: {:blocked 1, :error 1, :probed 1, :unprobeable 1}") (:out r))
+        (is (str/includes? (:err r) "the repository directory of none of the 1 open ticket(s)") (:err r))))
+    (testing "one checkout anywhere in the store, watched or not, ends it"
+      (mint! root "repo=widget")
+      (let [r (run!)]
+        (is (zero? (:exit r)) (:text r))
+        (is (str/includes? (:out r) "github sweep incomplete: {:blocked 1, :probed 1, :unprobeable 1}") (:out r))))))
 
 (deftest bridge_github_reclaims_for_the_role_its_config_names
   (let [{:keys [root id env]} (watched-pr-7)
