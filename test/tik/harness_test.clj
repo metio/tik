@@ -179,7 +179,6 @@
    "key_cli_test.clj" "babashka makes keys and signs through openssl"
    "multi_store_test.clj" "a backend starts its CLI as a child"
    "pipeline_run_test.clj" "names a babashka argv and starts none"
-   "review_test.clj" "a temp directory that does not exist"
    "store_discovery_test.clj" "discovery from the working directory"
    "store_registry_test.clj" "the working directory and XDG_CONFIG_HOME"
    "temp_cleanup_test.clj" "what a process leaves in its temp directory"

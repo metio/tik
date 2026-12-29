@@ -89,15 +89,15 @@
       (is (nil? (credited? fx e))))))
 
 (deftest an-untrusted-delegation-credits-nothing
-  (doseq [[why touch? key] [["unsigned" false (constantly nil)]
-                            ["signed by a key actors does not register" false
-                             #(:file (h/composite-key! "stranger"))]
-                            ["untouched where a touch is required" true h/test-key]]]
+  (doseq [[why touch? signer] [["unsigned" false (constantly nil)]
+                               ["signed by a key actors does not register" false
+                                #(:file (h/composite-key! "stranger"))]
+                               ["untouched where a touch is required" true h/test-key]]]
     (testing why
       (let [fx (f/fixture)
             e (f/fact fx [:category] :billing)]
         (when touch? (spit (io/file (:root fx) "oidc.edn") "{:delegation {:require-touch true}}"))
-        (f/manifest! fx [e] (key))
+        (f/manifest! fx [e] (signer))
         (append-all! fx [e])
         (is (nil? (credited? fx e)))
         (is (str/includes? (:out (tik fx "verify" (:ticket fx))) "1 event(s) unsigned"))))))
