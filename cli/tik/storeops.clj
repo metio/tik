@@ -750,6 +750,25 @@
       ;; absolute path
       (if (.exists f) ["sh" (.getPath (.getAbsoluteFile f))] ["sh" "-c" probe]))))
 
+(def ^:dynamic *acting-entry*
+  "The registry entry a command in direct mode acts through, {:name :actor
+  :key}, or nil. Its store is on a server, and the bound root is a private
+  copy of the fetched tickets that no probe may take for a store."
+  nil)
+
+(defn- store-variables
+  "The variables that tell a probe its store, {:set {name value} :unset
+  #{name}}. In direct mode they name the acting entry together with its
+  actor and key, because an inherited TIK_ACTOR or TIK_KEY can belong to
+  another actor, whom the server would answer or refuse instead."
+  []
+  (if-let [{:keys [name actor key]} *acting-entry*]
+    {:set {"TIK_STORE" (str name)
+           "TIK_ACTOR" (str actor)
+           "TIK_KEY" (.getAbsolutePath (io/file (str key)))}
+     :unset #{"TIK_ROOT"}}
+    (cli-core/store-variables-of-probe)))
+
 (defn current-definition
   "The process definition named by the ticket `state`, as it stands in
   processes/ now (the definition a probe is looked up in, not the one the
@@ -813,14 +832,16 @@
       (assoc base :outcome :blocked :reason blocked)
       (let [{facts :env collisions :collisions} (fact-env state)
             before (stage/effective-reached process events (now) roles)
+            {store :set other-store :unset} (store-variables)
             r (proc/run argv
                         (merge (context/child-env-options
                                 ;; the reserved names land LAST: a fact can
                                 ;; add to the probe's world, never rewrite
                                 ;; which ticket it is
-                                (cond-> (merge facts {"TIK_TICKET" (str id)})
+                                (cond-> (merge facts store {"TIK_TICKET" (str id)})
                                   repo-name (assoc "TIK_REPO" repo-name)
-                                  subject (assoc "TIK_SUBJECT" subject)))
+                                  subject (assoc "TIK_SUBJECT" subject))
+                                other-store)
                                {:dir (str (or dir holder))
                                 :timeout-ms script-timeout-ms
                                 :max-out-bytes probe-max-bytes

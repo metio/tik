@@ -5,16 +5,19 @@
   so its failure modes matter more than most: a probe that could not run
   must never render as a probe that found nothing changed. Both are zero
   facts; only one of them measured the world."
-  (:require [clojure.java.io :as io]
+  (:require [briko.process.fake :as fake]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.cli :as cli]
             [tik.cli-core :as core]
+            [tik.context :as context]
             [tik.dag :as dag]
             [tik.event :as event]
             [tik.harness :as h]
             [tik.reduce :as red]
             [tik.store.protocol :as store]
+            [tik.store-registry :as registry]
             [tik.storeops])
   (:import (java.time Instant)))
 
@@ -513,3 +516,91 @@
     (spit (io/file root "roles.edn") (pr-str {:bridge {:members ["github"]}}))
     (is (zero? (:exit (sweep "github"))))
     (is (= 1 (:exit (sweep "sup"))))))
+
+;; ------------------------------------------------- the probe's environment
+
+(defn- environment-of
+  "The environment the one program of `runner` was given by a process
+  whose own is `env`."
+  [env runner]
+  (let [calls (fake/calls runner)
+        {:keys [extra-env unset-env]} (:opts (first calls))]
+    (is (= 1 (count calls)) "one probe ran")
+    (merge (apply dissoc env unset-env) extra-env)))
+
+(defn- probed-in
+  "Run `tik <argv>` in a process environment `env`, on a host whose
+  registry is `stores` and whose working directory lies in the store
+  `here`: {:exit :out :err :env}, :env being what the probe was given."
+  [{:keys [env stores here]} & argv]
+  (let [env (merge {"PATH" "/usr/bin:/bin"} env)
+        file (io/file (h/temp-dir! "tik-probe-registry") "stores.edn")
+        runner (fake/runner [[#(= "sh" (first %)) {}]])]
+    (spit file (pr-str {:stores (or stores {})}))
+    (let [r (with-redefs-fn {#'context/env #(get env %)
+                             #'context/process-env (constantly env)
+                             #'registry/path (constantly (str file))
+                             #'core/discovered-root (delay (some-> here str))}
+              #(cli/run-argv (mapv str argv) {:runner runner}))]
+      (assoc r :env (when (seq (fake/calls runner)) (environment-of env runner))))))
+
+(defn- widget-store!
+  "A store with one ticket in the repository `widget`: {:root :id}, :root
+  canonical."
+  [prefix]
+  (let [{:keys [root id]} (store-with-ticket! prefix "repo=widget")]
+    (.mkdirs (io/file root "widget"))
+    {:root (.getCanonicalPath (io/file root)) :id id}))
+
+(deftest a_probe_is_told_the_store_that_was_resolved
+  (let [{:keys [root id]} (widget-store! "tik-probe-store")
+        {other :root} (widget-store! "tik-probe-other-store")
+        stores {:mine {:root root :org "o" :actor "tester"}
+                :other {:root other :org "o" :actor "tester"}}
+        relative (str (.relativize (.toPath (.getCanonicalFile (io/file "."))) (.toPath (io/file root))))
+        probe ["probe" id "--command" "true"]]
+    (doseq [[why host argv expected]
+            [["TIK_ROOT" {:env {"TIK_ROOT" root}} probe {"TIK_ROOT" root}]
+             ["a relative TIK_ROOT" {:env {"TIK_ROOT" relative}} probe {"TIK_ROOT" root}]
+             ["TIK_ROOT beside a TIK_STORE of another store"
+              {:env {"TIK_ROOT" root "TIK_STORE" "other"}} probe {"TIK_ROOT" root}]
+             ["TIK_ROOT beside --store of another store"
+              {:env {"TIK_ROOT" root}} (into ["--store" "other"] probe) {"TIK_ROOT" root}]
+             ["--store" {} (into ["--store" "mine"] probe) {"TIK_STORE" "mine"}]
+             ["--store over TIK_STORE"
+              {:env {"TIK_STORE" "other"}} (into ["--store" "mine"] probe) {"TIK_STORE" "mine"}]
+             ["TIK_STORE" {:env {"TIK_STORE" "mine"}} probe {"TIK_STORE" "mine"}]
+             ["the working directory" {:here root} probe {"TIK_ROOT" root}]]]
+      (testing why
+        (let [r (apply probed-in (assoc host :stores stores) argv)]
+          (is (zero? (:exit r)) (str (:out r) (:err r)))
+          (is (= expected (select-keys (:env r) ["TIK_ROOT" "TIK_STORE"])))
+          (is (= id (get-in r [:env "TIK_TICKET"]))))))
+    (testing "a URL in TIK_ROOT stays as it is"
+      (with-redefs [context/env {"TIK_ROOT" "https://tik.example.org/s/t"}]
+        (is (= {:set {"TIK_ROOT" "https://tik.example.org/s/t"} :unset #{"TIK_STORE"}}
+               (core/store-variables-of-probe)))))))
+
+(deftest a_bare_tik_in_a_repository_that_is_a_store_reads_the_store_of_the_probe
+  ;; the child is babashka, because the subject is what a program started
+  ;; in the repository resolves from its environment and directory
+  (let [{:keys [root id]} (widget-store! "tik-probe-nested")
+        other (->> (str/split (:out (in root "new" "track" "--title" "another" "--no-repo")) #"\s+")
+                   (filter #(= 36 (count %))) first)
+        config (h/temp-dir! "tik-probe-config")
+        file (io/file (doto (io/file config "tik") (.mkdirs)) "stores.edn")
+        tik (str (str/join " " (map #(str "'" % "'")
+                                    (h/bb-command "--config" (.getCanonicalPath (io/file "bb.edn")) "tik" "status")))
+                 " ")
+        script (str tik "\"$TIK_TICKET\" >/dev/null && echo own=found; "
+                    tik other " >/dev/null && echo another=found")
+        outer h/subprocess-env]
+    (.mkdirs (io/file root "widget" "tickets"))
+    (spit file (pr-str {:stores {:mine {:root root :org "o" :actor "tester"}}}))
+    (with-redefs [registry/path (constantly (str file))
+                  h/subprocess-env #(assoc (outer) "XDG_CONFIG_HOME" (str config))]
+      (let [r (h/run-tik! {:root root :actor "tester" :env {"TIK_ROOT" nil "TIK_STORE" "mine"}}
+                          "probe" id "--command" script)]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (re-find #"own = :found" (:out r)) (:out r))
+        (is (re-find #"another = :found" (:out r)) (:out r))))))

@@ -136,7 +136,7 @@
     (when (str/blank? key)
       (fail! 1 "store " (:name e) " signs every request with its actor's key: :key in the registry, --key or TIK_KEY"))
     (let [url (str/replace (:url e) #"/+$" "")]
-      {:url url :origin url :actor actor :key conn :signing-key key :transport transport
+      {:url url :origin url :store (:name e) :actor actor :key conn :signing-key key :transport transport
        :anchor (:anchor e)})))
 
 (defn- unavailable!
@@ -762,7 +762,8 @@
     (run-locally! c ts parsed
                   (fn [p]
                     (binding [core/*holder* here
-                              storeops/*served-probes* true]
+                              storeops/*served-probes* true
+                              storeops/*acting-entry* {:name (:store c) :actor (:actor c) :key (:key c)}]
                       (storeops/cmd-probe
                        (cond-> (assoc p :pos (mapv str (take 1 pos)))
                          (first pos) (update :opts dissoc :where))))))))

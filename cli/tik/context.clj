@@ -54,6 +54,11 @@
                               {:reason :context/no-store :variable n}))
       :else (System/getenv n))))
 
+(defn process-env
+  "The environment of this process, {name value}."
+  []
+  (into {} (System/getenv)))
+
 (defn child-env
   "The environment for a subprocess started on behalf of this thread's
   store: the process environment with the store variables replaced by the
@@ -61,7 +66,7 @@
   scope script run for one store can never inherit another's key. Outside
   a store context it is the process environment unchanged."
   []
-  (let [base (into {} (System/getenv))]
+  (let [base (process-env)]
     (if-let [s *store*]
       (reduce-kv (fn [m n k]
                    (if-let [v (get s k)] (assoc m n (str v)) (dissoc m n)))
@@ -69,14 +74,15 @@
       base)))
 
 (defn child-env-options
-  "briko.process options giving a subprocess exactly `(merge (child-env)
-  extra)` as its environment: briko.process starts from the process
-  environment, so the difference is passed as variables to set and
-  variables to remove."
+  "briko.process options giving a subprocess exactly `(child-env)` without
+  the names in `withheld`, with `extra` merged over it, as its
+  environment: briko.process starts from the process environment, so the
+  difference is passed as variables to set and variables to remove."
   ([] (child-env-options {}))
-  ([extra]
-   (let [base (into {} (System/getenv))
-         want (merge (child-env) extra)]
+  ([extra] (child-env-options extra #{}))
+  ([extra withheld]
+   (let [base (process-env)
+         want (merge (apply dissoc (child-env) withheld) extra)]
      {:extra-env (into {} (remove (fn [[n v]] (= v (get base n)))) want)
       :unset-env (vec (sort (remove #(contains? want %) (keys base))))})))
 

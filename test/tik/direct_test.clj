@@ -569,6 +569,37 @@
         (is (not (zero? (:exit r))))
         (is (str/includes? (str (:out r) (:err r)) "serves no probe script probes/missing.sh"))))))
 
+(deftest a-probe-is-told-the-entry-it-acts-through-and-never-the-private-root
+  (let [srv (server)
+        t (:ticket srv)
+        out (io/file (h/temp-dir! "tik-probe-seen") "env")
+        roots (atom [])
+        private-dir @#'direct/private-dir
+        seen #(into {} (for [l (str/split-lines (slurp out)) :let [[k v] (str/split l #"=" 2)] :when v] [k v]))
+        alice {"TIK_ACTOR" "alice" "TIK_KEY" (get-in srv [:keys "alice"])}
+        probe ["probe" t "--command" (str "env > '" out "'")]]
+    (is (zero? (:exit ((:tik (host srv "alice")) "set" t "repo=dev"))))
+    (with-redefs-fn {#'direct/private-dir (fn [] (let [d (private-dir)] (swap! roots conj (str d)) d))}
+      (fn []
+        (doseq [[why env argv entry actor]
+                [["--store" {} (into ["--store" "t"] probe) "t" "alice"]
+                 ["TIK_STORE" {"TIK_STORE" "t-bob"} probe "t-bob" "bob"]
+                 ["--actor beside another actor's variables"
+                  (assoc alice "TIK_STORE" "t") (into probe ["--actor" "bob"]) "t-bob" "bob"]]]
+          (testing why
+            (reset! roots [])
+            ;; the probe is a real program and inherits this JVM's variables,
+            ;; so only values that must differ from the entry's are pretended
+            (with-redefs [context/process-env (constantly (merge (into {} (System/getenv))
+                                                                 (dissoc env "TIK_STORE")))]
+              (let [r (apply (two-actor-host srv) env argv)]
+                (is (zero? (:exit r)) (str (:out r) (:err r)))))
+            (is (= {"TIK_STORE" entry "TIK_ACTOR" actor "TIK_KEY" (get-in srv [:keys actor])}
+                   (select-keys (seen) ["TIK_ROOT" "TIK_STORE" "TIK_ACTOR" "TIK_KEY"])))
+            (is (seq @roots))
+            (is (not-any? (fn [[_ v]] (some #(str/includes? v %) @roots)) (seen))
+                "no value names the private root")))))))
+
 (deftest a-probe-reclaims-through-the-server-for-a-member-of-the-served-register
   (let [srv (server)
         reviewed (-> probed-process
