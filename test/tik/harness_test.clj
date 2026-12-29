@@ -47,7 +47,7 @@
   (update r :err #(str/join "\n" (remove (fn [l] (str/starts-with? l "[babashka] WARNING: task(s)"))
                                          (str/split-lines %)))))
 
-(deftest both_runners_answer_alike
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} both_runners_answer_alike
   ;; none of these commands signs, so a host whose openssl lacks ML-DSA-87
   ;; runs them under babashka too
   (let [dir (h/temp-dir! "tik-alike")
