@@ -8,12 +8,14 @@
   (:require [briko.http.fake :as hfake]
             [briko.json :as json]
             [briko.process.fake :as pfake]
+            [briko.secret :as secret]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.bridge-pulls :as bp]
             [tik.cli :as cli]
             [tik.cli-core :as core]
+            [tik.context :as context]
             [tik.event :as event]
             [tik.github :as gh]
             [tik.harness :as h]
@@ -609,18 +611,48 @@
     (is (= "github" (signer root id [:pr :mergeable])))
     (is (= {:unchanged 1} (:tally (sweep! root env :reclaim :bridge))))))
 
+(defn- bridge!
+  "Run `tik bridge github` with `config` over the store at `root`, its
+  requests and programs answered by `env`: {:exit :out :err :text}."
+  [root env config]
+  (let [cfg (io/file root "github.edn")]
+    (spit cfg (pr-str config))
+    (with-redefs [gh/graphql-poster
+                  (let [poster gh/graphql-poster]
+                    (fn [url token] (poster url token {:transport (:transport env)})))]
+      (let [r (h/with-cli-root root
+                #(cli/run-argv ["bridge" "github" "--config" (str cfg)] {:runner (:runner env)}))]
+        (assoc r :text (str (:out r) (:err r)))))))
+
+(deftest a_probe_of_the_bridge_receives_no_variable_its_config_names
+  (let [named ["GITHUB_TOKEN" "BRIDGE_CANARY" "GH_TOKEN" "TIK_KEY"]
+        given {"PATH" "/usr/bin:/bin" "GITHUB_TOKEN" "canary" "BRIDGE_CANARY" "canary"
+               "GH_TOKEN" "reader" "TIK_KEY" (h/test-key)}]
+    (doseq [[why config lost]
+            [["the default token" {} ["GITHUB_TOKEN"]]
+             [":token" {:token {:env "BRIDGE_CANARY"}} ["GITHUB_TOKEN" "BRIDGE_CANARY"]]
+             [":tokens" {:tokens {"metio" {:env "BRIDGE_CANARY"}}} ["GITHUB_TOKEN" "BRIDGE_CANARY"]]
+             ["GH_TOKEN named" {:token {:env "GH_TOKEN"}} ["GITHUB_TOKEN" "GH_TOKEN"]]]]
+      (testing why
+        (let [{:keys [root env]} (watched-pr-7)
+              read-specs (atom #{})
+              r (with-redefs [context/process-env (constantly given)
+                              secret/resolve1 (fn [_ spec & _] (swap! read-specs conj spec) "t0ken")]
+                  (bridge! root env (merge {:orgs ["metio"]
+                                            :pulls {:state-dir (str (io/file root "state"))}}
+                                           config)))
+              [{:keys [opts argv]} :as calls] (pfake/calls (:runner env))
+              got (merge (apply dissoc given (:unset-env opts)) (:extra-env opts))]
+          (is (zero? (:exit r)) (:text r))
+          (is (= 1 (count calls)) (:text r))
+          (is (= #{(or (:token config) (get-in config [:tokens "metio"]) {:env "GITHUB_TOKEN"})} @read-specs)
+              "the bridge itself still reads its token")
+          (is (not (str/includes? (str (:text r) argv) "canary")))
+          (is (= (apply dissoc (select-keys given named) lost) (select-keys got named))))))))
+
 (deftest bridge_github_reclaims_for_the_role_its_config_names
   (let [{:keys [root id env]} (watched-pr-7)
-        cfg (io/file root "github.edn")
-        bridge (fn [config]
-                 (spit cfg (pr-str config))
-                 (with-redefs [gh/graphql-poster
-                               (let [poster gh/graphql-poster]
-                                 (fn [url token] (poster url token {:transport (:transport env)})))]
-                   (let [r (h/with-cli-root root
-                             (fn [] (cli/run-argv ["bridge" "github" "--config" (str cfg)]
-                                                  {:runner (:runner env)})))]
-                     (assoc r :text (str (:out r) (:err r))))))
+        bridge #(bridge! root env %)
         config (fn [pulls & {:as more}]
                  (merge {:orgs ["metio"] :token "t0ken"
                          :pulls (merge {:state-dir (str (io/file root "state"))} pulls)}

@@ -79,14 +79,6 @@
 (def ^:private pipeline-keys #{:id :store :run :every :watch :period :as :key :config :jitter :timeout})
 (def ^:private on-failure-keys #{:run :repeat})
 
-(def bridge-secret-variables
-  "Variables a bridge falls back to for its remote's secret. A
-  multi-store backend refuses them in its environment: every pipeline
-  inherits it, so a token meant for one organisation's bridge would
-  reach every other store's too. Name the secret in the bridge's config
-  instead."
-  #{"GITHUB_TOKEN" "GITHUB_WEBHOOK_SECRET" "GITLAB_TOKEN" "REDMINE_API_KEY" "ODOO_PASSWORD"})
-
 (defn- duration-ms
   "Milliseconds of an ISO-8601 duration string, or nil."
   [x]
@@ -686,7 +678,7 @@
    (for [n (sort context/store-variables) :when (some? (get env n))]
      (str n " is set; a multi-store backend takes every store, key and actor from its config,"
           " so unset it"))
-   (for [n (sort bridge-secret-variables) :when (some? (get env n))]
+   (for [n (sort context/bridge-secret-variables) :when (some? (get env n))]
      (str n " is set; every store's pipelines would inherit it, so name the secret in the"
           " bridge's config ({:command …} or {:credential …}) and unset it"))))
 

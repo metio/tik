@@ -788,7 +788,11 @@
   definition; it runs through the briko.process Runner `runner` (the
   local one when nil) with cwd in the ticket's repository below
   `holder`, or `holder` itself for a ticket whose subject has no
-  repository. Never prints and never exits, so a sweep, `tik probe` and
+  repository. Its environment names the store (`store-variables`) and
+  lacks tik.context/bridge-secret-variables and the names in :withhold of
+  the last argument, so a probe never sees the token of the bridge that
+  started it. That hides variables and is no sandbox: the probe runs as
+  this account. Never prints and never exits, so a sweep, `tik probe` and
   `bridge github` share it. Returns a map with :id, :label, :collisions
   (fact names exported for neither path, see `fact-env`) and :outcome:
 
@@ -798,7 +802,7 @@
               they changed, :reclaimed those it took back for the role,
               :appended, the ids of the events that hold either, and
               :gained, the stages the ticket reached through them"
-  [s ^File holder {:keys [id events state process roles]} opts runner & [{role :reclaim}]]
+  [s ^File holder {:keys [id events state process roles]} opts runner & [{role :reclaim :keys [withhold]}]]
   (let [repo (red/fact-value state [:repo])
         repo-name (when repo (safe-name repo))
         {^File dir :dir dir-error :error} (when repo-name
@@ -841,7 +845,7 @@
                                 (cond-> (merge facts store {"TIK_TICKET" (str id)})
                                   repo-name (assoc "TIK_REPO" repo-name)
                                   subject (assoc "TIK_SUBJECT" subject))
-                                other-store)
+                                (into context/bridge-secret-variables (concat withhold other-store)))
                                {:dir (str (or dir holder))
                                 :timeout-ms script-timeout-ms
                                 :max-out-bytes probe-max-bytes

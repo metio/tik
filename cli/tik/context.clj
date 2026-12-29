@@ -30,6 +30,14 @@
   "The environment variables a store context replaces."
   (set (keys names->keys)))
 
+(def bridge-secret-variables
+  "Variables a bridge falls back to for its remote's secret. No probe
+  receives them (tik.storeops/probe-ticket!). A multi-store backend
+  refuses them in its environment: every pipeline inherits it, so a token
+  meant for one organisation's bridge would reach every other store's
+  too. Name the secret in the bridge's config instead."
+  #{"GITHUB_TOKEN" "GITHUB_WEBHOOK_SECRET" "GITLAB_TOKEN" "REDMINE_API_KEY" "ODOO_PASSWORD"})
+
 (defonce ^:private strict (atom false))
 
 (defn strict!

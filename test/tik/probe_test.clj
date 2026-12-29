@@ -531,7 +531,8 @@
 (defn- probed-in
   "Run `tik <argv>` in a process environment `env`, on a host whose
   registry is `stores` and whose working directory lies in the store
-  `here`: {:exit :out :err :env}, :env being what the probe was given."
+  `here`: {:exit :out :err :env :argv}, :env and :argv being what the
+  probe was given."
   [{:keys [env stores here]} & argv]
   (let [env (merge {"PATH" "/usr/bin:/bin"} env)
         file (io/file (h/temp-dir! "tik-probe-registry") "stores.edn")
@@ -542,7 +543,9 @@
                              #'registry/path (constantly (str file))
                              #'core/discovered-root (delay (some-> here str))}
               #(cli/run-argv (mapv str argv) {:runner runner}))]
-      (assoc r :env (when (seq (fake/calls runner)) (environment-of env runner))))))
+      (cond-> r
+        (seq (fake/calls runner)) (assoc :env (environment-of env runner)
+                                         :argv (:argv (first (fake/calls runner))))))))
 
 (defn- widget-store!
   "A store with one ticket in the repository `widget`: {:root :id}, :root
@@ -604,3 +607,29 @@
         (is (zero? (:exit r)) (str (:out r) (:err r)))
         (is (re-find #"own = :found" (:out r)) (:out r))
         (is (re-find #"another = :found" (:out r)) (:out r))))))
+
+(deftest a_probe_never_receives_a_bridges_secret
+  (let [{:keys [root id]} (widget-store! "tik-probe-token")
+        key-file (h/test-key)
+        secrets (zipmap context/bridge-secret-variables (repeat "canary"))
+        r (probed-in {:env (merge secrets {"TIK_ROOT" root "GH_TOKEN" "reader" "TIK_KEY" key-file
+                                           "TIK_ACTOR" "tester"})}
+                     "probe" id "--command" "true")]
+    (is (= 5 (count secrets)))
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (is (not-any? #{"canary"} (vals (:env r))))
+    (is (not (str/includes? (str (:argv r) (:out r) (:err r)) "canary")))
+    (is (= {"GH_TOKEN" "reader" "TIK_KEY" key-file "TIK_ACTOR" "tester"}
+           (select-keys (:env r) ["GH_TOKEN" "TIK_KEY" "TIK_ACTOR"]))
+        "everything else the caller exported arrives")))
+
+(deftest a_bridges_token_reaches_no_output_or_event_of_a_probe
+  (let [{:keys [root id]} (widget-store! "tik-probe-canary")
+        outer h/subprocess-env]
+    (with-redefs [h/subprocess-env #(assoc (outer) "GITHUB_TOKEN" "canary-5f1d")]
+      (let [r (h/run-tik! {:root root :actor "tester"}
+                          "probe" id "--command" "echo token=${GITHUB_TOKEN:-none}")]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (re-find #"token = :none" (:out r)) (:out r))
+        (is (not (str/includes? (str (:out r) (:err r)) "canary")))
+        (is (not (str/includes? (pr-str (log-of {:root root :id id})) "canary")))))))
