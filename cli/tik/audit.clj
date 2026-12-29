@@ -15,7 +15,7 @@
             [tik.admit :as admit]
             [tik.bundle :as bundle]
             [tik.canonical :as canonical]
-            [tik.cli-core :refer [admission-ctx anchor-pin blob-dir call-with-temp-dir db-path die exit! load-pinned-process load-ticket
+            [tik.cli-core :refer [admission-ctx anchor-pin blob-dir call-with-temp-dir credit-context db-path die exit! load-pinned-process load-ticket
                                   cache-flush! now pq-signing-key registry-events
                                   registry-tickets resolve-id
                                   role-register root root-dir-roots
@@ -143,30 +143,35 @@
 (defn composite-refusals
   "Why `new-events` ({:event :file :dir}) stay out of this store, as
   messages. An import is a write, so every event it adds must carry a
-  composite signature by its own actor (ADR 0055), and every `.csig.`
-  sidecar beside it must verify through the composite keys `registry`
-  holds (tik.event-signature/registry of this store's `actors`). The keys
-  a bundle carries are never consulted, so a bundle cannot vouch for
-  itself. Empty when every event is covered."
-  [registry new-events]
+  composite signature by its own actor (ADR 0055), or be named by a
+  delegation in `manifests` (tik.delegation-trust/manifest-index of the
+  delegations this store holds, ADR 0068), and every `.csig.` sidecar
+  beside it must verify through the composite keys `registry` holds
+  (tik.event-signature/registry of this store's `actors`). The keys and
+  the delegations a bundle carries are never consulted, so a bundle cannot
+  vouch for itself. Empty when every event is covered."
+  [registry manifests new-events]
   (vec (mapcat
         (fn [{:keys [event ^File file dir]}]
           (let [csigs (filterv #(event-signature/sidecar? (.getName ^File %))
                                (event-sidecars event dir))
-                who (str (shash (:event/id event)) "… by " (:event/actor event) ": ")]
+                who (str (shash (:event/id event)) "… by " (:event/actor event) ": ")
+                bytes (java.nio.file.Files/readAllBytes (.toPath file))]
             (if (empty? csigs)
-              [(str who "carries no composite signature")]
-              (let [bytes (java.nio.file.Files/readAllBytes (.toPath file))]
-                (for [^File sc csigs
-                      :let [{:keys [verdict]}
-                            (event-signature/judge registry
-                                                   {:actor (:event/actor event)
-                                                    :event-id (:event/id event)
-                                                    :event-bytes bytes
-                                                    :name (.getName sc)
-                                                    :signature (java.nio.file.Files/readAllBytes (.toPath sc))})]
-                      :when (not= :verified verdict)]
-                  (str who (.getName sc) " " (event-signature/verdict-text verdict)))))))
+              (when-not (delegation-trust/credit-bytes manifests event bytes)
+                [(str who "carries no composite signature"
+                      (when (= :fact/assert (:event/type event))
+                        ", and no trusted delegation in this store names its digest"))])
+              (for [^File sc csigs
+                    :let [{:keys [verdict]}
+                          (event-signature/judge registry
+                                                 {:actor (:event/actor event)
+                                                  :event-id (:event/id event)
+                                                  :event-bytes bytes
+                                                  :name (.getName sc)
+                                                  :signature (java.nio.file.Files/readAllBytes (.toPath sc))})]
+                    :when (not= :verified verdict)]
+                (str who (.getName sc) " " (event-signature/verdict-text verdict))))))
         new-events)))
 
 (defn- import-dir!
@@ -183,9 +188,11 @@
     ;; a composite signature is checked on the way in, against this
     ;; store's actors, before anything is written (ADR 0055)
     (when-let [refusals (seq (composite-refusals (or (verify/composite-registry (root)) {})
+                                                 (credit/manifests (credit-context s))
                                                  new-events))]
       (die (str "refusing to import " src ": every event needs a composite signature by its"
-                " actor that this store's actors grants tik-event - nothing imported\n  "
+                " actor that this store's actors grants tik-event, or a trusted delegation in"
+                " this store that names it - nothing imported\n  "
                 (str/join "\n  " refusals))))
     ;; the definitions the tickets pin travel with them
     (import-definitions! root-dir)
@@ -303,8 +310,9 @@
   Verification happens on the way IN. Every event's bytes must hash to
   its own name, and every event the import adds must carry a composite
   signature (ADR 0055) by its own actor that this store's `actors` grants
-  `tik-event`, with every composite signature beside it verifying, before
-  anything is appended: an import is a write. The bundle's own `actors`
+  `tik-event`, or be named by digest in a trusted delegation this store
+  already holds (ADR 0068), with every composite signature beside it
+  verifying, before anything is appended: an import is a write. The bundle's own `actors`
   is not consulted, since it would let a bundle vouch for itself. Every
   event and sidecar then passes the admission gate's steps 1 to 3
   (bytes, parents, signatures), the steps every replica of the store
@@ -601,7 +609,7 @@ unchecked() { # $1 the kind of signature left unchecked
 # what the checks below established: the ids whose signatures verified, the
 # anchors that credit events, and beside each set, as <set>.unchecked, what
 # would join it if the signatures left unchecked verify
-for set in classical pq anchors composite anchors_ok; do
+for set in classical pq anchors composite anchors_ok manifest; do
   : > \"$vdir/$set\"
   : > \"$vdir/$set.unchecked\"
 done
@@ -615,8 +623,8 @@ openssl_has() { # $1 a signature algorithm: whether the openssl on PATH knows it
 if [ -f bundle.edn ]; then
   echo \"note  $(cat bundle.edn)\"
   case $(sed -n 's/.*:bundle\\/version \\([0-9]*\\).*/\\1/p' bundle.edn) in
-    1|2) ;;
-    *) echo 'FAIL  bundle.edn declares a version this script does not know (1 or 2)'; fail=1 ;;
+    1|2|3) ;;
+    *) echo 'FAIL  bundle.edn declares a version this script does not know (1, 2 or 3)'; fail=1 ;;
   esac
 else
   echo 'note  no bundle.edn — reading this as tik-evidence-bundle version 1'
@@ -802,6 +810,52 @@ composite_keys() { # $1 an actors file
 composite_key_for() { # $1 a fingerprint, $2 the output of composite_keys: its line, if any
   awk -v f=\"$1\" '$1 == f { print; exit }' \"$2\"
 }
+# Whether a delegation in identity/ is trusted: 0 when it verifies as its
+# actor through the curated actors lines alone and is touched where
+# delegation.edn requires it, 1 when it does not, 2 when it would if the
+# signatures left unchecked verify.
+delegation_trusted() { # $1 a delegation .edn, $2 its actor
+  if [ ! -f \"$vdir/rung1\" ]; then
+    sed -n 's/.*:identity\\/public-key \"\\([^\"]*\\)\".*/\\1/p' identity/*.edn 2>/dev/null > \"$vdir/earned\"
+    grep -v -F -f \"$vdir/earned\" actors > \"$vdir/rung1\" 2>/dev/null
+    composite_keys \"$vdir/rung1\" > \"$vdir/rung1.ckeys\"
+  fi
+  touch_needed=no
+  if [ -f delegation.edn ]; then
+    case $(tr '\\t\\r\\n' '   ' < delegation.edn | tr -s ' ' | sed 's/^ //;s/ $//') in
+      '{:require-touch true}') touch_needed=yes ;;
+      '{:require-touch false}') ;;
+      *) return 1 ;;
+    esac
+  fi
+  for ds in \"${1%.edn}\".sig.*; do
+    [ -e \"$ds\" ] || continue
+    ssh-keygen -Y verify -f \"$vdir/rung1\" -I \"$2\" -n tik-event -s \"$ds\" < \"$1\" >/dev/null 2>&1 || continue
+    sk_untouched \"$ds\" && continue
+    if [ \"$touch_needed\" = yes ]; then
+      sed '1d;$d' \"$ds\" | tr -d '\\n\\r' | base64 -d 2>/dev/null \\
+        | LC_ALL=C grep -aq -e 'sk-ssh-ed25519@openssh.com' -e 'sk-ecdsa-sha2-nistp256@openssh.com' || continue
+    fi
+    return 0
+  done
+  # a composite signature by the delegator trusts it too, unless a touch
+  # is required, which only a security key's SSHSIG can show
+  [ \"$touch_needed\" = no ] || return 1
+  dt_status=1
+  for ds in \"${1%.edn}\".csig.*; do
+    [ -e \"$ds\" ] || continue
+    dk=$(composite_key_for \"${ds##*.csig.}\" \"$vdir/rung1.ckeys\")
+    [ -n \"$dk\" ] || continue
+    [ \"$(printf %s \"$dk\" | cut -d' ' -f2)\" = \"$2\" ] || continue
+    case \",$(printf %s \"$dk\" | cut -d' ' -f3),\" in *,tik-event,*) ;; *) continue ;; esac
+    composite_verify \"$(printf %s \"$dk\" | cut -d' ' -f4)\" tik-event \"$1\" \"$ds\"
+    case $? in
+      0) return 0 ;;
+      2) dt_status=2 ;;
+    esac
+  done
+  return $dt_status
+}
 # 0 when a delegation covers the event and everything verifies, 1 when none
 # does, 2 when one would if the signatures left unchecked verify
 delegated() { # $1 sidecar, $2 event .edn, $3 actor, $4 ssh or composite: the kind of $1
@@ -809,55 +863,22 @@ delegated() { # $1 sidecar, $2 event .edn, $3 actor, $4 ssh or composite: the ki
   dlg_status=1
   [ -d identity ] || return 1
   dt=$(mktemp -d)
-  sed -n 's/.*:identity\\/public-key \"\\([^\"]*\\)\".*/\\1/p' identity/*.edn 2>/dev/null > \"$dt/earned\"
-  grep -v -F -f \"$dt/earned\" actors > \"$dt/rung1\" 2>/dev/null
-  composite_keys \"$dt/rung1\" > \"$dt/ckeys\"
   etype=$(sed -n 's/.*:event\\/type \\(:[^ }]*\\)}$/\\1/p' \"$2\")
   eat=$(epoch_ms \"$(sed -n 's/.*:event\\/at #inst \"\\([^\"]*\\)\".*/\\1/p' \"$2\")\")
   etk=$(sed -n 's/.*:event\\/ticket #uuid \"\\([^\"]*\\)\".*/\\1/p' \"$2\")
   eparents=$(sed -n 's/.*:event\\/parents #{\\([^}]*\\)}.*/\\1/p' \"$2\")
   epath=$(sed -n 's/.*:event\\/body {:fact\\/path \\(\\[[^]]*\\]\\).*/\\1/p' \"$2\")
-  touch_needed=no
-  if [ -f delegation.edn ]; then
-    case $(tr '\\t\\r\\n' '   ' < delegation.edn | tr -s ' ' | sed 's/^ //;s/ $//') in
-      '{:require-touch true}') touch_needed=yes ;;
-      '{:require-touch false}') ;;
-      *) rm -rf \"$dt\"; return 1 ;;
-    esac
-  fi
   [ \"$etype\" = \":fact/assert\" ] || { rm -rf \"$dt\"; return 1; }
   for d in identity/*.edn; do
     [ -e \"$d\" ] || continue
     grep -q ':event/body {:claim :delegation ' \"$d\" || continue
     [ \"$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$d\")\" = \"$3\" ] || continue
-    signed=no
-    for ds in \"${d%.edn}\".sig.*; do
-      [ -e \"$ds\" ] || continue
-      ssh-keygen -Y verify -f \"$dt/rung1\" -I \"$3\" -n tik-event -s \"$ds\" < \"$d\" >/dev/null 2>&1 || continue
-      sk_untouched \"$ds\" && continue
-      if [ \"$touch_needed\" = yes ]; then
-        sed '1d;$d' \"$ds\" | tr -d '\\n\\r' | base64 -d 2>/dev/null \\
-          | LC_ALL=C grep -aq -e 'sk-ssh-ed25519@openssh.com' -e 'sk-ecdsa-sha2-nistp256@openssh.com' || continue
-      fi
-      signed=yes; break
-    done
-    # a composite signature by the delegator trusts it too, unless a touch
-    # is required, which only a security key's SSHSIG can show
-    if [ \"$signed\" = no ] && [ \"$touch_needed\" = no ]; then
-      for ds in \"${d%.edn}\".csig.*; do
-        [ -e \"$ds\" ] || continue
-        dk=$(composite_key_for \"${ds##*.csig.}\" \"$dt/ckeys\")
-        [ -n \"$dk\" ] || continue
-        [ \"$(printf %s \"$dk\" | cut -d' ' -f2)\" = \"$3\" ] || continue
-        case \",$(printf %s \"$dk\" | cut -d' ' -f3),\" in *,tik-event,*) ;; *) continue ;; esac
-        composite_verify \"$(printf %s \"$dk\" | cut -d' ' -f4)\" tik-event \"$d\" \"$ds\"
-        case $? in
-          0) signed=yes; break ;;
-          2) signed=unchecked ;;
-        esac
-      done
-    fi
-    [ \"$signed\" != no ] || continue
+    delegation_trusted \"$d\" \"$3\"
+    case $? in
+      0) signed=yes ;;
+      2) signed=unchecked ;;
+      *) continue ;;
+    esac
     dat=$(epoch_ms \"$(sed -n 's/.*:event\\/at #inst \"\\([^\"]*\\)\".*/\\1/p' \"$d\")\")
     dna=$(epoch_ms \"$(sed -n 's/.*:delegation\\/not-after #inst \"\\([^\"]*\\)\".*/\\1/p' \"$d\")\")
     [ -n \"$dat\" ] && [ -n \"$dna\" ] && [ -n \"$eat\" ] || continue
@@ -1177,6 +1198,74 @@ if [ -n \"$expect_anchor\" ]; then
   else
     echo \"FAIL  you pinned the anchor $expect_anchor, and no anchor in this bundle with that digest verifies\"; fail=1
   fi
+fi
+
+# L1, events a delegation names (ADR 0068): a delegation whose body is
+#   {:claim :delegation :delegation/events #{\"sha512-<128 hex>\" ...}}
+# and nothing else, 1 to 4096 digests, vouches for each :fact/assert event
+# of its own actor whose stored bytes have one of these SHA-512 digests.
+# An event a composite signature or an anchor already covers needs none.
+# One line per listed digest: digest, delegation, actor, and 0, 1 or 2 as
+# delegation_trusted answers.
+: > \"$vdir/listed\"
+for d in identity/*.edn; do
+  [ -e \"$d\" ] || continue
+  sed -n 's/^{:event\\/actor \"[^\"]*\" :event\\/at #inst \"[^\"]*\" :event\\/body {:claim :delegation :delegation\\/events #{\\([^}]*\\)}} :event\\/parents #{[^}]*} :event\\/ticket #uuid \"[^\"]*\" :event\\/type :attestation\\/add}$/\\1/p' \"$d\" \\
+    | tr ' ' '\\n' > \"$vdir/names\"
+  [ -s \"$vdir/names\" ] || continue
+  dactor=$(sed -n 's/^{:event\\/actor \"\\([A-Za-z0-9._@+-]\\{1,\\}\\)\".*/\\1/p' \"$d\")
+  if [ -z \"$dactor\" ] || grep -qv '^\"sha512-[0-9a-f]\\{128\\}\"$' \"$vdir/names\" \\
+     || [ \"$(wc -l < \"$vdir/names\" | tr -d ' ')\" -gt 4096 ]; then
+    echo \"note  $d is not a well-formed delegation and names nothing\"; continue
+  fi
+  delegation_trusted \"$d\" \"$dactor\"
+  dstatus=$?
+  tr -d '\"' < \"$vdir/names\" | awk -v d=\"$(basename \"$d\" .edn)\" -v a=\"$dactor\" -v s=\"$dstatus\" \\
+    '{ print $1, d, a, s }' >> \"$vdir/listed\"
+done
+if [ -s \"$vdir/listed\" ] && ! command -v openssl >/dev/null 2>&1; then
+  echo 'note  a delegation names events by SHA-512, which takes an openssl to compute'
+  unchecked 'delegated event digest'
+elif [ -s \"$vdir/listed\" ]; then
+  # <file> <actor> of every fact assertion by a well-formed actor, and <digest> <file> of every
+  # event, each from as few processes as the argument limit allows
+  find tickets -path '*/events/*.edn' -exec awk '
+    / :event\\/type :fact\\/assert[}]$/ && match($0, /^[{]:event\\/actor \"[A-Za-z0-9._@+-]+\"/) {
+      print FILENAME, substr($0, 16, RLENGTH - 16) }' {} + > \"$vdir/asserts\"
+  find tickets -path '*/events/*.edn' -exec openssl dgst -sha512 -r {} + \\
+    | sed 's/^\\([0-9a-f]\\{128\\}\\) [* ]/sha512-\\1 /' > \"$vdir/digests\"
+  # <event file> <delegation> <status> <actor>, the best answer per event:
+  # trusted, then unchecked, then not trusted
+  awk 'FILENAME == ARGV[1] { actor[$1] = $2; next }
+       FILENAME == ARGV[2] { file[$1] = $2; next }
+       ($1 in file) && actor[file[$1]] == $3 {
+         f = file[$1]; r = ($4 == 0) ? 0 : ($4 == 2) ? 1 : 2
+         if (!(f in rank) || r < rank[f]) { rank[f] = r; by[f] = $2; st[f] = $4 }
+       }
+       END { for (f in by) print f, by[f], st[f], actor[f] }' \\
+    \"$vdir/asserts\" \"$vdir/digests\" \"$vdir/listed\" | sort > \"$vdir/named\"
+  while read -r f by st actor; do
+    id=$(basename \"$f\" .edn)
+    grep -qxF \"$id\" \"$vdir/composite\" && continue
+    listed \"$id\" \"$actor\" \"$vdir/anchors_ok\" && continue
+    if [ \"$st\" = 0 ]; then
+      echo \"ok    $id is named by the delegation $(printf %s \"$by\" | cut -c1-19)… as $actor (by digest)\"
+      echo \"$id\" >> \"$vdir/manifest\"
+      continue
+    fi
+    # a signature left unchecked may still cover the event
+    grep -qxF \"$id\" \"$vdir/composite.unchecked\" && continue
+    listed \"$id\" \"$actor\" \"$vdir/anchors_ok.unchecked\" && continue
+    if [ \"$st\" = 2 ]; then
+      grep -qxF \"$by\" \"$vdir/open_delegations\" 2>/dev/null || {
+        echo \"$by\" >> \"$vdir/open_delegations\"
+        unchecked 'delegation signature'
+      }
+      echo \"$id\" >> \"$vdir/manifest.unchecked\"
+    else
+      echo \"FAIL  $id is named by the delegation $(printf %s \"$by\" | cut -c1-19)…, which is not trusted\"; fail=1
+    fi
+  done < \"$vdir/named\"
 fi
 
 # L1 and L3, classical: an event's .sig. and a head's .witness. sidecars.
@@ -1532,11 +1621,12 @@ if [ -f signatures.edn ]; then
 fi
 
 # Coverage (ADR 0055 point 6): an event counts when a composite signature
-# by its own actor covers it, or a crediting anchor lists it as verified
-# for that actor. Every other event contributes nothing; that is a note
-# rather than a failure, since its bytes are still what they claim to be.
+# by its own actor covers it, a crediting anchor lists it as verified for
+# that actor, or a delegation of that actor names its digest. Every other
+# event contributes nothing; that is a note rather than a failure, since
+# its bytes are still what they claim to be.
 # An event only an unchecked signature would cover is counted apart.
-covered=0; anchored=0; open=0; neither=0
+covered=0; anchored=0; named=0; open=0; neither=0
 for f in tickets/*/events/*.edn; do
   [ -e \"$f\" ] || continue
   id=$(basename \"$f\" .edn)
@@ -1545,7 +1635,10 @@ for f in tickets/*/events/*.edn; do
     covered=$((covered + 1))
   elif listed \"$id\" \"$actor\" \"$vdir/anchors_ok\"; then
     anchored=$((anchored + 1))
+  elif grep -qxF \"$id\" \"$vdir/manifest\"; then
+    named=$((named + 1))
   elif grep -qxF \"$id\" \"$vdir/composite.unchecked\" \\
+       || grep -qxF \"$id\" \"$vdir/manifest.unchecked\" \\
        || listed \"$id\" \"$actor\" \"$vdir/anchors_ok.unchecked\"; then
     open=$((open + 1))
   else
@@ -1554,8 +1647,9 @@ for f in tickets/*/events/*.edn; do
 done
 [ \"$covered\" = 0 ] || echo \"note  $covered event(s) carry a composite signature by their own actor\"
 [ \"$anchored\" = 0 ] || echo \"note  $anchored event(s) are covered by the migration anchor\"
+[ \"$named\" = 0 ] || echo \"note  $named event(s) are named by a delegation of their own actor\"
 [ \"$open\" = 0 ] || echo \"note  $open event(s) are covered only by signatures left unchecked\"
-[ \"$neither\" = 0 ] || echo \"note  $neither event(s) carry no composite signature and no anchor lists them verified — ADR 0055 credits them nothing\"
+[ \"$neither\" = 0 ] || echo \"note  $neither event(s) carry no composite signature, and no anchor or delegation covers them — ADR 0055 credits them nothing\"
 
 if [ \"$unchecked\" != 0 ]; then
   echo
@@ -1615,10 +1709,10 @@ echo 'bundle: PASS'
        "- `identity/` — the key bindings behind any actor the registry\n"
        "  lists on an issuer's say-so, with that issuer's public key, so\n"
        "  the grant is re-earned here rather than taken on our word.\n"
-       "- `identity/` also holds the delegations behind any verdict a\n"
-       "  `tik review --batch` throwaway key signed, and `delegation.edn`\n"
-       "  the store's policy for them (whether a security-key touch is\n"
-       "  required), when the store sets one.\n"
+       "- `identity/` also holds the delegations behind any verdict of a\n"
+       "  `tik review --batch`, which name its events by SHA-512 or a\n"
+       "  throwaway key that signed them, and `delegation.edn` the store's\n"
+       "  policy for them (whether a security-key touch is required).\n"
        "- `anchors/` — the migration anchor: the verdict each event's\n"
        "  classical signature earned when the store moved to composite\n"
        "  signatures, signed by a witness key. Pin it by its SHA-256.\n"
@@ -1756,15 +1850,22 @@ echo 'bundle: PASS'
                                     (str kid ".pem")))
                     pem)
               (swap! written conj kid))))))
-    ;; the delegations that cover this ticket's events travel beside the
-    ;; bindings, with their signatures and the store's touch requirement,
-    ;; so a recipient re-judges them (ADR 0037 point 5). A store whose
-    ;; policy does not parse trusts none, and so sends none.
+    ;; the delegations that cover this ticket's events, by a throwaway key
+    ;; or by digest, travel beside the bindings, with their signatures and
+    ;; the store's touch requirement, so a recipient re-judges them (ADR
+    ;; 0037 point 5). A store whose policy does not parse trusts none, and
+    ;; so sends none.
     (let [pol (delegation-trust/policy (root))
           evs (store/events s id)
           covering (when (map? pol)
-                     (filterv (fn [d] (some #(delegation/covers? d %) evs))
-                              (delegation/delegations (registry-events s))))]
+                     (let [ds (delegation/delegations (registry-events s))
+                           digests (when (some #(= :manifest (:form %)) ds)
+                                     (into {} (for [e evs :when (= :fact/assert (:event/type e))]
+                                                [(:event/id e) (delegation/digest (store/event-bytes s id (:event/id e)))])))]
+                       (filterv (fn [d] (some #(or (delegation/covers? d %)
+                                                   (delegation/names? d % (get digests (:event/id %))))
+                                              evs))
+                                ds)))]
       (when (seq covering)
         (let [idir (doto (io/file bdir "identity") (.mkdirs))]
           (doseq [{:keys [ticket event]} covering]

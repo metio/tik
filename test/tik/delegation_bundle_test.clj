@@ -10,9 +10,10 @@
             [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [tik.canonical :as canonical]
             [tik.delegation-fixture :as f]
-            [tik.event-signature :as event-signature]
             [tik.harness :as h]
+            [tik.sign :as sign]
             [tik.sk-fixture :as sk]
             [tik.store.protocol :as store])
   (:import (java.time Instant)))
@@ -118,26 +119,20 @@
         (is (rederive-passes? (rederive fx dest)))
         (is (str/includes? (verify-sh dest) "bundle: PASS") (verify-sh dest))))))
 
-(defn- composite-signed!
-  "Put a composite signature by the key file `key` beside event `e`."
-  [{:keys [s]} e key]
-  (let [{:keys [name signature]} (event-signature/signed key (:event/id e) (f/bytes-of e))]
-    (store/put-sidecar! s (:event/ticket e) name signature)))
-
 (deftest without-ml-dsa-a-verdict-under-a-composite-signed-delegation-is-unchecked
   (let [{:keys [env]} (h/openssl-without-ml-dsa-env)
         run #(sh/sh "sh" "./verify.sh" :dir (str %) :env env)
         ;; seb signs the delegation with the composite key alone
         sshsig (fn []
                  (let [fx (f/fixture)]
-                   (composite-signed! fx (f/delegate! fx nil) (h/test-key))
+                   (f/composite-sign! fx (f/delegate! fx nil) (h/test-key))
                    (f/verdict! fx)
                    fx))
         composite (fn []
                     (let [fx (f/fixture)
                           {:keys [file line]} (h/composite-key! "throwaway")]
-                      (composite-signed! fx (f/delegate! fx nil :public-key line) (h/test-key))
-                      (composite-signed! fx (f/verdict! (assoc fx :throwaway nil)) file)
+                      (f/composite-sign! fx (f/delegate! fx nil :public-key line) (h/test-key))
+                      (f/composite-sign! fx (f/verdict! (assoc fx :throwaway nil)) file)
                       fx))]
     (doseq [[kind setup] {"an SSHSIG verdict" sshsig "a composite verdict" composite}]
       (testing kind
@@ -166,3 +161,114 @@
       (testing policy
         (spit (io/file dest "delegation.edn") policy)
         (both-fail fx dest)))))
+
+;; ------------------------------------------------ events named by digest
+
+(defn- named-store!
+  "The fixture with two unsigned verdicts one manifest delegation names,
+  the delegation signed by `sign!`, a function of the fixture and the
+  delegation."
+  [sign!]
+  (let [fx (f/fixture)
+        a (f/fact fx [:category] :billing)
+        b (f/fact fx [:severity] :high :after a)
+        d (f/manifest! fx [a b] nil)]
+    (sign! fx d)
+    (run! #(store/append! (:s fx) %) [a b])
+    (assoc fx :named [a b] :delegation d)))
+
+(defn- ssh-signed!
+  "Sign the delegation `d` with seb's OpenSSH key, which any host's
+  verify.sh can check."
+  [{:keys [s seb]} d]
+  (store/put-sidecar! s (:event/ticket d)
+                      (str (:event/id d) ".sig." (sign/fingerprint (sign/pubkey seb)))
+                      (sign/sign-bytes seb (f/bytes-of d))))
+
+(defn- fails [out] (re-seq #"(?m)^\s*FAIL.*" out))
+
+(deftest a-bundle-carries-the-delegation-that-names-its-events
+  (let [{:keys [delegation named] :as fx} (named-store! ssh-signed!)
+        dest (bundle! fx)]
+    (is (= "3" (second (re-find #":bundle/version (\d+)" (slurp (io/file dest "bundle.edn"))))))
+    (is (.isFile (io/file dest "identity" (str (:event/id delegation) ".edn"))))
+    (doseq [[verifier out] {"tik rederive" (rederive fx dest) "verify.sh" (verify-sh dest)}]
+      (testing verifier
+        (is (empty? (fails out)) out)
+        (doseq [e named]
+          (is (str/includes? out (str (:event/id e) " is named by the delegation "
+                                      (subs (:event/id delegation) 0 19) "… as seb (by digest)"))
+              out))
+        (is (str/includes? out "2 event(s) are named by a delegation of their own actor") out)
+        (is (not (str/includes? out "credits them nothing")) out)))))
+
+(defn- drop-delegation-signatures! [dest]
+  (doseq [^java.io.File s (.listFiles (io/file dest "identity"))
+          :when (re-find #"\.c?sig\." (.getName s))]
+    (.delete s)))
+
+(deftest a-delegation-that-is-not-trusted-fails-both-verifiers-for-what-it-names
+  (doseq [[why break!]
+          {"its signature was removed" drop-delegation-signatures!
+           "a touch is required and a plain key signed it"
+           #(spit (io/file % "delegation.edn") "{:require-touch true}")
+           "the policy does not read" #(spit (io/file % "delegation.edn") "{}")}]
+    (testing why
+      (let [fx (named-store! ssh-signed!)
+            dest (bundle! fx)]
+        (break! dest)
+        (doseq [[verifier out] {"tik rederive" (rederive fx dest) "verify.sh" (verify-sh dest)}]
+          (testing verifier
+            (is (= 2 (count (filter #(str/includes? % "which is not trusted") (fails out)))) out)
+            (is (str/includes? out "2 event(s) carry no composite signature, and no anchor or delegation")
+                out)))))))
+
+(deftest a-delegation-names-only-exact-bytes-of-its-own-actor
+  (testing "an event altered under its new name"
+    (let [{:keys [named ticket] :as fx} (named-store! ssh-signed!)
+          dest (bundle! fx)
+          old (io/file dest "tickets" (str ticket) "events" (str (:event/id (second named)) ".edn"))
+          text (str/replace (slurp old) ":high" ":low")]
+      (.delete old)
+      (spit (io/file (.getParentFile old) (str (canonical/address-of-text text) ".edn")) text)
+      (doseq [[verifier out] {"tik rederive" (rederive fx dest) "verify.sh" (verify-sh dest)}]
+        (testing verifier
+          (is (str/includes? out "1 event(s) are named by a delegation") out)
+          (is (str/includes? out "1 event(s) carry no composite signature, and no") out)))))
+  (testing "an event of another actor, whose delegator is not believed for it"
+    (let [fx (f/fixture)
+          e (f/fact fx [:category] :billing :actor "eve")
+          d (f/manifest! fx [e] nil)]
+      (ssh-signed! fx d)
+      (store/append! (:s fx) e)
+      (let [dest (bundle! fx)]
+        ;; the producer sends no delegation that names nothing here, so it is planted
+        (doseq [n (cons nil (store/sidecar-names (:s fx) (:registry fx)))
+                :let [dir (doto (io/file dest "identity") (.mkdirs))]]
+          (if n
+            (when (str/starts-with? n (:event/id d))
+              (io/copy (store/read-sidecar (:s fx) (:registry fx) n) (io/file dir n)))
+            (io/copy (f/bytes-of d) (io/file dir (str (:event/id d) ".edn")))))
+        (doseq [[verifier out] {"tik rederive" (rederive fx dest) "verify.sh" (verify-sh dest)}]
+          (testing verifier
+            (is (not (str/includes? out "named by")) out)
+            (is (str/includes? out "1 event(s) carry no composite signature, and no") out)))))))
+
+(deftest without-ml-dsa-an-event-under-a-composite-signed-delegation-is-unchecked
+  (let [fx (named-store! (fn [fx d] (f/composite-sign! fx d (h/test-key))))
+        dest (bundle! fx)
+        r (sh/sh "sh" "./verify.sh" :dir (str dest) :env (:env (h/openssl-without-ml-dsa-env)))]
+    (is (rederive-passes? (rederive fx dest)))
+    (is (= 3 (:exit r)) (:out r))
+    (is (empty? (fails (:out r))) (:out r))
+    (is (re-find #"1 delegation signature" (:out r)) "one signature, however many events it names")
+    (is (not (str/includes? (:out r) "credits them nothing")) (:out r))))
+
+(deftest a-version-2-bundle-of-a-key-delegation-still-verifies
+  (let [fx (f/fixture)
+        _ (f/delegate! fx (:seb fx))
+        _ (f/verdict! fx)
+        dest (bundle! fx)]
+    (spit (io/file dest "bundle.edn") "{:bundle/format \"tik-evidence-bundle\" :bundle/version 2}\n")
+    (is (rederive-passes? (rederive fx dest)))
+    (is (empty? (fails (verify-sh dest))))))

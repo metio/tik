@@ -24,6 +24,7 @@
             [tik.store.sqlite :as sqlite]
             [tik.templates :as templates]
             [tik.dag :as dag]
+            [tik.delegation-trust :as delegation-trust]
             [tik.event-signature :as event-signature]
             [tik.link :as link]
             [tik.object-signature :as object-signature]
@@ -464,6 +465,24 @@
           (keep #(when-let [i (str/index-of % ".sig.")] (subs % 0 i)))
           names)))
 
+(declare credit-context)
+
+(defn vouched-event-ids
+  "The set of event ids among the events `evs` of a ticket that somebody
+  vouched for: those that carry an authorship signature
+  (`signed-event-ids`) and those a trusted manifest delegation of their
+  own actor names by digest (ADR 0068), which carry none of their own."
+  [s ticket-id evs]
+  (let [signed (signed-event-ids s ticket-id)
+        index (delay (credit/manifests (credit-context s)))]
+    (into signed
+          (comp (remove #(contains? signed (:event/id %)))
+                (filter #(= :fact/assert (:event/type %)))
+                (filter #(delegation-trust/credit-bytes
+                          @index % (store/event-bytes s ticket-id (:event/id %))))
+                (map :event/id))
+          evs)))
+
 (defn pq-signing-key
   "The ML-DSA-65 key file TIK_PQ_KEY names (ADR 0036 point 5). `opts` is
   taken for symmetry with `signing-key`; there is no flag for it."
@@ -591,6 +610,35 @@
       (store/append! s event)
       (doseq [{n :name b :signature} sidecars]
         (store/put-sidecar! s t n b))))
+  event)
+
+(defn check-covered!
+  "Dies when `event`, a write that will carry no signature of its own
+  because a manifest delegation names its digest (ADR 0068), is one the
+  store does not take that way: signatures.edn requires a per-event
+  signature at the event's instant, or does not read, or definitions.edn
+  does not admit the definition the event pins."
+  [event]
+  (when-let [policy (signature-policy)]
+    (when-let [why (sigpolicy/malformed policy)]
+      (die (str why " - fix signatures.edn before writing")))
+    (when-let [need (seq (sigpolicy/required policy (:event/at event)))]
+      (die (str "signatures.edn requires a " (str/join " and " (map name (sort need)))
+                " signature on every event, and an event a delegation names by digest"
+                " carries none: review without --batch - nothing was written"))))
+  (check-pin-policy! event {}))
+
+(defn append-covered!*
+  "Store `event` without a signature of its own, for a caller that already
+  stored a manifest delegation of the event's actor naming its digest
+  (ADR 0068). `check-covered!` and the admission gate's steps 1 to 3 run
+  first, so a refused write stores nothing. It reads no key. An event the
+  store already holds is left as it is."
+  [s event]
+  (check-covered! event)
+  (when-not (store/has-event? s (:event/ticket event) (:event/id event))
+    (admit-write! s event (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8") [])
+    (store/append! s event))
   event)
 
 (defn matching-ticket-ids
@@ -1316,7 +1364,7 @@
         some-fact? (fn [status]
                      (boolean (some #(= status (:status (red/fact-status state %)))
                                     (keys (:facts state)))))
-        signed (signed-event-ids s id)]
+        vouched (vouched-event-ids s id events)]
     {:facts facts
      :process (:process state)
      :actors (into #{} (map :event/actor) events)
@@ -1325,7 +1373,7 @@
      :haystack (str/lower-case (str (display-title state) " " (pr-str facts)))
      :disputed? (some-fact? :disputed)
      :conflicted? (some-fact? :conflicted)
-     :unsigned? (boolean (some #(not (contains? signed (:event/id %))) events))}))
+     :unsigned? (boolean (some #(not (contains? vouched (:event/id %))) events))}))
 
 (defn time-durations
   "Every duration a time guard of `process` names, parsed; nil when one

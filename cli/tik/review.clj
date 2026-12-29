@@ -12,27 +12,24 @@
   asserts the passed ones. A dry run over the same events must show the
   stage landing and nothing regressing before anything is offered.
 
-  With `--batch` (ADR 0037) the reviewer's key signs one delegation on the
-  identity registry instead of every fact: the delegation scopes the exact
-  ticket heads listed and the fact paths the plans set, and stays valid
-  for five minutes. A throwaway key made in a private directory signs the
-  facts and is deleted afterwards, so a security key is touched once for
-  the whole list.
+  With `--batch` (ADR 0068) the reviewer's key signs one delegation on the
+  identity registry instead of every fact: the delegation names the
+  SHA-512 digest of each fact event the plans record, so the one signature
+  covers their exact bytes, and a security key is touched once for the
+  whole list. The fact events carry no signature of their own.
 
   Porcelain over explain and the whatif fold: it reads derivations and
   writes ordinary signed facts, and stores nothing of its own."
-  (:require [briko.exit :as exit]
-            [briko.fs :as bfs]
-            [briko.sshsig :as sshsig]
+  (:require [briko.sshsig :as sshsig]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [actor]]
-            [tik.cli-core :refer [append!* archive-process! die load-process now publish-definition!
+            [tik.cli-core :refer [append!* append-covered!* archive-process! check-covered! die load-process now publish-definition!
                                   registry-events resolve-id root
                                   signing-key the-store ticket-ctx
                                   ticket-row]]
             [tik.canonical :as canonical]
-            [tik.composite-key :as composite-key]
+            [tik.credit :as credit]
             [tik.dag :as dag]
             [tik.delegation :as delegation]
             [tik.delegation-trust :as delegation-trust]
@@ -44,9 +41,7 @@
             [tik.sign :as sign]
             [tik.stage :as stage]
             [tik.store.protocol :as store]
-            [tik.waiting :as waiting])
-  (:import (java.nio.file Files Path)
-           (java.nio.file.attribute FileAttribute PosixFilePermissions)))
+            [tik.waiting :as waiting]))
 
 ;; ----------------------------------------------------------- definitions
 
@@ -139,29 +134,6 @@
                    (when (not= (set heads) (set (get current id))) id)))
         shown))
 
-(defn- with-throwaway-key
-  "Calls f with {:key-file :public-key}: a composite key generated for one
-  batch in a fresh directory only this user can enter, which is removed
-  with the key when f returns or throws, and also when the JVM exits while
-  f runs (briko.exit), so a die inside leaves no key behind. A key that
-  cannot be made dies, naming why, before f runs."
-  [f]
-  (let [dir (try (Files/createTempDirectory "tik-batch-key"
-                                            (into-array FileAttribute
-                                                        [(PosixFilePermissions/asFileAttribute
-                                                          (PosixFilePermissions/fromString "rwx------"))]))
-                 (catch Exception e
-                   (die (str "could not make the throwaway key: " (or (ex-message e) (str e))))))]
-    (exit/call-with-cleanup
-     (fn [] (bfs/delete-tree! dir))
-     {:name "tik review: remove the throwaway key"}
-     (fn []
-       (let [kf (str (.resolve ^Path dir "key"))
-             made (try (composite-key/generate! kf)
-                       (catch clojure.lang.ExceptionInfo e
-                         (die (str "could not make the throwaway key: " (ex-message e)))))]
-         (f {:key-file kf :public-key (:public-key made)}))))))
-
 (defn touch-key
   "The security key that adds the touch signature a store with
   `{:delegation {:require-touch true}}` asks of a delegation: --touch-key,
@@ -172,6 +144,11 @@
   (let [k (or (:touch-key opts) (System/getenv "TIK_TOUCH_KEY"))]
     (when-not (str/blank? (str k)) (str k))))
 
+(defn- event-bytes
+  "The bytes the event `e` is stored as."
+  ^bytes [e]
+  (.getBytes ^String (canonical/emit (dissoc e :event/id)) "UTF-8"))
+
 (defn touch-signature
   "The touch signature of the delegation `d` (ADR 0055 point 10): an
   SSHSIG by the security key in `key` over the delegation's stored bytes
@@ -181,7 +158,7 @@
   a security key or `actors` does not register it for the delegator,
   since a touch no reader credits leaves the batch untrusted."
   [key d]
-  (let [bytes (.getBytes (canonical/emit (dissoc d :event/id)) "UTF-8")
+  (let [bytes (event-bytes d)
         sig (try (sign/sign-bytes key bytes sign/namespace-event)
                  (catch Exception e
                    (die (str "the touch signature failed: " (or (ex-message e) (str e))
@@ -196,60 +173,70 @@
                 " counts for nobody - nothing was written")))
     {:name (str (:event/id d) ".sig." (sign/signature-fingerprint sig)) :signature sig}))
 
+(defn- batch-events
+  "The fact events that record the steps of `tickets` as `who`, in order.
+  A ticket's first event has the heads the reviewer was shown as its
+  parents, and each further one the event before it."
+  [who tickets]
+  (into []
+        (mapcat (fn [{:keys [id heads steps]}]
+                  (rest (reductions (fn [prev [path value]]
+                                      (event/assert-fact
+                                       {:ticket id :actor who :at (now)
+                                        :parents (if prev #{(:event/id prev)} heads)
+                                        :path path :value value}))
+                                    nil
+                                    steps))))
+        tickets))
+
 (defn approve-batch!
-  "Sign one delegation with the reviewer's key, then every step of
-  `tickets` with a throwaway key it names. A store that requires a touch
+  "Record every step of `tickets` under one signature of the reviewer's
+  key: a delegation on the identity registry that names the SHA-512 digest
+  of each fact event (ADR 0068). The events are built first and carry no
+  signature of their own; the delegation is stored before them, so the
+  store never holds one that nothing covers. A store that requires a touch
   gets the security key's touch signature beside the delegation
-  (`touch-signature`), made before anything is stored. Each fact's parents are the
-  heads the reviewer was shown, because the delegation's scope names
-  exactly those; chaining the facts would put all but the first outside
-  it. The throwaway key is a composite key (ADR 0055) that lives only
-  while the batch is signed (`with-throwaway-key`). Returns the
+  (`touch-signature`), made before anything is stored.
+
+  Everything that can refuse a fact event for the store's policies runs
+  before the delegation is signed. A stop after the delegation is stored
+  leaves digests that name no stored event, which credit nothing; the
+  facts that were not written wait in the next review. Returns the
   delegation event."
   [s tickets opts]
   (let [who (actor opts)
         reg (registry-id s opts)
-        heads (into {} (for [{:keys [id heads]} tickets] [id heads]))
         stale (moved tickets (into {} (for [{:keys [id]} tickets]
                                         [id (set (dag/heads (store/events s id)))])))
         _ (when (seq stale)
             (die (str "signed nothing: " (str/join ", " (map #(subs (str %) 0 8) stale))
-                      " changed after the list was drawn; review again")))]
-    (with-throwaway-key
-      (fn [{tkey :key-file pk :public-key}]
-        (let [at (now)
-              not-after (.plus ^java.time.Instant at ^java.time.Duration delegation/max-window)
-              d (event/add-attestation
-                 {:ticket reg :actor who :at at
-                  :parents (dag/heads (store/events s reg))
-                  :claim {:claim delegation/claim-type
-                          :delegation/public-key (composite-key/public-key-line pk)
-                          :delegation/not-after not-after
-                          :delegation/scope (set (for [[id hs] heads h hs] [id h]))
-                          :delegation/facts (set (for [{:keys [steps]} tickets
-                                                       [path _] steps]
-                                                   path))}})]
-          (let [touch (when (:require-touch (delegation-trust/policy (root)))
-                        (touch-signature (or (touch-key opts)
-                                             (die (str "this store requires a touch on every delegation"
-                                                       " (oidc.edn :require-touch): pass --touch-key"
-                                                       " or set TIK_TOUCH_KEY to a security key"
-                                                       " - nothing was written")))
-                                         d))]
-            (append!* s d opts)
-            (when touch
-              (store/put-sidecar! s reg (:name touch) (:signature touch))))
-          (doseq [{:keys [id steps]} tickets
-                  [path value] steps
-                  :let [t (now)]]
-            (when (.isAfter ^java.time.Instant t not-after)
-              (die (str "the delegation expired before " (subs (str id) 0 8)
-                        " was signed; review the rest again")))
-            (append!* s (event/assert-fact {:ticket id :actor who :at t
-                                            :parents (get heads id)
-                                            :path path :value value})
-                      (assoc opts :key tkey)))
-          d)))))
+                      " changed after the list was drawn; review again")))
+        n (reduce + 0 (map (comp count :steps) tickets))
+        _ (when (< (long delegation/max-digests) (long n))
+            (die (str "signed nothing: the list sets " n " facts and one delegation names at most "
+                      delegation/max-digests "; name the processes or tickets to review now, as in"
+                      " tik review --batch <PROCESS|TICKET> …")))
+        events (batch-events who tickets)
+        _ (run! check-covered! events)
+        d (event/add-attestation
+           {:ticket reg :actor who :at (now)
+            :parents (dag/heads (store/events s reg))
+            :claim {:claim delegation/claim-type
+                    :delegation/events (into #{} (map (comp delegation/digest event-bytes)) events)}})
+        touch (when (:require-touch (delegation-trust/policy (root)))
+                (touch-signature (or (touch-key opts)
+                                     (die (str "this store requires a touch on every delegation"
+                                               " (oidc.edn :require-touch): pass --touch-key"
+                                               " or set TIK_TOUCH_KEY to a security key"
+                                               " - nothing was written")))
+                                 d))]
+    (append!* s d opts)
+    (when touch
+      (store/put-sidecar! s reg (:name touch) (:signature touch)))
+    ;; a derivation read before this one signature knows no delegation
+    (credit/refresh-delegations!)
+    (run! #(append-covered!* s %) events)
+    d))
 
 ;; --------------------------------------------------------------- command
 
@@ -295,8 +282,9 @@
     (println "published" nm))
   (if (and (:batch opts) (seq tickets))
     (let [d (approve-batch! s tickets opts)]
-      (println (str "delegated " (count tickets) " ticket(s) to a throwaway key"
-                    " under delegation " (shash (:event/id d)) "…")))
+      (println (str "approved " (count (get-in d [:event/body :delegation/events]))
+                    " fact(s) on " (count tickets) " ticket(s) under delegation "
+                    (shash (:event/id d)) "… (one signature over their SHA-512 digests)")))
     (doseq [p tickets] (approve! s p opts)))
   (doseq [{:keys [id stage] :as p} tickets]
     (let [{:keys [events process roles]} (ticket-ctx s id)

@@ -11,7 +11,7 @@
             [clojure.string :as str]
             [tik.args :refer [read-edn-file]]
             [tik.cli-core :refer [all-ticket-ctx die exit! load-process-arg load-ticket
-                                  now resolve-file role-register signed-event-ids
+                                  now resolve-file role-register vouched-event-ids
                                   the-store]]
             [tik.draw :as draw]
             [tik.guard :as guard]
@@ -78,8 +78,8 @@
                            (re-find #"(?i)\b(?:shipped|landed|fixed) in\b|(?<![\w-])[0-9a-f]{8}(?![\w-])"
                                     (:value desc)))
                   (str short " description reports another ticket's status — that rots; record tik set " short " link.<rel>=<ticket-id> and let the board derive it live"))
-                (let [signed (signed-event-ids s id)]
-                  (when-let [n (seq (remove #(contains? signed (:event/id %)) events))]
+                (let [vouched (vouched-event-ids s id events)]
+                  (when-let [n (seq (remove #(contains? vouched (:event/id %)) events))]
                     (str short " has " (count n) " unsigned event(s) — tik sign " short " (or export TIK_KEY to sign as you write)")))]
                :when problem]
            problem))]

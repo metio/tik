@@ -1,10 +1,10 @@
 ---
 title: Bundle format
-description: tik-evidence-bundle version 2 — the on-disk contract, the checks a reader runs, and the rules that govern change.
+description: tik-evidence-bundle version 3 — the on-disk contract, the checks a reader runs, and the rules that govern change.
 tags: [evidence, bundle, format, specification, verification]
 ---
 
-`tik-evidence-bundle`, version 2. A gzipped tar holding one ticket and
+`tik-evidence-bundle`, version 3. A gzipped tar holding one ticket and
 everything its derivation needs.
 
 ```sh
@@ -108,9 +108,10 @@ issuer's public key. Its parents live in a registry ticket that stays
 behind, so its standing rests on its content address plus the issuer's
 signature over the id-token it carries.
 
-**Delegations travel with the verdicts they cover.** A verdict signed by
-the throwaway key of a `tik review --batch` (ADR 0037) counts only
-through the delegation that names the key, so the bundle carries every
+**Delegations travel with the verdicts they cover.** A verdict of
+`tik review --batch` counts only through a delegation: one that names the
+event by the SHA-512 of its bytes (ADR 0068), or one that names the
+throwaway key that signed it (ADR 0037). The bundle carries every
 delegation covering one of its events, and `delegation.edn`
 (`{:require-touch true}` or `false`) when the store sets a delegation
 policy. A bundle without `delegation.edn` credits delegations without a
@@ -193,6 +194,20 @@ it, or run this list yourself.
      parents;
    - its facts name the path the event asserts;
    - the sidecar verifies against the key the delegation names.
+
+   An event no composite signature and no covering anchor covers counts
+   without any sidecar when a delegation in `identity/` names it:
+   - the delegation's body is exactly
+     `{:claim :delegation :delegation/events #{"sha512-<128 hex>" …}}`,
+     with 1 to 4096 digests and no other key;
+   - the delegation is by the event's actor and trusted as check 4 and
+     this one say, touched where `delegation.edn` requires it;
+   - the event is a `:fact/assert`, and the SHA-512 of its stored bytes is
+     among the digests.
+
+   Where such an event is named only by delegations that are not trusted,
+   the bundle fails. `verify.sh` leaves a delegation whose signature the
+   host cannot check unchecked, which is not a pass.
 6. **Countersignature.** Every `.cwitness.` sidecar is a witness mark
    (ADR 0055 point 9): one line of canonical EDN,
    `{:witness/at #inst "…" :witness/head "<id>" :witness/signature "<base64>" :witness/ticket #uuid "…"}`,
@@ -280,9 +295,11 @@ Deriving the ticket's stages needs the definition as well, which is where
 
 ## Compatibility
 
-Version 2 is the layout above. It adds composite signatures, composite
-keys in `actors` and the migration anchor to version 1, which a version-1
-reader would pass over and so credit nothing to. The rules below are what
+Version 3 is the layout above. It adds delegations that name events by
+digest to version 2, whose reader would credit nothing to those events.
+Version 2 added composite signatures, composite keys in `actors` and the
+migration anchor to version 1, which a version-1 reader would pass over.
+The rules below are what
 a reader written against a version may rely on.
 
 **A reader ignores what it does not recognize.** Unknown files,

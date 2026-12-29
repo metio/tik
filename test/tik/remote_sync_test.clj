@@ -21,6 +21,7 @@
             [tik.cli-core :as core]
             [tik.composite-key :as ck]
             [tik.context :as context]
+            [tik.credit :as credit]
             [tik.dag :as dag]
             [tik.event :as event]
             [tik.event-signature :as es]
@@ -28,6 +29,7 @@
             [tik.mcp-auth :as auth]
             [tik.remote :as remote]
             [tik.replica-store :as replica]
+            [tik.review :as review]
             [tik.serve :as serve]
             [tik.sign :as sign]
             [tik.store-registry :as registry]
@@ -570,6 +572,38 @@
     (is (empty? (replica/pending (:root a))))
     (is (= (event-ids (:root srv)) (event-ids (:root a))))
     (is (= (sidecar-set (:root srv)) (sidecar-set (:root a))))))
+
+(deftest a-batch-review-pushes-its-delegation-before-the-events-it-names
+  ;; the server admits an event without a signature only once it holds the
+  ;; delegation that names it, and the registry's id sorts after the
+  ;; tickets', so only the push order carries the batch
+  (let [srv (server)
+        registry #uuid "ffffffff-ffff-4fff-bfff-ffffffffffff"
+        _ (h/seed-ticket! (:store srv) {:ticket registry :at (Instant/parse "2026-12-01T00:00:00Z")
+                                        :title "registry" :process :identity-registry})
+        a (clone! (replica srv "alice"))
+        s (fstore/file-store (:root a))]
+    (reset! (:up a) false)
+    (binding [core/*root* (:root a)]
+      (review/approve-batch! (core/the-store)
+                             (vec (for [t (:tickets srv)]
+                                    {:id t :heads (dag/heads (store/events s t))
+                                     :steps [[[:outcome] "shipped"] [[:note] "seen"]]}))
+                             {:actor "alice" :key (:key a) :registry (str registry)}))
+    (is (= 5 (count (filter store/address? (mapcat val (replica/pending (:root a)))))))
+    (reset! (:up a) true)
+    (let [res (run a "sync")]
+      (is (zero? (:exit res)) (str (:out res) (:err res))))
+    (is (not (.exists (replica/refused-dir (:root a)))) "nothing was refused")
+    (is (empty? (replica/pending (:root a))))
+    (is (= (event-ids (:root srv)) (event-ids (:root a))))
+    (credit/forget!)
+    (testing "the server credits every event of the batch"
+      (doseq [t (:tickets srv)
+              :let [evs (store/events (:store srv) t)
+                    {:keys [via]} (binding [core/*root* (:root srv)]
+                                    (core/credit-ticket (:store srv) t evs))]]
+        (is (= 2 (count (filter #{:manifest} (vals via)))) (pr-str via))))))
 
 (deftest a-push-that-empties-a-tickets-outbox-leaves-a-concurrent-mark-its-directory
   (let [srv (server)

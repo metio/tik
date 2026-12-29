@@ -14,6 +14,7 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [tik.canonical :as canonical]
+            [tik.cli-core :as core]
             [tik.composite-key :as ck]
             [tik.dag :as dag]
             [tik.delegation :as d]
@@ -22,7 +23,6 @@
             [tik.gen-events :as ge]
             [tik.guard :as guard]
             [tik.harness :as h]
-            [tik.pq-keys :as pq-keys]
             [tik.reduce :as red]
             [tik.review :as review]
             [tik.stage :as stage]
@@ -388,7 +388,7 @@
     (is (= 1 (:exit r)))
     (is (str/includes? (:err r) "needs a key"))))
 
-;; ------------------------------------------------------------ batch (ADR 0037)
+;; ------------------------------------------------------------ batch (ADR 0068)
 
 (deftest a_ticket_whose_heads_moved_since_the_list_is_named
   (let [a (random-uuid) b (random-uuid)
@@ -415,125 +415,124 @@
            (h/tik! {:root root :actor "claude"} "set" id "merge.commit=46db877")
            id))))
 
-(defn- with-throwaway-dirs
-  "Call `f` and return [result dirs], where dirs are the directories of the
-  throwaway keys the batches in `f` generated. The command runs in this JVM
-  and makes them in the JVM's own temp directory, which other processes
-  share, so they are taken from the key generation and not from a listing."
-  [f]
-  (let [generate! ck/generate!
-        dirs (atom [])]
-    (with-redefs [ck/generate! (fn [file & more]
-                                 (let [dir (.getParentFile (io/file (str file)))]
-                                   (when (str/starts-with? (.getName dir) "tik-batch-key")
-                                     (swap! dirs conj dir)))
-                                 (apply generate! file more))]
-      (let [r (f)] [r @dirs]))))
+(defn- delegations-of
+  "The delegations on the registry ticket of the store at `root`."
+  [root registry]
+  (d/delegations (vec (store/events (fstore/file-store (str root)) (parse-uuid registry)))))
 
-(deftest batch_review_signs_one_delegation_and_the_verdicts_with_a_throwaway_key
+(defn- digest-of
+  "The digest a delegation names the event `e` by."
+  [e]
+  (d/digest (.getBytes ^String (canonical/emit (dissoc e :event/id)) "UTF-8")))
+
+(deftest batch_review_signs_one_delegation_that_names_every_verdict_by_digest
   (let [[root key publisher] (store-with-key!)
         registry (with-registry! root key)
         ids (two-merged-changes! root)
+        s (fstore/file-store (str root))
+        event-ids (fn [id] (into #{} (map :event/id) (store/events s (parse-uuid id))))
         _ (run root "seb" "review" "--yes" "--key" publisher)
-        [r key-dirs] (with-throwaway-dirs
-                       #(run root "seb" "review" "review.verdict=approved" "--yes" "--batch"
-                             "--registry" registry "--key" key))]
+        before (into {} (map (juxt identity event-ids)) ids)
+        generated (atom 0)
+        generate! ck/generate!
+        r (with-redefs [ck/generate! (fn [& args] (swap! generated inc) (apply generate! args))]
+            (run root "seb" "review" "review.verdict=approved" "--yes" "--batch"
+                 "--registry" registry "--key" key))
+        written (into {} (for [id ids]
+                           [id (remove #((before id) (:event/id %)) (store/events s (parse-uuid id)))]))]
     (is (zero? (:exit r)) (:err r))
-    (is (re-find #"delegated 2 ticket\(s\) to a throwaway key" (:out r)) (:out r))
+    (is (re-find #"approved 4 fact\(s\) on 2 ticket\(s\) under delegation sha256-.*one signature over their SHA-512 digests"
+                 (:out r))
+        (:out r))
+    (is (zero? @generated) "no key was made")
     (doseq [id ids]
-      (testing (str "ticket " id " derives reviewed from seb's delegated signatures")
-        (is (str/includes? (:out (run root "seb" "status" id)) "stage:   reviewed"))))
-    (testing "the registry holds the one delegation seb signed"
-      (is (= 1 (count (d/delegations
-                       (vec (store/events (fstore/file-store (str root))
-                                          (java.util.UUID/fromString registry)))))))
-      (is (str/includes? (:out (run root "seb" "verify")) "verify: PASS")))
+      (is (str/includes? (:out r) (str "approved change " (subs id 0 8) " → reviewed")) (:out r))
+      (is (str/includes? (:out (run root "seb" "status" id)) "stage:   reviewed")))
+    (testing "the registry holds one delegation, which names the digest of each verdict and nothing else"
+      (let [[delegation & more] (delegations-of root registry)]
+        (is (empty? more))
+        (is (= [] (:problems delegation)))
+        (is (= :manifest (:form delegation)))
+        (is (= 4 (count (:events delegation))))
+        (is (= (:events delegation) (into #{} (map digest-of) (mapcat val written))))))
+    (testing "no verdict carries a signature, and a ticket's verdicts are chained from the shown head"
+      (doseq [[id evs] written
+              :let [names (store/sidecar-names s (parse-uuid id))]]
+        (is (not-any? (fn [n] (some #(str/starts-with? n (:event/id %)) evs)) names))
+        (is (= 1 (count (dag/heads (store/events s (parse-uuid id))))))))
+    (is (str/includes? (:out (run root "seb" "verify")) "verify: PASS"))
     (let [out (:out (run root "seb" "verify" (first ids)))]
-      (is (re-find #"signed by seb \(delegated by sha256-" out) out))
-    (testing "the delegation names a composite throwaway key"
-      (let [[d] (d/delegations (vec (store/events (fstore/file-store (str root))
-                                                  (java.util.UUID/fromString registry))))]
-        (is (str/starts-with? (:public-key d) "mldsa87-p384 ") (:public-key d))
-        (is (empty? (:problems d)))))
-    (testing "every verdict carries one composite signature and no SSHSIG one"
-      (doseq [id ids
-              :let [names (map #(.getName ^java.io.File %) (.listFiles (h/events-dir root id)))]]
-        (is (some #(str/includes? % ".csig.") names))
-        (is (not-any? #(str/includes? % ".sig.") names))))
-    (testing "the throwaway key is gone"
-      (is (= 1 (count key-dirs)) "the batch made one")
-      (is (not-any? #(.exists ^java.io.File %) key-dirs) (pr-str key-dirs)))))
+      (is (= 2 (count (re-seq #"by seb, named by delegation sha256-\S+ by digest" out))) out))))
 
-(deftest a_throwaway_key_that_cannot_be_made_signs_nothing
+(deftest a_batch_that_stops_after_its_delegation_leaves_the_tickets_waiting
   (let [[root key publisher] (store-with-key!)
         registry (with-registry! root key)
         ids (two-merged-changes! root)
         _ (run root "seb" "review" "--yes" "--key" publisher)
-        before (count (store/events (fstore/file-store (str root)) (java.util.UUID/fromString registry)))
-        ;; a temp directory that does not exist, so no key directory can be
-        ;; made in it; a process gets one at its start and never changes it
-        r (h/run-tik-process! {:root root :actor "seb" :env {"NO_COLOR" "1"}
-                               :tmpdir (io/file (h/temp-dir! "no-tmp") "missing")}
-                              "review" "review.verdict=approved" "--yes" "--batch"
-                              "--registry" registry "--key" key)]
-    (is (= 1 (:exit r)))
-    ;; Under babashka the openssl backend verifies the composite
-    ;; publication of the definition through the same missing temporary
-    ;; directory, so the run stops there, before the key is made.
-    (is (re-find #"could not make the throwaway key|no temporary directory can be created" (:err r))
-        (:err r))
-    (is (= before (count (store/events (fstore/file-store (str root)) (java.util.UUID/fromString registry))))
-        "no delegation was written")
+        batch #(run root "seb" "review" "review.verdict=approved" "--yes" "--batch"
+                    "--registry" registry "--key" key)
+        stopped (with-redefs [core/append-covered!* (fn [& _] (core/die "stopped here"))] (batch))]
+    (is (= 1 (:exit stopped)))
+    (is (str/includes? (:err stopped) "stopped here"))
+    (is (= 1 (count (delegations-of root registry))) "the delegation was stored first")
     (doseq [id ids]
-      (is (str/includes? (:out (run root "seb" "status" id)) "stage:   merged")
-          "and no verdict"))))
+      (is (str/includes? (:out (run root "seb" "status" id)) "stage:   merged")))
+    (is (str/includes? (:out (run root "seb" "verify")) "verify: PASS")
+        "digests that name no stored event are no failure")
+    (testing "the next review lists and approves them"
+      (is (zero? (:exit (batch))))
+      (is (= 2 (count (delegations-of root registry))))
+      (doseq [id ids]
+        (is (str/includes? (:out (run root "seb" "status" id)) "stage:   reviewed"))))))
 
-(deftest batch_review_under_a_post_quantum_signature_policy
-  ;; under signatures.edn (ADR 0036) every verdict also carries an
-  ;; ML-DSA-65 signature by the reviewer's own key. The policy also asks
-  ;; for an ssh-ed25519 signature, which a composite throwaway key cannot
-  ;; make, so until ADR 0055 ticket 11 removes signatures.edn a store
-  ;; with one fails verification on every batch verdict
-  (let [[root seb-key seb-publisher] (store-with-key!)
-        pq (into {} (for [who ["seb" "claude"]
-                          :let [k (pq-keys/jdk-key) f (io/file root (str who ".pq.pem"))]]
-                      (do (spit f (:pem k)) [who {:file (str f) :b64 (:public-key-b64 k)}])))
-        _ (spit (io/file root "pq-signers")
-                (str/join (for [[who {:keys [b64]}] pq] (str who " namespaces=\"tik-*\" ml-dsa-65 " b64 "\n"))))
-        _ (spit (io/file root "signatures.edn")
-                "{:require #{:ssh-ed25519 :ml-dsa-65} :from #inst \"2000-01-01T00:00:00Z\"}")
-        env (fn [who key & {:keys [pq?] :or {pq? true}}]
-              (cond-> {"NO_COLOR" "1" "TIK_KEY" (str key)} pq? (assoc "TIK_PQ_KEY" (get-in pq [who :file]))))
-        as (fn [who key & args] (apply h/run-tik! {:root root :actor who :env (env who key)} args))
-        _ (io/copy (io/file (System/getProperty "user.dir") "processes" "identity-registry.edn")
-                   (io/file root "processes" "identity-registry.edn"))
-        registry (str/trim (:out (as "seb" seb-key "new" "identity-registry" "--title" "registry")))
-        ids (vec (for [title ["one" "two"]]
-                   (let [id (str/trim (first (str/split-lines (:out (as "claude" (h/test-key) "new" "change" "--title" title)))))]
-                     (as "claude" (h/test-key) "set" id "merge.commit=46db877")
-                     id)))
-        _ (as "seb" seb-key "review" "--yes" "--key" seb-publisher)]
-    (testing "without the reviewer's ML-DSA key the batch writes nothing and leaves no key behind"
-      (let [[r key-dirs] (with-throwaway-dirs
-                           #(h/run-tik! {:root root :actor "seb" :env (env "seb" seb-key :pq? false)}
-                                        "review" "review.verdict=approved" "--yes" "--batch"
-                                        "--registry" registry "--key" (str seb-key)))]
-        (is (not (zero? (:exit r))))
-        (is (str/includes? (:err r) "signatures.edn") (:err r))
-        (is (= 1 (count key-dirs)) "the batch made its key before it was refused")
-        (is (not-any? #(.exists ^java.io.File %) key-dirs) "the refused batch removed its throwaway key")
-        (doseq [id ids]
-          (is (not (str/includes? (:out (as "seb" seb-key "status" id)) "stage:   reviewed"))))))
-    (let [r (as "seb" seb-key "review" "review.verdict=approved" "--yes" "--batch"
-                "--registry" registry "--key" (str seb-key))]
-      (is (zero? (:exit r)) (:err r)))
-    (doseq [id ids
-            :let [out (:out (as "seb" seb-key "verify" id))]]
-      (is (str/includes? (:out (as "seb" seb-key "status" id)) "stage:   reviewed"))
-      (is (re-find #"signed by seb \(delegated by sha256-" out) out)
-      (is (re-find #"post-quantum signed by seb" out) out)
-      (is (str/includes? out "verify: FAIL") out)
-      (is (str/includes? out "ssh-ed25519") out))))
+(deftest a_batch_that_cannot_be_signed_whole_writes_nothing
+  (let [[root key _] (store-with-key!)
+        registry (with-registry! root key)
+        [id] (two-merged-changes! root)
+        s (fstore/file-store (str root))
+        tid (parse-uuid id)
+        total #(reduce + (map (comp count (partial store/events s)) (store/ticket-ids s)))
+        before (total)
+        refusal (fn [tickets]
+                  (let [err (java.io.StringWriter.)]
+                    (h/with-cli-root root
+                      #(binding [core/*exit-fn* (fn [c] (throw (ex-info "exit" {:code c})))
+                                 *err* err]
+                         (try (review/approve-batch! s tickets {:actor "seb" :key (str key) :registry registry})
+                              (catch clojure.lang.ExceptionInfo e (when-not (:code (ex-data e)) (throw e))))))
+                    (str err)))
+        heads (dag/heads (store/events s tid))]
+    (testing "a ticket that moved after the list was drawn"
+      (is (str/includes? (refusal [{:id tid :heads #{"sha256-other"} :steps [[[:note] "x"]]}])
+                         "changed after the list was drawn")))
+    (testing "more facts than one delegation names"
+      (let [text (refusal [{:id tid :heads heads
+                            :steps (repeat (inc d/max-digests) [[:note] "x"])}])]
+        (is (str/includes? text "one delegation names at most 4096") text)
+        (is (str/includes? text "tik review --batch <PROCESS|TICKET>") text)))
+    (is (= before (total)))))
+
+(deftest batch_review_under_a_signature_policy_writes_nothing
+  ;; signatures.edn (ADR 0036) asks every event for signatures of its own,
+  ;; the classical one before :from too, and an event a delegation names by digest carries none
+  (let [[root key publisher] (store-with-key!)
+        registry (with-registry! root key)
+        ids (two-merged-changes! root)
+        _ (run root "seb" "review" "--yes" "--key" publisher)
+        batch #(run root "seb" "review" "review.verdict=approved" "--yes" "--batch"
+                    "--registry" registry "--key" key)]
+    (doseq [[policy why] [["{:require #{:ssh-ed25519} :from #inst \"2000-01-01T00:00:00Z\"}"
+                           "signatures.edn requires a ssh-ed25519 signature on every event"]
+                          ["{:require #{:ssh-ed25519 :ml-dsa-65} :from #inst \"2999-01-01T00:00:00Z\"}"
+                           "signatures.edn requires a ssh-ed25519 signature on every event"]
+                          ["{:require :nonsense}" "fix signatures.edn before writing"]]]
+      (spit (io/file root "signatures.edn") policy)
+      (let [r (batch)]
+        (is (= 1 (:exit r)))
+        (is (str/includes? (:err r) why) (:err r))
+        (is (empty? (delegations-of root registry)))))
+    (doseq [id ids]
+      (is (str/includes? (:out (run root "seb" "status" id)) "stage:   merged")))))
 
 (deftest batch_review_needs_a_registry
   (let [[root key publisher] (store-with-key!)

@@ -131,7 +131,10 @@ keeps Ed448 among the rejected alternatives with its reasons.
    `tik init` generates a composite key and registers its actor. A store
    that holds only classical signatures and no migration anchor derives
    nothing: removing a file can only take credit away, never lower what
-   a signature has to be. A policy file was declined because the q04
+   a signature has to be. *Amended by ADR 0068:* tik writes no event that
+   nothing covers. A verdict of `tik review --batch` carries no signature
+   of its own, and the composite signature of its delegation covers it by
+   its SHA-512 digest. A policy file was declined because the q04
    gap analysis found that deleting ADR 0036's `signatures.edn`
    downgraded verification to classical without any trace outside the
    store.
@@ -168,7 +171,8 @@ keeps Ed448 among the rejected alternatives with its reasons.
    actor covers (a verifying `.csig.` whose key `actors` grants that
    actor in `tik-event`, directly or through a binding or delegation
    that is itself covered), or that the store's migration anchor lists
-   as verified. Every other event stays in the log (ADR 0011) and
+   as verified, or (ADR 0068) whose SHA-512 a covered delegation by the
+   same actor names. Every other event stays in the log (ADR 0011) and
    contributes nothing; `tik explain` and `tik verify` name it as
    uncovered. `[:signed-by role path]` then means what ADR 0010 says,
    signature plus role, which the code does not do today (kajero
@@ -241,9 +245,9 @@ keeps Ed448 among the rejected alternatives with its reasons.
     `tik/<org>/claude`, which signs nothing after migration; the
     algorithm in the path lets a later key live beside it during a
     rotation. `tik-serve` loads the same key into its runtime directory,
-    and `tik-review` signs with the maintainer's composite key and
-    generates the batch delegation's throwaway key as a composite in
-    process. With `{:delegation {:require-touch true}}` a delegation
+    and `tik-review` signs with the maintainer's composite key. A batch
+    needs no other key, since its delegation names the events by digest
+    (ADR 0068). With `{:delegation {:require-touch true}}` a delegation
     additionally needs an `sk-ssh-ed25519` SSHSIG over the same
     attestation, because no security key the maintainer holds signs
     ML-DSA; that signature adds user presence and never counts without
@@ -550,8 +554,10 @@ Decided in this ticket, most secure first:
 - An import refuses an event without a composite signature, since it is
   a write, and an event signed by a key outside the importing store's
   `actors`, since a bundle's own `actors` would let it vouch for itself.
-  Events covered only by a delegation are refused for now, because the
-  delegation's trust is judged against the importing store.
+  An event covered only by a delegation is admitted when the importing
+  store already holds the trusted delegation, and refused otherwise,
+  because the delegation's trust is judged against the importing store
+  (ADR 0068).
 
 What still makes SSHSIG signatures with an OpenSSH key until ticket 5:
 definition publication (`tik process sign`, `tik review` for unsigned

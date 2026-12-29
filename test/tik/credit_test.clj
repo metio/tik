@@ -143,7 +143,7 @@
     (drop-csig! root id (create-id root id))
     (let [{:keys [error]} (status root id)]
       (is (str/includes? error "derives nothing: its create event"))
-      (is (str/includes? error "carries no composite signature and no migration anchor lists it")))
+      (is (str/includes? error "carries no composite signature, no trusted delegation")))
     (testing "a whole-store lens shows it as a ticket that cannot derive and keeps going"
       (let [other (new-ticket! root "healthy")
             out (:out (run root ["ls" "--all"]))]

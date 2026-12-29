@@ -1,9 +1,10 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.delegation-trust
-  "Which delegations the audit trusts, and which signatures they credit
-  (ADR 0037). tik.delegation judges a delegation's shape and scope from the
-  events alone; this namespace adds the signatures.
+  "Which delegations the audit trusts, and which signatures or events
+  they credit (ADR 0037, ADR 0068). tik.delegation judges a
+  delegation's shape and scope from the events alone; this namespace adds
+  the signatures.
 
   A delegation is trusted when its attestation carries a signature that
   verifies as the delegator through `actors` alone: a composite `.csig.`
@@ -139,3 +140,31 @@
               (when (event-signature/verify-with-key pk event-bytes sig)
                 d))))
         assessed))
+
+(defn manifest-index
+  "The trusted manifest delegations of `assessed`, by the digest of each
+  event they name: {digest [delegation …]}."
+  [assessed]
+  (reduce (fn [index d]
+            (if (and (:trusted? d) (= :manifest (:form d)))
+              (reduce #(update %1 %2 (fnil conj []) d) index (:events d))
+              index))
+          {}
+          assessed))
+
+(defn credit-digest
+  "The trusted manifest delegation in `index` (`manifest-index`) that names
+  `event`, whose stored bytes have the digest `event-digest`
+  (tik.delegation/digest), or nil."
+  [index event event-digest]
+  (some #(when (delegation/names? % event event-digest) %)
+        (get index event-digest)))
+
+(defn credit-bytes
+  "The trusted manifest delegation in `index` that names `event` by the
+  SHA-512 of its stored bytes `event-bytes`, or nil. The digest is
+  computed only for a fact assertion, the one type a manifest covers, and
+  only when `index` names any event."
+  [index event ^bytes event-bytes]
+  (when (and (seq index) event-bytes (= :fact/assert (:event/type event)))
+    (credit-digest index event (delegation/digest event-bytes))))

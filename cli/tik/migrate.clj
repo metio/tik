@@ -24,6 +24,7 @@
                                   role-register root signing-key the-store
                                   ticket-ctx with-registry-events]]
             [tik.composite-key :as ck]
+            [tik.delegation-trust :as delegation-trust]
             [tik.event-signature :as event-signature]
             [tik.migration-anchor :as anchor]
             [tik.render :refer [emit-data sid]]
@@ -80,14 +81,16 @@
 
 (defn ticket-verdicts
   "One ticket's events judged for the anchor: {:covered #{ids a composite
-  signature covers} :verdicts {id verdict}}, the verdicts for every other
-  event."
+  signature covers, or a trusted manifest delegation names by digest}
+  :verdicts {id verdict}}, the verdicts for every other event."
   [trust s ticket-id evs]
   (let [all-names (store/sidecar-names s ticket-id)]
     (reduce (fn [acc e]
               (let [id (:event/id e)
                     cnames (event-signature/sidecar-names all-names id)]
-                (if (and (seq cnames) (composite-covered? trust s ticket-id e cnames))
+                (if (or (and (seq cnames) (composite-covered? trust s ticket-id e cnames))
+                        (delegation-trust/credit-bytes (:manifests trust) e
+                                                       (store/event-bytes s ticket-id id)))
                   (update acc :covered conj id)
                   (assoc-in acc [:verdicts id]
                             (classical-verdict trust s ticket-id e
