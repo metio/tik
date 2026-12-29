@@ -150,11 +150,14 @@
 (defn- finish!
   "Flush the derivation cache, commit what the sweep wrote through
   `commit!` (see bridge-store), print the sweep's tally under `label`
-  and exit 1 when it counted an error."
+  and exit 1 when it counted an error. A sweep that counted a :blocked
+  ticket is reported as incomplete: a probe is left undone that another
+  host, or this one once repaired, can run."
   [label commit! tally]
   (cache-flush!)
   (let [tally (commit! label tally)]
-    (println (str label " sweep complete: " (into (sorted-map) tally)))
+    (println (str label (if (:blocked tally) " sweep incomplete: " " sweep complete: ")
+                  (into (sorted-map) tally)))
     (exit! (if (:error tally) 1 0))))
 
 (defn- outcome-line
@@ -310,10 +313,21 @@
                    incr)))
     @tally))
 
+(defn config-variables
+  "The name of every environment variable that an {:env NAME} secret spec
+  anywhere in the bridge config `cfg` reads."
+  [cfg]
+  (set (for [x (tree-seq coll? seq cfg)
+             :when (secret/spec? x)
+             :let [n (:env x)]
+             :when (string? n)]
+         n)))
+
 (defn pulls-poll!
   "One sweep of the :pulls source when `cfg` enables it (see
   tik.bridge-pulls): the probes it runs sign as the bridge actor with the
-  key in `opts` and go through the briko.process Runner `runner`.
+  key in `opts`, go through the briko.process Runner `runner` and are
+  given none of the environment variables `cfg` reads a secret from.
   `post-for` maps an owner to the GraphQL `post-json` carrying its token.
   Returns the tally; a :pulls block with an invalid setting dies, and so
   does a :reclaim role the bridge's actor does not hold (tik.reclaim)."
@@ -335,7 +349,9 @@
           (die (str ":pulls :reclaim refused, nothing probed: " why)))
         (bp/sweep! ctxs
                    {:post-for post-for
-                    :probe! #(storeops/probe-ticket! s holder % popts runner {:reclaim role})
+                    :probe! #(storeops/probe-ticket! s holder % popts runner
+                                                      {:reclaim role :withhold (config-variables cfg)})
+                    :stranded #(storeops/stranded holder ctxs popts (now) %)
                     :now now
                     :cursor-file (if-let [d (:state-dir pcfg)]
                                    (io/file (str d) (.getName dflt))

@@ -6,6 +6,7 @@
   — its root and derivation, its actors and key, its MCP token and path —
   including under concurrent requests to several stores."
   (:require [briko.paths]
+            [briko.process.fake :as fake]
             [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -371,6 +372,19 @@
     (is (= "claude" (get env "TIK_ACTOR")))
     (is (= "a" (get env "TIK_STORE")) "the store name follows the store, so an inherited one cannot point elsewhere")
     (is (not (contains? env "TIK_PQ_KEY")))))
+
+(deftest a-probe-inside-a-store-context-gets-both-store-variables
+  (let [{:keys [a]} (two-stores!)
+        ctx (ctx-of a)
+        runner (fake/runner [[#(= "sh" (first %)) {}]])
+        id (first (str/split-lines (:out (in ctx "new" "track" "--title" "probed" "--no-repo"))))]
+    (.mkdirs (io/file (.getParentFile (io/file (:root ctx))) "app"))
+    (in ctx "set" id "repo=app")
+    (let [r (context/with-store ctx (cli/run-argv ["probe" id "--command" "true"] {:runner runner}))
+          given (get-in (fake/calls runner) [0 :opts :extra-env])]
+      (is (zero? (:exit r)) (str (:out r) (:err r)))
+      (is (= {"TIK_ROOT" (:root ctx) "TIK_STORE" "alpha" "TIK_KEY" (str (:key ctx)) "TIK_ACTOR" "claude"}
+             (select-keys given ["TIK_ROOT" "TIK_STORE" "TIK_KEY" "TIK_ACTOR"]))))))
 
 (deftest derived-rows-stay-in-their-own-stores-cache
   (let [{:keys [a b]} (two-stores!)

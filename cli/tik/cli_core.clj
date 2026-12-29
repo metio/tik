@@ -93,6 +93,24 @@
               r r
               :else (or (:root (registry/named-entry)) @discovered-root ".")))))
 
+(defn store-variables-of-probe
+  "The store `root` resolves to, as the environment of a probe:
+  {:set {name value} :unset #{name}}. A store chosen by name is passed on
+  as TIK_STORE, any other one as TIK_ROOT, absolute because the probe runs
+  in another directory; a URL in TIK_ROOT stays as it is. The variable that
+  is not passed on is removed, so an inherited one names no second store.
+  nil inside a store context, whose variables tik.context/child-env passes."
+  []
+  (when-not context/*store*
+    (let [given (when-not *root* (context/env "TIK_ROOT"))
+          entry (when-not (or *root* given) (registry/named-entry))]
+      (if entry
+        {:set {"TIK_STORE" (str (:name entry))} :unset #{"TIK_ROOT"}}
+        {:set {"TIK_ROOT" (if (replica/url-root? given)
+                            given
+                            (.getCanonicalPath (io/file (str (root)))))}
+         :unset #{"TIK_STORE"}}))))
+
 (defn store-established?
   "Is a real store reachable — a marker found on the upward walk, or
   TIK_ROOT or a registered store name pointing at one — versus `root` falling back to the cwd? The
