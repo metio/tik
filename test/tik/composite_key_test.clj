@@ -4,11 +4,13 @@
   "Composite keys (ADR 0055, points 4 and 5): key files, public key lines
   and the composite lines of `actors`."
   (:require [briko.composite :as composite]
+            [briko.digest :as digest]
             [briko.process :as proc]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.composite-key :as ck]
+            [tik.event-signature :as es]
             [tik.harness :as h]
             [tik.sign :as sign])
   (:import (java.nio.file Files LinkOption Path)
@@ -171,6 +173,34 @@
                (str "mldsa87-p384 " good "\nalice ssh-ed25519 AAAA")
                (str "mldsa87-p384 " good "\u0000")]]
       (is (nil? (ck/parse-public-key-line s)) (pr-str (some-> s (subs 0 (min 30 (count s)))))))))
+
+;; golden bytes
+
+(def ^:private golden-keys
+  "Per composite key type, a fixed public key and the bytes tik writes for
+  it. The key need not verify anything: byte i is i mod 251, except the
+  0x04 that marks the uncompressed P-384 point. The literals come from
+  shasum and base64, so they hold tik to bytes it did not compute."
+  {"mldsa87-p384"
+   {:public-key (doto (byte-array (map #(unchecked-byte (mod % 251)) (range 2689)))
+                  (aset-byte 2592 (byte 4)))
+    :fingerprint "f6d305e5af2e962d273c99fe9c0c002ac600d0e9d721ba9f681674683a854315"
+    :public-key-line-sha256 "3e135ae2cadffc6554cbe665462e48d05acb68d6c1bf7be4422f58409dfcf734"
+    :actors-line-sha256 "f37b9a454bbd1bc2e7c08d1c74a35eefc7ddecffc4dafad3de0e4ccb5627b488"}})
+
+(deftest the-bytes-of-a-composite-key-are-golden
+  (let [{:keys [public-key fingerprint public-key-line-sha256 actors-line-sha256]}
+        (golden-keys "mldsa87-p384")
+        event-id (str "sha256-" (str/join (repeat 64 "0")))
+        l (ck/public-key-line public-key)]
+    (is (= fingerprint (ck/fingerprint public-key)))
+    (is (= fingerprint (digest/sha256-hex public-key)) "the sha256sum verify.sh takes of the raw key")
+    (is (= 3601 (count l)))
+    (is (= public-key-line-sha256 (digest/sha256-hex l)))
+    (is (= actors-line-sha256
+           (digest/sha256-hex (ck/actors-line "alice" ["tik-event" "tik-process"] public-key))))
+    (is (= (str event-id ".csig." fingerprint) (es/sidecar-name event-id (ck/fingerprint public-key))))
+    (is (= (seq public-key) (seq (ck/parse-public-key-line l))))))
 
 ;; actors lines
 
