@@ -123,7 +123,8 @@
     (when-not actor
       (refuse n "expected <actor> namespaces=\"…\" ml-dsa-65 <base64 key>"))
     (when-not (identity/principal? actor)
-      (refuse n (str "an actor is letters, digits and ._@+- only: " (pr-str actor))))
+      (refuse n (str "an actor is letters, digits and ._@+-, or a canonical SPIFFE ID"
+                     " spiffe://<trust domain>/<path>, at most 1022 bytes: " (pr-str actor))))
     (when-not (= algorithm tag)
       (refuse n (str "the only algorithm is " algorithm ", not " (pr-str tag))))
     (let [der (try (.decode (Base64/getDecoder) ^String key-b64)

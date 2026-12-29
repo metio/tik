@@ -217,7 +217,8 @@
       (conj (str p ": needs :org, the organisation whose key signs it"))
 
       (and (map? s) (not (identity/principal? (:actor s))))
-      (conj (str p ": needs :actor, a principal of letters, digits and ._@+-"))
+      (conj (str p ": needs :actor, a principal of letters, digits and ._@+-, or a canonical"
+                   " SPIFFE ID spiffe://<trust domain>/<path>, at most 1022 bytes"))
 
       (and (map? s) (not (key-spec? (:key s))))
       (conj (str p ": needs :key, a file path, {:file …}, {:credential …} or {:command …}"
@@ -269,7 +270,8 @@
                      "; the store decides the key and :as the actor"))
 
           (and (contains? pl :as) (not (identity/principal? (:as pl))))
-          (conj (str p ": :as must be a principal of letters, digits and ._@+-"))
+          (conj (str p ": :as must be a principal of letters, digits and ._@+-, or a canonical"
+                       " SPIFFE ID spiffe://<trust domain>/<path>, at most 1022 bytes"))
 
           (and (contains? pl :key) (not (key-spec? (:key pl))))
           (conj (str p ": :key must be a file path, {:file …}, {:credential …} or {:command …}"))

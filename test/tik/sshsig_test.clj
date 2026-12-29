@@ -13,6 +13,8 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.harness :as h]
+            [tik.identity :as identity]
+            [tik.principal-cases :as cases]
             [tik.sign :as sign]
             [briko.sshsig :as sshsig])
   (:import (java.io File)))
@@ -168,3 +170,35 @@
                                         (.getBytes msg "UTF-8") armor "tik-event")))
       (is (= [] (sshsig/find-principals (str "seb namespaces=\"!tik-event,tik-*\" " pub)
                                         (.getBytes msg "UTF-8") armor "tik-event"))))))
+
+(deftest it-agrees-with-ssh-keygen-on-spiffe-principals
+  (let [dir (h/temp-dir! "sshsig-spiffe")
+        {:keys [key pub]} (signer! dir "seb")
+        msg "endorsed bytes"
+        armor (sign! dir key "tik-event" msg)
+        verdicts (fn [line candidate]
+                   {:ssh-keygen (keygen-verdict dir line candidate "tik-event" msg armor)
+                    :in-process (sshsig/verify line (.getBytes msg "UTF-8") armor
+                                               candidate "tik-event")})
+        both (fn [v] {:ssh-keygen v :in-process v})
+        spiffe "spiffe://metio.business/agent/worker"]
+    (doseq [principal [spiffe (cases/spiffe-of-length 1022) "seb"]
+            :let [line (sign/allowed-signers-line principal pub)]]
+      (testing (str (count principal) " bytes: the exact principal verifies")
+        (is (= (both true) (verdicts line principal))))
+      (doseq [[why candidate]
+              [["the trust domain in uppercase"
+                (str/replace principal #"^(spiffe://)?[^/]+" str/upper-case)]
+               ["a trailing slash" (str principal "/")]
+               ["a proper prefix" (subs principal 0 (dec (count principal)))]
+               ["a longer path" (str principal "/x")]
+               ["another actor" "spiffe://metio.business/agent/other"]]]
+        (testing (str (count principal) " bytes: " why " does not")
+          (is (= (both false) (verdicts line candidate))))))
+    (testing "ssh-keygen matches no principal of 1023 bytes, so tik writes none"
+      (let [long-id (cases/spiffe-of-length 1023)
+            line (str long-id " namespaces=\"tik-*\" " pub)]
+        (is (= {:ssh-keygen false :in-process true} (verdicts line long-id)))
+        (is (false? (identity/principal? long-id)))
+        (is (thrown? clojure.lang.ExceptionInfo
+                     (sign/allowed-signers-line long-id pub)))))))
