@@ -8,7 +8,8 @@
 # `bridge imap`, `bridge pimdir`, a bridge committing what it wrote to a
 # git-backed store under the store's lock, with and without the `flock`
 # program, `key generate` and `key public` on a composite key, a write
-# signed with a composite key and the writes it refuses, `backend` firing
+# signed with a composite key and the writes it refuses, `dispatch` judging
+# a silent agent session and refusing a second dispatcher, `backend` firing
 # a scheduled bridge sweep, `notify`
 # delivering one hint to `notify watch`, `notify channel` bounding its
 # stdin, one multi-store backend
@@ -220,6 +221,51 @@ if "${bin}" --help > "${work}/help.out" 2>&1; then
   ok "--help"
 else
   fail "--help" "${work}/help.out"
+fi
+
+# ------------------------------------------------------------- dispatch
+
+# `dispatch check` runs the session list, the queue and ps, parses what
+# they print and, for a session everything else calls stalled, starts this
+# binary again to read its ticket's log. Nothing is ended: check only
+# reads, and `run` starts in :mode :report.
+if [ -n "${cid:-}" ]; then
+  then_ms="$(( $(date +%s) - 7200 ))000"
+  cat > "${work}/sessions.json" <<EOF
+[{"ticket":"${cid}","id":"smoke","state":"working","status":"busy","pid":$$,
+  "startedAt":${then_ms},"lastOutputAt":${then_ms},"toolPids":[]}]
+EOF
+  cat > "${work}/dispatch.edn" <<EOF
+{:list ["cat" "${work}/sessions.json"] :end ["false" "{ticket}"]
+ :queue ["echo" "{\"waiters\":[]}"] :state-dir "${work}/dispatch"}
+EOF
+  dispatch() { "${bin}" dispatch "$@" --role worker --config "${work}/dispatch.edn" --actor nobody; }
+  if dispatch check --format json > "${work}/dispatch-check.out" 2>&1 \
+     && grep -q '"verdict":"stalled"' "${work}/dispatch-check.out"; then
+    ok "dispatch: check judges a silent session stalled after reading its ticket's log"
+  else
+    fail "dispatch: check" "${work}/dispatch-check.out"
+  fi
+  dispatch run > "${work}/dispatch-run.out" 2>&1 &
+  dispatch_pid=$!
+  pids="${pids} ${dispatch_pid}"
+  dispatch_saw() { dispatch status --format json | grep '"running":true' | grep -q '"verdict":"stalled"'; }
+  if wait_on "${dispatch_pid}" 60 dispatch_saw; then
+    ok "dispatch: run writes its verdicts and status reads them while it holds the lock"
+  else
+    dispatch status --format json > "${work}/dispatch-status.out" 2>&1 || true
+    fail "dispatch: run and status" "${work}/dispatch-run.out" "${work}/dispatch-status.out"
+  fi
+  if dispatch run > "${work}/dispatch-second.out" 2>&1 \
+     || ! grep -q "another dispatcher" "${work}/dispatch-second.out"; then
+    fail "dispatch: a second dispatcher was not refused" "${work}/dispatch-second.out"
+  else
+    ok "dispatch: a second dispatcher is refused"
+  fi
+  kill "${dispatch_pid}" 2>/dev/null || true
+  wait "${dispatch_pid}" 2>/dev/null || true
+else
+  fail "dispatch: no ticket to judge a session of"
 fi
 
 # ------------------------------------------------------------- two binaries

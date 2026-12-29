@@ -68,7 +68,7 @@
   "The verbs that never sync before or after they run: the sync verbs
   themselves, servers, and verbs that read no store."
   #{"clone" "sync" "remote" "outbox" "init" "serve" "backend" "mcp" "mcp-auth"
-    "help" "version" "lint" "test" "sim" "skill" "keys" "key"})
+    "help" "version" "lint" "test" "sim" "skill" "keys" "key" "dispatch"})
 
 (def ^:private want-chunk
   "Tickets per want request."

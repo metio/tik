@@ -151,6 +151,14 @@
                                                 stacked); a click opens a confirming review
                                                 of exactly the items it announced, or signs
                                                 them with :on-click :sign
+  tik dispatch run --role R --config F          watch the agent sessions of a role in this account:
+             [--actor A]                        judge each one every minute and, with :mode :end,
+                                                end a stalled one; it starts none, signs nothing
+  tik dispatch check --role R --config F        try each configured command once, print the verdicts
+  tik dispatch status --role R [--config F]     what the dispatcher last saw, the tickets to start
+             [--edn | --format json]            again and those given up
+  tik dispatch retry <ticket> --role R          forget the stalled ends of a ticket and that it
+             [--config F]                       was given up
   tik bridge email [--config F] < msg           mail in: sender->actor per config;
                                                 [tik <id>] comments that ticket and
                                                 tik> key=value lines become facts;
@@ -657,6 +665,8 @@
       "notify"  (if (= "desktop" (first (:pos parsed)))
                   ((requiring-resolve 'tik.desktop-notifier/cmd-desktop) (:opts parsed) (:runner parsed))
                   ((requiring-resolve 'tik.notifier/cmd-notify) parsed))
+      ;; resolved lazily, so no other verb loads the supervisor
+      "dispatch" ((requiring-resolve 'tik.dispatcher/cmd-dispatch) parsed)
       "webhook" ((requiring-resolve 'tik.webhook-github/cmd-webhook) parsed)
       "bridge"  (bridge/cmd-bridge parsed)
       "reporter" (reporter-cmd/cmd-reporter parsed)

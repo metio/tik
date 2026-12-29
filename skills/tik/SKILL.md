@@ -916,6 +916,12 @@ which admits exactly the actions its actor may take on a ticket right now.
   pins of exactly the announced items (`:on-click :confirm`, the default,
   opens a confirming review; `:sign` signs at once). It is the
   maintainer's surface: an agent never configures or clicks it.
+- `tik dispatch status --role R [--format json]` — what the supervisor of a
+  role's agent sessions last saw in this account: a verdict with its reason
+  per session, the tickets to start again and those given up after repeated
+  stalls. An agent may read it. `dispatch run`, `check` and `retry` and the
+  configuration belong to whoever operates the account: an agent never runs
+  or edits them, since they end sessions, its own among them.
 
 Facts take EDN values but you rarely need to know EDN: a bare word becomes a
 keyword (`sev=high` → `:high`), a number stays a number, and anything the
