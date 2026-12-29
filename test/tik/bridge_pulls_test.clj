@@ -26,6 +26,7 @@
   {:process/id :watched :process/version 1 :process/guard-vocab 1
    :lint {:runbooks :off}
    :probe "probe.sh"
+   :process/roles {:bridge {:members ["github"]}}
    :process/facts {[:pr :url] [:string {:min 5}]
                    [:pr :head] [:re "^[0-9a-f]{7,40}$"]
                    [:pr :checks] [:enum :success :failure :pending :none]
@@ -36,6 +37,8 @@
                      :guards [[:fact= [:pr :mergeable] :conflicting]]}
                     {:stage/id :proven :after [:proposed]
                      :guards [[:fact= [:pr :checks] :success]]}
+                    {:stage/id :read :after [:proposed]
+                     :guards [[:signed-by :bridge [:pr :head]] [:signed-by :bridge [:pr :mergeable]]]}
                     {:stage/id :merged :after [:proven] :stage/sticky? true
                      :guards [[:fact [:merge :commit]]]}]})
 
@@ -124,7 +127,8 @@
                     (bp/sweep! (core/all-ticket-ctx s)
                                {:post-for (fn [_] (gh/graphql-poster gh/graphql-url "t0ken"
                                                                      {:transport transport}))
-                                :probe! #(storeops/probe-ticket! s holder % {:actor "github"} runner)
+                                :probe! #(storeops/probe-ticket! s holder % {:actor "github"} runner
+                                                                 {:reclaim (:reclaim cfg)})
                                 :now #(deref clock)
                                 :cursor-file cursor
                                 :bump #(swap! tally update % (fnil inc 0))
@@ -560,9 +564,90 @@
         (is (= {:probed 1 :deferred 2} (:tally (sweep! root env))))))
     (is (= 3 (count ids)))))
 
+(defn- signer
+  "Who signed the current `path` of ticket `id`."
+  [root id path]
+  (h/with-cli-root root
+    #(:by (red/fact-status (red/ticket-state (store/events (core/the-store) id)) path))))
+
+(deftest a_role_set_after_the_sweep_covered_an_outsiders_fact_takes_it_back
+  (let [{:keys [root id env]} (watched-pr-7)]
+    (in root "set" id "pr.head=\"aaaaaaa\"" "--actor" "outsider")
+    (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\n"})
+    (is (= {:probed 1} (:tally (sweep! root env))) "covers the outsider's event")
+    (is (= {:unchanged 1} (:tally (sweep! root env))))
+    (is (= "outsider" (signer root id [:pr :head])))
+    (let [{:keys [tally out]} (sweep! root env :reclaim :bridge)]
+      (is (= {:probed 1} tally) out)
+      (is (re-find #"\(reclaim\): pr.head=\"aaaaaaa\" \(reclaimed\)" out) out)
+      (is (= "github" (signer root id [:pr :head]))))
+    (is (= {:unchanged 1} (:tally (sweep! root env :reclaim :bridge))))
+    (is (= {:unchanged 1} (:tally (sweep! root env))) "dropping the role makes nothing due")
+    (is (= 2 (probes-run env)))))
+
+(deftest a_first_round_of_reclaims_spreads_over_the_sweeps
+  (let [root (store!)
+        ids (doall (for [n [1 2]]
+                     (mint! root "repo=widget" (str "pr.url=\"https://github.com/metio/widget/pull/" n "\""))))
+        env (harness root)
+        signers #(set (map (fn [id] (signer root id [:pr :head])) ids))]
+    (doseq [id ids] (in root "set" id "pr.head=\"aaaaaaa\"" "--actor" "outsider"))
+    (reset! (:github env) (answer (node {:n 1 :head head-a}) (node {:n 2 :head head-a})))
+    (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\n"})
+    (is (= {:probed 2} (:tally (sweep! root env))))
+    (is (= {:probed 1 :deferred 1} (:tally (sweep! root env :reclaim :bridge :max-probes 1))))
+    (is (= #{"github" "outsider"} (signers)))
+    (is (= {:probed 1 :unchanged 1} (:tally (sweep! root env :reclaim :bridge :max-probes 1))))
+    (is (= #{"github"} (signers)))
+    (is (= {:unchanged 2} (:tally (sweep! root env :reclaim :bridge :max-probes 1))))))
+
+(deftest a_reclaimed_unknown_causes_no_further_probe
+  (let [{:keys [root id env]} (watched-pr-7)]
+    (in root "set" id "pr.mergeable=unknown" "--actor" "outsider")
+    (reset! (:probe env) {:out "pr.mergeable=unknown\n"})
+    (is (= {:probed 1} (:tally (sweep! root env :reclaim :bridge))))
+    (is (= "github" (signer root id [:pr :mergeable])))
+    (is (= {:unchanged 1} (:tally (sweep! root env :reclaim :bridge))))))
+
+(deftest bridge_github_reclaims_for_the_role_its_config_names
+  (let [{:keys [root id env]} (watched-pr-7)
+        cfg (io/file root "github.edn")
+        bridge (fn [config]
+                 (spit cfg (pr-str config))
+                 (with-redefs [gh/graphql-poster
+                               (let [poster gh/graphql-poster]
+                                 (fn [url token] (poster url token {:transport (:transport env)})))]
+                   (let [r (h/with-cli-root root
+                             (fn [] (cli/run-argv ["bridge" "github" "--config" (str cfg)]
+                                                  {:runner (:runner env)})))]
+                     (assoc r :text (str (:out r) (:err r))))))
+        config (fn [pulls & {:as more}]
+                 (merge {:orgs ["metio"] :token "t0ken"
+                         :pulls (merge {:state-dir (str (io/file root "state"))} pulls)}
+                        more))]
+    (in root "set" id "pr.head=\"aaaaaaa\"" "--actor" "outsider")
+    (doseq [[why pattern refused]
+            [["a role that is no keyword" #":reclaim must be a role keyword" (config {:reclaim "bridge"})]
+             ["a role beside :pulls" #"takes :reclaim in the :pulls block" (config {} :reclaim :bridge)]
+             ["an actor outside the role"
+              #":pulls :reclaim refused, nothing probed: other is no member of the role :bridge"
+              (config {:reclaim :bridge} :actor "other")]
+             ["a role nothing names" #"names the role :gateway" (config {:reclaim :gateway})]]]
+      (let [r (bridge refused)]
+        (is (= 1 (:exit r)) why)
+        (is (re-find pattern (:text r)) (str why ": " (:text r)))
+        (is (zero? (probes-run env)) why)
+        (is (empty? (graphql-calls env)) why)))
+    (let [r (bridge (config {:reclaim :bridge}))]
+      (is (zero? (:exit r)) (:text r))
+      (is (re-find #"pr.head=\"aaaaaaa\" \(reclaimed\)" (:text r)) (:text r))
+      (is (= "github" (signer root id [:pr :head]))))))
+
 (deftest a_bad_pulls_block_is_refused
-  (doseq [bad [{:max-probes 0} {:batch "50"} {:budget "five minutes"} {:owners "metio"}]]
+  (doseq [bad [{:max-probes 0} {:batch "50"} {:budget "five minutes"} {:owners "metio"}
+               {:reclaim "bridge"} {:reclaim nil}]]
     (is (thrown? clojure.lang.ExceptionInfo (bp/config {:orgs ["metio"] :pulls bad})) (pr-str bad)))
+  (is (thrown? clojure.lang.ExceptionInfo (bp/config {:orgs ["metio"] :reclaim :bridge :pulls {}})))
   (is (= ["metio" "sebhoss"] (:owners (bp/config {:orgs ["metio"]
                                                   :repos ["sebhoss/dotfiles" {:repo "metio/tik"}]
                                                   :pulls {}})))))

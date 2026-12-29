@@ -216,10 +216,12 @@ Over stdio, each request runs on a thread of its own and answers
 arrive in the order the requests finish, so match an answer to its
 request by `id`. Tool calls still run the CLI one at a time.
 `notifications/cancelled` naming a request that waits for its turn stops
-it: it runs nothing and is answered nothing. A request whose CLI run has
-begun is never interrupted, so a write either lands whole or never
-starts; once you have cancelled a write, check with `tik_explain`
-whether it landed, since no answer will say so. A script that pipes its
+it: it runs nothing and is answered nothing. A cancellation never
+interrupts a CLI run that has begun; once you have cancelled a write,
+check with `tik_explain` whether it landed, since no answer will say so.
+A CLI run longer than four minutes is stopped, and its call answers an
+error saying so. A write stopped that way may have landed in whole or in
+part, so check it with `tik_explain` too. A script that pipes its
 requests into `tik-server mcp` and closes stdin reads every answer: the server
 waits for every request it accepted, each bounded by a five-minute
 deadline, before it exits.

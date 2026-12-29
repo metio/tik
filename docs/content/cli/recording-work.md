@@ -186,6 +186,45 @@ GitHub lookups for another. Settled tickets stay out of the sweep, as without
 …` and exits 0. A blank selector is refused, since it would match every
 ticket, and so is a selector together with an id.
 
+### Take back a fact somebody else signed
+
+A process can trust a fact only from a role, with a guard such as
+`[:signed-by :bridge [:result :standing]]`. If an actor outside that role
+signs the value first, the fact does not count, and a probe that reads the
+same value writes nothing, because nothing changed. `--reclaim` names the
+role the probe speaks for and signs such a value again:
+
+```sh
+tik probe 3184 --actor github --reclaim bridge
+```
+
+A printed value equal to the current one is signed again when all of these
+hold:
+
+- The process the ticket pins trusts the fact from that role, through a
+  `[:signed-by …]` that is not negated.
+- You are a member of the role on that ticket. `roles.edn` decides, and the
+  process where the register does not name the role.
+- Whoever signed the current value holds none of the roles the process
+  trusts for the fact. What a maintainer signed stays the maintainer's when
+  the process accepts the fact from the maintainer too.
+- You did not sign the fact that a `[:different-person a b]` guard sets
+  against it, so one actor never ends up with both.
+
+A reclaimed fact is printed with `(reclaimed for :bridge)` and counted like
+every other derived fact, and a second run writes nothing.
+
+An actor who is not a member of the role is refused before any probe runs,
+and so is a role that neither `roles.edn` nor the process of a selected
+ticket names. In a sweep over tickets of several processes it is enough to
+be a member on one; the others are probed and reclaim nothing. A sweep that
+selects no ticket is refused only when `roles.edn` names the role without
+you.
+
+Name only the role whose facts the probe reports. A member of `verifier` who
+passes `--reclaim verifier` signs as the verifier what the probe printed for
+the bridge.
+
 ## Recurring and bulk work
 
 ```sh

@@ -597,6 +597,7 @@
     tik.reduce/fact-value           "lens over a derived state map, not raw input"
     tik.guard/fact-map              "internal to eval-guard (registered)"
     tik.guard/positive-signatures   "walk over an authored guard, not raw input; total over any value (a non-vector yields nothing), exercised via explain (registered)"
+    tik.guard/different-person-pairs "walk over an authored guard, not raw input; total over any value, exercised via different-person-paths and tik.reclaim"
     tik.guard/different-person-paths "walk over an authored guard, not raw input; total over any value, exercised via explain (registered)"
     tik.stage/settled?              "predicate over a derived reached-set, not raw input; shape-checked like settled-reached?, which delegates to it"
     tik.stage/sticky-ids            "internal to the fixpoint; exercised via effective-reached (registered)"
@@ -751,14 +752,14 @@
                   ["rederive"] ["rederive" "/nonexistent.tgz"]
                   ["rederive" "."] ["rederive" "deps.edn"]
                   ["rederive" "https://localhost/b.tgz"]
-                  ["rederive" "https://"] ["rederive" "--serve" "--port" "abc"]
+                  ["rederive" "https://"]
                   ["attest" "zzzz"] ["work" "??"]
                   ["author" "--from" "/nonexistent.edn"]
                   ["adopt"] ["adopt" "/nonexistent.tmpl.edn"]
                   ["gc" "--apply"] ["plan"]
                   ["show"] ["show" "/nonexistent.edn"] ["show" "track"]
                   ["author" "check"] ["rollout"] ["probe" "zzzz"]
-                  ["serve" "--port" "abc"] ["actor" "add" "a" "/nope.pub"]
+                  ["actor" "add" "a" "/nope.pub"]
                   ["bridge" "oid4vci" "--credential" "/nope.jwt"]
                   ;; the agent frontier gate: a missing ticket or missing
                   ;; key=value / claim arg must be a usage message, not an
@@ -768,6 +769,12 @@
                   ["lint" " "] ["--" "--" "--"]
                   [zalgo]]]
       (let [r (apply run argv)]
+        (is (contains? #{0 1} (:exit r)) (pr-str argv))
+        (is (h/clean-output? (str (:out r) (:err r)))
+            (str (pr-str argv) "\n" (:err r)))))
+    ;; a server verb runs as a process of its own
+    (doseq [argv [["rederive" "--serve" "--port" "abc"] ["serve" "--port" "abc"]]]
+      (let [r (apply h/run-tik-process! {:root root} argv)]
         (is (contains? #{0 1} (:exit r)) (pr-str argv))
         (is (h/clean-output? (str (:out r) (:err r)))
             (str (pr-str argv) "\n" (:err r)))))))

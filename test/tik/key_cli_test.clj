@@ -78,7 +78,7 @@
         (is (= 1 (:exit r)))
         (is (str/includes? (:err r) "a composite public key, not its private key") (:err r))))
     (testing "no key at all"
-      (let [r (h/run-tik! {:root d :dir d :env {"TIK_KEY" ""}} "key" "public")]
+      (let [r (h/run-tik! {:root d :env {"TIK_KEY" ""}} "key" "public")]
         (is (= 1 (:exit r)))
         (is (str/includes? (:err r) "TIK_KEY"))))))
 
@@ -169,7 +169,7 @@
 (deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} babashka-generates-and-reads-composite-keys-through-openssl
   (let [d (h/temp-dir! "bb-keys")
         k (io/file d "key")
-        gen (h/run-tik! {:root d} "key" "generate" k)]
+        gen (h/run-tik-process! {:root d} "key" "generate" k)]
     (if (openssl-has-ml-dsa-87?)
       (do (is (zero? (:exit gen)) (:err gen))
           (is (= "rw-------" (perms k)))
@@ -178,7 +178,7 @@
           (testing "babashka refuses an OpenSSH key"
             (let [ssh (io/file d "id")
                   _ (h/keygen! ssh)
-                  r (h/run-tik! {:root d} "key" "public" "--key" ssh)]
+                  r (h/run-tik-process! {:root d} "key" "public" "--key" ssh)]
               (is (= 1 (:exit r)))
               (is (str/includes? (:err r) "OpenSSH private key (ssh-ed25519)") (:err r)))))
       (do (println "SKIPPED: this openssl has no ML-DSA-87; babashka cannot make a composite key")
@@ -187,6 +187,7 @@
           (is (not (.exists k)) "no key file is left behind")))))
 
 (deftest ^{:ci-full "babashka signs through openssl, and the LibreSSL of macOS has no ML-DSA"} a-generated-key-signs-writes-in-both-runtimes
+  ;; a babashka process signs through openssl, this JVM through its own code
   (let [d (h/temp-dir! "store")
         k (io/file (h/temp-dir! "keys") "key")]
     (is (zero? (:exit (run (.getParentFile k) "key" "generate" k))))
@@ -196,7 +197,7 @@
     ;; derivation credits them
     (spit (io/file d "actors") (str (ck/actors-line "tester" ["tik-event"] (ck/public-key-of (str k))) "\n"))
     (h/signs-no-definitions! d)
-    (doseq [r [(h/run-tik! {:root d :actor "tester" :env {"TIK_KEY" (str k)}} "new" "track" "--title" "a ticket")
+    (doseq [r [(h/run-tik-process! {:root d :actor "tester" :env {"TIK_KEY" (str k)}} "new" "track" "--title" "a ticket")
                (h/with-cli-root d #(cli/run-argv ["new" "track" "--title" "a ticket" "--key" (str k) "--actor" "tester"]))]]
       (is (zero? (:exit r)) (:err r)))
     (let [names (for [^java.io.File t (.listFiles (io/file d "tickets"))

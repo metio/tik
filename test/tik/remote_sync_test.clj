@@ -29,6 +29,7 @@
             [tik.remote :as remote]
             [tik.replica-store :as replica]
             [tik.serve :as serve]
+            [tik.sign :as sign]
             [tik.store-registry :as registry]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
@@ -919,3 +920,39 @@
         (is (not (str/includes? (:err res) "isolated")))
         (is (nil? (:isolated (state))))
         (is (= (event-ids (:root srv)) (event-ids (:root a))))))))
+
+(deftest a-replica-pulls-classical-signatures-actors-no-longer-verifies
+  (let [srv (server)
+        root (:root srv)
+        [t1 t2] (:tickets srv)
+        actors (io/file root "actors")
+        composite-only (str (slurp actors)
+                            (h/composite-actors-line "seb" "rs-seb") "\n"
+                            (h/composite-actors-line "w" "rs-anchor" ["tik-anchor" "tik-witness"]) "\n")
+        ssh-key (str (io/file (h/temp-dir! "tik-remote-ssh") "seb"))
+        fpr (sign/fingerprint (h/keygen! ssh-key))
+        create (fn [t] (:event/id (first (store/events (:store srv) t))))
+        bytes-of (fn [t] (store/event-bytes (:store srv) t (create t)))]
+    (doseq [t [t1 t2]]
+      (doseq [^java.io.File f (.listFiles (h/events-dir root t))
+              :when (str/includes? (.getName f) ".csig.")]
+        (io/delete-file f))
+      (io/copy (sign/sign-bytes ssh-key (bytes-of t))
+               (io/file (h/events-dir root t) (str (create t) ".sig." fpr))))
+    ;; the second ticket keeps a composite signature, so the anchor leaves it out
+    (let [{:keys [name signature]} (es/signed (:file (h/composite-key! "rs-seb")) (create t2) (bytes-of t2))]
+      (store/put-sidecar! (:store srv) t2 name signature))
+    (spit actors (str composite-only (sign/allowed-signers-line "seb" (sign/pubkey ssh-key)) "\n"))
+    (let [r (binding [core/*root* root]
+              (cli/run-argv ["migrate" "composite" "--actor" "w"
+                             "--key" (str (:file (h/composite-key! "rs-anchor")))]))]
+      (is (zero? (:exit r)) (str (:out r) (:err r))))
+    (spit actors composite-only)
+    (let [a (clone! (replica srv "alice"))
+          res (run a "sync")]
+      (is (zero? (:exit res)) (:err res))
+      (is (not (str/includes? (:err res) "isolated")) (:err res))
+      (is (= (event-ids root) (event-ids (:root a))))
+      (is (= (sidecar-set root) (sidecar-set (:root a))))
+      (doseq [t [t1 t2]]
+        (is (some #(str/includes? % ".sig.") (get (sidecar-set (:root a)) t)))))))

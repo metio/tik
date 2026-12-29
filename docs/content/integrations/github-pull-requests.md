@@ -95,6 +95,7 @@ cannot reach makes every commit fail.
           :batch       50               ; pull requests per GraphQL query
           :budget      "PT5M"           ; no probe starts after this much of a sweep
           :min-interval "PT1M"          ; GitHub is read at most this often (PT1M at least)
+          :reclaim     :bridge          ; default none: the role whose facts the probes take back
           :state-dir   "~/.local/state/tik/bridge-github"}}
 ```
 
@@ -110,6 +111,14 @@ named with the reason on every sweep: another host, an owner outside
 `:owners` (the bridge reads no account it was not set up for), or a
 process without a probe. A ticket leaves the watch when it settles, for
 example on reaching a sticky `merged` stage with nothing after it.
+
+With `:reclaim`, the probes sign a value again that reads as before but was
+signed by an actor the process does not trust for it, as
+`tik probe --reclaim` does (see [Recording work](/cli/recording-work/)). Name
+the role the probes speak for, which is the bridge's own: a bridge whose
+actor also holds `:verifier` and sets `:reclaim :verifier` signs as the
+verifier what the probe printed for the bridge. The `probed` line marks such
+a fact with `(reclaimed)`.
 
 ## How a change is noticed
 
@@ -147,6 +156,14 @@ When more than `:max-probes` tickets are due, those never probed go
 first, then those whose last attempt is oldest, so a ticket whose probe
 is blocked or keeps failing does not hold up the others.
 
+The cursor also holds the role each ticket's last probe reclaimed facts for.
+Setting `:reclaim`, or naming another role, therefore probes every watched
+ticket once, over several sweeps when they exceed `:max-probes`, and takes
+back what was signed before the setting. A change of `roles.edn` makes no
+ticket due: after a member leaves the role, the facts it signed are taken
+back at the ticket's next event or pull request change, or by
+`tik probe --reclaim`.
+
 Deleting the cursor costs one probe per watched ticket, and so does an
 entry that holds no digest or, once GitHub has settled, no mergeability.
 The cursor never decides a stage: the probe's facts do.
@@ -167,6 +184,10 @@ deliveries and nothing else. Run the sweep from a timer or a `tik-server backend
 
 ## Failures
 
+- With a `:reclaim` role the bridge's actor is no member of, the bridge
+  refuses to run its probes and exits 1. So it does when neither `roles.edn`
+  nor the process of a watched ticket names the role, when `:reclaim` is not
+  a keyword, and when it stands beside `:pulls` instead of in it.
 - A repository whose query fails (a 403, a 5xx past the retries, a body
   that is not JSON or exceeds 1 MiB, an answer without the repository)
   is reported, its tickets are not probed, and the sweep exits 1. A 304

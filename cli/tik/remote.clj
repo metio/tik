@@ -350,7 +350,7 @@
   [inner batch]
   (if (and (empty? (:events batch)) (empty? (:sidecars batch)))
     []
-    (let [result (admit/admit (assoc (core/admission-ctx {}) :store-only true) batch)]
+    (let [result (admit/admit (assoc (core/admission-ctx {}) :store-only true :covered-classical? true) batch)]
       (doseq [e (admit/admitted-events batch result)]
         (store/append! inner e))
       (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars batch result)]

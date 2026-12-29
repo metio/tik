@@ -11,8 +11,10 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [tik.delegation-fixture :as f]
+            [tik.event-signature :as event-signature]
             [tik.harness :as h]
-            [tik.sk-fixture :as sk])
+            [tik.sk-fixture :as sk]
+            [tik.store.protocol :as store])
   (:import (java.time Instant)))
 
 (defn- bundle! [{:keys [root ticket]}]
@@ -115,6 +117,45 @@
       (let [dest (bundle! fx)]
         (is (rederive-passes? (rederive fx dest)))
         (is (str/includes? (verify-sh dest) "bundle: PASS") (verify-sh dest))))))
+
+(defn- composite-signed!
+  "Put a composite signature by the key file `key` beside event `e`."
+  [{:keys [s]} e key]
+  (let [{:keys [name signature]} (event-signature/signed key (:event/id e) (f/bytes-of e))]
+    (store/put-sidecar! s (:event/ticket e) name signature)))
+
+(deftest without-ml-dsa-a-verdict-under-a-composite-signed-delegation-is-unchecked
+  (let [{:keys [env]} (h/openssl-without-ml-dsa-env)
+        run #(sh/sh "sh" "./verify.sh" :dir (str %) :env env)
+        ;; seb signs the delegation with the composite key alone
+        sshsig (fn []
+                 (let [fx (f/fixture)]
+                   (composite-signed! fx (f/delegate! fx nil) (h/test-key))
+                   (f/verdict! fx)
+                   fx))
+        composite (fn []
+                    (let [fx (f/fixture)
+                          {:keys [file line]} (h/composite-key! "throwaway")]
+                      (composite-signed! fx (f/delegate! fx nil :public-key line) (h/test-key))
+                      (composite-signed! fx (f/verdict! (assoc fx :throwaway nil)) file)
+                      fx))]
+    (doseq [[kind setup] {"an SSHSIG verdict" sshsig "a composite verdict" composite}]
+      (testing kind
+        (let [fx (setup)
+              dest (bundle! fx)]
+          (is (rederive-passes? (rederive fx dest)))
+          (let [r (run dest)]
+            (is (= 3 (:exit r)) (:out r))
+            (is (not (re-find #"(?m)^FAIL" (:out r))) (:out r)))
+          (testing "where a touch is required"
+            (spit (io/file dest "delegation.edn") "{:require-touch true}")
+            (is (= 1 (:exit (run dest))))
+            (spit (io/file dest "delegation.edn") "{:require-touch false}"))
+          (testing "whose delegation lost its signature"
+            (doseq [^java.io.File s (.listFiles (io/file dest "identity"))
+                    :when (str/includes? (.getName s) ".csig.")]
+              (.delete s))
+            (is (= 1 (:exit (run dest))))))))))
 
 (deftest a-travelling-policy-without-the-setting-fails-both-verifiers
   (let [fx (f/fixture)

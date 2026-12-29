@@ -4,8 +4,8 @@
   "A bundle carries pq-signers beside the ticket's .pqsig. sidecars, and
   both of its verifiers check them (ADR 0036 point 6): `tik rederive` in
   process, and `verify.sh` with OpenSSL 3.5 or later. A verify.sh on a
-  host whose OpenSSL has no ML-DSA fails the bundle rather than passing
-  a signature it could not check."
+  host whose OpenSSL has no ML-DSA leaves the signatures unchecked, which
+  is no pass, and still judges the keys they name."
   (:require [clojure.java.io :as io]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
@@ -98,7 +98,7 @@
           (do (is (= 2 (count (re-seq #"verifies post-quantum as seb" out))) out)
               (is (str/includes? out "bundle: PASS") out))
           (do (is (str/includes? out "OpenSSL 3.5") out)
-              (is (str/includes? out "bundle: FAIL") out)))))))
+              (is (str/includes? out "bundle: UNCHECKED") out)))))))
 
 (deftest a-tampered-sidecar-fails-both-verifiers
   (let [{:keys [root dest]} (bundled)]
@@ -118,13 +118,11 @@
         reg (io/file dest "pq-signers")]
     (spit reg (str/replace (slurp reg) #"^seb " "eve "))
     (is (re-find #"(?m)^\s*FAIL.*post-quantum" (rederive root dest)))
-    (when openssl-has-ml-dsa?
-      (is (re-find #"(?m)^FAIL.*not of its event's actor" (verify-sh dest))))
+    (is (re-find #"(?m)^FAIL.*not of its event's actor" (verify-sh dest)))
     (testing "a registry line that may not sign events"
       (spit reg (str/replace (slurp reg) #"^eve namespaces=\"tik-\*\"" "seb namespaces=\"tik-witness\""))
       (is (re-find #"(?m)^\s*FAIL.*post-quantum" (rederive root dest)))
-      (when openssl-has-ml-dsa?
-        (is (re-find #"(?m)^FAIL.*does not allow to sign events" (verify-sh dest)))))))
+      (is (re-find #"(?m)^FAIL.*does not allow to sign events" (verify-sh dest))))))
 
 (defn- with-patterns!
   "Replace the namespace patterns of every pq-signers line in `dest` with `patterns`."
@@ -147,5 +145,4 @@
     (let [{:keys [root dest]} (bundled)]
       (with-patterns! dest "tik-[e]vent")
       (is (re-find #"(?m)^\s*FAIL.*post-quantum" (rederive root dest)))
-      (when openssl-has-ml-dsa?
-        (is (re-find #"(?m)^FAIL.*does not allow to sign events" (verify-sh dest)))))))
+      (is (re-find #"(?m)^FAIL.*does not allow to sign events" (verify-sh dest))))))

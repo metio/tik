@@ -254,8 +254,11 @@ keeps Ed448 among the rejected alternatives with its reasons.
 11. **Checkable without tik.** The bundle's `verify.sh` verifies
     composite signatures with OpenSSL 3.5 or later: it builds `M'` with
     `openssl dgst -sha512`, verifies the ML-DSA-87 half with the label as
-    context string and the ECDSA P-384 half over `M'` with SHA-384, and
-    fails a signature it cannot check. The bundle format takes a version
+    context string and the ECDSA P-384 half over `M'` with SHA-384. It
+    never passes a signature it cannot check: where the host's `openssl`
+    has no ML-DSA, it runs every other check, fails the bundle when one
+    fails, and otherwise ends in `bundle: UNCHECKED` with exit status 3.
+    The bundle format takes a version
     step (ADR 0025).
 
 12. **The construction lives in briko.** tik and kajero both sign
@@ -656,8 +659,12 @@ declares a version it does not know.
 `M'` with `openssl dgst -sha512 -binary`, wraps each half of the key in its
 SubjectPublicKeyInfo with `printf`, verifies the ML-DSA-87 half with
 `openssl pkeyutl -verify -rawin -pkeyopt hexcontext-string:<label>` and the
-P-384 half with `openssl dgst -sha384 -verify` against a PEM key, and fails
-a signature when the host's OpenSSL lists no ML-DSA-87. It reads composite
+P-384 half with `openssl dgst -sha384 -verify` against a PEM key. The P-384
+half comes first, since one bad half refuses the signature on any host.
+When it verifies and the host's OpenSSL lists no ML-DSA-87, the signature
+is left unchecked: `verify.sh` counts it, runs every other check, and ends
+in `bundle: FAIL` with exit status 1 when one failed and in
+`bundle: UNCHECKED` with exit status 3 otherwise. It reads composite
 `actors` lines by the rules of `tik.composite-key`: exact namespaces from
 the closed set, canonical base64 of 2689 bytes with an uncompressed P-384
 point, and no key named on two lines.
@@ -686,6 +693,11 @@ Decided in this ticket, most secure first:
   they claim, and what it contributes to a derivation is ticket 10's to
   decide. A composite signature that travels and fails is a failure, as an
   SSHSIG one is.
+- A missing tool and a forged signature get different answers from
+  `verify.sh`, and neither passes. Stock macOS ships LibreSSL, which has
+  no ML-DSA, so one verdict for both would call every honest bundle forged
+  there. A caller that tests only for a non-zero status still rejects an
+  unchecked bundle.
 - One map keyed by event id lists every ticket's events, since an event
   id commits to its ticket; both verifiers find an event's verdict
   without parsing per-ticket structure, and the canonical bytes put the
@@ -822,6 +834,50 @@ Decided in this ticket, most secure first:
 - A ticket whose create event is uncredited is an error for the lens
   rather than a ticket with no stages: its process cannot be chosen by an
   event the store does not credit.
+
+### Ticket 7 follow-up: classical sidecars after the anchor (2026-12-28)
+
+Point 8 says the classical signatures of old events are never read after
+the migration, so that `actors` can drop its `ssh-ed25519` lines. `tik
+verify`, `tik.api`, admission, the bundle's checks and `verify.sh` judge a
+classical sidecar (a `.sig.` over an event, an SSHSIG `.witness.` over a
+head) in this order:
+
+1. A crediting anchor lists the event `:verified` for its own actor, the
+   sidecar's name carries the fingerprint of the key the anchor recorded,
+   its bytes embed that key, and they are at most 4096 bytes: the sidecar
+   is not verified. A `.sig.` passes as credited by the anchor; a
+   `.witness.` witnesses nobody, which is a note.
+2. Otherwise `actors`, live bindings and delegations judge it.
+3. A `.sig.` whose key the store names nowhere, on no line of `actors` and
+   in no verified identity binding, live or expired, is superseded, and
+   passes, when a composite signature of the same event verifies as its
+   actor and the name and size hold as in 1. A key the store names is one
+   a reader can judge, so its signature has to verify.
+4. Every other one fails.
+
+`tik.credit/classical-cover` is the one implementation of 1 that the
+in-process verifiers and admission share. `verify.sh` checks the name
+against the anchor and the size, and does not parse the embedded key.
+
+Decided in this ticket, most secure first:
+
+- A connection cannot store a classical sidecar nobody verified. Admission
+  applies 1 and 3 only for callers that copy what a store already holds: a
+  replica's pull, direct mode's check store, an import, and the judgement
+  of stored history. A submit, a push and a local write refuse as before,
+  so a client cannot fill a store with junk under credited names.
+- For `signatures.edn` the anchor's entry counts as the event's
+  `ssh-ed25519` signature, and the sidecar never does. The witness signed
+  that this signature verified at the migration, so a policy that requires
+  it holds without the key, and a planted sidecar adds nothing. A
+  superseded sidecar counts for nothing.
+- Direct mode's private check store is named by no entry of `stores.edn`,
+  so the acting entry's `:anchor` is bound around the check, and `tik
+  verify` there pins what the entry pins.
+
+Definition publications are not covered: the anchor lists events only, and
+an SSHSIG publication verifies only while `actors` holds its key.
 
 ### The ECDSA nonce
 

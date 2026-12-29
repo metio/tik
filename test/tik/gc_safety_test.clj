@@ -33,7 +33,7 @@
 (defn- tik
   "Run tik with `args` against `store` as seb, without colour."
   [store & args]
-  (apply h/run-tik! {:root store :dir store :actor "seb"
+  (apply h/run-tik! {:root store :actor "seb"
                      :env {"NO_COLOR" "1"}}
          args))
 
@@ -50,11 +50,11 @@
             (str (h/composite-actors-line "seb" "publisher" ["tik-event" "tik-process"]) "\n"))
       (h/grant-composite! store "seb")
       (h/signs-no-definitions! store)
-      (h/tik! {:root store :dir store :actor "seb"}
+      (h/tik! {:root store :actor "seb"}
               "process" "sign" "gct" "--key" key))
     (let [id (str/trim (:out (tik store "new" "gct" "--title" "x")))]
       (spit (io/file procs "gct.edn") v2)
-      (is (zero? (:exit (tik store "reprocess" id "processes/gct.edn" "--apply")))
+      (is (zero? (:exit (tik store "reprocess" id (io/file procs "gct.edn") "--apply")))
           "migrate v1 -> v2 succeeds")
 
       (testing "gc names the orphaned v1 definition, dry-run by default"
@@ -96,7 +96,7 @@
         procs (doto (io/file store "processes") .mkdirs)
         by-hash (io/file store "processes" "by-hash")
         key (:file (h/composite-key! "publisher"))
-        sign! #(h/tik! {:root store :dir store :actor "seb"}
+        sign! #(h/tik! {:root store :actor "seb"}
                        "process" "sign" "gct" "--key" key)
         names #(sort (map (fn [^java.io.File f] (.getName f)) (.listFiles by-hash)))]
     (.mkdirs (io/file store "tickets"))

@@ -53,9 +53,11 @@
             [tik.event-signature :as event-signature]
             [tik.identity-trust :as identity-trust]
             [tik.migration-anchor :as anchor]
+            [tik.sign :as sign]
             [tik.store.protocol :as store])
   (:import (java.io File)
-           (java.nio.file Files)))
+           (java.nio.file Files)
+           (java.util Base64)))
 
 (set! *warn-on-reflection* true)
 
@@ -157,17 +159,48 @@
   verdict map, whose keys canonical EDN sorts. An actor is a principal
   and a key a token of base64 and `:._-`, so neither holds a quote or a
   brace."
-  #"\"(sha256-[0-9a-f]{64})\" \{(?::actor \"([^\"]*)\" :key \"[^\"]*\" )?:verdict :(verified|unsigned|failed)\}")
+  #"\"(sha256-[0-9a-f]{64})\" \{(?::actor \"([^\"]*)\" :key \"([^\"]*)\" )?:verdict :(verified|unsigned|failed)\}")
 
 (defn- extract-verdicts
-  "{event-id [verdict actor]} from the bytes of an anchor already found
+  "{event-id [verdict actor key]} from the bytes of an anchor already found
   valid."
   [^bytes anchor-bytes]
   (let [m (re-matcher verdict-pattern (String. anchor-bytes "UTF-8"))]
     (loop [acc (transient {})]
       (if (.find m)
-        (recur (assoc! acc (.group m 1) [(keyword (.group m 3)) (.group m 2)]))
+        (recur (assoc! acc (.group m 1) [(keyword (.group m 4)) (.group m 2) (.group m 3)]))
         (persistent! acc)))))
+
+(defn- key-name-fingerprint
+  "The fingerprint a sidecar name carries for the key an anchor recorded
+  as `k`, an OpenSSH `SHA256:<unpadded base64>`: the first 16 hex digits
+  of that digest, as tik.sign/fingerprint takes them. nil for any other
+  text."
+  [k]
+  (when-let [[_ b64] (re-matches #"SHA256:([A-Za-z0-9+/]{43})" (str k))]
+    (when-let [digest (try (.decode (Base64/getDecoder) ^String b64)
+                           (catch IllegalArgumentException _ nil))]
+      (subs (.formatHex (java.util.HexFormat/of) ^bytes digest) 0 16))))
+
+(defn- anchor-of
+  "A crediting anchor as `anchors` answers it: its `digest`, its
+  `verdicts` {event-id [verdict actor key]}, and the name fingerprint of
+  each distinct key they record."
+  [digest verdicts]
+  {:digest digest
+   :verdicts verdicts
+   :fingerprints (into {}
+                       (keep (fn [k] (when-let [fpr (key-name-fingerprint k)] [k fpr])))
+                       (into #{} (keep peek) (vals verdicts)))})
+
+(defn anchor-view
+  "The crediting anchor of `digest` with the parsed `body`
+  (tik.migration-anchor/read-anchor) in the shape `anchors` answers, for
+  a reader that judged the anchor itself, such as the evidence bundle."
+  [digest body]
+  (anchor-of digest
+             (update-vals (:anchor/events body)
+                          (fn [{:keys [verdict actor key]}] [verdict actor key]))))
 
 (defn- anchor-files
   "The anchors under `root`'s anchors/ directory: [[stem File] …]."
@@ -189,7 +222,7 @@
                            (str (.getName f) " " (.length f) "@" (.lastModified f)))))))
 
 (defn- anchor-verdicts
-  "{event-id [verdict actor]} of the anchor stored as `stem` in `f`, or
+  "The anchor stored as `stem` in `f` as `anchor-of` shapes it, or
   {:problem why} when it does not credit: it is not the anchor `pin`
   names, it does not read as a valid anchor under its name, or its
   witness signatures are missing or do not all verify under `registry`.
@@ -214,7 +247,7 @@
       {:digest digest :problem :malformed}
       :else (do (when-not (cached-anchor? cache-root digest)
                   (remember! cache-root :anchors digest))
-                {:digest digest :verdicts (extract-verdicts bytes)}))))
+                (anchor-of digest (extract-verdicts bytes))))))
 
 ;; ------------------------------------------------------------------- context
 
@@ -241,7 +274,7 @@
 
 (defn anchors
   "The anchors that credit under the context `ctx`:
-  [{:digest :verdicts {event-id [verdict actor]}} …]."
+  [{:digest :verdicts {event-id [verdict actor key]} :fingerprints} …]."
   [ctx]
   (filterv :verdicts (judged-anchors ctx)))
 
@@ -363,6 +396,66 @@
          :verdict (cond (nil? reg) :unknown-key
                         (not= (:event/actor e) (:actor reg)) :other-actor
                         :else :not-granted)}))))
+
+(def max-classical-bytes
+  "The largest classical sidecar that stands without being verified. An
+  armored Ed25519 SSHSIG takes about 300 bytes and one by an RSA key of
+  8192 bits about 3000."
+  4096)
+
+(defn classical-named?
+  "Whether the classical sidecar `name` carries the fingerprint of the key
+  its bytes `sig` embed, within `max-classical-bytes`: what a sidecar
+  nobody verifies must at least show. The bytes are parsed, and no
+  signature is checked."
+  [name ^bytes sig]
+  (boolean (and sig
+                (<= (alength sig) (long max-classical-bytes))
+                (when-let [fpr (sign/signature-fingerprint sig)]
+                  (str/ends-with? name (str "." fpr))))))
+
+(defn supersedable?
+  "Whether the classical sidecar `name` with bytes `sig`, which does not
+  verify, may stand beside a composite signature that does: it is well
+  named (`classical-named?`) and no line of the allowed-signers text
+  `registry` (nil for none) names its key. A key the registry still names,
+  the event's actor's or anybody else's, is one a reader can judge, so its
+  signature has to verify."
+  [registry name ^bytes sig]
+  (boolean (and (classical-named? name sig)
+                (let [fpr (sign/signature-fingerprint sig)]
+                  (not-any? (fn [[_ key-type blob]]
+                              (= fpr (try (sign/fingerprint (str key-type " " blob))
+                                          (catch IllegalArgumentException _ nil))))
+                            (re-seq #"(?<!\S)(\S+)[ \t]+(AAAA[A-Za-z0-9+/]+=*)" (str registry)))))))
+
+(defn classical-anchor
+  "The first of the crediting `anchors` that lists event `e` `:verified`
+  for its own actor, or nil. Its witness vouches that a classical
+  signature by that actor verified when the store migrated (ADR 0055
+  point 8), so a signature policy counts the event as classically
+  signed."
+  [anchors e]
+  (first (filter (fn [{:keys [verdicts]}]
+                   (let [[verdict actor] (get verdicts (:event/id e))]
+                     (and (= :verified verdict) (some? actor) (= actor (:event/actor e)))))
+                 anchors)))
+
+(defn classical-cover
+  "{:digest d} when a crediting anchor of `anchors` stands for the
+  classical sidecar `name` with the bytes `sig` over event `e`, so nobody
+  verifies it (ADR 0055 point 8): the anchor `d` lists `e` `:verified`
+  for its own actor, under the key whose fingerprint both the name and
+  the bytes carry (`classical-named?`). nil otherwise."
+  [anchors e name sig]
+  (some (fn [{:keys [digest verdicts fingerprints] :as a}]
+          (let [fpr (get fingerprints (peek (get verdicts (:event/id e))))]
+            (when (and fpr
+                       (classical-anchor [a] e)
+                       (str/ends-with? name (str "." fpr))
+                       (classical-named? name sig))
+              {:digest digest})))
+        anchors))
 
 (defn- anchor-credit
   "The crediting anchors' word on event `e`: {:credited? true} when one

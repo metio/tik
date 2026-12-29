@@ -32,7 +32,12 @@
     CLI. Each of :events is {:event :type :actor :at :integrity
     :signature :signatures}, where :integrity is :ok or :failed and
     :signature is :verified, :delegated, :unsigned, :unchecked or
-    :failed. :ok? is true only when no check failed.
+    :failed. Each of :signatures names its :sidecar and :verdict, which
+    for a classical signature may also be :anchored (the migration anchor
+    credits the event, and the signature is not read) or :superseded (the
+    store names its key nowhere, and a composite signature by the event's
+    actor verifies); :signature counts both as :verified. :ok? is true
+    only when no check failed.
   - `(verify-tickets store refs)` verifies every ticket `refs` names at
     one instant and returns a vector in the order of `refs`: for each,
     what `verify-ticket` returns for it, or {:ref :refused {:type
@@ -488,7 +493,7 @@
                   (empty? sigs) :unsigned
                   (some #{:failed} verdicts) :failed
                   (some #{:unchecked} verdicts) :unchecked
-                  (every? #{:verified} verdicts) :verified
+                  (every? #{:verified :anchored :superseded} verdicts) :verified
                   :else :delegated)
      :signatures (mapv #(into {} (remove (comp nil? val))
                               (select-keys % [:sidecar :verdict :delegation]))
@@ -567,16 +572,19 @@
         s (::store h)
         _ (check-config! h)
         _ (check-ticket! h id)
+        cctx (credit/context s (::root h) {:pin (::anchor h)
+                                           :registry-events #(verify/registry-events s)
+                                           :cache? false})
         items (verify/ticket-ladder
                {:root (::root h) :store s :db (::db h) :id id
                 :trust trust
-                :credit (credit/context s (::root h) {:pin (::anchor h)
-                                                      :registry-events #(verify/registry-events s)
-                                                      :cache? false})
+                :credit cctx
                 :load-process #(:process (load-definition h %))
                 :role-register #(role-register h)
                 :now (constantly t)})
-        items (into (vec items) (admit/ladder-items {:root (::root h) :store s :trust trust} id))
+        items (into (vec items) (admit/ladder-items {:root (::root h) :store s :trust trust
+                                                     :anchors (delay (credit/anchors cctx))}
+                                                    id))
         state (red/ticket-state (store/events s id))
         pin (:process-hash state)
         items (into items

@@ -102,11 +102,8 @@
     (io/make-parents (io/file root "processes" "x"))
     (io/copy (io/file repo "processes" "identity-registry.edn")
              (io/file root "processes" "identity-registry.edn"))
-    (h/run-tik! env "init")
     (doseq [a ["seb" "ci" "ci-next"]] (h/grant-composite! root a a))
     (h/signs-no-definitions! root)
-    (io/copy (io/file repo "processes" "identity-registry.edn")
-             (io/file root "processes" "identity-registry.edn"))
     (let [f (trust/jwks-file root issuer)]
       (io/make-parents f)
       (spit f (idp-jwks)))
@@ -337,21 +334,21 @@
                               "bridge" "workload" "--registry" registry
                               "--token-file" tf "--public-key" (str k ".pub")
                               "--actor" actor)
-                  (assoc (as-actor env actor) :key k)))
+                  {:run (as-actor env actor) :key k}))
         ;; yesterday's binding, under the key pinned in setup!
-        old-env (bind! "ci" #(id-token {:key %}))
+        old (bind! "ci" #(id-token {:key %}))
         rotated (.generateKeyPair (doto (KeyPairGenerator/getInstance "RSA")
                                     (.initialize 2048)))
         new-jwks (str (io/file root "new-jwks.json"))
         _ (spit new-jwks (other-jwks rotated))
         repin (h/run-tik! env "bridge" "jwks" "--issuer" issuer "--jwks" new-jwks)
-        new-env (bind! "ci-next" #(id-token {:pair rotated :key %}))
-        work (ticket-id (:out (h/run-tik! old-env "new" "identity-registry"
+        new* (bind! "ci-next" #(id-token {:pair rotated :key %}))
+        work (ticket-id (:out (h/run-tik! (:run old) "new" "identity-registry"
                                           "--title" "signed by both")))]
-    (h/run-tik! old-env "set" work "description=old" "--actor" "ci")
-    (h/run-tik! new-env "set" work "summary=new" "--actor" "ci-next")
-    (h/sshsig! root work (:key old-env) "ci")
-    (h/sshsig! root work (:key new-env) "ci-next")
+    (h/run-tik! (:run old) "set" work "description=old" "--actor" "ci")
+    (h/run-tik! (:run new*) "set" work "summary=new" "--actor" "ci-next")
+    (h/sshsig! root work (:key old) "ci")
+    (h/sshsig! root work (:key new*) "ci-next")
     (testing "the re-pin warns and keeps both keys"
       (is (zero? (:exit repin)) (str (:out repin) (:err repin)))
       (is (str/includes? (:err repin) "different key material under kid k1") (:err repin))

@@ -135,7 +135,6 @@
         repo (System/getProperty "user.dir")
         env {:root (str root) :actor "seb"}
         _ (io/make-parents (io/file root "processes" "x"))
-        _ (h/run-tik! env "init")
         ;; a write signs with a composite key, which a binding cannot bind
         ;; until ADR 0055 ticket 5: ci writes with a composite key of its
         ;; own, and the bound key adds its SSHSIG signatures beside it

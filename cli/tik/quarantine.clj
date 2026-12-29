@@ -22,6 +22,7 @@
   replica would refuse."
   (:require [clojure.string :as str]
             [tik.admit :as admit]
+            [tik.credit :as credit]
             [tik.args :refer [actor]]
             [tik.cli-core :as core :refer [append!* die exit! now resolve-id role-register
                                             signing-key the-store]]
@@ -106,7 +107,8 @@
         who (actor opts)
         reason (:reason opts)
         ctx {:root (core/root) :store s
-             :trust (delay (verify/trust (core/root) s (core/registry-events s)))}
+             :trust (delay (verify/trust (core/root) s (core/registry-events s)))
+             :anchors (delay (credit/anchors (core/credit-context s)))}
         {:keys [ids remaining refusals named?]} (plan ctx t refs)
         moving (filterv #(ids (:event/id %)) (store/events s t))
         out {:ticket (str t) :events (vec (sort ids)) :apply (boolean (:apply opts))}]
@@ -168,7 +170,8 @@
   [say]
   (let [s (the-store)
         found (admit/inadmissible {:root (core/root) :store s
-                                   :trust (delay (verify/trust (core/root) s (core/registry-events s)))}
+                                   :trust (delay (verify/trust (core/root) s (core/registry-events s)))
+                                   :anchors (delay (credit/anchors (core/credit-context s)))}
                                   (store/ticket-ids s))]
     (doseq [{:keys [ticket id name step reason detail]} (take report-limit found)]
       (say (str "the store holds " (or id name) " of ticket " ticket

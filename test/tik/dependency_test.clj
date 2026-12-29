@@ -20,7 +20,7 @@
        "                   :guards [[:fact [:result]]]}]}"))
 
 (defn- tik [store & args]
-  (apply h/run-tik! {:root store :dir store :actor "seb"
+  (apply h/run-tik! {:root store :actor "seb"
                      :env {"NO_COLOR" "1"}}
          args))
 

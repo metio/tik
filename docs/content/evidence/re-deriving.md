@@ -118,7 +118,9 @@ tik rederive evidence.tgz --expect-anchor sha256-<64 hex>
 ```
 
 The bundle then fails unless that anchor travels and verifies, and no
-other anchor covers an event.
+other anchor covers an event. An SSHSIG signature of an event the anchor
+lists as verified is not read, so a bundle passes although its `actors`
+no longer names the key that made it.
 
 ## In GitHub Actions
 

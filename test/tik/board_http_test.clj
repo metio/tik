@@ -33,7 +33,7 @@
                       (str (tik.composite-key/actors-line who ["tik-event"] (:public-key k)) "\n"))))
     (h/signs-no-definitions! root)
     (let [as (fn [who & args]
-               (apply h/tik! {:root root :dir root :actor who
+               (apply h/tik! {:root root :actor who
                               :env {"NO_COLOR" "1" "TIK_KEY" (:file (keys* who))}}
                       args))
           registry (str/trim (first (str/split-lines (:out (as "alice" "new" "identity-registry" "--title" "registry")))))]

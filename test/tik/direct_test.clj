@@ -23,6 +23,7 @@
             [tik.remote :as remote]
             [tik.review :as review]
             [tik.serve :as serve]
+            [tik.sign :as sign]
             [tik.store-registry :as registry]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
@@ -87,14 +88,16 @@
 
 (defn- host
   "A host whose registry names store t of `srv` in direct mode for
-  `actor`, with its own empty state home: {:tik f :state dir :up atom}."
-  [srv actor]
+  `actor`, its entry extended with `more`, with its own empty state home:
+  {:tik f :state dir :up atom}."
+  [srv actor & {:as more}]
   (let [cfg (h/temp-dir! "tik-direct-registry")
         state (h/temp-dir! "tik-direct-state")
         f (io/file cfg "stores.edn")
         up (atom true)]
-    (spit f (pr-str {:stores {:t {:url url :mode :direct :org "o" :actor actor
-                                  :key (get-in srv [:keys actor])}}}))
+    (spit f (pr-str {:stores {:t (merge {:url url :mode :direct :org "o" :actor actor
+                                         :key (get-in srv [:keys actor])}
+                                        more)}}))
     {:state state :up up
      :tik (fn [& argv]
             (with-redefs [registry/path (constantly (str f))
@@ -565,6 +568,29 @@
       (let [r (tik "probe" id)]
         (is (not (zero? (:exit r))))
         (is (str/includes? (str (:out r) (:err r)) "serves no probe script probes/missing.sh"))))))
+
+(deftest a-probe-reclaims-through-the-server-for-a-member-of-the-served-register
+  (let [srv (server)
+        reviewed (-> probed-process
+                     (assoc :process/roles {:bridge {:members ["alice"]}})
+                     (assoc-in [:process/stages 1 :guards] [[:signed-by :bridge [:severity]]]))
+        id (with-redefs [probed-process reviewed] (probed-ticket! srv))
+        signers #(vec (for [e (events-of srv id)
+                            :when (= [:severity] (get-in e [:event/body :fact/path]))]
+                        (:event/actor e)))]
+    (binding [core/*root* (:root srv)]
+      (cli/run-argv ["set" (str id) "severity=low" "--actor" "alice" "--key" (get-in srv [:keys "alice"])]))
+    (spit (io/file (:root srv) "roles.edn") (pr-str {:bridge {:members ["bob"]}}))
+    (testing "the register replaces the definition's members, so alice is refused"
+      (let [r ((:tik (host srv "alice")) "probe" id "--reclaim" "bridge")]
+        (is (= 1 (:exit r)))
+        (is (str/includes? (str (:out r) (:err r)) "alice is no member of the role :bridge"))
+        (is (= ["alice"] (signers)))))
+    (testing "and bob takes the fact back, once"
+      (dotimes [_ 2]
+        (let [r ((:tik (host srv "bob")) "probe" id "--reclaim" "bridge")]
+          (is (zero? (:exit r)) (str (:out r) (:err r)))))
+      (is (= ["alice" "bob"] (sort (signers)))))))
 
 (deftest a-probe-script-whose-content-differs-from-the-served-digest-is-refused
   (let [srv (server)
@@ -1188,3 +1214,42 @@
       (is (str/includes? (:err r) "waiting=self") (pr-str x))
       (is (not (str/includes? (:out r) "nothing waits")) (pr-str x))
       (is (empty? (wanted @hops)) (pr-str x)))))
+
+(defn- retire-classical!
+  "Leave the create event of the server's ticket with alice's classical
+  signature alone, credited by a migration anchor, and no ssh-ed25519
+  line in `actors`; the anchor's digest."
+  [{:keys [root ticket keys]}]
+  (let [actors (io/file root "actors")
+        before (slurp actors)
+        ssh-key (str (io/file (h/temp-dir! "tik-direct-ssh") "alice"))
+        fpr (sign/fingerprint (h/keygen! ssh-key))
+        dir (h/events-dir root ticket)
+        eid (:event/id (first (store/events (fstore/file-store root) ticket)))
+        composite-only (str before (h/composite-actors-line "w" "direct-anchor" ["tik-anchor" "tik-witness"]) "\n")]
+    (io/copy (sign/sign-bytes ssh-key (Files/readAllBytes (.toPath (io/file dir (str eid ".edn")))))
+             (io/file dir (str eid ".sig." fpr)))
+    (doseq [^java.io.File f (.listFiles dir)
+            :when (str/includes? (.getName f) ".csig.")]
+      (io/delete-file f))
+    (spit actors (str composite-only (sign/allowed-signers-line "alice" (sign/pubkey ssh-key)) "\n"))
+    (let [r (binding [core/*root* root]
+              (cli/run-argv ["migrate" "composite" "--edn" "--actor" "w"
+                             "--key" (str (:file (h/composite-key! "direct-anchor")))]))]
+      (is (zero? (:exit r)) (str keys (:out r) (:err r)))
+      (spit actors composite-only)
+      (:digest (edn/read-string {:default (fn [_ v] v)} (:out r))))))
+
+(deftest a-direct-verify-pins-the-anchor-of-its-entry
+  (let [srv (server)
+        t (:ticket srv)
+        digest (retire-classical! srv)]
+    (testing "the check store admits what the pinned anchor credits, and verify prints the pin"
+      (let [r ((:tik (host srv "alice" :anchor digest)) "verify" t)]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))
+        (is (str/includes? (:out r) "the anchor you pinned"))
+        (is (str/includes? (:out r) "credited by the migration anchor"))
+        (is (str/includes? (:out r) "every event and sidecar is admissible"))))
+    (testing "another pin credits nothing"
+      (let [r ((:tik (host srv "alice" :anchor (str/join (repeat 64 "b")))) "verify" t)]
+        (is (not (zero? (:exit r))))))))

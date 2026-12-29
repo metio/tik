@@ -30,7 +30,7 @@
 (defn- run
   "tik run with `args` against the store at `root` as alice, with `env` merged in."
   [root env & args]
-  (apply h/run-tik! {:root root :dir root :actor "alice" :env (merge {"NO_COLOR" "1"} env)} args))
+  (apply h/run-tik! {:root root :actor "alice" :env (merge {"NO_COLOR" "1"} env)} args))
 
 (defn- files-under
   "The names of every file below root/tickets."
