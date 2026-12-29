@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.lookup-count-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.lookup-count-test
   "Naming one ticket costs work for the tickets its name matches, not for
   every ticket of the store: resolving an id stats only the directories
   whose name starts with it, status resolves each id it shows once, and

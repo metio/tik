@@ -138,6 +138,10 @@ test: PASS
 ## Development
 
 ```console
+$ breto run ci-local  # the gate before a push: lint, format, the process
+                   # tests and every test without the :ci-full marker
+$ breto run ci-full   # ci-local and the long-running checks CI runs:
+                   # analysis, TLA+, Lean, the marked tests, native smoke
 $ bb test          # JVM test suite (kaocha): golden canonical-form tests,
                    # reducer laws, property tests against a reference kernel,
                    # explain soundness/completeness, the conformance corpus

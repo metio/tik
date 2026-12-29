@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.guard-prop-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.guard-prop-test
   "Laws of the guard algebra: purity, boolean semantics of the
   combinators, the reasons discipline (unsatisfied iff reasons), and
   :fact= meaning present-and-equal with one reason per failure mode."

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.pqsig-bundle-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.pqsig-bundle-test
   "A bundle carries pq-signers beside the ticket's .pqsig. sidecars, and
   both of its verifiers check them (ADR 0036 point 6): `tik rederive` in
   process, and `verify.sh` with OpenSSL 3.5 or later. A verify.sh on a

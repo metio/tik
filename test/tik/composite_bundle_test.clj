@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.composite-bundle-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.composite-bundle-test
   "The evidence bundle of format version 2 (ADR 0055 point 11): composite
   `.csig.` signatures and the migration anchor travel, and `tik rederive`
   and the bundle's own verify.sh check them, the script with OpenSSL

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.temp-cleanup-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.temp-cleanup-test
   "A test run leaves its temp directory as it found it. /tmp is commonly a
   tmpfs whose inode table is fixed, so every directory a run leaves behind
   brings the machine closer to a full table, which byte counts never show.

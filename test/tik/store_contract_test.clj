@@ -167,7 +167,7 @@
         (moved! "a quarantine")
         (is (= 2 (count (:tokens (changes)))))))))
 
-(deftest the-tickets-a-backend-names-are-those-whose-inventory-changed
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} the-tickets-a-backend-names-are-those-whose-inventory-changed
   (doseq [{:keys [name store]} (backends)]
     (testing name
       (let [rnd (java.util.Random. 20261225)
@@ -435,7 +435,7 @@
          clojure.lang.ExceptionInfo #"SQLite error"
          (sqlite/sqlite-store f)))))
 
-(defspec backends-derive-identically 30
+(defspec ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} backends-derive-identically 30
   (prop/for-all [events ge/gen-events]
     (let [[a b] (backends)
           tid (:event/ticket (first events))]

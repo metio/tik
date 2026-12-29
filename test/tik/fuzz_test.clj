@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.fuzz-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.fuzz-test
   "The adversarial layer of the test stack: the other four oracles
   feed tik VALID inputs and check the answers; this one feeds garbage
   and checks the manner of failure. The contract everywhere is `fail

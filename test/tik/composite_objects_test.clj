@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.composite-objects-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.composite-objects-test
   "The signed objects that are not events carry composite signatures
   (ADR 0055 point 2): definition publications under tik-process, witness
   marks under tik-witness by a dedicated key, `tik sign`, and the touch

@@ -117,7 +117,7 @@
           (recur (conj minted (:event/id e)) more))))
     {:root root :store store}))
 
-(deftest a-store-never-holds-an-event-a-replica-of-it-refuses
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} a-store-never-holds-an-event-a-replica-of-it-refuses
   (let [r (tc/quick-check 40
                           (prop/for-all [ws (gen/vector gen-write 1 25)]
                             (let [{:keys [root store]} (run-writes! ws)]

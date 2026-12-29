@@ -88,9 +88,22 @@ breto run <cmd>                   # or eval "$(breto env)" once; every command b
 - `bb tik sim processes/support-request.edn` — live process design REPL
   (scratch ticket, auto-reloading definition).
 
-The full gate before calling work done: kaocha + kondo + eastwood +
-splint + cljfmt + tla + lean + reuse + typos + markdown + `tik test`. All
-green on main; keep them green.
+The gate has two scopes, both commands of `.breto.edn`:
+
+- `breto run ci-local` before every push: kondo, the shared lints, the
+  process tests, cljfmt and every test without the `:ci-full` marker.
+- `breto run ci-full` is `ci-local` and the long-running checks: eastwood,
+  splint, tla, lean, the marked tests and the native smoke controls.
+  Locally, run the part of it a change touches (`breto run ci-tla`,
+  `breto run ci-slow-tests`, …) and every marked test the change adds or
+  alters.
+
+Work is done when `ci-local` is green locally and the merge-queue run of
+CI's Verify is green for the commit; a pull request's own run skips tla,
+lean, the process tests and the native smoke controls. A test that takes
+10 s or more, or that fails on a development host on unmodified main,
+carries `^{:ci-full "<reason>"}`; see "The gate" in
+`docs/content/contributing/_index.md`.
 
 ## Dogfood store (H1)
 

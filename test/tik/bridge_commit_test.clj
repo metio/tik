@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.bridge-commit-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.bridge-commit-test
   "A bridge committing what it wrote, against real git repositories: a
   store clone with a bare remote. Each test checks what the commit holds,
   what it leaves alone, what stays pending, and how a failed push is
@@ -249,7 +249,7 @@
            (bc/written-paths @writes)))
     (is (= 1 (count (store/events s (str t)))) "reads pass through")))
 
-(deftest the_flock_lock_excludes_a_shell_holding_the_same_lock
+(deftest ^{:ci-full "flock(1) is util-linux; macOS has none"} the_flock_lock_excludes_a_shell_holding_the_same_lock
   ;; flock(1) is util-linux; a host without it has nothing to exclude
   (when (zero? (long (:exit (proc/run ["sh" "-c" "command -v flock"] {:timeout-ms 5000}))))
     (let [dir (h/temp-dir! "tik-lock")

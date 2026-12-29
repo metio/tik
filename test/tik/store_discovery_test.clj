@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.store-discovery-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.store-discovery-test
   "Root discovery, git-style: TIK_ROOT wins, else the nearest ancestor
   with a hidden .tik store, else the nearest with a classic tickets/
   directory, else the cwd. The tests of discovery run tik as a process

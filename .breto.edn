@@ -1,4 +1,30 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 
-{:packages ["@graalvm" "@clojure" "@tlaplus" "apalache" "@docs" "@lint"]}
+;; ci-local is what runs before every push: lint, format, the process tests
+;; and every test without the :ci-full marker. ci-full adds the long-running
+;; checks. .github/workflows/verify.yml keeps its own jobs; the test
+;; tik.ci-tasks-test fails when they and these commands drift apart.
+{:packages ["@graalvm" "@clojure" "@tlaplus" "apalache" "@docs" "@lint"]
+ :commands {"ci-kondo" {:run "bb lint"
+                        :description "clj-kondo over src, cli and test"}
+            "ci-format" {:run "bb fmt check"
+                         :description "Check formatting with cljfmt"}
+            "ci-process-tests" {:run "set -e\nbb tik lint processes/support-request.edn\nbb tik lint processes/sweep-order.edn\nbb tik test processes/support-request.tests.edn"
+                                :description "Lint the shipped process definitions and run their tests"}
+            "ci-fast-tests" {:run "bb test --skip-meta ci-full"
+                             :description "Every test that carries no :ci-full marker"}
+            "ci-local" {:depends ["ci-kondo" "ci-lint" "ci-process-tests" "ci-format" "ci-fast-tests"]
+                        :description "The gate before a push: lint, the process tests, format and the fast tests"}
+            "ci-analyze" {:run "bb analyze"
+                          :description "Static analysis with eastwood and splint"}
+            "ci-tla" {:run "set -e\nbash spec/check.sh\nbash spec/check-controls.sh"
+                      :description "Model-check the TLA+ specs and check that their controls fail"}
+            "ci-lean" {:run "set -e\nbash formal/lean/check.sh\nbash formal/lean/check.sh controls"
+                       :description "Build and check the Lean model and its controls; needs lean4 in .breto.local.edn"}
+            "ci-slow-tests" {:run "bb test --focus-meta ci-full"
+                             :description "Every test that carries the :ci-full marker"}
+            "ci-native-smoke" {:run "sh dev/native-smoke-controls.sh"
+                               :description "The controls of the native smoke test"}
+            "ci-full" {:depends ["ci-local" "ci-analyze" "ci-tla" "ci-lean" "ci-slow-tests" "ci-native-smoke"]
+                       :description "ci-local and the long-running checks CI runs: analysis, TLA+, Lean, the marked tests and the native smoke controls"}}}

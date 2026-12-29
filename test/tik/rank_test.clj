@@ -251,7 +251,7 @@
   [n]
   (- 900 (* 10 (long n))))
 
-(deftest old-tickets-start-in-order-of-age
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} old-tickets-start-in-order-of-age
   (doseq [slots [2 3]
           seed (range 3)
           [unstartable waits] [[[] distinct-waits] [[0] distinct-waits] [[4] distinct-waits] [[] (constantly 900)]]]

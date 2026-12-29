@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.ls-acts-next-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.ls-acts-next-test
   "Every row `ls` prints as data says who can move its ticket
   (:acts-next) and which unsettled upstreams it waits for (:blocked-by),
   whichever source the row comes from: a fresh derivation, the disk

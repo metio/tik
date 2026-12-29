@@ -55,7 +55,7 @@
         (is (str/includes? (:err again) "already exists"))
         (is (= before (slurp k)))))))
 
-(deftest key-public-refuses-what-is-no-private-composite-key
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} key-public-refuses-what-is-no-private-composite-key
   (let [d (h/temp-dir! "keys")
         {:keys [key pub]} (key-pair! d)]
     (testing "a key file others may read"
@@ -166,7 +166,7 @@
   (let [r (proc/run ["openssl" "list" "-signature-algorithms"] {:timeout-ms 10000})]
     (and (zero? (:exit r)) (str/includes? (:out r) "ML-DSA-87"))))
 
-(deftest babashka-generates-and-reads-composite-keys-through-openssl
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} babashka-generates-and-reads-composite-keys-through-openssl
   (let [d (h/temp-dir! "bb-keys")
         k (io/file d "key")
         gen (h/run-tik-process! {:root d} "key" "generate" k)]
@@ -186,7 +186,7 @@
           (is (str/includes? (:err gen) "ML-DSA-87 backend openssl failed") (:err gen))
           (is (not (.exists k)) "no key file is left behind")))))
 
-(deftest a-generated-key-signs-writes-in-both-runtimes
+(deftest ^{:ci-full "babashka signs through openssl, and the LibreSSL of macOS has no ML-DSA"} a-generated-key-signs-writes-in-both-runtimes
   ;; a babashka process signs through openssl, this JVM through its own code
   (let [d (h/temp-dir! "store")
         k (io/file (h/temp-dir! "keys") "key")]

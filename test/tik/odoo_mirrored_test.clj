@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.odoo-mirrored-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.odoo-mirrored-test
   "The records a sweep re-fetches because the store already mirrors them:
   each is found by its ticket's identity (host, model and record id), so
   no text in the server URL can hide one, and no ticket of another host or

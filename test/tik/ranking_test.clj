@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.ranking-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.ranking-test
   "tik next --rank ranks the same board the same way over a local store,
   through the server's route and in direct mode, refuses what it cannot
   read before it ranks, and leaves tik next without the flag alone."

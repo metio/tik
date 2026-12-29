@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.cli-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.cli-test
   "The porcelain's parsing contract — the H9 surface: values people
   actually type must round-trip without EDN knowledge."
   (:require [tik.harness :as h]

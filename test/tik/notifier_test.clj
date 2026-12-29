@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.notifier-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.notifier-test
   "The notifier against real stores: hints re-derived from signed logs,
   nothing sent on a failed verification, no fact values in a payload, a
   cursor that survives a restart, store-aware routing, sinks behind one

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.gc-safety-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.gc-safety-test
   "Formalizes the invariant that makes `tik gc` sound, so it cannot
   silently erode. An archived process definition that NO ticket
   currently pins — every ticket that once used it has migrated away — is

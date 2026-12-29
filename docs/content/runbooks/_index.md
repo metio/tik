@@ -57,7 +57,7 @@ The process tik's own development runs in; this repository is a live store.
 | [`:captured`](/runbooks/tik-dev-captured/) | A thought exists and the ticket preserves it. |
 | [`:triaged`](/runbooks/tik-dev-triaged/) | A summary and a kind are on record. |
 | [`:implemented`](/runbooks/tik-dev-implemented/) | A commit is named. |
-| [`:landed`](/runbooks/tik-dev-landed/) | The full local gate came back green. |
+| [`:landed`](/runbooks/tik-dev-landed/) | `ci-local` and the merge queue's Verify run came back green. |
 | [`:parked`](/runbooks/tik-dev-parked/) | Deliberately not now — with the reason, which is the deliverable. |
 
 ## hypothesis

@@ -109,7 +109,7 @@
                (filter #(.isDirectory (io/file ^File % "tickets"))
                        (.listFiles (io/file repo "corpus"))))))
 
-(deftest roles-from-rows-are-roles-derived-on-every-fixture-store
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} roles-from-rows-are-roles-derived-on-every-fixture-store
   (doseq [root (fixture-copies)]
     (testing (str root)
       (is (agrees? root))

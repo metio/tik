@@ -55,7 +55,7 @@
   (prop/for-all [v gen-value]
     (= (c/emit v) (c/emit (read-canonical (c/emit v))))))
 
-(defspec map-key-order-is-irrelevant 200
+(defspec ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} map-key-order-is-irrelevant 200
   (prop/for-all [entries (gen/vector (gen/tuple gen-scalar gen-value) 0 8)]
     (let [m (into {} entries)
           shuffled (if (seq m)

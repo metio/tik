@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.migrate-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.migrate-test
   "ADR 0002 end to end through the CLI: migration is dry-run by default
   and shows consequences; --apply is a signed event; pinning is honored
   on READ — an unmigrated ticket keeps deriving under its archived

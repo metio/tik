@@ -67,7 +67,7 @@
                                          (map re-pattern (:kaocha/ns-patterns suite)))))
           (:kaocha/tests (config/load-config))))
 
-(deftest every-namespace-is-in-exactly-one-shard
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} every-namespace-is-in-exactly-one-shard
   (let [expected (set (discovered))
         total (count expected)
         four @four-shards
@@ -90,7 +90,7 @@
     (is (not (.exists (io/file dir))))
     args))
 
-(deftest a-shard-is-one-jvm-with-its-namespaces
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} a-shard-is-one-jvm-with-its-namespaces
   (let [stub (stub-clojure!)
         {:keys [exit err]} (bb repo stub "test-shard" "2" "4")]
     (is (= 7 exit) err)
@@ -105,7 +105,7 @@
     (is (= 1 (calls stub)))
     (is (= ["-M:test" "--focus" "x"] (recorded-args stub)))))
 
-(deftest arguments-it-cannot-serve-are-refused-before-any-jvm-starts
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} arguments-it-cannot-serve-are-refused-before-any-jvm-starts
   @four-shards
   (let [beyond (str (+ 5 (count (discovered))))]
     (doseq [[args {:keys [exit err calls]}]

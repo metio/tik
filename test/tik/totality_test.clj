@@ -176,7 +176,7 @@
      (for [p (nodes base 40) h hostile]
        (replace-at base p h)))))
 
-(deftest every_registered_boundary_survives_hostile_positions_and_nodes
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} every_registered_boundary_survives_hostile_positions_and_nodes
   (let [failures (vec (for [{:keys [sym f] :as entry} fuzz/totality-registry
                             args (arg-sets entry)
                             :let [what (outcome f args)]
@@ -186,7 +186,7 @@
     (is (empty? failures)
         (str (count failures) " hostile argument(s) escaped as raw exceptions or hangs"))))
 
-(deftest every_registered_boundary_gets_its_own_random_run
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} every_registered_boundary_gets_its_own_random_run
   (doseq [{:keys [sym f gen]} fuzz/totality-registry]
     (let [r (tc/quick-check n (prop/for-all [args gen] (nil? (outcome f args)))
                             :max-size 30)]

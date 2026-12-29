@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.write-signature-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.write-signature-test
   "Every write signs its event with a composite key, and refuses before
   storing anything when it cannot (ADR 0055 point 3). `tik verify` and
   `tik import` judge each composite sidecar against `actors`, and fail it

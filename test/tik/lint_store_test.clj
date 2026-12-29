@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.lint-store-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.lint-store-test
   "`tik lint` with no argument audits the store's hygiene — the layer
   between verify (integrity) and explain (derivation): unkempt, not
   wrong. Findings must name the fixing command; settled tickets are

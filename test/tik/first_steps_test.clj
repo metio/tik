@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.first-steps-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.first-steps-test
   "The newcomer's first session, end to end, with assertions on every
   surface they touch — help, hints, errors, and the golden path. The
   guide test proves the DOCUMENT runs; this one pins the EXPERIENCE:

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.derivation-reuse-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.derivation-reuse-test
   "The arities that take an already derived value answer exactly what
   the arities that derive it themselves answer, on every ticket of the
   repository's own store and of the conformance corpus."

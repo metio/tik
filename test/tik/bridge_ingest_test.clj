@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.bridge-ingest-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.bridge-ingest-test
   "Email ingestion must be atom-bomb proof: loop-safe (our own mail and
   auto-replies never provoke another reply — the Odoo failure mode),
   idempotent (re-polling a message is a no-op), and TOTAL over hostile

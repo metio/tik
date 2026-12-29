@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.imap-watch-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.imap-watch-test
   "`bridge imap --watch` over a list of mailboxes against a loopback IMAP
   server with IDLE: each mailbox on its own connection and process, mail
   credited only when DKIM passes at the pinned verifier, pushed mail

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.board-http-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.board-http-test
   (:require [briko.json :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]

@@ -284,7 +284,7 @@
 
 (def ^:private srv* (delay (server)))
 
-(defspec a-direct-write-and-a-local-write-differ-only-in-time-and-parents 30
+(defspec ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} a-direct-write-and-a-local-write-differ-only-in-time-and-parents 30
   (prop/for-all [g gen-intent]
     (let [srv @srv*
           s (store-of srv)

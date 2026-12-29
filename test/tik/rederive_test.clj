@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.rederive-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.rederive-test
   "The evidence-bundle format and re-derivation from one: that a bundle
   declares its version, that re-deriving it reaches the same stages the
   producing store did, that tampering is caught, and that everything

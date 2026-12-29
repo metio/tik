@@ -84,7 +84,7 @@
     (is (= #{"ticket" "title" "stage" "text"}
            (set (keys (payload {:type :something-new} tr)))))))
 
-(deftest the_command_sink_pipes_webhook_json_to_any_program
+(deftest ^{:ci-full "babashka signs through openssl, and the LibreSSL of macOS has no ML-DSA"} the_command_sink_pipes_webhook_json_to_any_program
   (let [root (h/temp-dir! "tik-fx")
         outfile (io/file root "received.json")
         tik! (fn [& args]

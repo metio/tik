@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.multi-store-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.multi-store-test
   "One backend, several stores (ADR 0041): the config refusals, the
   checks made while the stores open, and the isolation each store keeps
   — its root and derivation, its actors and key, its MCP token and path —

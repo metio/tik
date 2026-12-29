@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.sqlite-store-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.sqlite-store-test
   "The SQLite store as a long-running process holds it: reads from a
   bounded pool of kept connections, writes that never create a database,
   change numbers that triggers give and `ensure!` fills, and a database

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.direct-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.direct-test
   "Direct server mode (ADR 0062): a registry entry with :mode :direct
   runs every verb against the server through its v1 API, keeps nothing
   of the store on this host, and exits 69 when the server cannot be

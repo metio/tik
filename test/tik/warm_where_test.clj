@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.warm-where-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.warm-where-test
   "A server answers `ls --where` from its warm records, a one-shot
   command from every ticket's log. Both print the same rows in the same
   order for every selector, whatever the store holds and whenever the

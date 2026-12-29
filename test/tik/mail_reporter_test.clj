@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.mail-reporter-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.mail-reporter-test
   "The mail bridge records a DKIM-authenticated sender of a new ticket as
   a keyed pseudonym, keeps the address in a private table outside the
   store, refuses blocked senders before writing anything, and `tik

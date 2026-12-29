@@ -83,7 +83,7 @@
                      (sign! dir (:key other) "tik-event" msg)
                      "alice" "tik-event"))))))
 
-(deftest it_agrees_with_ssh_keygen_over_this_repository
+(deftest ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} it_agrees_with_ssh_keygen_over_this_repository
   ;; The strongest evidence available: every signature this store already
   ;; holds, produced by ssh-keygen over months, judged by both readers.
   (let [repo (System/getProperty "user.dir")

@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.bridge-pipelines-test
+(ns ^{:ci-full "takes 10 s or more on a Linux development host"} tik.bridge-pipelines-test
   "Bridges and mailboxes as pipelines of a multi-store backend: the
   config a pipeline may name (its config file, jitter and timeout, the
   backend's :exec and failure report), the delegate keys each store must

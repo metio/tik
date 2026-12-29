@@ -1,6 +1,6 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
-(ns tik.probe-test
+(ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.probe-test
   "`tik probe` is the one verb that derives facts from OUTSIDE the log,
   so its failure modes matter more than most: a probe that could not run
   must never render as a probe that found nothing changed. Both are zero
