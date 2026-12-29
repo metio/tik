@@ -41,8 +41,8 @@
   600000)
 
 (def ^:private leave-alone-ms
-  "How long a session in one process is left alone after an end, one that failed as well as
-  one that worked: the session can stay on the list for a while, and a
+  "How long a session in one process is left alone after an end, one that
+  failed as well as one that worked: the session can stay on the list for a while, and a
   second end of it would count twice."
   1800000)
 
@@ -271,21 +271,35 @@
 
 (defn- candidate
   "The judged session to end now: stalled for two looks in a row, not one
-  the end command ran for lately, the one silent for longest."
-  [{:keys [now]} mem judged]
+  the end command ran for lately, the one silent for longest. The state
+  file knows the last end of a ticket too, so a restarted dispatcher does
+  not end a session again that stays on the list."
+  [{:keys [now]} mem state judged]
   (->> judged
        (filter (fn [{:keys [verdict input]}]
-                 (let [{:keys [id pid]} (:session input)]
+                 (let [{:keys [id ticket pid]} (:session input)
+                       ended (get-in state [:tickets ticket])]
                    (and (= :stalled verdict)
                         (<= 2 (long (get-in mem [:stalled id :looks] 0)))
-                        (>= (long (now)) (long (get-in mem [:left-alone [id pid] :until] 0)))))))
-       (sort-by #(:last-output (:session (:input %))))
+                        (>= (long (now)) (long (get-in mem [:left-alone [id pid] :until] 0)))
+                        (or (not= pid (:pid ended))
+                            (>= (long (now)) (+ (long (:ended-at ended 0)) (long leave-alone-ms))))))))
+       (sort-by #(d/silent-since (:session (:input %))))
        first))
+
+(defn- still-runs?
+  "Is the session `id` still busy in the process `pid`? True as well when the
+  list cannot be read, since nothing then shows that it ended."
+  [ctx id pid]
+  (let [{:keys [value]} (read-sessions ctx)]
+    (or (= :unread value)
+        (boolean (some #(= [id pid "working" "busy"] ((juxt :id :pid :state :status) %)) value)))))
 
 (defn- end!
   "End the session of the judged `j`, unless a fresh look finds it changed:
   [mem' state']. Count and mark are on disk before the end command runs,
-  and are taken back when it fails."
+  and are taken back when it fails and the session still runs. An end command
+  can fail after it stopped the session; that end took place."
   [{:keys [cfg actor now] :as ctx} mem state j]
   (let [{:keys [id ticket pid last-output]} (:session (:input j))
         [mem look] (observe ctx mem ticket)
@@ -307,17 +321,21 @@
             _ (write-state! ctx ended)
             _ (log "ending the session of" ticket "-" (:why again)
                    (if (:given-up entry) "- the ticket is given up" ""))
-            r (captured ctx "the end command" (d/end-argv cfg ticket) (:end-timeout-ms cfg) {})]
-        (if (map? r)
+            r (captured ctx "the end command" (d/end-argv cfg ticket) (:end-timeout-ms cfg) {})
+            failure (when (map? r) (:problem r))
+            leave-alone (fn [mem why]
+                          (assoc-in mem [:left-alone [id pid]]
+                                    (cond-> {:until (+ (long (now)) (long leave-alone-ms))} why (assoc :why why))))]
+        (if (and failure (still-runs? ctx id pid))
           (let [state (if before (assoc-in state [:tickets ticket] before) (update state :tickets dissoc ticket))
-                why (str "the session of " ticket " was not ended: " (:problem r))]
+                why (str "the session of " ticket " was not ended: " failure)]
             (log why)
-            [(assoc-in mem [:left-alone [id pid]] {:until (+ (long (now)) (long leave-alone-ms)) :why why})
+            [(leave-alone mem why)
              (update state :problems conj why)])
-          (let [problem (stop-leftovers! ctx ticket procs)]
-            (when problem (log problem))
-            [(assoc-in mem [:left-alone [id pid]] {:until (+ (long (now)) (long leave-alone-ms))})
-             (cond-> ended problem (update :problems conj problem))]))))))
+          (let [why (when failure (str "the session of " ticket " ended, but " failure))
+                problems (keep identity [why (stop-leftovers! ctx ticket procs)])]
+            (run! log problems)
+            [(leave-alone mem why) (update ended :problems into problems)]))))))
 
 (defn- drop-retries!
   "Remove the retry requests for `tickets`, which the state file holds."
@@ -350,7 +368,7 @@
                 (update :logs #(into {} (filter (fn [[_ l]] (< (- t (long (:at l))) (long log-reuse-ms)))) %)))]
     (write-state! ctx state)
     (drop-retries! ctx retries)
-    (if-let [j (when (= :end (:mode cfg)) (candidate ctx mem judged))]
+    (if-let [j (when (= :end (:mode cfg)) (candidate ctx mem state judged))]
       (let [[mem state] (end! ctx mem state j)]
         (write-state! ctx state)
         [mem state])
@@ -504,12 +522,15 @@
     (when (seq problems) (core/exit! 1))))
 
 (defn- cmd-status
-  "Print what the dispatcher last saw, from its files alone."
+  "Print what the dispatcher last saw, from its files alone. A directory
+  without a state file is named, since a wrong one looks like a role with
+  nothing to report."
   [opts]
   (let [role (role-of opts)
         dir (state-dir (when (:config opts) (read-config opts)) role)
         state (some-> (read-state dir) (update :tickets d/forget (retried dir)))
-        st (d/status role (dispatching? dir) state)]
+        st (cond-> (d/status role (dispatching? dir) state)
+             (nil? state) (update :problems conj (str "no dispatcher has written a state file in " dir)))]
     (when-not (emit-data opts st)
       (print-status st))))
 

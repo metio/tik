@@ -116,6 +116,11 @@ per look. The dispatcher reads everything again first, and any change
 cancels the end. After the end command it stops the processes of the
 session's tool calls that still run, with TERM and ten seconds later KILL.
 
+When the end command fails or runs into `:end-timeout`, the dispatcher reads
+the list again. A session that still runs was not ended, and nothing is
+counted. A session that no longer runs was ended, and the ticket is offered
+for a restart. `problems` names the failure for 30 minutes in both cases.
+
 `status --format json` carries two lists for whatever starts the sessions:
 
 - `restart`: tickets whose stalled session was ended. Start them again

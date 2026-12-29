@@ -216,6 +216,48 @@
         (looks! c w 30 from)
         (is (= 2 (ends)))))))
 
+(deftest a_failed_end_that_stopped_the_session_took_place
+  (doseq [answer [{:exit 1 :err "cleanup failed"} (fake/timed-out)]]
+    (let [w (world :sessions [(session ticket-a (- (long start) hour) "toolPids" [200])]
+                   :ps [[1 0 0] [200 100 0]])
+          c (ctx w)]
+      (swap! w assoc-in [:answer :end]
+             (fn [_] (swap! w assoc-in [:sessions 0 "state"] "stopped") answer))
+      (looks! c w 185)
+      (is (some #(str/includes? % "ended, but") (:problems (on-disk c))))
+      (is (= [ticket-a] (:restart (on-disk c))))
+      (is (= 1 (get-in (dispatcher/read-state (:dir c)) [:tickets ticket-a :stalls])))
+      (is (= [[200 false] [200 true]] (:signals @w)) "what its tool call left running is stopped"))))
+
+(deftest a_failed_end_is_taken_back_when_the_list_cannot_be_read
+  (let [w (world :sessions [(session ticket-a (- (long start) hour))])
+        c (ctx w :give-up-after 1)]
+    (swap! w assoc-in [:answer :end]
+           (fn [_] (swap! w assoc-in [:answer :list] {:exit 1}) {:exit 1}))
+    (looks! c w 4)
+    (is (= [[] []] [(:given-up (on-disk c)) (:restart (on-disk c))]))))
+
+(deftest a_restarted_dispatcher_does_not_count_one_stall_twice
+  (let [w (world :sessions [(session ticket-a (- (long start) hour))] :answer {:end {}})
+        c (ctx w)]
+    (looks! c w 3)
+    (looks! c w 10 [{} (dispatcher/read-state (:dir c))])
+    (is (= 1 (count (filter (comp #{"end"} first :argv) (fake/calls (:runner c))))))
+    (is (= [[ticket-a] []] [(:restart (on-disk c)) (:given-up (on-disk c))]))))
+
+(deftest a_status_without_a_state_file_names_the_directory
+  (let [dir (h/temp-dir! "tik-dispatch-none")
+        config (io/file dir "d.edn")
+        missing (str (io/file dir "nowhere"))
+        _ (spit config (pr-str {:list ["sessions"] :end ["end" "{ticket}"] :state-dir missing}))
+        {:keys [exit out]} (h/run-tik! {:root dir} "dispatch" "status" "--role" "worker"
+                                       "--config" (str config) "--format" "json")
+        st (json/parse-string out)]
+    (is (zero? (long exit)))
+    (is (= [false [] []] (map st ["running" "restart" "given-up"])))
+    (is (some #(str/includes? % missing) (st "problems")))
+    (is (not (.exists (io/file missing))) "asking creates nothing")))
+
 (defn- given-up
   "[context world [mem state]] with ticket-a given up."
   []

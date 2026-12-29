@@ -314,18 +314,23 @@
   [ms]
   (str (quot (long ms) 60000) " min"))
 
+(defn silent-since
+  "When `session` fell silent: its last output or its start, whichever is
+  later, since one that continues a conversation carries that one's output.
+  Nil when the list gives no last output."
+  [{:keys [last-output started]}]
+  (when last-output (max (long last-output) (long (or started 0)))))
+
 (defn judge
   "What the session `s` is at `now`, as {:verdict :why}. `tools` are its
   tool calls (`track`), `unread` names the readings this look lacks, and
   `log` is {:own instant-or-nil} once its ticket's log was read. The log is
   needed only for a session everything else calls stalled; the answer then
-  carries :needs-log?. A session is silent since its last output or its
-  start, whichever is later: one that continues a conversation carries that
-  one's output. The first line that applies wins, and :stalled is what no
-  line spares."
+  carries :needs-log?. The first line that applies wins, and :stalled is
+  what no line spares."
   [{:keys [session tools unread log now]} {:keys [quiet-ms hang-ms queue busy-cpu] :as cfg}]
-  (let [{:keys [state status missing waiting-for last-output started]} session
-        silent (when last-output (- (long now) (max (long last-output) (long (or started 0)))))
+  (let [{:keys [state status missing waiting-for]} session
+        silent (some->> (silent-since session) long (- (long now)))
         verdict (fn [v & why] {:verdict v :why (str/join why)})]
     (cond
       (seq missing) (verdict :not-judged "the list gives no " (str/join ", " missing))
@@ -370,15 +375,15 @@
   (= :stalled (:verdict (judge (assoc input :log {}) (assoc cfg :quiet-ms 0)))))
 
 (defn- clusters
-  "`members` ({:last-output …}) in runs whose neighbours fell silent within
+  "`members` ({:since …}) in runs whose neighbours fell silent within
   `together-ms` of each other."
   [members together-ms]
   (reduce (fn [runs m]
             (let [prev (peek (peek runs))]
-              (if (and prev (<= (- (long (:last-output m)) (long (:last-output prev))) (long together-ms)))
+              (if (and prev (<= (- (long (:since m)) (long (:since prev))) (long together-ms)))
                 (conj (pop runs) (conj (peek runs) m))
                 (conj runs [m]))))
-          [] (sort-by :last-output members)))
+          [] (sort-by :since members)))
 
 (defn group
   "Hold back the stalled sessions of `judged` ({:input :verdict :why} each)
@@ -390,24 +395,24 @@
   A session counts as a member before its own silence is long enough to be
   stalled: the first of a group reaches the quiet time up to `:together`
   before the last, and would be ended as if it were alone. A run without a
-  stalled member is no group, since working sessions write all the time. `memory`,
-  {session id last output}, keeps a session grouped while it stays silent,
-  also when the others recover or are ended."
+  stalled member is no group, since working sessions write all the time.
+  `memory`, {session id start of its silence}, keeps a session grouped while
+  it stays silent, also when the others recover or are ended."
   [judged memory {:keys [together-ms hang-ms] :as cfg}]
   (let [now-of #(long (:now (:input %)))
-        member (fn [j] (assoc (select-keys (:session (:input j)) [:id :last-output]) :verdict (:verdict j)))
+        member (fn [j] (let [s (:session (:input j))] {:id (:id s) :since (silent-since s) :verdict (:verdict j)}))
         runs (->> judged (filter #(silent? % cfg)) (map member))
         runs (clusters runs together-ms)
         run-of (into {} (for [run runs, m run] [(:id m) run]))
-        memory' (into {} (for [run runs, {:keys [id last-output]} run
+        memory' (into {} (for [run runs, {:keys [id since]} run
                                :when (or (and (next run) (some #(= :stalled (:verdict %)) run))
-                                         (= last-output (get memory id)))]
-                           [id last-output]))
+                                         (= since (get memory id)))]
+                           [id since]))
         hold (fn [{:keys [verdict] :as j}]
                (let [{:keys [id]} (member j)
                      run (run-of id)]
                  (if (and (= :stalled verdict) (contains? memory' id))
-                   (if (every? #(>= (- (now-of j) (long (:last-output %))) (long hang-ms)) run)
+                   (if (every? #(>= (- (now-of j) (long (:since %))) (long hang-ms)) run)
                      (assoc j :grouped? true)
                      (assoc j :verdict :held-group
                             :why (str (:why j) "; fell silent together with "
@@ -436,7 +441,8 @@
   (let [progress? (some #(= actor (:actor %)) (unseen entry entries))
         stalls (cond-> (if progress? 0 (long (:stalls entry 0))) counted? inc)
         given-up (or (:given-up entry) (when (>= stalls (long give-up-after)) now))]
-    (cond-> {:stalls stalls :seen (into #{} (map :digest) entries) :pid pid :restart? (nil? given-up)}
+    (cond-> {:stalls stalls :seen (into #{} (map :digest) entries) :pid pid :ended-at now
+             :restart? (nil? given-up)}
       given-up (assoc :given-up given-up))))
 
 (defn cleared?

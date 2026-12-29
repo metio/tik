@@ -110,6 +110,14 @@
     (is (= :stalled (judged 5.5)))
     (is (= :tool-works (judged 100)))))
 
+(deftest a_burst_of_cpu_spares_a_tool_call_only_within_the_hang_time
+  (let [at (fn [m] (+ (long now) (* (long m) minute)))
+        burst (cons [now (table [200 100 1 0]) #{}]
+                    (for [m (range 10 300 10)] [(at m) (table [200 100 1 1000]) #{}]))
+        used (fn [n] (d/cpu-seconds (first (apply watched (take n burst)))))]
+    (is (= 1000.0 (double (used 10))))
+    (is (zero? (double (used 29))))))
+
 (deftest time_in_the_queue_restarts_the_watch
   (let [t (table [200 100 1 0] [201 200 2 0])
         [w] (watched [now t #{201}])
@@ -205,6 +213,16 @@
     (testing "the last one is still a member once the others are gone"
       (is (:grouped? (first (nth (grouped (take 1 sessions) memory' at) 2))))
       (is (= {"a" :held-group} (first (grouped (take 1 sessions) memory now)))))))
+
+(deftest a_group_measures_silence_as_the_judgement_does
+  (let [resumed (fn [id started] (assoc (busy id (* 48 hour)) :started (ago started)))
+        sessions [(resumed "a" (* 70 minute)) (resumed "b" (* 65 minute))]
+        [verdicts memory] (grouped sessions)]
+    (is (= {"a" :held-group "b" :held-group} verdicts))
+    (is (= {"a" :stalled "b" :stalled} (first (grouped sessions memory (+ (long now) (* 2 hour))))))
+    (testing "sessions resumed far apart fell silent apart, however old their output"
+      (is (= {"a" :stalled "b" :stalled}
+             (first (grouped [(resumed "a" (* 90 minute)) (resumed "b" (* 65 minute))])))))))
 
 ;; ------------------------------------------------------------ counts and marks
 
