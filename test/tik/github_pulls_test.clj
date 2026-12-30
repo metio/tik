@@ -87,6 +87,7 @@
     (is (str/includes? q "pr99999: pullRequest(number: 99999)"))
     (is (str/includes? q "repository(owner: $owner, name: $name)"))
     (is (str/includes? q " mergeable "))
+    (is (str/includes? q " baseRefName "))
     (is (not (str/includes? q "mergeStateStatus")))
     (is (str/includes? q "checkRunCountsByState") "checks are read as counts, never as a list"))
   (doseq [bad [["1) { x }"] [-1] [0] [1.5]]]
@@ -95,6 +96,7 @@
 (deftest a_recorded_answer_reads_into_snapshots_and_unresolved_pull_requests
   (let [{:keys [snapshots unresolved]} (pulls/read-answer [531 99999] (body :open-and-missing))]
     (is (= {:state "OPEN"
+            :base "main"
             :mergeable nil
             :head "be69e8be99a286b026ed119186821b1c625cd2cf"
             :merge-commit nil
@@ -139,6 +141,9 @@
 (deftest a_garbled_pull_request_is_unresolved_never_unchanged
   (doseq [[why node] [["a short head" (assoc open-pr :headRefOid "be69e8b")]
                       ["an unknown state" (assoc open-pr :state "DRAFTED")]
+                      ["no base branch" (dissoc open-pr :baseRefName)]
+                      ["a blank base branch" (assoc open-pr :baseRefName " ")]
+                      ["a base branch that is a number" (assoc open-pr :baseRefName 7)]
                       ["a malformed merge commit" (assoc open-pr :mergeCommit {:oid "nope"})]
                       ["counts that are not counts"
                        (assoc-in open-pr [:commits :nodes 0 :commit :statusCheckRollup :contexts
@@ -189,9 +194,15 @@
                             ["closing" (assoc base :state "CLOSED")]]]
       (is (not= fp (pulls/fingerprint changed)) what))))
 
+(deftest the_fingerprint_moves_with_the_base_branch
+  (let [on (fn [base] (pulls/fingerprint (pulls/snapshot (assoc open-pr :baseRefName base))))]
+    (is (= (on "main") (on "main")))
+    (is (not= (on "feat/part-1") (on "main")))))
+
 (deftest a_snapshot_without_checks_reads_as_none_rather_than_failing
   (let [node (assoc-in open-pr [:commits :nodes 0 :commit :statusCheckRollup] nil)
         snap (pulls/snapshot node)]
+    (is (= "main" (:base snap)))
     (is (zero? (:checks snap)))
     (is (nil? (:rollup snap)))))
 

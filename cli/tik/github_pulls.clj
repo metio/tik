@@ -90,15 +90,16 @@
 
 (def ^:private pr-fields
   "The fields one pull request is read with: what the change-family
-  probes read (head, state, mergeability, merge commit, check rollup),
-  and the merge queue entry. `mergeable` alone says whether the pull
+  probes read (head, state, base branch, mergeability, merge commit,
+  check rollup), and the merge queue entry. The base branch's rules name
+  the checks a probe requires. `mergeable` alone says whether the pull
   request conflicts; `mergeStateStatus` also moves with checks and
   reviews and makes the query slower, so it is not read. Check runs are
   read as counts per state, never as a list, so the answer is
   the same size for 3 checks or 300: a pull request with 316 check runs
   answered about 930 bytes on 2026-12-01."
   (str "fragment PR on PullRequest {"
-       " number state mergeable headRefOid mergeCommit { oid }"
+       " number state baseRefName mergeable headRefOid mergeCommit { oid }"
        " isInMergeQueue mergeQueueEntry { state }"
        " commits(last: 1) { nodes { commit { statusCheckRollup { state"
        " contexts { totalCount checkRunCountsByState { state count }"
@@ -135,26 +136,29 @@
 
 (defn snapshot
   "What one pull request node says, as plain data, or nil when the node
-  is not the shape the query asked for: a missing or malformed head, an
-  unknown state. A nil snapshot is never fingerprinted, so a garbled
-  answer cannot pass for an unchanged pull request.
+  is not the shape the query asked for: a missing or malformed head, a
+  missing or blank base branch, an unknown state. A nil snapshot is never
+  fingerprinted, so a garbled answer cannot pass for an unchanged pull
+  request.
 
   :mergeable is GitHub's settled answer, or nil for UNKNOWN, an absent
   field and any other value. An odd value there does not void the
   snapshot, so it cannot hide a push."
   [node]
   (when (map? node)
-    (let [{:keys [state mergeable headRefOid mergeCommit isInMergeQueue mergeQueueEntry commits]} node
+    (let [{:keys [state baseRefName mergeable headRefOid mergeCommit isInMergeQueue mergeQueueEntry commits]} node
           rollup (get-in commits [:nodes 0 :commit :statusCheckRollup])
           ctx (:contexts rollup)
           runs (counts (or (:checkRunCountsByState ctx) []))
           statuses (counts (or (:statusContextCountsByState ctx) []))]
       (when (and (states state)
+                 (string? baseRefName) (not (str/blank? baseRefName))
                  (string? headRefOid) (re-matches oid-pattern headRefOid)
                  (or (nil? mergeCommit) (re-matches oid-pattern (str (:oid mergeCommit))))
                  (or (nil? rollup) (map? rollup))
                  (not= ::bad runs) (not= ::bad statuses))
         {:state state
+         :base baseRefName
          :mergeable (settled-answers mergeable)
          :head headRefOid
          :merge-commit (:oid mergeCommit)

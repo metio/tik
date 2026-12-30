@@ -74,9 +74,9 @@
 
 (defn- node
   "A pull request node in the shape the query asks for."
-  [{:keys [n head state mergeable rollup success running merge-commit queue]
-    :or {state "OPEN" mergeable "MERGEABLE" rollup "PENDING" success 0 running 0}}]
-  {:number n :state state :mergeable mergeable :headRefOid head
+  [{:keys [n head state base mergeable rollup success running merge-commit queue]
+    :or {state "OPEN" base "main" mergeable "MERGEABLE" rollup "PENDING" success 0 running 0}}]
+  {:number n :state state :baseRefName base :mergeable mergeable :headRefOid head
    :mergeCommit (when merge-commit {:oid merge-commit})
    :isInMergeQueue (some? queue) :mergeQueueEntry (when queue {:state queue})
    :commits {:nodes [{:commit {:statusCheckRollup
@@ -230,6 +230,23 @@
       (is (= {:probed 1} tally) out)
       (is (str/includes? out "(ticket events)") out)
       (is (= :success (:checks (facts root id)))))
+    (is (= {:unchanged 1} (:tally (sweep! root env))))
+    (is (= 2 (probes-run env)))))
+
+(deftest a_moved_base_alone_makes_the_next_sweep_probe_the_ticket
+  (let [{:keys [root id env]} (watched-pr-7)
+        on-base! (fn [base checks]
+                   (reset! (:github env) (answer (node {:n 7 :head head-a :base base :success 2 :rollup "SUCCESS"})))
+                   (reset! (:probe env) {:out (str "pr.head=\"aaaaaaa\"\npr.checks=" checks "\n")}))]
+    (on-base! "feat/part-1" "success")
+    (let [{:keys [tally out]} (sweep! root env)]
+      (is (= {:probed 1} tally) out)
+      (is (re-find #"-> proven" out) out))
+    (is (= {:unchanged 1} (:tally (sweep! root env))))
+    (on-base! "main" "pending")
+    (let [{:keys [tally out]} (sweep! root env)]
+      (is (= {:probed 1} tally) out)
+      (is (= :pending (:checks (facts root id)))))
     (is (= {:unchanged 1} (:tally (sweep! root env))))
     (is (= 2 (probes-run env)))))
 
