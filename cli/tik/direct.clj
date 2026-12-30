@@ -84,8 +84,9 @@
   (into (into read-verbs write-verbs) #{"agent" "verify" "witness" "process" "probe" "review" "sign" "reprocess"}))
 
 (def store-free-verbs
-  "The verbs that read no store and run as they do anywhere."
-  #{"help" "version" "lint" "test" "sim" "keys" "key" "author" "skill" "mcp-auth"})
+  "The verbs that read no store themselves and run as they do anywhere.
+  `dispatch` starts this CLI for the logs it needs."
+  #{"help" "version" "lint" "test" "sim" "keys" "key" "author" "skill" "mcp-auth" "dispatch"})
 
 ;; ------------------------------------------------------------ the entry
 

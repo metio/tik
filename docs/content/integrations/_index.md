@@ -13,6 +13,8 @@ agent's authorization boundary.
   statuses.
 - [Local service](/integrations/local-service/) — the board, MCP, the
   bridges, backend and notify from the native binary, under systemd.
+- [Agent sessions](/integrations/agent-sessions/) — watch the agent sessions
+  of a role in the account that runs them, and end the stalled ones.
 - [MCP server](/integrations/mcp-server/) — the frontier as a gated tool
   surface over stdio.
 - [Clojure library](/integrations/library/) — read, verify and derive one

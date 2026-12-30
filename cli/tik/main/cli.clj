@@ -19,6 +19,7 @@
             [tik.cli :as cli]
             [tik.cli-core :refer [process-exit!]]
             [tik.desktop-notifier]
+            [tik.dispatcher]
             [tik.mcp-auth]
             [tik.self :as self]
             [tik.skill-verify]

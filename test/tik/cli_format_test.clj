@@ -43,7 +43,8 @@
    "stats" ["--by" "kind" "--until" ":done"]
    "work" ["week" "--actor" "seb"] "agent" ["actions" :id "--actor" "seb"]
    "review" ["review.verdict=approved" "--list"]
-   "reporter" ["stats" "--table" "/nonexistent/tik-reporter-table"]})
+   "reporter" ["stats" "--table" "/nonexistent/tik-reporter-table"]
+   "dispatch" ["status" "--role" "cli-format-test"]})
 
 (deftest every_documented_flag_is_accepted
   ;; check-flags! refuses any flag nothing reads, and refusing one the

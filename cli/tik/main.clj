@@ -23,6 +23,7 @@
             [tik.cli-core :refer [process-exit!]]
             [tik.http-jetty]
             [tik.desktop-notifier]
+            [tik.dispatcher]
             [tik.mcp]
             [tik.notifier]
             [tik.rederive-service]
