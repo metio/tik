@@ -1,0 +1,12 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+
+;; Lean is a project of its own because it is about 3 GB unpacked and only
+;; this check needs it: the packages of the root .breto.edn are installed on
+;; every development host and by most CI jobs. The version is that of
+;; lean-toolchain; the test tik.ci-tasks-test fails when the two differ.
+{:packages ["lean4@4.36.0" "@graalvm" "@clojure"]
+ :commands {"check" {:run "set -e\nbash check.sh\nbash check.sh controls"
+                     :description "Build and check the Lean model, then check that its controls fail"}
+            "check-step" {:run ["bash" "check.sh"]
+                          :description "One mode of check.sh, such as build or oracle; without an argument every mode but controls"}}}

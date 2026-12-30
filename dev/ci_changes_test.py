@@ -49,6 +49,10 @@ class Rules(unittest.TestCase):
         for path in ("test/tik/stage_test.clj", "corpus/x.edn", "dev/bench.clj"):
             self.assertEqual(running([path]), ci_changes.CODE | {"lint"}, path)
 
+    def test_the_lean_version_runs_the_test_that_compares_it(self):
+        for path in ("formal/lean/.breto.edn", "formal/lean/lean-toolchain"):
+            self.assertEqual(running([path]), {"clojure", "lean", "lint"}, path)
+
     def test_single_job_paths(self):
         self.assertEqual(running(["spec/MergeConvergence.tla"]), {"tla", "lint"})
         self.assertEqual(running(["formal/lean/TikModel/Counter.lean"]), {"lean", "lint"})

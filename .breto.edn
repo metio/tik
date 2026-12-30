@@ -20,8 +20,8 @@
                           :description "Static analysis with eastwood and splint"}
             "ci-tla" {:run "set -e\nbash spec/check.sh\nbash spec/check-controls.sh"
                       :description "Model-check the TLA+ specs and check that their controls fail"}
-            "ci-lean" {:run "set -e\nbash formal/lean/check.sh\nbash formal/lean/check.sh controls"
-                       :description "Build and check the Lean model and its controls; needs lean4 in .breto.local.edn"}
+            "ci-lean" {:run "breto run --dir formal/lean check"
+                       :description "Build and check the Lean model and its controls in the breto project formal/lean, which installs Lean"}
             "ci-slow-tests" {:run "bb test --focus-meta ci-full"
                              :description "Every test that carries the :ci-full marker"}
             "ci-native-smoke" {:run "sh dev/native-smoke-controls.sh"

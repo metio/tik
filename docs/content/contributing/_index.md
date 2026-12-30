@@ -31,7 +31,7 @@ development host. `ci-full` adds eastwood and splint, the TLA+ and Lean
 checks, the marked tests and the controls of the native smoke test. Each
 part is a command of its own (`breto run ci-tla`, `breto run ci-slow-tests`,
 …), so a change runs the part it touches. Run all of `ci-full` on a Linux
-host with OpenSSL 3.5, `sqlite3` and Lean; CI's Verify workflow runs the
+host with OpenSSL 3.5 and `sqlite3`; CI's Verify workflow runs the
 same checks in jobs of its own, and the test `tik.ci-tasks-test` fails
 when the two differ. The TLA+, Lean, process test and native smoke jobs run
 in the merge queue only, so a green pull request has not passed them.
@@ -50,9 +50,16 @@ fails on a supported development host on unmodified main with its cause; the
 change that repairs the cause removes the marker. A test without a marker
 runs in `ci-local`, so a new namespace is never left out by default.
 
-**Lean** is not in `.breto.edn`, because it is about 3 GB unpacked. A
-machine that runs `ci-lean` names `lean4@<version of formal/lean/lean-toolchain>`
-in the `:packages` of its `.breto.local.edn`, which git ignores.
+**Lean** is a breto project of its own, `formal/lean`, because it is about
+3 GB unpacked. `breto run ci-lean` installs it on its first run, a download
+of 904 MB on macOS, and `bb lean <mode>` runs a single mode of
+`formal/lean/check.sh`, such as `bb lean build` or `bb lean controls`. Two
+conditions hold for the account that installs it:
+
+- On macOS, the metio/packages registry is release 2026.12.29191831 or
+  later. `breto update registry-metio-packages` installs the latest one.
+- With a breto older than 2026.12.26203746, the umask is not stricter than
+  022. Run `umask 022` first where the shell sets a stricter one.
 
 **Only CI runs** these jobs of the Verify workflow:
 

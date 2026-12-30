@@ -100,6 +100,6 @@ the kernel on some case.
 ## Toolchain
 
 The Lean release is pinned in `formal/lean/lean-toolchain` and installed by
-breto for the CI job; `bb lean` refuses a `lean` on `PATH` of any other
-version. The model uses Lean's core library only, without Mathlib or
+the breto project `formal/lean`, which `bb lean` runs in; the check refuses a
+`lean` of any other version. The model uses Lean's core library only, without Mathlib or
 Batteries.

@@ -79,8 +79,9 @@ breto run <cmd>                   # or eval "$(breto env)" once; every command b
   covered and that a broken model fails the script.
 - `bb lean` / `bash formal/lean/check.sh` — build the Lean model, check
   its proofs (no `sorry`, only Lean's standard axioms, `leanchecker`) and
-  run it against the kernel as a differential oracle; needs the pinned
-  `lean` on PATH. `bb lean controls` checks that each step can fail.
+  run it against the kernel as a differential oracle. `bb lean` runs in the
+  breto project `formal/lean`, which installs the pinned Lean;
+  `bb lean controls` checks that each step can fail.
 - `reuse lint` — every file needs SPDX headers (0BSD); non-commentable
   formats go through `REUSE.toml`.
 - `bb tik test processes/support-request.tests.edn` — scripted process
