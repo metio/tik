@@ -30,7 +30,7 @@
   #{"actor" "admit" "adopt" "anchor" "attach" "attest" "author" "board" "bridge" "bundle"
     "clone" "comment" "debug" "dispute" "effects" "export" "gallery" "gc" "import" "init" "key"
     "lint" "mcp-auth" "migrate" "new" "notify" "outbox" "pack" "prepare" "probe" "process" "quarantine" "recur" "rederive" "retract"
-    "remote" "reprocess" "rollout" "root" "set" "show" "sign" "sim" "skill" "store" "submit"
+    "remote" "reprocess" "rollout" "root" "set" "sign" "sim" "skill" "store" "submit"
     "sync" "test" "verify" "version" "witness"})
 
 (def ^:private machine-invocations
@@ -42,6 +42,7 @@
    "whatif" [:id "sev=high"] "roles" [] "causal" [:id]
    "stats" ["--by" "kind" "--until" ":done"]
    "work" ["week" "--actor" "seb"] "agent" ["actions" :id "--actor" "seb"]
+   "show" ["track"]
    "review" ["review.verdict=approved" "--list"]
    "reporter" ["stats" "--table" "/nonexistent/tik-reporter-table"]
    "dispatch" ["status" "--role" "cli-format-test"]})

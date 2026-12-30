@@ -13,6 +13,9 @@
     its intent, refuses to sign bytes that are not that intent
     (tik.prepare), signs them with the actor's own key and `submit`s
     them through the server's admission gate;
+  - `show <process>` reads the definitions with their signatures and the
+    trust inputs, and asks `prepare` whether the actor may pin the
+    definition; it drops the event that answers, unsigned;
   - `process sign` signs a definition here and `PUT`s it with its
     signature;
   - `verify <id>` and `witness <id>` fetch the ticket, the identity
@@ -44,6 +47,7 @@
             [tik.compose :as compose]
             [tik.context :as context]
             [tik.dag :as dag]
+            [tik.definition :as definition]
             [tik.draw :as draw]
             [tik.event-signature :as event-signature]
             [tik.explain :as explain]
@@ -54,11 +58,12 @@
             [tik.remote :as remote]
             [tik.sync-wire :as wire]
             [tik.review :as review]
-            [tik.render :refer [emit-data paint-explain paint-stage sid shash tint]]
+            [tik.render :refer [emit-data output-format paint-explain paint-stage sid shash tint]]
             [tik.store-registry :as registry]
             [tik.storeops :as storeops]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
+            [tik.text :refer [safe-name]]
             [tik.waiting :as waiting]
             [tik.witness-mark :as witness-mark])
   (:import (java.net URLEncoder)
@@ -351,31 +356,116 @@
                  (fail! refused (:url c) " serves the probe file " name
                         " with content that does not hash to the digest it states"))))))
 
+(defn- definition-file
+  "The definition file `n` names on this host, or nil."
+  ^java.io.File [n]
+  (let [f (io/file (str n))]
+    (when (and (str/ends-with? (str n) ".edn") (.isFile f)) f)))
+
 (defn- named-definition
   "The definition the server serves as processes/<n>.edn, or a definition
-  file `n` names on this host."
-  [c n]
-  (let [f (io/file (str n))]
-    (if (and (str/ends-with? (str n) ".edn") (.isFile f))
-      (canonical/parse (slurp f))
-      (if-let [bs (get (definitions c) ["named" (str n ".edn")])]
-        (canonical/parse (String. ^bytes bs "UTF-8"))
-        (fail! refused (:url c) " serves no definition named " n)))))
+  file `n` names on this host. `served` is the server's `definitions`,
+  fetched when needed if the caller has none."
+  ([c n] (named-definition c n (when-not (definition-file n) (definitions c))))
+  ([c n served]
+   (if-let [f (definition-file n)]
+     (canonical/parse (slurp f))
+     (if-let [bs (get served ["named" (str n ".edn")])]
+       (canonical/parse (String. ^bytes bs "UTF-8"))
+       (fail! refused (:url c) " serves no definition named " n)))))
 
-(defn- show [c {:keys [pos]}]
-  (let [proc (named-definition c (or (first pos) (fail! 1 "usage: tik show <process|file.edn> [<id>]")))
+(defn- trust-inputs
+  "The trust inputs the server serves, [{name bytes digest}]; each must
+  hash to the digest the server states for it."
+  [c]
+  (let [inputs (get (get! c "trust") "inputs")]
+    (doseq [{:strs [name bytes digest]} inputs
+            :when (not (and (string? name) (bytes? bytes)
+                            (= digest (canonical/address-of-bytes bytes))))]
+      (unavailable! c (str "its trust input " name " does not hash to the digest it states")))
+    inputs))
+
+(defn- private-dir
+  "A new directory only its owner can enter, outside $XDG_STATE_HOME."
+  ^java.io.File []
+  (.toFile (java.nio.file.Files/createTempDirectory
+            "tik-direct"
+            (into-array java.nio.file.attribute.FileAttribute
+                        [(java.nio.file.attribute.PosixFilePermissions/asFileAttribute
+                          (java.nio.file.attribute.PosixFilePermissions/fromString "rwx------"))]))))
+
+(defn- served-publication
+  "`definition/publication` of `hash` in the server's store, judged here
+  over the archived copy and signatures in `served` and the server's
+  `actors`. A nil hash asks for nothing."
+  [c served hash]
+  (if (nil? hash)
+    (definition/publication nil)
+    (let [actors (some #(when (= "actors" (get % "name")) (get % "bytes")) (trust-inputs c))
+          d (private-dir)
+          by-hash (io/file d "processes" "by-hash")]
+      (try
+        (.mkdirs by-hash)
+        (when actors (io/copy ^bytes actors (io/file d "actors")))
+        (doseq [[[k n] bs] served
+                :when (and (= "archived" k)
+                           (or (= n (str hash ".edn")) (= hash (wire/archived-sidecar-target n))))]
+          (io/copy ^bytes bs (io/file by-hash n)))
+        (binding [core/*root* (str d)] (definition/publication hash))
+        (finally (bfs/delete-tree! d))))))
+
+(defn- mint-intent
+  "The intent of a new ticket titled `title` that pins the definition
+  `proc`, whose address is `hash`, under its own id, or under `proc-name`
+  when its id is no name."
+  [proc-name proc hash title]
+  (let [id (:process/id proc)]
+    {:verb :new :ticket (random-uuid) :title title
+     :process (keyword (name (if (or (keyword? id) (string? id) (symbol? id)) id proc-name)))
+     :process-hash hash}))
+
+(defn- pin-verdict
+  "Why the server lets this connection's actor not mint `intent`, as
+  {:reason :message}, or nil when it does. prepare judges the pin and
+  stores nothing; the event it composes is dropped unsigned. An answer
+  that is no judgement of the definition ends the command."
+  [c intent]
+  (let [[status msg :as answer] (request c :post "prepare" {"intent" (canonical/emit intent)})
+        error (when (map? msg) (get msg "error"))]
+    (if (and (string? error)
+             (or (= 403 status)
+                 (and (= 404 status) (= "prepare/no-definition" error))))
+      {:reason (keyword error) :message (str (or (get msg "detail") error))}
+      (do (when-not (bytes? (get (answer! c "prepare" answer) "event"))
+            (unavailable! c "it answered prepare with no event"))
+          nil))))
+
+(defn- show [c {:keys [pos opts]}]
+  (let [arg (or (first pos) (fail! 1 "usage: tik show <process|file.edn> [<id>]"))
+        format (output-format opts)
+        _ (when (and (second pos) (not= :human format))
+            (fail! 1 definition/no-ticket-record))
+        served (definitions c)
+        proc (named-definition c arg served)
         reached (when-let [ref (second pos)]
                   (set (:reached (:data (ticket-read c "status" ref)))))
         status (when reached
                  (into {} (for [st (:process/stages proc) :let [id (:stage/id st)]]
                             [id (cond (reached id) :reached
                                       (every? reached (:after st [])) :frontier
-                                      :else :blocked)])))]
-    (println (tint "1" (str (name (:process/id proc))
-                            (when-let [v (:process/version proc)] (str "  (v" v ")")))))
-    (println (tint "2" (str "  " (process/process-hash proc))))
-    (println)
-    (doseq [l (draw/process proc status)] (println l))))
+                                      :else :blocked)])))
+        {:keys [hash] :as address} (definition/address proc)
+        standing (definition/record
+                  {:proc proc :source (if (definition-file arg) {:file arg} {:name arg})
+                   :actor (:actor c) :address address
+                   :publication (served-publication c served hash)
+                   :pin (when hash (pin-verdict c (mint-intent arg proc hash "")))})]
+    (when-not (emit-data opts standing)
+      (println (tint "1" (str (safe-name (:process/id proc))
+                              (when-let [v (:process/version proc)] (str "  (v" v ")")))))
+      (definition/print-standing! standing)
+      (println)
+      (doseq [l (draw/process proc status)] (println l)))))
 
 (defn- read-verb [c cmd {:keys [pos opts] :as parsed}]
   (case cmd
@@ -459,9 +549,8 @@
         _ (when-not (get (definitions c) ["archived" (str hash ".edn")])
             (fail! refused (:url c) " holds no published definition " hash " of " proc-name
                    "; tik process sign " proc-name " publishes it"))
-        t (random-uuid)]
-    (write! c {:verb :new :ticket t :title (str (or (:title opts) ""))
-               :process (keyword (name (or (:process/id proc) proc-name))) :process-hash hash})
+        {t :ticket :as intent} (mint-intent proc-name proc hash (str (or (:title opts) "")))]
+    (write! c intent)
     (when-let [r (:repo opts)]
       (when-not (core/repo-name? (str r)) (fail! 1 "--repo names one plain repository name in direct mode"))
       (write! c {:verb :set :ticket t :path [:repo] :raw (pr-str (core/repo-key (str r)))}))
@@ -535,15 +624,6 @@
 
 ;; ------------------------------------------------------------ verify and witness
 
-(defn- private-dir
-  "A new directory only its owner can enter, outside $XDG_STATE_HOME."
-  ^java.io.File []
-  (.toFile (java.nio.file.Files/createTempDirectory
-            "tik-direct"
-            (into-array java.nio.file.attribute.FileAttribute
-                        [(java.nio.file.attribute.PosixFilePermissions/asFileAttribute
-                          (java.nio.file.attribute.PosixFilePermissions/fromString "rwx------"))]))))
-
 (defn- registry-ids
   "The ids of the server's identity-registry tickets. A server without
   GET registries answers it 404 and is asked through the ticket listing
@@ -567,11 +647,7 @@
   probes/lib/ it serves. Every trust input must hash to the digest the
   server states for it."
   [c ts]
-  (let [inputs (get (get! c "trust") "inputs")
-        _ (doseq [{:strs [name bytes digest]} inputs
-                  :when (not (and (string? name) (bytes? bytes)
-                                  (= digest (canonical/address-of-bytes bytes))))]
-            (unavailable! c (str "its trust input " name " does not hash to the digest it states")))
+  (let [inputs (trust-inputs c)
         ids (distinct (concat (map str ts) (registry-ids c)))
         msg (post! c "want" {"tickets" (vec (for [i ids] {"ticket" i "have" [] "sidecars" []}))})
         defs (get! c "definitions")]

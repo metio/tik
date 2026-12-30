@@ -187,6 +187,51 @@ is fixed. The rule applies when a ticket is minted or re-pinned: tickets
 that already pin an unpublished definition keep deriving as before, and
 publishing that definition later covers them.
 
+`tik show` answers before a mint whether a definition may be pinned:
+
+```text
+$ tik show support-request --actor agent
+support-request  (v1)
+  sha256-…
+  published by: seb
+  pin: agent may pin this definition
+```
+
+`--edn` and `--format json` print one record in place of the drawing:
+
+| Key | Value |
+| --- | --- |
+| `process`, `version` | the definition's own id and version, empty when it has none |
+| `hash` | the content address a ticket pins, empty when the definition has none |
+| `source` | `name` for a definition of the store, `file` for a `.edn` file on this host |
+| `archived` | whether the store holds the definition under this hash |
+| `publishers` | the registered actors whose signature over it verifies |
+| `actor` | the actor the verdict is for, the one `tik new` would act as |
+| `pin` | `allowed`, and the `reason` and `message` of a refusal |
+
+A definition that was found exits 0 whatever the verdict is, so a script
+reads `pin.allowed`. A definition without a content address cannot be
+pinned, and `pin` says why. With a ticket id the record is refused;
+`tik status <id> --format json` describes a ticket.
+
+The verdict covers the pin alone. A mint can still be refused because
+`write-policy.edn` gates the actor, because the actor's key is missing or
+unregistered, or under `signatures.edn`. `--published-only` is not
+considered either. The verdict holds for the moment of the read: the
+definition, its signatures or the policy can change before `tik new`, which
+judges again, and a replica answers as of its last sync.
+
+On a store on disk `tik new` archives the definition itself, so
+`archived: no` is no obstacle there. In direct server mode the server gives
+the verdict, and it refuses a definition it has not archived. A file
+argument is judged there as `tik new <file.edn>` would be. On disk
+`tik new` takes no file, and the verdict is that of a ticket created once
+the definition stands in `processes/` under its own id.
+
+`tik show` itself writes nothing to the store; the built-in `track` is shown
+without creating `processes/track.edn`. On a replica, as before any
+command, a sync that is due runs first and submits the outbox.
+
 ## Verification
 
 ```sh

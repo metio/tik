@@ -9,17 +9,18 @@
   (tik.draw)."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [tik.args :refer [read-edn-file]]
-            [tik.cli-core :refer [all-ticket-ctx die exit! load-process-arg load-ticket
+            [tik.args :refer [actor read-edn-file]]
+            [tik.cli-core :refer [all-ticket-ctx create-refusal die exit! load-process-arg load-ticket
                                   now resolve-file role-register vouched-event-ids
                                   the-store]]
+            [tik.definition :as definition]
             [tik.draw :as draw]
             [tik.guard :as guard]
             [tik.lint :as lint]
             [tik.next :as next-lens]
             [tik.process :as process]
             [tik.reduce :as red]
-            [tik.render :refer [print-problems sid tint]]
+            [tik.render :refer [emit-data output-format print-problems sid tint]]
             [tik.stage :as stage]
             [tik.text :refer [safe-name]]))
 
@@ -37,9 +38,7 @@
   Total: a definition carrying a value with no byte-stable written form
   has no address, and says so rather than raising in a lens."
   [proc]
-  (try (process/process-hash proc)
-       (catch clojure.lang.ExceptionInfo e
-         (str "<no content address: " (ex-message e) ">"))))
+  (definition/address-text (definition/address proc)))
 
 (defn lint-store
   "Hygiene over every open ticket — the things verify (integrity) and
@@ -110,33 +109,51 @@
 
 (defn cmd-show
   "show <process|file.edn> [<id>]: draw the process as a vertical stage
-  graph — a pure picture of the definition (stages, guards, forks, joins).
+  graph — a pure picture of the definition (stages, guards, forks, joins)
+  under who published it and whether the acting actor may pin it. --edn
+  and --format json print that standing as one record in place of the
+  picture. Writes nothing.
   With a ticket id, overlay that ticket's derived progress: ✓ reached,
   ◆ frontier (actionable now), · blocked. Reads a .edn path directly, or a
   process name from this store's processes/."
-  [{:keys [pos]}]
+  [{:keys [pos opts]}]
   (let [arg (or (first pos) (die "usage: tik show <process|file.edn> [<id>]"))
+        format (output-format opts)
+        _ (when (and (second pos) (not= :human format))
+            (die definition/no-ticket-record))
         proc (load-process-arg arg)
+        file? (str/ends-with? (str arg) ".edn")
+        {:keys [hash] :as address} (definition/address proc)
+        who (actor opts)
+        standing (definition/record
+                  {:proc proc :source (if file? {:file arg} {:name arg})
+                   :actor who :address address
+                   :publication (definition/publication hash)
+                   :pin (when hash
+                          (create-refusal {:label (if file? (:process/id proc) (keyword arg))
+                                           :hash hash :definition proc :actor who}
+                                          {}))})
         ;; show draws from an unlinted definition — :process/roles may be
         ;; any shape; only a map has role names to list.
         roles (when (map? (:process/roles proc)) (keys (:process/roles proc)))
         status (when-let [tid (second pos)]
                  (ticket-stage-status (the-store) proc tid))
         lines (draw/process proc status)]
-    (println (tint "1" (str (safe-name (:process/id proc))
-                            (when-let [v (:process/version proc)] (str "  (v" v ")")))))
-    ;; the identity, under the label: the version number is what people
-    ;; call it, the content address is what a ticket actually pins
-    (println (tint "2" (str "  " (definition-identity proc))))
-    (when-let [p (:process/purpose proc)] (println (tint "2" (str "  " p))))
-    (when (seq roles)
-      (println (tint "2" (str "  roles: " (str/join ", " (map safe-name roles))))))
-    (when status
-      (println (tint "2" "  ✓ reached · ◆ actionable now · · blocked")))
-    (println)
-    (if (seq lines)
-      (doseq [l lines] (println l))
-      (println "(no stages)"))))
+    (when-not (emit-data opts standing)
+      (println (tint "1" (str (safe-name (:process/id proc))
+                              (when-let [v (:process/version proc)] (str "  (v" v ")")))))
+      ;; the identity, under the label: the version number is what people
+      ;; call it, the content address is what a ticket actually pins
+      (definition/print-standing! standing)
+      (when-let [p (:process/purpose proc)] (println (tint "2" (str "  " p))))
+      (when (seq roles)
+        (println (tint "2" (str "  roles: " (str/join ", " (map safe-name roles))))))
+      (when status
+        (println (tint "2" "  ✓ reached · ◆ actionable now · · blocked")))
+      (println)
+      (if (seq lines)
+        (doseq [l lines] (println l))
+        (println "(no stages)")))))
 
 (defn cmd-lint [{:keys [pos]}]
   (if (empty? pos)
