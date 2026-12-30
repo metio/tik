@@ -246,7 +246,10 @@ EOF
   else
     fail "dispatch: check" "${work}/dispatch-check.out"
   fi
-  dispatch run > "${work}/dispatch-run.out" 2>&1 &
+  # Started without the function: a function in the background is a subshell,
+  # and killing that leaves the dispatcher running.
+  "${bin}" dispatch run --role worker --config "${work}/dispatch.edn" --actor nobody \
+    > "${work}/dispatch-run.out" 2>&1 &
   dispatch_pid=$!
   pids="${pids} ${dispatch_pid}"
   dispatch_saw() { dispatch status --format json | grep '"running":true' | grep -q '"verdict":"stalled"'; }
