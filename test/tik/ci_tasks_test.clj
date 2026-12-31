@@ -6,7 +6,7 @@
   this test keeps the two from drifting apart."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
-            [clojure.java.shell :as shell]
+            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]))
 
@@ -152,7 +152,7 @@
 (defn- tracked-files
   "Every file git tracks outside the ticket logs and prose."
   []
-  (let [{:keys [exit out err]} (shell/sh "git" "ls-files" "-z")]
+  (let [{:keys [exit out err]} (sh/sh "git" "ls-files" "-z")]
     (when-not (zero? exit)
       (throw (ex-info "git ls-files failed" {:exit exit :err err})))
     (->> (str/split out #"\x00")
