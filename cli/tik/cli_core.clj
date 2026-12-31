@@ -314,10 +314,10 @@
     (named-process name)))
 
 (defn- or-die-missing
-  "What `read` answers for the process `name`; dies with the available
+  "What `read-process` answers for the process `name`; dies with the available
   names when there is no such process."
-  [read name]
-  (try (read name)
+  [read-process name]
+  (try (read-process name)
        (catch clojure.lang.ExceptionInfo e
          (if (= :process/missing (:reason (ex-data e)))
            (die (str (ex-message e) "\n"
