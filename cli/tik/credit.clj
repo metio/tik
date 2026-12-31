@@ -337,6 +337,18 @@
         (swap! contexts assoc k {:stamp stamp :context ctx})
         ctx))))
 
+(defn with-registry
+  "The credit context `ctx` judging against the identity registry that
+  `view`, a thunk of tik.verify/registry-view, answers, instead of the one
+  the context keeps for the process. `view` is called at most once, when
+  an event's credit first needs the registry. The kept context is not
+  changed, so the anchors stay read."
+  [ctx view]
+  (assoc ctx :trust (delay (let [{:keys [delegations manifests composite-bound-at]} (view)]
+                             {:delegations delegations
+                              :manifests manifests
+                              :bound-at composite-bound-at}))))
+
 (defn refresh-delegations!
   "Read the delegations of every store's identity registry afresh on
   their next use, keeping everything else of each credit context. A

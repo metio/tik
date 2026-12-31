@@ -564,7 +564,7 @@
         (die (str "signatures.edn requires an ml-dsa-65 signature from " (:from policy)
                   " on: set TIK_PQ_KEY"))))))
 
-(declare check-pin-policy! registry-events)
+(declare check-pin-policy! admission-trust)
 
 (defn admit-write!
   "Judge the event `event` (its stored bytes `bytes`) with the signature
@@ -581,7 +581,7 @@
   [s event ^bytes bytes sidecars]
   (let [t (:event/ticket event)
         r (admit/admit {:root (root) :store s
-                        :trust (delay (verify/trust (root) s (registry-events s)))
+                        :trust (admission-trust s)
                         :store-only true :policy-signatures false}
                        {:events [{:ticket t :id (:event/id event) :bytes bytes}]
                         :sidecars (mapv (fn [{n :name b :signature}] {:ticket t :name n :bytes b})
@@ -714,6 +714,8 @@
     (try (some-> (registry/entry-for-root (registry/read-registry) (root)) :anchor)
          (catch clojure.lang.ExceptionInfo e (die (ex-message e))))))
 
+(declare registry-events)
+
 (defn credit-context
   "What derivation in store `s` credits, as tik.credit/context."
   [s]
@@ -813,6 +815,14 @@
   not read a trust base some earlier command cached."
   nil)
 
+(def ^:dynamic *registry-reader*
+  "A function of a store that answers what `tik.verify/registry-tickets`
+  answers for it at that moment, or nil for that scan itself. A server
+  binds the reader that remembers which tickets are plain
+  (tik.registry-memory), so a request that needs the registry reads no
+  event of those."
+  nil)
+
 (defn registry-ticket-ids
   "Ticket ids pinned to the identity-registry process, read now."
   [s]
@@ -820,9 +830,13 @@
 
 (defn registry-tickets
   "This run's identity-registry tickets as [id events] pairs, computed
-  once when a caller has bound `*registry-events*`."
+  once when a caller has bound `*registry-events*`, and otherwise read
+  through `*registry-reader*`."
   [s]
-  (if *registry-events* @*registry-events* (verify/registry-tickets s)))
+  (cond
+    *registry-events* @*registry-events*
+    *registry-reader* (*registry-reader* s)
+    :else (verify/registry-tickets s)))
 
 (defn registry-events
   "This run's registry events, computed once when a caller has bound
@@ -835,19 +849,33 @@
   [s f]
   (binding [*registry-events* (delay (verify/registry-tickets s))] (f)))
 
+(defn admission-trust
+  "A delay of what the admission gate judges signatures against in store
+  `s` (tik.verify/trust). The identity registry is read at most once, and
+  only when a verdict needs more than `actors`."
+  [s]
+  (delay (verify/trust (root) s (delay (registry-events s)))))
+
 (defn admission-ctx
   "What the admission gate (tik.admit) reads about this store, for the
   actor `--as` names: shared by `tik import --verify`, `tik submit`, a
-  remote's outbox and tik-server's sync API."
+  remote's outbox and tik-server's sync API. The signatures and the
+  credit of stored events are judged against one reading of the identity
+  registry, made when the first of them needs it, so nothing an earlier
+  write read decides this one."
   [opts]
-  (let [s (the-store)]
+  (let [s (the-store)
+        trust (admission-trust s)]
     {:root (root) :store s
-     :trust (delay (verify/trust (root) s (registry-events s)))
+     :trust trust
      :anchors (delay (credit/anchors (credit-context s)))
      :actor (:as opts)
      :load-process load-pinned-process
      :role-register role-register
-     :credit (fn [st tid evs] (:credited (credit-ticket st tid evs)))
+     :credit (fn [st tid evs]
+               (:credited (credit/judge (credit/with-registry (credit-context st)
+                                                              #(verify/registry-view @trust))
+                                        st tid evs)))
      :now now}))
 
 (defn display-title

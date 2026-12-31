@@ -462,7 +462,7 @@
         ev-bytes (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8")
         {:keys [name signature]} (es/signed file (:event/id event) ev-bytes)
         verdict (fn [e]
-                  (verify/composite-verdict {:composite {} :composite-bound-at view :delegations []}
+                  (verify/composite-verdict {:composite {} :registry {:composite-bound-at view :delegations []}}
                                             e ev-bytes name signature))]
     (is (= :trusted (status root evs)) "the token commits to the composite key line")
     (is (= #{fpr} (set (keys (view live-at)))))
@@ -478,5 +478,5 @@
       (is (= :failed (:verdict (verify/composite-verdict
                                 {:composite {fpr {:actor "seb" :namespaces #{"tik-event"}
                                                   :public-key public-key :fingerprint fpr}}
-                                 :composite-bound-at view :delegations []}
+                                 :registry {:composite-bound-at view :delegations []}}
                                 event ev-bytes name signature)))))))

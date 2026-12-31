@@ -82,6 +82,7 @@
             [tik.admit :as admit]
             [tik.canonical :as canonical]
             [tik.cli-core :as core :refer [cache-flush! root the-store]]
+            [tik.credit :as credit]
             [tik.dag :as dag]
             [tik.derivation-cache :as dc]
             [tik.http-front :as front]
@@ -94,6 +95,7 @@
             [tik.query :as query]
             [tik.rank :as rank]
             [tik.ranking :as ranking]
+            [tik.registry-memory :as registry-memory]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire]
             [tik.trust-memory :as trust-memory]
@@ -474,8 +476,10 @@
 (defn- prepare-intent
   "POST prepare {\"intent\" <EDN text>}: the event the intent composes
   for `actor` now, unsigned and unstored, for the client to check and
-  sign (tik.prepare)."
+  sign (tik.prepare). Its gate reads the delegations afresh, as the one
+  that admits the signed event does."
   [s actor msg]
+  (credit/refresh-delegations!)
   (let [intent (prepare/intent-of (get msg "intent"))
         {:keys [event] :as r} (if intent
                                 (try (prepare/compose-intent s actor intent (core/now))
@@ -751,11 +755,13 @@
   names, for a server reached at `origin`, the origin its clients name in
   their connection assertions. `policy` (tik.limits/Policy, a map of
   limits in a config) states the store's limits, `store-name` names it
-  to the policy and in the log. The store's blob usage is counted from
+  to the policy and in the log. The handler remembers which of the
+  store's tickets are plain, for its requests alone (tik.registry-memory). The store's blob usage is counted from
   the store on the first upload."
   ([origin] (handler origin {}))
   ([origin {:keys [policy store-name]}]
-   (let [l (limits/store-limiter policy store-name #(blob-usage (the-store)))]
+   (let [l (limits/store-limiter policy store-name #(blob-usage (the-store)))
+         plain (registry-memory/memory)]
      (fn [request]
        (let [s (the-store)
              verdict (authenticate s request origin)]
@@ -763,4 +769,5 @@
            (assoc-in (refusal 401 reason) [:headers "WWW-Authenticate"] auth/scheme)
            (or (limits/actor-request-refusal l (:actor verdict))
                (do (front/allow-body! request (inc max-request-bytes))
-                   (route s (:actor verdict) l request)))))))))
+                   (binding [core/*registry-reader* #(registry-memory/registry-tickets plain %)]
+                     (route s (:actor verdict) l request))))))))))
