@@ -1240,7 +1240,9 @@
   "Why this store admits no ticket/create by `actor` that pins the
   definition `hash`, as {:reason kw :message text}, or nil when it does.
   A create and a read that predicts one both ask here, so they give the
-  same answer. `opts` as for `pin-refusal`."
+  same answer. Callers also name the process label of the ticket, :label,
+  and a read the :definition itself; only the hash and the actor decide.
+  `opts` as for `pin-refusal`."
   [{:keys [hash actor]} opts]
   (pin-refusal hash actor opts))
 

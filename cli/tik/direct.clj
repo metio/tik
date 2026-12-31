@@ -424,6 +424,16 @@
      :process (keyword (name (if (or (keyword? id) (string? id) (symbol? id)) id proc-name)))
      :process-hash hash}))
 
+(defn- readable-intent
+  "`intent`, with the label :definition in place of a process label that
+  does not read back from its written form, such as one with a space. The
+  server could not read such an intent, and the pin is judged by the
+  definition's hash, whatever the label."
+  [intent]
+  (if (= intent (try (canonical/parse (canonical/emit intent)) (catch Exception _ nil)))
+    intent
+    (assoc intent :process :definition)))
+
 (defn- pin-verdict
   "Why the server lets this connection's actor not mint `intent`, as
   {:reason :message}, or nil when it does. prepare judges the pin and
@@ -459,7 +469,7 @@
                   {:proc proc :source (if (definition-file arg) {:file arg} {:name arg})
                    :actor (:actor c) :address address
                    :publication (served-publication c served hash)
-                   :pin (when hash (pin-verdict c (mint-intent arg proc hash "")))})]
+                   :pin (when hash (pin-verdict c (readable-intent (mint-intent arg proc hash ""))))})]
     (when-not (emit-data opts standing)
       (println (tint "1" (str (safe-name (:process/id proc))
                               (when-let [v (:process/version proc)] (str "  (v" v ")")))))

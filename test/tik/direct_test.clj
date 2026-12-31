@@ -1435,6 +1435,30 @@
         (is (zero? (:exit r)) (:err r))
         (is (str/includes? (:out r) "<no content address: "))))))
 
+(deftest show-judges-a-definition-whose-label-is-no-readable-keyword
+  (let [srv (server)
+        {:keys [tik]} (host srv "alice")
+        policy! (fn [text] (spit (io/file (:root srv) "definitions.edn") text))
+        answers! (fn [arg id]
+                   (doseq [[policy reason] [["{:pin :any}" nil] ["{:pin :published}" :pin/unpublished]]]
+                     (policy! policy)
+                     (let [r (shown tik arg)]
+                       (is (= [id true reason] [(:process r) (:archived r) (get-in r [:pin :reason])])))
+                     (let [r (tik "show" arg)]
+                       (is (zero? (:exit r)) (:err r))
+                       (is (str/includes? (:out r) "tracked")))))]
+    (doseq [id ["a b" "" "a)b" "a :x 1"]]
+      (testing (pr-str id)
+        (serve-process! srv "odd" (assoc work-process :process/id id) true)
+        (answers! "odd" id)))
+    (testing "a file without an id below a directory with a space"
+      (let [proc (dissoc work-process :process/id)
+            file (io/file (h/temp-dir! "tik-direct-show") "my defs" "work.edn")]
+        (io/make-parents file)
+        (spit file (pr-str proc))
+        (serve-process! srv "bare" proc true)
+        (answers! (str file) nil)))))
+
 (deftest show-refuses-a-format-it-cannot-answer-before-any-request
   (let [srv (server)
         {:keys [tik paths]} (counting-host srv "alice")]

@@ -222,7 +222,8 @@ definition, its signatures or the policy can change before `tik new`, which
 judges again, and a replica answers as of its last sync.
 
 On a store on disk `tik new` archives the definition itself, so
-`archived: no` is no obstacle there. In direct server mode the server gives
+`archived: no` alone is no obstacle there; such a definition still has no
+publisher, which the store's policy may refuse. In direct server mode the server gives
 the verdict, and it refuses a definition it has not archived. A file
 argument is judged there as `tik new <file.edn>` would be. On disk
 `tik new` takes no file, and the verdict is that of a ticket created once
