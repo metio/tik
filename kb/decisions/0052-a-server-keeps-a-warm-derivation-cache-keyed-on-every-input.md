@@ -203,6 +203,37 @@ commands keep the `.derived-cache.json` path they had.
    `tik.serve` and the backend's store router, which ADR 0048 places in
    the server module.
 
+9. **The sync API remembers which tickets are plain, by the same rule.**
+   A write whose signature the line of its key in `actors` does not
+   decide, such as one by a delegated or bound key, needs the
+   identity-registry tickets, and finding them means reading a create
+   event of every ticket. `tik.registry-memory` keeps, per handler and so
+   per store, the tickets that hold a create event of another process,
+   each with the event token and directory time of point 1. A ticket
+   whose token changed is read again, and a store without event
+   directories is scanned in full. Registry tickets are never
+   remembered: their logs and sidecars are read at every write that needs
+   them, as are `actors`, `oidc.edn` and `jwks/`, so a delegation, a
+   binding or a quarantine counts from the next write on.
+   - *Feeding the memory from admissions* was declined: other processes
+     write into the store and `tik quarantine` takes events out of it, so
+     it would need the check against the directory anyway, and with that
+     check an admission adds nothing.
+   - *Asking the warm records' `:registry?`* was declined: a record is
+     derived over credited events, and credit may need the registry.
+   - *Filling the memory at server start* was declined: a store whose
+     writers all sign with keys of `actors` never needs it. The first
+     write that does costs one full scan.
+
+   What stays hidden is a registry create event written past the
+   admission gate into a plain ticket whose directory time was then set
+   back, or one written into an existing event file, which then no longer
+   hashes to its name. Until the directory changes or the server
+   restarts, such a registry grants nothing, a key it binds to a second
+   actor keeps counting for the first, and a fact only it credits stays
+   uncredited, so a `:not` guard over it may hold. The warm records
+   accept the same residue.
+
 ## Context
 
 On 2026-12-01 the live backend took 4.1 s to answer `/s/metio/` and

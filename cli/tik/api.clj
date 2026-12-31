@@ -545,10 +545,14 @@
   registry, its event ids and sidecar names. Rebuilt otherwise. One cost
   remains per call: listing the tickets and reading the registries.
 
+  The registry part of the index is read before the index is kept: read
+  later, it could rest on inputs newer than the key it is kept under.
+
   The one change this does not see is a plain ticket that later gains a
   second :ticket/create event naming the identity registry. Such a ticket
-  fails its own L0 check, and leaving it out grants fewer keys, never
-  more."
+  fails its own L0 check. Left out, its bindings and delegations grant
+  nothing, a key it binds to a second actor keeps counting for the first,
+  and a fact only it credits stays uncredited."
   [h]
   (check-config! h)
   (let [cell (::trust h)
@@ -564,6 +568,7 @@
       (do (swap! cell assoc :plain (:plain scan))
           (:index cached))
       (let [index (verify/trust (::root h) s (into [] (mapcat second) registries))]
+        (verify/registry-view index)
         (reset! cell {:key k :plain (:plain scan) :index index})
         index))))
 

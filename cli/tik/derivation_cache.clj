@@ -218,7 +218,7 @@
           fresh
           (recur))))))
 
-(defn- current-token
+(defn current-token
   "[listing listed?]: ticket `id`'s listing. A store without event
   directories names the ticket by its change token: the one out of
   `tokens`, read once for a pass over every ticket (`changes!`), else

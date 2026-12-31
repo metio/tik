@@ -361,7 +361,7 @@
       (let [{:keys [verdict]} (verify/signature-verdict (force trust) e ev-bytes sig)]
         (cond
           (and covered-classical? (not (#{:verified :delegated} verdict))
-               (credit/supersedable? (force (:known-keys (force trust))) name sig)
+               (credit/supersedable? (force (:known-keys (verify/registry-view (force trust)))) name sig)
                (composite-verifies? ctx e ev-bytes))
           {:covered :composite}
           (not (#{:verified :delegated} verdict))
@@ -430,7 +430,9 @@
                    write-policy.edn are read from it)
     :store         the EventStore the batch would enter
     :trust         `tik.verify/trust` of that store, or a delay of it, which
-                   is forced only when a signature sidecar is judged
+                   is forced only when a signature sidecar is judged; its
+                   registry part is read only for a verdict `actors` alone
+                   does not decide
     :actor         the actor the connection proved, or nil when nobody
                    connected (a local import), which skips step 4
     :write?        true when the batch is a write into the store (a
@@ -466,7 +468,8 @@
     :now           thunk -> the gate's Instant
     :credit        (store ticket-id events) -> the events the store credits
                    (tik.credit), which the frontier of step 5 derives
-                   over; every event when absent"
+                   over; every event when absent. Asked only for a write
+                   the frontier decides, a gated actor's"
   [{:keys [root store actor write? store-only policy-signatures] :as ctx} {:keys [events sidecars]}]
   (let [sig-policy (verify/store-policy root)
         write-policy (read-write-policy root)
@@ -484,9 +487,10 @@
                                 ;; the frontier reads what derivation reads:
                                 ;; the stored events the store credits, and
                                 ;; what this batch admitted
-                                :frontier (if-let [credit (:credit ctx)]
-                                            (vec (credit store tid evs))
+                                :credited (if-let [credit (:credit ctx)]
+                                            (delay (vec (credit store tid evs)))
                                             evs)
+                                :admitted []
                                 :create? (boolean (some #(= :ticket/create (:event/type %)) evs))
                                 :sidecars (set (store/sidecar-names store tid))
                                 :quarantined (set (store/quarantined-ids (store/backing-store store) tid))}]
@@ -519,11 +523,13 @@
                              first-pass)
         ctx (cond-> ctx
               (seq batch-registry)
-              (assoc :trust (delay (let [t (force (:trust ctx))]
-                                     (verify/trust root store
-                                                   (into (vec (:registry-events t))
-                                                         (remove (comp (set (map :event/id (:registry-events t))) :event/id))
-                                                         batch-registry))))))
+              (assoc :trust (let [base (:trust ctx)]
+                              (delay (verify/trust
+                                      root store
+                                      (delay (let [stored (:registry-events (verify/registry-view (force base)))]
+                                               (into (vec stored)
+                                                     (remove (comp (set (map :event/id stored)) :event/id))
+                                                     batch-registry))))))))
         batch-sidecars (group-by (fn [{:keys [name]}]
                                    (second (re-matches sidecar-name (str name))))
                                  sidecars)
@@ -550,7 +556,7 @@
                            (fn [k] (-> k
                                        (update :ids conj (:event/id e))
                                        (update :events conj e)
-                                       (update :frontier conj e)
+                                       (update :admitted conj e)
                                        (update :create? #(or % (= :ticket/create (:event/type e)))))))
                     :refused (swap! refused conj (:event/id e))
                     nil))
@@ -580,7 +586,7 @@
               ;; so one that only this batch carries names nothing yet: no
               ;; event's verdict rests on an entry the gate may still refuse
               (and write? (not (contains? algorithms :composite))
-                   (not (delegation-trust/credit-bytes (:manifests (force (:trust ctx))) e ev-bytes)))
+                   (not (delegation-trust/credit-bytes (:manifests (verify/registry-view (force (:trust ctx)))) e ev-bytes)))
               (refusal 3 :signature/missing
                        (str "every event needs a composite signature by " (:event/actor e)
                             " that verifies (ADR 0055)"
@@ -605,7 +611,7 @@
                 (refusal 5 reason message))
               (or (= :open class)
                   (and (map? class) (some #(writes? % e) (:writes class)))
-                  (frontier-admits? ctx (:frontier k) e))
+                  (frontier-admits? ctx (into (force (:credited k)) (:admitted k)) e))
               {:verdict :admitted}
               :else
               (refusal 5 :policy/not-admitted

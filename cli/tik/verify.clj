@@ -58,13 +58,25 @@
          (and (or (keyword? p) (string? p))
               (= "identity-registry" (name p))))))
 
+(defn registry-standing
+  "What ticket `id` of store `s` is to the trust base, read off its create
+  events: [:registry [id events]] for an identity-registry ticket with its
+  whole log, [:plain] for a ticket of another process, and nil for one
+  that cannot be read or holds no create event yet."
+  [s id]
+  (try (let [candidates (fstore/create-candidates s id)]
+         (condp some candidates
+           identity-registry-create? [:registry [id (store/events s id)]]
+           #(= :ticket/create (:event/type %)) [:plain]
+           nil))
+       (catch Exception _ nil)))
+
 (defn registry-ticket
   "[id events] when ticket `id` of store `s` is an identity-registry
   ticket whose log can be read, else nil (see `registry-tickets`)."
   [s id]
-  (try (when (some identity-registry-create? (fstore/create-candidates s id))
-         [id (store/events s id)])
-       (catch Exception _ nil)))
+  (let [[kind found] (registry-standing s id)]
+    (when (= :registry kind) found)))
 
 (defn registry-tickets
   "Every identity-registry ticket in store `s` with its whole log, as
@@ -75,7 +87,13 @@
   that some config file forgot to mention, and adding a second registry
   needs no setting. A ticket that cannot be read is skipped rather than
   fatal: a corrupt unrelated ticket must not make every signature
-  unverifiable, and leaving a registry out only ever grants fewer keys.
+  unverifiable.
+
+  A registry left out grants nothing, and that is more than a loss of
+  keys: a key it binds to a second actor keeps counting for the first
+  (tik.identity-trust/composite-view), and a fact only it credits is
+  missing from the frontier, where a :not guard over that fact then
+  holds. Only a registry nobody can read may therefore be missing.
 
   Only the create event names the process, so a ticket's whole log is
   read once one of its `fstore/create-candidates` is an identity-registry
@@ -102,28 +120,47 @@
 
 (defn trust
   "The part of the ladder that is the same for every ticket of a store:
-  the identity-registry events, the signer view rung 1 and rung 2 grant,
-  the composite keys `actors` registers, the composite keys a verified
-  binding grants at each instant, every delegation on the registry with
-  its verdict, the trusted manifest delegations by the digest of each event
-  they name (:manifests), and as :known-keys a delay of the text of `actors` and of
-  every key a verified binding names, whatever its window. A caller that verifies many tickets builds it
-  once and passes it to `ticket-ladder` as :trust; it is a function of
-  `actors`, `oidc.edn`, `jwks/` and the registry tickets' events and
-  sidecars, and of nothing else, so it stays valid for as long as those
-  stay the same."
+  {:composite registrations :registry delay}. :composite holds the
+  composite keys `actors` registers, read now. :registry holds what rests
+  on the identity registry, which only `registry-view` reads, so a verdict
+  that `actors` alone decides costs no read of the registry.
+  `registry-events` are the registry tickets' events, or a delay of them.
+
+  A caller that verifies many tickets builds it once and passes it to
+  `ticket-ladder` as :trust; it is a function of `actors`, `oidc.edn`,
+  `jwks/` and the registry tickets' events and sidecars, and of nothing
+  else, so it stays valid for as long as those stay the same."
   [root s registry-events]
-  (let [delegations (delegation-trust/assess root s registry-events)]
-    {:registry-events registry-events
-     :signers-at (identity-trust/signer-view root registry-events)
-     :composite (composite-registry root)
-     :composite-bound-at (identity-trust/composite-view root registry-events)
-     :delegations delegations
-     :manifests (delegation-trust/manifest-index delegations)
-     :known-keys (delay (let [f (io/file root "actors")]
-                          (str/join "\n" (cons (if (.isFile f) (slurp f) "")
-                                               (map :public-key (identity-trust/verified-bindings
-                                                                 root registry-events))))))}))
+  {:composite (composite-registry root)
+   :registry
+   (delay
+     (let [evs (force registry-events)
+           delegations (delegation-trust/assess root s evs)]
+       {:registry-events evs
+        :signers-at (identity-trust/signer-view root evs)
+        :composite-bound-at (identity-trust/composite-view root evs)
+        :delegations delegations
+        :manifests (delegation-trust/manifest-index delegations)
+        :known-keys (delay (let [f (io/file root "actors")]
+                             (str/join "\n" (cons (if (.isFile f) (slurp f) "")
+                                                  (map :public-key (identity-trust/verified-bindings
+                                                                    root evs))))))}))})
+
+(defn registry-view
+  "What the identity registry adds to `trust`, read on the first call:
+
+    :registry-events     the events of the registry tickets
+    :signers-at          the SSHSIG signer view `actors` and the verified
+                         bindings grant at an instant
+    :composite-bound-at  the composite keys a verified binding grants at
+                         an instant
+    :delegations         every delegation with its verdict
+    :manifests           the trusted manifest delegations by the digest of
+                         each event they name
+    :known-keys          a delay of the text of `actors` and of every key
+                         a verified binding names, whatever its window"
+  [trust]
+  (force (:registry trust)))
 
 (defn signature-verdict
   "How one classical sidecar `sig` over event `e`, whose stored bytes are
@@ -133,8 +170,9 @@
   {:verdict :delegated :delegation d} when only the trusted delegation
   `d` (ADR 0037) covers it, {:verdict :unchecked} when nothing could
   judge it, and {:verdict :failed} otherwise."
-  [{:keys [signers-at delegations]} e ^bytes ev-bytes ^bytes sig]
-  (let [verdict (when (and ev-bytes sig signers-at)
+  [trust e ^bytes ev-bytes ^bytes sig]
+  (let [{:keys [signers-at delegations]} (registry-view trust)
+        verdict (when (and ev-bytes sig signers-at)
                   (when-let [signers (signers-at (:event/at e))]
                     (sign/verify-text signers ev-bytes sig (:event/actor e)
                                       sign/namespace-event)))
@@ -299,8 +337,10 @@
   delegation `d` covers it, and otherwise {:verdict :failed :reason r}
   with the verdict of tik.event-signature/judge against `actors` as `r`
   (:unreadable without bytes). A key `actors` registers is judged by its
-  line there alone, so a binding never widens what that line grants."
-  [{:keys [composite composite-bound-at delegations]} e ^bytes ev-bytes name ^bytes sig]
+  line there alone, so a binding never widens what that line grants. The
+  identity registry is read only when that line does not verify the
+  signature."
+  [{:keys [composite] :as trust} e ^bytes ev-bytes name ^bytes sig]
   (let [claim {:actor (:event/actor e)
                :event-id (:event/id e)
                :event-bytes ev-bytes
@@ -308,16 +348,19 @@
                :signature sig}
         {:keys [verdict]} (if (and ev-bytes sig)
                             (event-signature/judge (or composite {}) claim)
-                            {:verdict :unreadable})
-        bound (when (and (= :unknown-key verdict) composite-bound-at)
-                (= :verified (:verdict (event-signature/judge
-                                        (composite-bound-at (:event/at e)) claim))))
-        delegated (when (and (not= :verified verdict) (not bound) ev-bytes sig)
-                    (delegation-trust/credit-composite delegations e ev-bytes sig))]
-    (cond (= :verified verdict) {:verdict :verified}
-          bound {:verdict :verified :bound true}
-          delegated {:verdict :delegated :delegation delegated}
-          :else {:verdict :failed :reason verdict})))
+                            {:verdict :unreadable})]
+    (case verdict
+      :verified {:verdict :verified}
+      :unreadable {:verdict :failed :reason :unreadable}
+      (let [{:keys [composite-bound-at delegations]} (registry-view trust)
+            bound (when (and (= :unknown-key verdict) composite-bound-at)
+                    (= :verified (:verdict (event-signature/judge
+                                            (composite-bound-at (:event/at e)) claim))))
+            delegated (when-not bound
+                        (delegation-trust/credit-composite delegations e ev-bytes sig))]
+        (cond bound {:verdict :verified :bound true}
+              delegated {:verdict :delegated :delegation delegated}
+              :else {:verdict :failed :reason verdict})))))
 
 (defn- composite-items
   "The checks of event `e`'s composite signature sidecars `names`
@@ -375,7 +418,7 @@
             (signature-verdict trust e (store/event-bytes store id (:event/id e)) sig)
             counts? (contains? #{:verified :delegated} verdict)]
         (if (and (not counts?) composite?
-                 (credit/supersedable? (force (:known-keys trust)) name sig))
+                 (credit/supersedable? (force (:known-keys (registry-view trust))) name sig))
           (item true :superseded
                 (str "classical signature not judged: its composite signature by " actor " verifies"))
           (item counts? verdict
@@ -398,8 +441,8 @@
   (let [classical-ok (atom #{})
         ;; ADR 0037: a key outside the registry still counts for a
         ;; verdict a trusted delegation covers, and for nothing else
-        {:keys [signers-at delegations] :as trust*} (or (:trust ctx)
-                                                        (trust root store registry-events))]
+        trust* (or (:trust ctx) (trust root store registry-events))
+        {:keys [signers-at delegations manifests]} (registry-view trust*)]
     (doseq [d delegations
             :when (not (:trusted? d))]
       (item! {:kind :note :level :l1 :note :delegation-untrusted
@@ -415,7 +458,7 @@
                       cnames (event-signature/sidecar-names all-names (:event/id e))]]
           (when (and (empty? names) (empty? cnames))
             (if-let [d (delegation-trust/credit-bytes
-                        (:manifests trust*) e (store/event-bytes store id (:event/id e)))]
+                        manifests e (store/event-bytes store id (:event/id e)))]
               (check true :signature (:event/id e)
                      (str (shash (:event/id e)) "… by " (:event/actor e) ", named by delegation "
                           (shash (:event d)) "… by digest")

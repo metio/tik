@@ -89,7 +89,7 @@
               (let [id (:event/id e)
                     cnames (event-signature/sidecar-names all-names id)]
                 (if (or (and (seq cnames) (composite-covered? trust s ticket-id e cnames))
-                        (delegation-trust/credit-bytes (:manifests trust) e
+                        (delegation-trust/credit-bytes (:manifests (verify/registry-view trust)) e
                                                        (store/event-bytes s ticket-id id)))
                   (update acc :covered conj id)
                   (assoc-in acc [:verdicts id]
