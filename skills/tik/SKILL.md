@@ -956,7 +956,12 @@ in the tool (not transcribed here) is what stops it from rotting:
   pure picture of the definition — the fastest way to see a process's shape,
   and what the `tik-processes` README diagrams are rendered from. With a
   ticket id, overlays that ticket's derived progress (`✓` reached, `◆`
-  actionable now, `·` blocked).
+  actionable now, `·` blocked). Above the drawing it names the content hash,
+  who published the definition and whether the acting actor may pin a new
+  ticket to it; `--edn` and `--format json` print that as one record, whose
+  `pin.allowed` a script reads before `tik new`, since the exit code is 0
+  either way. It writes nothing, judges only the pin (not the actor's key or
+  write policy), and holds for the moment of the read.
 - `tik sim <process.edn>` — a live scratch ticket that reloads on every save:
   `set k=v`, `retract <k>`, `dispute <k> <why>`, `attach <name>`,
   `attest <claim>`, `now +P2D`, `actor <name>`. The fastest way to find out a

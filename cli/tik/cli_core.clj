@@ -288,22 +288,44 @@
               (filter #(not (str/ends-with? (.getName ^File %) ".tests.edn"))
                       (.listFiles (io/file (root) "processes"))))))
 
-(defn read-named-process
-  "The definition processes/<name>.edn holds. Throws ex-info
+(defn named-process
+  "The definition processes/<name>.edn holds, or the built-in one for a
+  `track` the store has no file of. Writes nothing. Throws ex-info
   {:reason :process/missing} when there is none, so a caller deriving
   many tickets isolates the one whose definition is gone instead of
   exiting for all of them."
   [name]
   (let [f (process-file name)]
-    (when (and (not (.exists f)) (= "track" name))
-      ;; the built-in fallback works in an EMPTY store; materialize it
-      ;; so the store stays self-contained and hand-editable
+    (cond
+      (.exists f) (read-edn-file f)
+      (= "track" name) templates/track-process
+      :else (throw (ex-info (str "no process named '" name "' (looked for " f ")")
+                            {:reason :process/missing :process name})))))
+
+(defn read-named-process
+  "`named-process` for a command that works with the store's definitions:
+  the built-in `track` is written to processes/track.edn first when the
+  store has none, so the store stays self-contained and hand-editable."
+  [name]
+  (let [f (process-file name)]
+    (when (and (= "track" name) (not (.exists f)))
       (io/make-parents f)
       (spit f (bedn/write-pretty templates/track-process {:width 72})))
-    (when-not (.exists f)
-      (throw (ex-info (str "no process named '" name "' (looked for " f ")")
-                      {:reason :process/missing :process name})))
-    (read-edn-file f)))
+    (named-process name)))
+
+(defn- or-die-missing
+  "What `read-process` answers for the process `name`; dies with the available
+  names when there is no such process."
+  [read-process name]
+  (try (read-process name)
+       (catch clojure.lang.ExceptionInfo e
+         (if (= :process/missing (:reason (ex-data e)))
+           (die (str (ex-message e) "\n"
+                     (if-let [ps (seq (available-processes))]
+                       (str "available: " (str/join ", " ps)
+                            "\nor `tik author` to create one")
+                       "none exist yet — `tik author` writes your first one")))
+           (throw e)))))
 
 (defn load-process
   "The definition named `name`; dies with the available names when none is given or it cannot be read."
@@ -313,15 +335,7 @@
               (if-let [ps (seq (available-processes))]
                 (str "available processes: " (str/join ", " ps))
                 "no processes yet — `tik author` writes your first one"))))
-  (try (read-named-process name)
-       (catch clojure.lang.ExceptionInfo e
-         (if (= :process/missing (:reason (ex-data e)))
-           (die (str (ex-message e) "\n"
-                     (if-let [ps (seq (available-processes))]
-                       (str "available: " (str/join ", " ps)
-                            "\nor `tik author` to create one")
-                       "none exist yet — `tik author` writes your first one")))
-           (throw e)))))
+  (or-die-missing read-named-process name))
 
 (defn roles-file
   "The store's role register, roles.edn."
@@ -1222,16 +1236,32 @@
       (let [p (try (canonical/parse (slurp f)) (catch Exception _ nil))]
         (when (and (map? p) (= hash (process/process-hash p))) p)))))
 
-(defn require-pinnable!
-  "Dies, before anything is stored, unless `actor-name` may pin the
-  definition `hash` (named `proc-name` when known) in this store."
-  [proc-name hash actor-name opts]
-  (when-let [{:keys [reason message]} (pin-refusal hash actor-name opts)]
+(defn create-refusal
+  "Why this store admits no ticket/create by `actor` that pins the
+  definition `hash`, as {:reason kw :message text}, or nil when it does.
+  A create and a read that predicts one both ask here, so they give the
+  same answer. Callers also name the process label of the ticket, :label,
+  and a read the :definition itself; only the hash and the actor decide.
+  `opts` as for `pin-refusal`."
+  [{:keys [hash actor]} opts]
+  (pin-refusal hash actor opts))
+
+(defn- die-refused!
+  "Dies with the pin refusal of the definition named `proc-name` when
+  known; does nothing for a nil refusal."
+  [proc-name {:keys [reason message] :as refusal}]
+  (when refusal
     (let [label (when (or (keyword? proc-name) (string? proc-name)) (name proc-name))]
       (die (str "refused: " (when label (str label " @ ")) message
                 (when-not (= :pin/malformed-policy reason)
                   (str " - the maintainer publishes it with `tik process sign "
                        (or label "<name>") "`")))))))
+
+(defn require-pinnable!
+  "Dies, before anything is stored, unless `actor-name` may pin the
+  definition `hash` (named `proc-name` when known) in this store."
+  [proc-name hash actor-name opts]
+  (die-refused! proc-name (pin-refusal hash actor-name opts)))
 
 (defn- check-pin-policy!
   "Dies when `event` creates a ticket or re-pins one to a definition the
@@ -1239,9 +1269,12 @@
   log never deletes the event that pinned them."
   [event opts]
   (case (:event/type event)
-    :ticket/create (require-pinnable! (get-in event [:event/body :ticket/process])
-                                      (get-in event [:event/body :ticket/process-hash])
-                                      (:event/actor event) opts)
+    :ticket/create (let [label (get-in event [:event/body :ticket/process])]
+                     (die-refused! label (create-refusal
+                                          {:label label
+                                           :hash (get-in event [:event/body :ticket/process-hash])
+                                           :actor (:event/actor event)}
+                                          opts)))
     :process/migrate (require-pinnable! nil (get-in event [:event/body :process/hash])
                                         (:event/actor event) opts)
     nil))
@@ -1297,12 +1330,13 @@
 
 (defn load-process-arg
   "A process from a `.edn` path argument, else by name from this store's
-  processes/ — the shape the debug and graph lenses accept."
+  processes/ — the shape the debug and show lenses accept. Writes
+  nothing, the built-in `track` included."
   [proc-name]
   (if (str/ends-with? (str proc-name) ".edn")
     (or (read-edn-file (io/file proc-name))
         (die (str "no such file: " proc-name)))
-    (load-process proc-name)))
+    (or-die-missing named-process proc-name)))
 
 (defn store-root-doc
   "The canonical root document: sorted ticket -> sorted heads. Derived,

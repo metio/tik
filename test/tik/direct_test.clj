@@ -1314,3 +1314,187 @@
     (testing "another pin credits nothing"
       (let [r ((:tik (host srv "alice" :anchor (str/join (repeat 64 "b")))) "verify" t)]
         (is (not (zero? (:exit r))))))))
+
+;; ------------------------------------------------------------ show
+
+(def ^:private work-process
+  {:process/id :work :process/version 1 :process/guard-vocab 1 :lint {:runbooks :off}
+   :process/stages [{:stage/id :tracked :guards []}]})
+
+(defn- serve-process!
+  "processes/<name>.edn of `srv`'s store holding `proc`, archived there
+  when `archived?`: its hash, or nil when it has none."
+  [srv name proc archived?]
+  (spit (io/file (:root srv) "processes" (str name ".edn")) (pr-str proc))
+  (when archived?
+    (binding [core/*root* (:root srv)] (core/archive-process! proc))))
+
+(defn- store-events [srv]
+  (let [s (fstore/file-store (:root srv))]
+    (into {} (for [t (store/ticket-ids s)] [t (set (map :event/id (store/events s t)))]))))
+
+(defn- shown
+  "The record `tik show <name> --edn` prints through `tik`."
+  [tik name]
+  (let [r (tik "show" name "--edn")]
+    (is (zero? (:exit r)) (str (:out r) (:err r)))
+    (edn/read-string (:out r))))
+
+(defn- show-agrees!
+  "The record `actor` is shown for `name`, checked against what tik new
+  then does as the same actor; the read leaves the server's events and
+  this host's state as they were."
+  [srv actor name]
+  (let [{:keys [tik state]} (host srv actor)
+        before (store-events srv)
+        {:keys [pin] :as r} (shown tik name)
+        _ (is (= before (store-events srv)))
+        _ (is (empty? (files-under (io/file state "tik"))))
+        minted (tik "new" name "--title" "t")]
+    (is (= actor (:actor r)))
+    (is (= (:allowed pin) (zero? (:exit minted))) (str (:out minted) (:err minted)))
+    (when-not (:allowed pin)
+      (is (= 3 (:exit minted))))
+    r))
+
+(deftest show-gives-the-verdict-the-server-gives-tik-new
+  (let [verdict (juxt :archived :publishers (comp :reason :pin))
+        policy! (fn [srv text] (spit (io/file (:root srv) "definitions.edn") text))]
+    (testing "named but not archived, though the policy asks for nothing"
+      (let [srv (server)]
+        (serve-process! srv "work" work-process false)
+        (is (= [false [] :prepare/no-definition] (verdict (show-agrees! srv "alice" "work"))))))
+    (testing "archived and unpublished"
+      (let [srv (server)]
+        (serve-process! srv "work" work-process true)
+        (policy! srv "{:pin :published}")
+        (is (= [true [] :pin/unpublished] (verdict (show-agrees! srv "alice" "work"))))))
+    (testing "published by alice"
+      (let [srv (server)
+            _ (serve-process! srv "work" work-process true)
+            _ (is (zero? (:exit ((:tik (host srv "alice")) "process" "sign" "work"))))]
+        (policy! srv "{:pin :published-by-another}")
+        (is (= [true ["alice"] :pin/self-published] (verdict (show-agrees! srv "alice" "work"))))
+        (is (= [true ["alice"] nil] (verdict (show-agrees! srv "bob" "work"))))
+        (let [out (:out ((:tik (host srv "bob")) "show" "work"))]
+          (is (str/includes? out "published by: alice"))
+          (is (str/includes? out "pin: bob may pin this definition"))
+          (is (str/includes? out "tracked")))
+        (testing "a malformed policy refuses it"
+          (policy! srv "{:pin :everyone}")
+          (is (= [true ["alice"] :pin/malformed-policy] (verdict (show-agrees! srv "bob" "work")))))))
+    (testing "a damaged archived copy"
+      (let [srv (server)
+            hash (serve-process! srv "work" work-process true)]
+        (spit (io/file (:root srv) "processes" "by-hash" (str hash ".edn")) "{:process/id :other}")
+        (let [{:keys [tik]} (host srv "alice")
+              r (show-agrees! srv "alice" "work")]
+          (is (= [false [] :prepare/no-definition] (verdict r)))
+          (is (str/includes? (:out (tik "show" "work")) "archived: no")))))))
+
+(deftest show-takes-the-verdict-of-a-policy-this-client-does-not-read
+  (let [srv (server)
+        _ (serve-process! srv "work" work-process true)
+        {:keys [tik]} (host srv "alice")
+        policy (.getBytes "{:pin :any :later true}" "UTF-8")
+        newer #(update % "inputs"
+                       (partial mapv (fn [i] (if (= "definitions.edn" (get i "name"))
+                                               (assoc i "bytes" policy "digest" (canonical/address-of-bytes policy))
+                                               i))))]
+    (is (= {:allowed true :reason nil :message nil}
+           (:pin (through (answering srv "/v1/trust" newer) #(shown tik "work")))))))
+
+(deftest show-of-a-file-answers-for-the-file
+  (let [srv (server)
+        _ (serve-process! srv "work" work-process true)
+        file (io/file (h/temp-dir! "tik-direct-show") "work.edn")
+        _ (spit file (pr-str (assoc work-process :process/version 2)))
+        r (show-agrees! srv "alice" (str file))]
+    (is (= [{:file (str file)} 2 false] ((juxt :source :version :archived) r)))
+    (is (= {:name "work"} (:source (show-agrees! srv "alice" "work"))))
+    (testing "and once the server holds that definition, it may be pinned"
+      (is (zero? (:exit ((:tik (host srv "alice")) "process" "sign" (str file)))))
+      (let [r (show-agrees! srv "alice" (str file))]
+        (is (= [true ["alice"] true] [(:archived r) (:publishers r) (get-in r [:pin :allowed])]))))))
+
+(deftest show-draws-a-definition-without-an-id-or-an-address
+  (let [srv (server)
+        _ (serve-process! srv "bare" (dissoc work-process :process/id :process/version) true)
+        _ (serve-process! srv "loose" (assoc work-process :x 1.5) false)
+        {:keys [tik paths]} (counting-host srv "alice")
+        prepared? (fn [] (boolean (some #(str/ends-with? % "/v1/prepare") @paths)))]
+    (let [r (shown tik "bare")]
+      (is (= [nil nil true] [(:process r) (:version r) (get-in r [:pin :allowed])]))
+      (is (prepared?))
+      (is (zero? (:exit (tik "show" "bare")))))
+    (let [r (shown tik "loose")]
+      (is (= [nil false [] :definition/no-address]
+             [(:hash r) (:archived r) (:publishers r) (get-in r [:pin :reason])]))
+      (is (not (prepared?)))
+      (let [r (tik "show" "loose")]
+        (is (zero? (:exit r)) (:err r))
+        (is (str/includes? (:out r) "<no content address: "))))))
+
+(deftest show-judges-a-definition-whose-label-is-no-readable-keyword
+  (let [srv (server)
+        {:keys [tik]} (host srv "alice")
+        policy! (fn [text] (spit (io/file (:root srv) "definitions.edn") text))
+        answers! (fn [arg id]
+                   (doseq [[policy reason] [["{:pin :any}" nil] ["{:pin :published}" :pin/unpublished]]]
+                     (policy! policy)
+                     (let [r (shown tik arg)]
+                       (is (= [id true reason] [(:process r) (:archived r) (get-in r [:pin :reason])])))
+                     (let [r (tik "show" arg)]
+                       (is (zero? (:exit r)) (:err r))
+                       (is (str/includes? (:out r) "tracked")))))]
+    (doseq [id ["a b" "" "a)b" "a :x 1"]]
+      (testing (pr-str id)
+        (serve-process! srv "odd" (assoc work-process :process/id id) true)
+        (answers! "odd" id)))
+    (testing "a file without an id below a directory with a space"
+      (let [proc (dissoc work-process :process/id)
+            file (io/file (h/temp-dir! "tik-direct-show") "my defs" "work.edn")]
+        (io/make-parents file)
+        (spit file (pr-str proc))
+        (serve-process! srv "bare" proc true)
+        (answers! (str file) nil)))))
+
+(deftest show-refuses-a-format-it-cannot-answer-before-any-request
+  (let [srv (server)
+        {:keys [tik paths]} (counting-host srv "alice")]
+    (doseq [argv [["show" "support-request" "--format" "xml"]
+                  ["show" "support-request" (:ticket srv) "--edn"]
+                  ["show" "support-request" (:ticket srv) "--format" "json"]]]
+      (let [r (apply tik argv)]
+        (is (= 1 (:exit r)) (str argv (:out r) (:err r)))
+        (is (str/blank? (:out r)))
+        (is (empty? @paths))))
+    (let [r (tik "show" "nope" "--edn")]
+      (is (= 3 (:exit r)))
+      (is (str/includes? (:err r) "serves no definition named nope")))))
+
+(deftest an-answer-that-is-no-verdict-ends-show-without-a-record
+  (let [srv (server)
+        {:keys [tik]} (host srv "alice")
+        dirs #(set (filter (fn [n] (str/starts-with? n "tik-direct"))
+                           (.list (io/file (System/getProperty "java.io.tmpdir")))))
+        before (dirs)
+        prepare-answers (fn [status error]
+                          (fake/transport
+                           [[(constantly true)
+                             (fn [hop]
+                               (if (str/ends-with? (str (:url hop)) "/v1/prepare")
+                                 {:status status :headers {"content-type" wire/content-type}
+                                  :body (wire/encode {"error" error})}
+                                 (hop-answer ((:router srv) (ring-request hop)))))]]))
+        bad-digest #(update % "inputs" (partial mapv (fn [i] (assoc i "digest" "sha256-other"))))]
+    (doseq [[what transport code] [["a failure" (prepare-answers 500 "server/failed") 3]
+                                   ["no such route" (prepare-answers 404 "sync/not-found") 3]
+                                   ["no event" (answering srv "/v1/prepare" #(dissoc % "event")) 69]
+                                   ["a wrong digest" (answering srv "/v1/trust" bad-digest) 69]]]
+      (testing what
+        (let [r (through transport #(tik "show" "support-request" "--edn"))]
+          (is (= code (:exit r)) (str (:out r) (:err r)))
+          (is (str/blank? (:out r))))))
+    (is (zero? (:exit (tik "show" "support-request"))))
+    (is (= before (dirs)) "the private directory is gone in every case")))

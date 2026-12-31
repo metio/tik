@@ -519,9 +519,13 @@
                                                 argument, lint the STORE — open tickets
                                                 missing descriptions/titles/signatures
   tik show <process|file.edn> [<id>]            draw the process as a vertical stage
-                                                graph — stages, guards, forks, joins;
-                                                with a ticket, overlay its progress
-                                                (✓ reached ◆ actionable · blocked)
+                                                graph — stages, guards, forks, joins —
+                                                under its hash, who published it and
+                                                whether you may pin it; with a ticket,
+                                                overlay its progress (✓ reached
+                                                ◆ actionable · blocked); --format
+                                                edn|json prints hash, publishers and
+                                                pin verdict as one record instead
   tik sim <process.edn>                         live process design (scratch ticket,
                                                 auto-reloading definition)
   tik test <tests.edn>                          run scripted process tests (steps in,
