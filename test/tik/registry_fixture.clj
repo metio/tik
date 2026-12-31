@@ -6,8 +6,8 @@
   stands in for the identity provider, and the composite keys are the
   harness's, by name."
   (:require [clojure.java.io :as io]
-            [tik.canonical :as canonical]
             [tik.dag :as dag]
+            [tik.delegation-fixture :refer [bytes-of now]]
             [tik.event :as event]
             [tik.event-signature :as event-signature]
             [tik.harness :as h]
@@ -17,7 +17,6 @@
            (java.security KeyPair KeyPairGenerator Signature)
            (java.security.interfaces RSAPublicKey)
            (java.time Instant)
-           (java.time.temporal ChronoUnit)
            (java.util Base64)))
 
 (def ^:private issuer "https://idp.example")
@@ -65,15 +64,6 @@
               (.update (.getBytes signed "US-ASCII")))]
     (str signed "." (b64url (.sign sig)))))
 
-(defn now
-  "The current instant at millisecond precision, as events carry it."
-  ^Instant [] (.truncatedTo (Instant/now) ChronoUnit/MILLIS))
-
-(defn bytes-of
-  "The canonical stored bytes of event `e`."
-  ^bytes [e]
-  (.getBytes ^String (canonical/emit (dissoc e :event/id)) "UTF-8"))
-
 (defn csig
   "The composite signature of `e` with the harness key named `key`, as
   {:name :signature}."
@@ -111,7 +101,7 @@
      (assoc base :claim {:claim :delegation
                          :delegation/public-key (:line (h/composite-key! key))
                          :delegation/not-after (.plusSeconds ^Instant (:at base) 280)
-                         :delegation/scope (into #{} (map (fn [e] [ticket (:event/id e)])) (store/events s ticket))
+                         :delegation/scope (set (for [e (store/events s ticket)] [ticket (:event/id e)]))
                          :delegation/facts #{path}}))))
 
 (defn binding-event

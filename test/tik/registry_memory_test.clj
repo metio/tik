@@ -11,8 +11,8 @@
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
-            [tik.canonical :as canonical]
             [tik.event :as event]
+            [tik.delegation-fixture :refer [bytes-of now]]
             [tik.harness :as h]
             [tik.registry-fixture :as f]
             [tik.registry-memory :as registry-memory]
@@ -24,17 +24,18 @@
 (defn- seed!
   "A ticket of `process` in store `s`, unsigned; returns its id."
   [s process]
-  (:event/ticket (h/seed-ticket! s {:at (f/now) :process process :sign? false})))
+  (:event/ticket (h/seed-ticket! s {:at (now) :process process :sign? false})))
 
 (defn- parsed
-  "[result ids]: f's result and the ticket of every event file it parsed."
+  "The tickets of the event files `f` parsed."
   [f]
   (let [ids (atom [])
         real fstore/parse-event]
     (with-redefs [fstore/parse-event (fn [text id err-data]
                                        (swap! ids conj (parse-uuid (second (re-find #"tickets/([^/]+)/" (str (:file err-data))))))
                                        (real text id err-data))]
-      (let [r (f)] [r (set @ids)]))))
+      (f)
+      (set @ids))))
 
 (def ^:private torn-name (str "sha256-" (str/join (repeat 64 "0")) ".edn"))
 
@@ -46,20 +47,20 @@
   [s root op n]
   (let [ids (vec (sort (store/ticket-ids s)))
         id (when (seq ids) (nth ids (mod n (count ids))))
-        dir (when id (h/events-dir root id))]
+        dir (when id (h/events-dir root id))
+        readable (when id (try (store/events s id) (catch Exception _ nil)))]
     (case op
       :plain (seed! s :track)
       :registry (seed! s :identity-registry)
       :empty (.mkdirs (h/events-dir root (random-uuid)))
       (when id
         (case op
-          :event (store/append! s (f/fact s id "seb" [:note] (str n)))
+          :event (when (seq readable) (store/append! s (f/fact s id "seb" [:note] (str n))))
           ;; past the gate: a second root that names the registry
-          :second-create (let [e (event/create-ticket {:ticket id :actor "seb" :at (f/now) :title "second"
+          :second-create (let [e (event/create-ticket {:ticket id :actor "seb" :at (now) :title "second"
                                                        :process :identity-registry})]
-                           (spit (io/file dir (str (:event/id e) ".edn")) (canonical/emit (dissoc e :event/id))))
-          :quarantine (when-let [e (last (sort-by (juxt :event/at :event/id)
-                                                  (try (store/events s id) (catch Exception _ nil))))]
+                           (io/copy (bytes-of e) (io/file dir (str (:event/id e) ".edn"))))
+          :quarantine (when-let [e (last (sort-by (juxt :event/at :event/id) readable))]
                         (store/quarantine! s id [(:event/id e)]))
           :remove (h/delete-tree! (io/file (str root) "tickets" (str id)))
           :tear (spit (io/file dir torn-name) "{:event/type :ticket/create")
@@ -108,7 +109,7 @@
             plain (vec (repeatedly 4 #(seed! store :track)))
             registry (seed! store :identity-registry)
             memory (registry-memory/memory)
-            read! (fn [] (second (parsed #(registry-memory/registry-tickets memory store))))]
+            read! (fn [] (parsed #(registry-memory/registry-tickets memory store)))]
         (when aged? (f/age! root))
         (is (= (conj (set plain) registry) (read!)) "the first call reads every ticket")
         (is (= #{registry} (read!)) "the next reads the registry alone")
@@ -150,7 +151,7 @@
         id (seed! (:store a) :track)
         [ma mb] (repeatedly 2 registry-memory/memory)]
     ;; the same ticket id is plain in one store and a registry in the other
-    (h/seed-ticket! (:store b) {:ticket id :at (f/now) :process :identity-registry :sign? false})
+    (h/seed-ticket! (:store b) {:ticket id :at (now) :process :identity-registry :sign? false})
     (is (= [] (registry-memory/registry-tickets ma (:store a))))
     (is (= [id] (mapv first (registry-memory/registry-tickets mb (:store b))))))
   (let [s (sqlite/sqlite-store (str (io/file (h/temp-dir! "tik-registry-memory") "tik.db")))

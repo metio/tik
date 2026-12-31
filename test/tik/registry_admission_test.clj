@@ -12,6 +12,7 @@
             [tik.canonical :as canonical]
             [tik.cli-core :as core]
             [tik.dag :as dag]
+            [tik.delegation-fixture :refer [bytes-of now]]
             [tik.harness :as h]
             [tik.mcp-auth :as auth]
             [tik.registry-fixture :as f]
@@ -45,7 +46,7 @@
   gates the others, unless `policy` says otherwise."
   [& {:keys [policy] :or {policy {:default :gated :actors {"seb" :open}}}}]
   (let [{:keys [root store]} (h/temp-store!)
-        at (.minusSeconds (f/now) 100)
+        at (.minusSeconds (now) 100)
         processes (doto (io/file root "processes") (.mkdirs))]
     (spit (io/file root "actors")
           (str/join (for [[a namespaces] {"seb" ["tik-event"] "worker" ["tik-event"] "ci" ["tik-event"]
@@ -86,7 +87,7 @@
   "The submit message of `pairs` [event key], each event signed with the
   harness key named `key`, or carrying no signature when it is nil."
   [pairs]
-  {"events" (mapv (fn [[e _]] {"ticket" (str (:event/ticket e)) "id" (:event/id e) "bytes" (f/bytes-of e)}) pairs)
+  {"events" (mapv (fn [[e _]] {"ticket" (str (:event/ticket e)) "id" (:event/id e) "bytes" (bytes-of e)}) pairs)
    "sidecars" (vec (for [[e key] pairs
                          :when key
                          :let [{:keys [name signature]} (f/csig e key)]]
@@ -107,10 +108,9 @@
 (def ^:private not-admitted ["refused" "5" ":policy/not-admitted"])
 
 (defn- fact!
-  "The verdict on `actor`'s submit of `path`, signed with `key`."
-  ([srv actor key path] (fact! srv actor key path (str (random-uuid))))
-  ([{:keys [s ticket] :as srv} actor key path value]
-   (first (submit! srv [(f/fact s ticket actor path value) key]))))
+  "The verdict on `actor`'s submit of a value at `path`, signed with `key`."
+  [{:keys [s ticket] :as srv} actor key path]
+  (first (submit! srv [(f/fact s ticket actor path (str (random-uuid))) key])))
 
 (defn- delegate!
   "Store worker's delegation to the key ra-throwaway for `path`."
@@ -156,7 +156,7 @@
   (let [{:keys [s ticket] :as srv} (server)
         head (first (dag/heads (store/events s ticket)))
         {:keys [name bytes]} (witness-mark/sign (:file (h/composite-key! "ra-w")) head
-                                                (witness-mark/head-body ticket head (f/now)))
+                                                (witness-mark/head-body ticket head (now)))
         [r n] (scans #(call srv "seb" :post "submit"
                             {"events" [] "sidecars" [{"ticket" (str ticket) "name" name "bytes" bytes}]}))]
     (is (= ["stored"] (mapv short-verdict (get-in r [:body "sidecars"]))))
@@ -178,21 +178,14 @@
 
 (deftest a-gated-write-credits-stored-events-by-the-registry-as-it-is
   (let [{:keys [s registry ticket] :as srv} (server)
-        prepare (fn [] (:status (call srv "worker" :post "prepare"
-                                      {"intent" (canonical/emit {:verb :set :ticket ticket :path [:result]
-                                                                 :raw "r" :gated true})})))
         d (f/delegation s registry "worker" "ra-throwaway" ticket [:plan])]
     (f/put! s (f/fact s ticket "worker" [:plan] "delegated") "ra-throwaway")
     (is (= 200 (:status (call srv "seb" :get "tickets" nil))) "a listing reads the delegations")
-    (is (= 403 (prepare)))
     (is (= not-admitted (fact! srv "worker" "ra-worker" [:result])))
     (f/put! s d "ra-worker")
-    (testing "submit counts the delegation without a listing in between"
-      (is (= "stored" (fact! srv "worker" "ra-worker" [:result]))))
+    (is (= "stored" (fact! srv "worker" "ra-worker" [:result])) "without a listing in between")
     (store/quarantine! s registry [(:event/id d)])
-    (testing "and stops counting it"
-      (is (= not-admitted (fact! srv "worker" "ra-worker" [:result])))
-      (is (= 403 (prepare))))))
+    (is (= not-admitted (fact! srv "worker" "ra-worker" [:result])))))
 
 (deftest prepare-reads-the-delegations-afresh
   (let [{:keys [s registry ticket] :as srv} (server)
@@ -262,7 +255,7 @@
         write #(fact! srv "worker" "ra-throwaway" [:plan])
         _ (is (= unsigned (write)))
         _ (f/age! root)
-        second-registry (:event/ticket (h/seed-ticket! s {:at (.minusSeconds (f/now) 50) :process :identity-registry}))]
+        second-registry (:event/ticket (h/seed-ticket! s {:at (.minusSeconds (now) 50) :process :identity-registry}))]
     (delegate! srv [:plan] :on second-registry)
     (is (= "stored" (write)))
     (spit (io/file (h/events-dir root second-registry) (str "sha256-" (str/join (repeat 64 "0")) ".edn")) "{:event/type")
@@ -300,7 +293,7 @@
                     (str "does not verify as seb: the composite signature " text)]
                    ((juxt :verdict :step :reason :detail) (first (:sidecars r)))))))
         (testing "with its event"
-          (let [b {:events [{:ticket ticket :id (:event/id other) :bytes (f/bytes-of other)}]
+          (let [b {:events [{:ticket ticket :id (:event/id other) :bytes (bytes-of other)}]
                    :sidecars [(sidecar other (signed other))]}
                 r (judge false b)]
             (is (= r (judge true b)))
@@ -320,7 +313,7 @@
     (f/put! s (f/binding-event s registry "ci" "ra-bound") "ra-bound")
     (is (= "stored" (write)))
     (f/age! root)
-    (let [later (:event/ticket (h/seed-ticket! s {:at (.minusSeconds (f/now) 50) :process :identity-registry}))]
+    (let [later (:event/ticket (h/seed-ticket! s {:at (.minusSeconds (now) 50) :process :identity-registry}))]
       (f/put! s (f/binding-event s later "worker" "ra-bound") "ra-bound")
       (is (= unsigned (write))))))
 
