@@ -519,8 +519,8 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   whose `pr.url` is a github.com pull request of an account in `:owners`
   (default: `:orgs` and the owners of `:repos`) and whose process declares
   a `:probe`. One GraphQL query per repository reads head, state,
-  mergeability, merge commit, merge-queue entry and check-run counts; a
-  ticket has its own probe re-run, signed by the bridge actor, when its pull
+  base branch, mergeability, merge commit, merge-queue entry and check-run
+  counts; a ticket has its own probe re-run, signed by the bridge actor, when its pull
   request changed, when GitHub's settled `mergeable` answer flipped (a
   conflict with a moved base needs no push; `UNKNOWN` alone probes nothing) or when the
   ticket gained an event (a review verdict, say) since its last probe, so its stages move with nobody polling GitHub and nobody pushing.

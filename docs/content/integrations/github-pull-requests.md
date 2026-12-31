@@ -123,9 +123,9 @@ a fact with `(reclaimed)`.
 ## How a change is noticed
 
 One GraphQL query per repository reads up to `:batch` pull requests:
-head commit, state, mergeability, merge commit, merge-queue entry, check rollup and the
-number of check runs in each state. A pull request with 316 check runs
-answers about 930 bytes, and a query costs one point of the 5000-point
+head commit, state, base branch, mergeability, merge commit, merge-queue
+entry, check rollup and the number of check runs in each state. A pull
+request with 316 check runs answers about 930 bytes, and a query costs one point of the 5000-point
 hourly GraphQL budget. Answers over 1 MiB are refused.
 
 The bridge keeps, per ticket, a fingerprint of the pull request, a
@@ -151,6 +151,10 @@ noticed within two sweeps, and later when `:max-probes` defers the ticket.
 When a probe newly records a fact as `unknown` although GitHub had
 settled, the ticket is probed once more. Falling behind the base branch
 without a conflict runs no probe.
+
+A pull request that moves to another base branch is probed on the next
+sweep, because that branch may require other checks. A change of the
+rules of the same base branch is noticed only together with another change.
 
 When more than `:max-probes` tickets are due, those never probed go
 first, then those whose last attempt is oldest, so a ticket whose probe

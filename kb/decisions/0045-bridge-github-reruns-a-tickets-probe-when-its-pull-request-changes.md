@@ -80,8 +80,8 @@ whoever waits. Agents and
      conditional request per pull request against the head's check
      suites, so 2N requests a sweep where GraphQL needs one per
      repository.
-   - *GraphQL* reads head, state, mergeability (`mergeable`), merge
-     commit, merge-queue entry, the
+   - *GraphQL* reads head, state, the name of the base branch,
+     mergeability (`mergeable`), merge commit, merge-queue entry, the
      rollup state and the number of check runs per state
      (`checkRunCountsByState`). Counts keep the answer small whatever the
      matrix: 316 check runs answered about 930 bytes, and a query of 50
@@ -92,6 +92,12 @@ whoever waits. Agents and
      `mergeStateStatus` was declined: across 67 open pull requests on
      2026-12-24 it showed no conflict that `mergeable` did not, it moves
      with checks and reviews, and it made the query slower.
+     The base branch counts because its rules name the required checks: a
+     pull request that moves to another base keeps its head and its check
+     runs, and the probe can still judge it differently. The head's check
+     suites were declined: a fine-grained token gets `FORBIDDEN` for them
+     on a private repository (read on 2026-12-26), and no case is known
+     that only they would show.
    - *GitHub event subscriptions* (`gh event listen`, gh 2.106.0) push
      pull request state, head and check-suite events over an outbound
      stream. They were declined for now: the feature is a preview,
@@ -225,3 +231,6 @@ whoever waits. Agents and
   change, which is when it changes.
 - Falling behind the default branch alone runs no probe: no guard reads
   `pr.behind`, so it is refreshed together with another change.
+- A change of the base branch's rules, and two check runs that swap their
+  conclusions between two sweeps, leave the snapshot equal. Both are
+  noticed only together with another change.
