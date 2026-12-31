@@ -69,6 +69,9 @@ RULES: tuple[tuple[str, frozenset[str]], ...] = (
     ("dev/ci_changes_test.py", EVERY_JOB),
     # Files one job alone reads.
     ("spec/*", frozenset({"tla"})),
+    # The test suite compares the Lean version of these two.
+    ("formal/lean/.breto.edn", frozenset({"clojure", "lean"})),
+    ("formal/lean/lean-toolchain", frozenset({"clojure", "lean"})),
     ("formal/*", frozenset({"lean"})),
     ("Containerfile", frozenset({"image"})),
     (".dockerignore", frozenset({"image"})),

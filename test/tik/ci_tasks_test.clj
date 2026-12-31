@@ -6,10 +6,15 @@
   this test keeps the two from drifting apart."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
+            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]))
 
-(def ^:private commands (:commands (edn/read-string (slurp ".breto.edn"))))
+(def ^:private project (edn/read-string (slurp ".breto.edn")))
+
+(def ^:private commands (:commands project))
+
+(def ^:private lean-project (edn/read-string (slurp "formal/lean/.breto.edn")))
 
 (def ^:private workflow (str/split-lines (slurp ".github/workflows/verify.yml")))
 
@@ -19,12 +24,32 @@
   [command]
   (conj (vec (mapcat reached (:depends (get commands command)))) command))
 
-(defn- run-lines
-  "The lines of a command's :run, without the `set -e` a command of several
-  lines starts with."
-  [command]
+(defn- command-lines
+  "The lines of the :run of `command` in `commands`, without the `set -e` a
+  command of several lines starts with."
+  [commands command]
   (let [run (:run (get commands command))]
     (remove #{"set -e"} (if (string? run) (str/split-lines run) [(str/join " " run)]))))
+
+(defn- from-the-root
+  "A line of a formal/lean command as the repository root runs it. Only a call
+  of check.sh has a known spelling there; any other line becomes
+  [:unreadable line], which equals no step."
+  [line]
+  (if-let [[_ args] (re-matches #"bash check\.sh((?: [a-z]+)?)" line)]
+    (str "bash formal/lean/check.sh" args)
+    [:unreadable line]))
+
+(defn- run-lines
+  "The lines a root command runs, with a call of a formal/lean command
+  replaced by the lines of that command."
+  [command]
+  (mapcat (fn [line]
+            (if-let [[_ nested] (re-matches #"breto run --dir formal/lean (\S+)" line)]
+              (or (seq (map from-the-root (command-lines (:commands lean-project) nested)))
+                  [[:unreadable line]])
+              [line]))
+          (command-lines commands command)))
 
 (defn- jobs
   "The jobs of the workflow, parsed by lines since the test classpath holds
@@ -123,6 +148,27 @@
                          "process-tests" "ci-process-tests" "native-smoke" "ci-native-smoke"}]
     (is (= (run-steps job) (run-lines command)) (str job " and " command)))
   (is (= ["breto run ci-lint"] (run-steps "lint"))))
+
+(defn- tracked-files
+  "Every file git tracks outside the ticket logs and prose."
+  []
+  (let [{:keys [exit out err]} (sh/sh "git" "ls-files" "-z")]
+    (when-not (zero? exit)
+      (throw (ex-info "git ls-files failed" {:exit exit :err err})))
+    (->> (str/split out #"\x00")
+         (remove #(or (str/starts-with? % "tickets/") (str/ends-with? % ".md")))
+         (filter #(.isFile (io/file %))))))
+
+(deftest one-lean-version-in-the-toolchain-file-and-the-lean-project
+  (let [named (for [file (tracked-files)
+                    [_ version] (re-seq #"lean4[@:]v?(\d[\w.+-]*)" (slurp file))]
+                [file version])]
+    (is (= ["formal/lean/.breto.edn" "formal/lean/lean-toolchain"] (sort (map first named)))
+        "no other file names a version of Lean")
+    (is (= 1 (count (set (map second named))))
+        (str "the versions are the same: " (pr-str named))))
+  (is (not-any? #(str/starts-with? % "lean4") (:packages project))
+      "the root project does not install Lean"))
 
 (deftest clj-kondo-lints-the-paths-ci-lints
   (let [ci (some #(second (re-matches #"\s+kondo-paths: (.+)" %)) (get (jobs) "clojure"))

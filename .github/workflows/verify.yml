@@ -101,7 +101,7 @@ jobs:
       - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
         with:
           registries: github:metio/toolchains
-          packages: lean4@4.36.0 @graalvm @clojure
+          project: formal/lean
       - uses: metio/ci/clojure-deps@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
         with:
           prepare: |

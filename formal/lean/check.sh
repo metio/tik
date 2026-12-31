@@ -26,8 +26,7 @@ fail() { printf 'lean: FAIL %s\n' "$*" >&2; exit 1; }
 
 # The Clojure CLI runs through babashka's deps.clj from the repository root.
 # A breto `clojure` command runs in the directory of the breto project that
-# defines it, which in CI is a scratch project of the job's packages, so it
-# would read no deps.edn of ours.
+# defines it, which is formal/lean and holds no deps.edn.
 run_oracle() {
   (cd "${repo}" && bb clojure -M:dev -m tik.lean-oracle --lean "${dir}/.lake/build/bin/tik-lean" \
     --generated "${generated}" "$@")
@@ -37,7 +36,7 @@ toolchain() {
   local want have
   want=$(sed -n 's/^leanprover\/lean4:v//p' "${dir}/lean-toolchain")
   command -v lean > /dev/null \
-    || fail "lean is not on PATH: add lean4@${want} to the :packages of .breto.local.edn"
+    || fail "lean is not on PATH: run 'breto run ci-lean', or 'bb lean [mode]' for one mode"
   have=$(lean --version | sed -n 's/^Lean (version \([^,]*\),.*/\1/p')
   [ -n "${want}" ] || fail "lean-toolchain names no version"
   [ "${want}" = "${have}" ] || fail "lean ${have} on PATH, lean-toolchain pins ${want}"
