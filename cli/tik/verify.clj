@@ -65,10 +65,10 @@
   that cannot be read or holds no create event yet."
   [s id]
   (try (let [candidates (fstore/create-candidates s id)]
-         (cond
-           (some identity-registry-create? candidates) [:registry [id (store/events s id)]]
-           (some #(= :ticket/create (:event/type %)) candidates) [:plain]
-           :else nil))
+         (condp some candidates
+           identity-registry-create? [:registry [id (store/events s id)]]
+           #(= :ticket/create (:event/type %)) [:plain]
+           nil))
        (catch Exception _ nil)))
 
 (defn registry-ticket

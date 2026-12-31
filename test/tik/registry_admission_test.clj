@@ -148,8 +148,8 @@
   (testing "a write of this process"
     (let [{:keys [root s ticket]} (server)
           e (f/fact s ticket "seb" [:plan] "local")]
-      (is (= 0 (second (scans (fn [] (h/with-cli-root root
-                                       #(core/append!* s e {:key (str (:file (h/composite-key! "ra-seb")))})))))))
+      (is (zero? (second (scans (fn [] (h/with-cli-root root
+                                         #(core/append!* s e {:key (str (:file (h/composite-key! "ra-seb")))})))))))
       (is (store/has-event? s ticket (:event/id e))))))
 
 (deftest a-witness-mark-reads-no-registry
