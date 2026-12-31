@@ -370,6 +370,14 @@
     :gen (gen/tuple (gen/one-of [gen/any-equatable
                                  (gen/fmap #(assoc % :problems []) (gen/map gen/keyword gen/any-equatable))])
                     (gen/one-of [gen/any-equatable gen-garbage]))}
+   {:sym 'tik.delegation/digest :f delegation/digest
+    :gen (one (gen/one-of [gen/any-equatable gen/bytes]))}
+   {:sym 'tik.delegation/names? :f delegation/names?
+    :gen (gen/tuple (gen/one-of [gen/any-equatable
+                                 (gen/fmap #(assoc % :form :manifest :problems [] :actor "seb")
+                                           (gen/map gen/keyword gen/any-equatable))])
+                    (gen/one-of [gen/any-equatable gen-garbage])
+                    gen/any-equatable)}
    {:sym 'tik.identity/principal? :f identity/principal? :gen (one gen/any-equatable)}
    {:sym 'briko.sshsig/parse-signer-line :f sshsig/parse-signer-line
     :gen (one (gen/one-of [gen/any-equatable gen/string (gen/fmap #(str "seb " % " ssh-ed25519 AAAAC3x") gen/string)]))}

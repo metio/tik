@@ -277,11 +277,13 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   judge. Hand-written `actors` options behave as in ssh-keygen
   (`namespaces=` patterns with `!` negation, `cert-authority`); a line with
   `valid-before`/`valid-after` is always judged by ssh-keygen.
-  A verdict signed by a throwaway key counts for the reviewer only through
-  a `:delegation` attestation on the identity registry (ADR 0037), signed
-  by a key `actors` grants them. That attestation must be valid for at most
-  five minutes, scope the exact `[ticket head]` pairs and the allowed fact
-  paths, and, with `{:delegation {:require-touch true}}` in `oidc.edn`,
+  A fact without a signature counts for its actor when a `:delegation`
+  attestation of that actor on the identity registry names the SHA-512 of
+  its stored bytes (`{:claim :delegation :delegation/events #{"sha512-…"}}`,
+  ADR 0068), signed by a key `actors` grants them; `tik review --batch`
+  writes these. An older delegation names a throwaway key instead, for at
+  most five minutes, with the `[ticket head]` pairs and fact paths it may
+  sign (ADR 0037). Either must, with `{:delegation {:require-touch true}}` in `oidc.edn`,
   also carry a touched security key's SSHSIG beside the composite
   signature (`tik review --batch --touch-key K` or `TIK_TOUCH_KEY`, an
   `sk-` key `actors` registers for the reviewer; the touch never counts
@@ -328,7 +330,7 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   a composite signature that verifies, so `actors` can drop its
   `ssh-ed25519` lines.
 - `tik bundle <id> --out ev.tgz` — one ticket as a portable evidence bundle
-  (`tik-evidence-bundle` version 2): events, signatures, witness marks, key
+  (`tik-evidence-bundle` version 3): events, signatures, witness marks, key
   bindings and their issuer keys, the pinned definition, `roles.edn`, the
   store's migration anchor under `anchors/`, and a `verify.sh` that checks
   the lot with coreutils and OpenSSL 3.5 or later (`ssh-keygen` for SSHSIG
@@ -389,10 +391,12 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   first branch those complete is the one signed. Recorded values are
   re-asserted exactly as they stand, and a ticket is offered only when a
   dry run lands the stage without losing one. `--list` signs nothing.
-  `--batch [--registry ID]` signs one five-minute delegation scoping the
-  listed heads and fact paths (ADR 0037), then the facts with a throwaway
-  key it deletes, so a security key is touched once. It signs nothing when
-  a listed ticket changed after the list was drawn. A process name selects
+  `--batch [--registry ID]` signs one delegation naming the SHA-512 digest
+  of every fact event (ADR 0068), at most 4096, and stores the facts
+  without signatures of their own, so a security key is touched once. It
+  signs nothing when a listed ticket changed after the list was drawn, or
+  when `signatures.edn` requires a signature on every event. Direct mode
+  does not serve it. A process name selects
   its definition and every waiting ticket of it; a pin selects exactly one
   item while it is unchanged: `<process>@<hash>` a definition alone,
   `<ticket-id>@<heads>+plan-<digest>` one ticket while the same facts

@@ -24,7 +24,9 @@
                   one root (ADR 0004), and neither the event nor a
                   parent is in the store's quarantine;
     3. signatures a composite signature (ADR 0055) verifies as the
-                  event's actor when the batch is a write, and so does
+                  event's actor when the batch is a write, or a trusted
+                  delegation the store already holds names the event's
+                  SHA-512 digest (ADR 0068), and so does
                   every signature the store's policy (signatures.edn,
                   ADR 0036) requires;
     4. actor      the event's actor is the actor the connection proved;
@@ -56,6 +58,7 @@
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.credit :as credit]
+            [tik.delegation-trust :as delegation-trust]
             [tik.event :as event]
             [tik.event-signature :as event-signature]
             [tik.explain :as explain]
@@ -433,7 +436,8 @@
     :write?        true when the batch is a write into the store (a
                    submit, a push to the sync API, an import), which
                    step 3 admits only with a composite signature by the
-                   event's actor (ADR 0055 point 3); a replica pulling
+                   event's actor (ADR 0055 point 3) or named by a trusted
+                   delegation the store already holds (ADR 0068); a replica pulling
                    what its server already holds writes nothing new
     :store-only    true for a write that no connection submits, such as a
                    local write or a replica's pull: steps 1 to 3 alone,
@@ -572,10 +576,17 @@
             (cond
               (sigpolicy/malformed sig-policy)
               (refusal 3 :signature/policy-malformed (sigpolicy/malformed sig-policy))
-              (and write? (not (contains? algorithms :composite)))
+              ;; a delegation is judged from the store's bytes and sidecars,
+              ;; so one that only this batch carries names nothing yet: no
+              ;; event's verdict rests on an entry the gate may still refuse
+              (and write? (not (contains? algorithms :composite))
+                   (not (delegation-trust/credit-bytes (:manifests (force (:trust ctx))) e ev-bytes)))
               (refusal 3 :signature/missing
                        (str "every event needs a composite signature by " (:event/actor e)
-                            " that verifies (ADR 0055)"))
+                            " that verifies (ADR 0055)"
+                            (when (= :fact/assert (:event/type e))
+                              (str ", and no stored delegation names its digest;"
+                                   " send the delegation first"))))
               (seq policy-missing)
               (refusal 3 :signature/missing
                        (str "signatures.edn requires a " (str/join " and " (map name (sort policy-missing)))

@@ -53,7 +53,8 @@
             [tik.store.file :as fstore]
             [tik.store-registry :as registry]
             [tik.store.protocol :as store]
-            [tik.sync-wire :as wire])
+            [tik.sync-wire :as wire]
+            [tik.verify :as verify])
   (:import (java.io File)
            (java.time Duration Instant)))
 
@@ -644,9 +645,20 @@
          (recur (conj taken u) (+ size (count u)) more)
          (cons (into [] cat taken) (submits n left)))))))
 
+(defn- registry-first
+  "The outbox `pending` of a replica as [registry others]: the entries of
+  its identity-registry tickets, and those of every other ticket. The
+  server admits an event a delegation names by digest only once it holds
+  the delegation (tik.admit step 3), so the registry goes first."
+  [inner pending]
+  (let [registry? (fn [[t _]] (some verify/identity-registry-create? (store/events inner t)))
+        {registry true others false} (group-by (comp boolean registry?) pending)]
+    [registry others]))
+
 (defn push!
-  "Submit what the outbox of the current replica names. Answers the
-  counts of each verdict."
+  "Submit what the outbox of the current replica names, the identity
+  registry before any other ticket (`registry-first`). Answers the counts
+  of each verdict."
   [opts transport]
   (let [root (core/root)
         pending (replica/pending root)]
@@ -654,18 +666,20 @@
       {:stored 0 :present 0 :refused 0 :blobs 0}
       (let [c (client (read-remote root) opts transport)
             inner (fstore/file-store root)
-            units (vec (submit-units root inner pending))
+            phases (mapv #(vec (submit-units root inner %)) (registry-first inner pending))
             counts (atom {:stored 0 :present 0 :refused 0 :blobs 0})]
         ;; an entry without its bytes is a write in progress, which a later
         ;; push submits, until its write window passed: then its writer died
         ;; before the write landed or the bytes were removed by hand
-        (doseq [u units
+        (doseq [units phases
+                u units
                 e u :when (vector? e)
                 :let [[_ t n] e]
                 :when (replica/abandoned? root t n)]
           (replica/unmark! root t n))
         (forget-heads! root (map str (keys pending)))
-        (doseq [chunk (submits submit-chunk (keep #(not-empty (into [] (remove vector?) %)) units))]
+        (doseq [units phases
+                chunk (submits submit-chunk (keep #(not-empty (into [] (remove vector?) %)) units))]
           (let [msg {"events" (filterv #(get % "id") chunk)
                      "sidecars" (filterv #(get % "name") chunk)}
                 answer (ok! c "v1/submit" (call c :post "v1/submit" msg))]

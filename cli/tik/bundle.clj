@@ -59,14 +59,16 @@
   written against the previous version would compute a different answer
   or fail — see docs/content/evidence/bundle-format.md. Version 2 carries
   composite signatures and the migration anchor of ADR 0055, which a
-  version-1 reader would pass over and so credit nothing to."
-  2)
+  version-1 reader would pass over and so credit nothing to. Version 3
+  carries delegations that name events by digest (ADR 0068), and a
+  version-2 reader would credit nothing to those events."
+  3)
 
 (def readable-versions
   "The format versions this reader knows. A bundle that declares another
   is declined rather than read by the rules of a version it does not
   follow."
-  #{1 2})
+  #{1 2 3})
 
 (def manifest-name "bundle.edn")
 
@@ -533,6 +535,42 @@
                                            ") under the key it names")
                        (event-signature/verdict-text verdict))))))))
 
+(defn- event-ref
+  "The first 19 characters of event id `id`, for a message."
+  [id]
+  (let [id (str id)] (subs id 0 (min 19 (count id)))))
+
+(defn manifest-verdicts
+  "Every event of `events` outside `credited` (ids) that a manifest
+  delegation of its own actor under identity/ names by digest (ADR 0068):
+  [{:event :delegation :why}]. :why is nil when a trusted delegation names
+  it, and otherwise says why the one that does is not trusted. A manifest
+  that is not well formed names nothing."
+  [{:keys [events-dir] :as layout*} events credited]
+  (let [manifests (delay (filterv #(= :manifest (:form %)) (judged-delegations layout*)))]
+    (vec (for [e (red/ordered events)
+               :when (and (= :fact/assert (:event/type e))
+                          (not (contains? credited (:event/id e)))
+                          (seq @manifests))
+               :let [digest (delegation/digest (event-bytes events-dir (:event/id e)))
+                     naming (filter #(delegation/names? % e digest) @manifests)
+                     d (or (first (filter :trusted? naming)) (first naming))]
+               :when d]
+           {:event e :delegation d :why (when-not (:trusted? d) (:why d))}))))
+
+(defn manifest-checks
+  "L1 for the events a manifest delegation names (ADR 0068): a trusted
+  delegation vouches for the event's bytes as its actor. A delegation that
+  travels, names an event nothing else credits and is not trusted is a
+  failure, as a signature that does not verify is."
+  [verdicts]
+  (vec (for [{:keys [event delegation why]} verdicts
+             :let [text (str (:event/id event) " is named by the delegation "
+                             (event-ref (:event delegation)) "…")]]
+         (if why
+           (bad (str text ", which is not trusted: " why))
+           (ok (str text " as " (:event/actor event) " (by digest)"))))))
+
 (defn parse-expected-anchor
   "The anchor digest a reader pins, as 64 lowercase hex characters, from
   that or `sha256-` followed by it. A prefix is refused for the reason
@@ -628,8 +666,10 @@
 (defn coverage-checks
   "What ADR 0055 point 6 credits, as notes: how many events a composite
   signature by their own actor covers, how many the crediting anchors
-  list as verified, and how many neither does, which contribute nothing."
-  [events verdicts anchors]
+  list as verified, how many a trusted delegation of their own actor names
+  by digest (`named`, from `manifest-verdicts`), and how many nothing
+  covers, which contribute nothing."
+  [events verdicts anchors named]
   (let [covered (into #{} (comp (filter #(#{:verified :delegated} (:verdict %)))
                                 (map (comp :event/id :event)))
                       verdicts)
@@ -639,14 +679,17 @@
                                                        anchors)))
                                  (map :event/id))
                        events)
-        neither (- (count events) (count covered) (count anchored))]
+        delegated (count (remove :why named))
+        neither (- (count events) (count covered) (count anchored) delegated)]
     (cond-> []
       (seq covered) (conj (note (str (count covered) " event(s) carry a composite signature"
                                      " by their own actor")))
       (seq anchored) (conj (note (str (count anchored) " event(s) are covered by the"
                                       " migration anchor")))
-      (pos? neither) (conj (note (str neither " event(s) carry no composite signature and no"
-                                      " anchor lists them verified — ADR 0055 credits them nothing"))))))
+      (pos? delegated) (conj (note (str delegated " event(s) are named by a delegation of"
+                                        " their own actor")))
+      (pos? neither) (conj (note (str neither " event(s) carry no composite signature, and no"
+                                      " anchor or delegation covers them — ADR 0055 credits them nothing"))))))
 
 (defn pq-witness-checks
   "L3, post-quantum half (ADR 0036 point 7): every `.pqwitness.` sidecar
@@ -945,18 +988,21 @@
          anchors (mapv #(credit/anchor-view (:digest %) (:body %)) crediting)
          composite (into #{} (comp (filter #(#{:verified :delegated} (:verdict %)))
                                    (map (comp :event/id :event)))
-                         verdicts)]
+                         verdicts)
+         anchored (into #{} (comp (filter #(credit/classical-anchor anchors %)) (map :event/id)) events)
+         named (manifest-verdicts layout* events (into composite anchored))]
      (vec (concat (integrity-checks layout*)
                   (dag-checks events)
                   (composite-checks verdicts)
                   (anchor-checks report anchor)
+                  (manifest-checks named)
                   (authorship-checks layout* events {:anchors anchors :composite composite})
                   (pq-checks layout* events)
                   (policy-checks layout* events anchors)
                   (binding-checks layout*)
                   (witness-checks layout* events anchors)
                   (pq-witness-checks layout* events)
-                  (coverage-checks events verdicts crediting))))))
+                  (coverage-checks events verdicts crediting named))))))
 
 ;; --------------------------------------------------- what a consumer expects
 

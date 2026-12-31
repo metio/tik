@@ -1,7 +1,7 @@
 ;; SPDX-FileCopyrightText: The tik Authors
 ;; SPDX-License-Identifier: 0BSD
 (ns ^{:ci-full "takes 10 s or more in a build slot of the Mac mini"} tik.composite-bundle-test
-  "The evidence bundle of format version 2 (ADR 0055 point 11): composite
+  "The evidence bundle's composite half (ADR 0055 point 11): composite
   `.csig.` signatures and the migration anchor travel, and `tik rederive`
   and the bundle's own verify.sh check them, the script with OpenSSL
   alone. verify.sh needs OpenSSL 3.5 or later for ML-DSA-87. Without it a
@@ -177,8 +177,8 @@
 (deftest a_bundle_carries_composite_signatures_and_the_anchor
   (let [store (store!)
         dir (unpacked store)]
-    (testing "the manifest declares version 2"
-      (is (= 2 (:version (bundle/manifest dir)))))
+    (testing "the manifest declares version 3"
+      (is (= 3 (:version (bundle/manifest dir)))))
     (testing "the anchor and its witness signature travel"
       (let [names (set (.list (io/file dir anchor/directory)))]
         (is (contains? names (anchor/file-name anchored-at)))
@@ -284,8 +284,8 @@
 
 (deftest a_reader_declines_a_version_it_does_not_know
   (let [dir (unpacked (store!))]
-    (spit (io/file dir bundle/manifest-name) "{:bundle/format \"tik-evidence-bundle\" :bundle/version 3}\n")
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"declares \"tik-evidence-bundle\" version 3"
+    (spit (io/file dir bundle/manifest-name) "{:bundle/format \"tik-evidence-bundle\" :bundle/version 4}\n")
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"declares \"tik-evidence-bundle\" version 4"
                           (rederive dir)))))
 
 (deftest verify_sh_checks_composite_signatures_with_openssl

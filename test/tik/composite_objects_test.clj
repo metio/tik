@@ -12,6 +12,7 @@
             [tik.cli :as cli]
             [tik.cli-core :as core]
             [tik.composite-key :as ck]
+            [tik.credit :as credit]
             [tik.dag :as dag]
             [tik.delegation :as delegation]
             [tik.delegation-trust :as delegation-trust]
@@ -267,6 +268,36 @@
          (try (f) nil
               (catch clojure.lang.ExceptionInfo e
                 (if (:code (ex-data e)) (str err) (throw e))))))))
+
+(deftest the-touch-of-a-batch-covers-the-digests-it-approves
+  (let [root (store!)
+        _ (io/copy (io/file repo "processes" "identity-registry.edn")
+                   (io/file root "processes" "identity-registry.edn"))
+        _ (is (zero? (:exit (run root "new" "identity-registry" "--title" "registry" "--no-repo" "--actor" "alice"))))
+        s (fstore/file-store (str root))
+        [registry] (store/ticket-ids s)
+        signer (sk/signer)]
+    (spit (io/file root "oidc.edn") "{:delegation {:require-touch true}}")
+    (spit (io/file root "actors") (str (sign/allowed-signers-line "alice" (sk/public-line signer)) "\n")
+          :append true)
+    (let [touched (atom nil)
+          d (h/with-cli-root root
+              #(with-redefs [sign/sign-bytes (fn [_ ^bytes b ns]
+                                               (reset! touched b)
+                                               (.getBytes ^String (sk/sign signer ns b) "UTF-8"))]
+                 (review/approve-batch! s [{:id registry :heads (dag/heads (store/events s registry))
+                                            :steps [[[:note] "seen"]]}]
+                                        {:actor "alice" :key (h/test-key) :touch-key "sk"})))
+          named (first (filter #(= :fact/assert (:event/type %)) (store/events s registry)))]
+      (is (= (seq (store/event-bytes s registry (:event/id d))) (seq @touched))
+          "the touch is over the delegation's bytes, which hold the digests")
+      (is (= #{(delegation/digest (store/event-bytes s registry (:event/id named)))}
+             (get-in d [:event/body :delegation/events])))
+      (credit/forget!)
+      (is (= :manifest (get-in (h/with-cli-root root
+                                 #(core/credit-ticket s registry (store/events s registry)))
+                               [:via (:event/id named)]))
+          "the store that requires a touch trusts it"))))
 
 (deftest a-batch-in-a-store-that-requires-a-touch-needs-the-touch-key
   (let [root (store!)]

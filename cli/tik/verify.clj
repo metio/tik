@@ -105,22 +105,25 @@
   the identity-registry events, the signer view rung 1 and rung 2 grant,
   the composite keys `actors` registers, the composite keys a verified
   binding grants at each instant, every delegation on the registry with
-  its verdict, and as :known-keys a delay of the text of `actors` and of
+  its verdict, the trusted manifest delegations by the digest of each event
+  they name (:manifests), and as :known-keys a delay of the text of `actors` and of
   every key a verified binding names, whatever its window. A caller that verifies many tickets builds it
   once and passes it to `ticket-ladder` as :trust; it is a function of
   `actors`, `oidc.edn`, `jwks/` and the registry tickets' events and
   sidecars, and of nothing else, so it stays valid for as long as those
   stay the same."
   [root s registry-events]
-  {:registry-events registry-events
-   :signers-at (identity-trust/signer-view root registry-events)
-   :composite (composite-registry root)
-   :composite-bound-at (identity-trust/composite-view root registry-events)
-   :delegations (delegation-trust/assess root s registry-events)
-   :known-keys (delay (let [f (io/file root "actors")]
-                        (str/join "\n" (cons (if (.isFile f) (slurp f) "")
-                                             (map :public-key (identity-trust/verified-bindings
-                                                               root registry-events))))))})
+  (let [delegations (delegation-trust/assess root s registry-events)]
+    {:registry-events registry-events
+     :signers-at (identity-trust/signer-view root registry-events)
+     :composite (composite-registry root)
+     :composite-bound-at (identity-trust/composite-view root registry-events)
+     :delegations delegations
+     :manifests (delegation-trust/manifest-index delegations)
+     :known-keys (delay (let [f (io/file root "actors")]
+                          (str/join "\n" (cons (if (.isFile f) (slurp f) "")
+                                               (map :public-key (identity-trust/verified-bindings
+                                                                 root registry-events))))))}))
 
 (defn signature-verdict
   "How one classical sidecar `sig` over event `e`, whose stored bytes are
@@ -386,7 +389,9 @@
   identity binding grants, each only for events claimed inside the window
   of the token that bound it. A composite `.csig.` sidecar (ADR 0055)
   verifies through the composite keys of `actors` or a delegation; an
-  SSHSIG `.sig.` sidecar as `classical-item` judges it. Returns the ids
+  SSHSIG `.sig.` sidecar as `classical-item` judges it. An event without
+  either passes when a trusted manifest delegation of its actor names its
+  digest (ADR 0068), and is otherwise counted as unsigned. Returns the ids
   of the events an SSHSIG signature by their own actor verified, or that
   a crediting anchor lists so, for the signature policy of ADR 0036."
   [{:keys [root store id registry-events] :as ctx} evs item! check]
@@ -409,7 +414,14 @@
                 :let [names (sidecar-names-for store id (:event/id e) "sig")
                       cnames (event-signature/sidecar-names all-names (:event/id e))]]
           (when (and (empty? names) (empty? cnames))
-            (swap! unsigned inc))
+            (if-let [d (delegation-trust/credit-bytes
+                        (:manifests trust*) e (store/event-bytes store id (:event/id e)))]
+              (check true :signature (:event/id e)
+                     (str (shash (:event/id e)) "… by " (:event/actor e) ", named by delegation "
+                          (shash (:event d)) "… by digest")
+                     {:actor (:event/actor e) :scheme :manifest
+                      :verdict :delegated :delegation (:event d)})
+              (swap! unsigned inc)))
           (let [composite? (when (seq cnames)
                              (composite-items ctx trust* e cnames check))]
             (doseq [name names

@@ -65,7 +65,8 @@
 (defn verify
   "{:ok? true} when ticket `id` of store `s` may yield a hint, else
   {:ok? false :why …}. The store must have an actors registry, every event
-  the cursor had not seen (`seen`) must carry a signature, and the whole
+  the cursor had not seen (`seen`) must carry a signature or be named by a
+  trusted delegation of its actor (ADR 0068), and the whole
   verify ladder over the ticket (L0 integrity, the DAG, every signature
   present, the signature policy) must pass. A hint therefore never rests on
   an event nobody vouched for."
@@ -76,10 +77,10 @@
       {:ok? false :why "the store has no actors registry, so nothing can be verified"}
 
       :else
-      (let [signed (core/signed-event-ids s id)
-            unsigned (remove #(or (contains? seen (str (:event/id %)))
-                                  (contains? signed (:event/id %)))
-                             events)]
+      (let [fresh (remove #(contains? seen (str (:event/id %))) events)
+            vouched (do (credit/refresh-delegations!)
+                        (core/vouched-event-ids s id fresh))
+            unsigned (remove #(contains? vouched (:event/id %)) fresh)]
         (if (seq unsigned)
           {:ok? false :why (str (count unsigned) " new event(s) carry no signature")}
           (let [fail (try (first (verify/failures (verify-ladder s id)))

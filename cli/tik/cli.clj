@@ -372,8 +372,9 @@
                                                 a pin, the :pin of a row in --list
                                                 --format json, names one item only while
                                                 the same facts would be signed
-         [--batch [--touch-key K]]              --batch delegates the facts to a throwaway
-                                                key; --touch-key (or TIK_TOUCH_KEY) names
+         [--batch [--touch-key K]]              --batch signs one delegation that names
+                                                every fact event by its SHA-512 digest;
+                                                --touch-key (or TIK_TOUCH_KEY) names
                                                 the security key that adds the touch a
                                                 store with :require-touch asks for
   tik agent actions|set|attest <id> --actor A   the GATED agent surface: only what the

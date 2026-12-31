@@ -2,13 +2,16 @@
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.delegation-fixture
   "A store with seb in `actors`, an identity registry and a ticket to
-  review, plus helpers that write a delegation and a delegated verdict
-  the way `tik review --batch` does (ADR 0037)."
+  review, plus helpers that write a delegation of either form and the
+  verdict it covers: a throwaway key's (ADR 0037), and one that names the
+  verdict's digest, as `tik review --batch` does (ADR 0068)."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.dag :as dag]
+            [tik.delegation :as delegation]
             [tik.event :as event]
+            [tik.event-signature :as event-signature]
             [tik.harness :as h]
             [tik.sign :as sign]
             [tik.sk-fixture :as sk]
@@ -72,17 +75,18 @@
         :head (first (dag/heads (store/events s ticket)))}))))
 
 (defn delegate!
-  "Append seb's delegation to the throwaway key on the registry, signed with `key`, scoped to the ticket's head unless `scope` and `facts` say otherwise. `public-key` replaces the throwaway's public key line."
+  "Append seb's delegation to the throwaway key on the registry, signed with `key`, scoped to the ticket's head unless `scope` and `facts` say otherwise. `public-key` replaces the throwaway's public key line, and the map `extra` joins the claim."
   [{:keys [s registry registry-head ticket head throwaway]} key
-   & {:keys [at not-after scope facts public-key]}]
+   & {:keys [at not-after scope facts public-key extra]}]
   (let [at (or at (now))
         e (event/add-attestation
            {:ticket registry :actor "seb" :at at :parents [registry-head]
-            :claim {:claim :delegation
-                    :delegation/public-key (or public-key (sign/pubkey throwaway))
-                    :delegation/not-after (or not-after (.plusSeconds ^Instant at 240))
-                    :delegation/scope (or scope #{[ticket head]})
-                    :delegation/facts (or facts #{[:review :verdict]})}})]
+            :claim (merge {:claim :delegation
+                           :delegation/public-key (or public-key (sign/pubkey throwaway))
+                           :delegation/not-after (or not-after (.plusSeconds ^Instant at 240))
+                           :delegation/scope (or scope #{[ticket head]})
+                           :delegation/facts (or facts #{[:review :verdict]})}
+                          extra)})]
     (append-signed! s e key)
     e))
 
@@ -93,6 +97,32 @@
                               :at (or at (now)) :parents [head]
                               :path (or path [:review :verdict]) :value :approved})]
     (append-signed! s e throwaway)
+    e))
+
+(defn fact
+  "seb's unstored assertion of `value` at `path` on the fixture's ticket,
+  after its first head or the event `after`."
+  [{:keys [ticket head]} path value & {:keys [actor after]}]
+  (event/assert-fact {:ticket ticket :actor (or actor "seb") :at (now)
+                      :parents [(or (:event/id after) head)] :path path :value value}))
+
+(defn composite-sign!
+  "Put a composite signature by the key file `key` beside the stored event `e`."
+  [{:keys [s]} e key]
+  (let [{:keys [name signature]} (event-signature/signed key (:event/id e) (bytes-of e))]
+    (store/put-sidecar! s (:event/ticket e) name signature)))
+
+(defn manifest!
+  "Append `actor`'s (seb's) manifest delegation naming the digests of
+  `events` to the registry, with a composite signature by the key file
+  `key`, unsigned when it is nil; returns the delegation."
+  [{:keys [s registry registry-head] :as fx} events key & {:keys [actor]}]
+  (let [e (event/add-attestation
+           {:ticket registry :actor (or actor "seb") :at (now) :parents [registry-head]
+            :claim {:claim :delegation
+                    :delegation/events (into #{} (map (comp delegation/digest bytes-of)) events)}})]
+    (store/append! s e)
+    (when key (composite-sign! fx e key))
     e))
 
 (defn delegate-with-security-key!

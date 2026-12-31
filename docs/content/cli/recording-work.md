@@ -137,20 +137,22 @@ tik review review.verdict=approved --batch
 tik review review.verdict=approved --batch --touch-key ~/.ssh/id_ed25519_sk
 ```
 
-Your key signs a single delegation on the identity registry. It names a
-throwaway key, the exact ticket heads in the list, and the fact paths
-the list sets, and it is valid for five minutes. The throwaway key is
-made in a private temporary directory, signs every fact, and is deleted
-afterwards. A ticket that changed after the list was drawn makes the
-batch sign nothing, because the delegation would cover an event you did
-not see. With several identity-registry tickets in the store, pass
+Your key signs a single delegation on the identity registry. It names
+every fact the list sets by the SHA-512 digest of its event, so the one
+signature covers the exact tickets, values and instants, and nothing
+else. The facts themselves carry no signature. A ticket that changed
+after the list was drawn makes the batch sign nothing, because you did
+not see its latest event. One delegation names at most 4096 facts; name
+processes or tickets to split a longer list. A store whose
+`signatures.edn` requires a signature on every event takes no batch. With several identity-registry tickets in the store, pass
 `--registry <id>`. Definitions are still signed one by one with your
 key. A store with `{:delegation {:require-touch true}}` in `oidc.edn`
 also asks for a touch of a security key on the delegation: pass the
 `sk-` key `actors` registers for you as `--touch-key` or
 `TIK_TOUCH_KEY`, and the batch makes its SSHSIG beside your composite
 signature before it stores anything. Without one, or with a key that is
-not a security key, the batch writes nothing. `tik verify` credits the facts to you as described under
+not a security key, the batch writes nothing. `tik verify` credits the
+facts to you as described under
 [Store administration](/cli/administration/).
 
 ## Derive facts from the world

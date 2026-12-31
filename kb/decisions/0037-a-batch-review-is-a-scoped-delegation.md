@@ -14,6 +14,11 @@ Accepted on 2026-11-23 by the maintainer, with the expiry cap set to
 five minutes and the touch requirement of point 4 switched on for the
 metio store. Not implemented yet.
 
+> **Amended by [ADR 0068](0068-a-batch-reviews-delegation-names-the-digests-of-the-events-it-approves.md).**
+> For new batches the delegation names the SHA-512 digests of the verdict
+> events in place of points 1 to 3, so there is no throwaway key and no
+> backdating window. The form described here stays readable and creditable.
+
 **A reviewer may approve a batch of tickets with one signature, by
 delegating to a throwaway key exactly the review events they were
 shown.** The per-ticket review events stay as they are, so no guard and

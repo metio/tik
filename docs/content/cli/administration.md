@@ -203,9 +203,28 @@ store, optionally marked by a witness key as
 `{:witness/root … :witness/at …}`, optionally anchored to a third-party
 timestamp.
 
-A review verdict can also be signed by a throwaway key the reviewer
-delegated to for one batch (ADR 0037). The delegation is an attestation
-on the identity registry:
+A review verdict can also rest on a delegation the reviewer signed for a
+whole batch (ADR 0068). The delegation is an attestation on the identity
+registry that names each fact event by the SHA-512 of its stored bytes:
+
+```clojure
+{:claim :delegation
+ :delegation/events #{"sha512-…" "sha512-…"}}
+```
+
+`verify` credits an event without a signature to its actor when a
+delegation of that actor names it, and says which one. Only fact
+assertions can be named. The delegation must be signed with a key
+`actors` grants the reviewer, name 1 to 4096 events and carry no other
+key.
+
+A server or an import takes such an event only when its store already
+holds the trusted delegation, so `tik sync` sends the identity registry
+first. To import a bundle whose verdicts rest on a delegation, bring the
+delegation into the store before it.
+
+An older form of the delegation names a throwaway key that signed the
+verdicts of one batch (ADR 0037):
 
 ```clojure
 {:claim :delegation
@@ -220,9 +239,10 @@ delegation is signed with a key `actors` grants the reviewer, and the
 verdict lies inside it. The verdict must name the reviewer as its actor,
 be claimed no more than five minutes after the delegation, and sit on a
 ticket and head pair the scope lists. It must also assert a fact path
-the delegation allows. A key granted through an identity binding or
-another delegation cannot delegate. With
-`{:delegation {:require-touch true}}` in `oidc.edn`, the delegation must
+the delegation allows.
+
+For either form, a key granted through an identity binding or another
+delegation cannot delegate. With `{:delegation {:require-touch true}}` in `oidc.edn`, the delegation must
 also carry a touched security key's SSHSIG over its bytes beside the
 composite signature; the touch adds user presence and never counts on
 its own. `tik review --batch` makes it with the `sk-` key in
@@ -305,9 +325,8 @@ ticket. Anchor again whenever events claimed before `:from` were written
 after the last anchor; `verify` names each event no anchor covers. Under
 the policy, a write without `TIK_KEY` or, from `:from` on, without
 `TIK_PQ_KEY` is refused before anything is stored. `tik review --batch`
-meets the policy when `TIK_PQ_KEY` is set: its verdicts carry the
-throwaway key's delegated Ed25519 signature and an ML-DSA-65 signature by
-the reviewer's own key.
+is refused as well, because the facts it records carry no signature of
+their own; review without `--batch` under such a policy.
 
 ### The migration anchor
 

@@ -22,7 +22,10 @@
     actor the event names. An anchor credits when it reads as a valid
     anchor under its own name and carries witness signatures that all
     verify; when the reader pins a digest (`:anchor` in the store's entry
-    of stores.edn), only the anchor of that digest credits.
+    of stores.edn), only the anchor of that digest credits, or
+  - it is a fact assertion and a trusted delegation of its own actor names
+    the SHA-512 of its stored bytes (ADR 0068), which is how a batch
+    review signs many events once.
 
   Each uncredited event carries the reason, as data, for explain and
   status to name: `:credit/unaddressed`, `:credit/unsigned`,
@@ -322,8 +325,10 @@
                  :judged (atom nil)
                  :pin pin
                  :assess (fn []
-                           (let [evs (registry-events)]
-                             {:delegations (delegation-trust/assess root s evs)
+                           (let [evs (registry-events)
+                                 delegations (delegation-trust/assess root s evs)]
+                             {:delegations delegations
+                              :manifests (delegation-trust/manifest-index delegations)
                               :bound-at (identity-trust/composite-view root evs)}))
                  :token (canonical/sha256-hex
                          (str (if actors-bytes (canonical/sha256-hex-bytes actors-bytes) "no-actors")
@@ -480,10 +485,29 @@
         b (when (string? id) (store/event-bytes s ticket-id id))]
     (when (and b (= id (canonical/address-of-bytes b))) b)))
 
+(defn manifests
+  "The trusted manifest delegations of the credit context `ctx`, by the
+  digest of each event they name (tik.delegation-trust/manifest-index)."
+  [ctx]
+  (:manifests @(:trust ctx)))
+
+(defn- manifest-credit
+  "The answer of the manifest delegations on event `e` with the stored
+  bytes `bytes`: {:credited? bool :via :manifest :registry? true}, or nil
+  for an event of a type no manifest covers, whose answer no delegation
+  can change."
+  [ctx e ^bytes bytes]
+  (when (= :fact/assert (:event/type e))
+    {:credited? (some? (delegation-trust/credit-bytes (manifests ctx) e bytes))
+     :via :manifest
+     :registry? true}))
+
 (defn judge
   "Split the events `evs` of ticket `ticket-id` by what `ctx` (`context`)
   credits: {:credited [event …] :uncredited [{:event id :actor :type
-  :reason …} …] :registry? bool}. Order of `evs` is kept. :registry? is
+  :reason …} …] :registry? bool :via {id how}}, where :via says of each
+  credited event what credits it: :actors, :binding, :delegation, :anchor
+  or :manifest. Order of `evs` is kept. :registry? is
   true when some event's answer rests on the identity registry's
   delegations, which no file of the store root stamps."
   [ctx s ticket-id evs]
@@ -497,29 +521,34 @@
              cnames (when bytes (filterv #(event-signature/sidecar-fingerprint id %)
                                          (get by-event id)))
              results (mapv #(assoc (composite-credit ctx s ticket-id e bytes %) :sidecar %) cnames)
-             registry? (boolean (some :registry? results))
-             credited-by-sig? (some :credited? results)
-             anchor (when (and bytes (not credited-by-sig?)) (anchor-credit ctx e))
+             by-sig (first (filter :credited? results))
+             anchor (when (and bytes (not by-sig)) (anchor-credit ctx e))
+             manifest (when (and bytes (not by-sig) (not (:credited? anchor)))
+                        (manifest-credit ctx e bytes))
+             registry? (boolean (or (:registry? manifest) (some :registry? results)))
+             acc (cond-> acc registry? (assoc :registry? true))
+             via (cond by-sig (:via by-sig)
+                       (:credited? anchor) :anchor
+                       (:credited? manifest) :manifest)
              uncredited (fn [reason extra]
                           (update acc :uncredited conj
                                   (merge {:event id :actor (:event/actor e)
                                           :type (:event/type e) :reason reason}
-                                         extra)))
-             acc (cond-> acc registry? (assoc :registry? true))]
+                                         extra)))]
          (cond
            (nil? bytes) (uncredited :credit/unaddressed nil)
-           (or credited-by-sig? (:credited? anchor)) (update acc :credited conj e)
+           via (-> acc (update :credited conj e) (assoc-in [:via id] via))
            (seq results) (uncredited :credit/signature
                                      {:signatures (mapv #(select-keys % [:sidecar :verdict]) results)})
            anchor (uncredited (:reason anchor) nil)
            :else (uncredited :credit/unsigned nil))))
-     {:credited [] :uncredited [] :registry? false}
+     {:credited [] :uncredited [] :registry? false :via {}}
      evs)))
 
 (def reason-text
   "What each reason an uncredited event carries says, after the event."
   {:credit/unaddressed "does not hash to its id"
-   :credit/unsigned "carries no composite signature and no migration anchor lists it"
+   :credit/unsigned "carries no composite signature, no trusted delegation of its actor names its digest, and no migration anchor lists it"
    :credit/signature "carries no composite signature that credits it"
    :credit/anchor-unsigned "is listed unsigned in the migration anchor"
    :credit/anchor-failed "is listed with a failed signature in the migration anchor"
