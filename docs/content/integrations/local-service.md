@@ -811,11 +811,16 @@ be installed. It reads the store directly and needs no tik server.
  :actor "alice"
  :given ["review.verdict=approved"]   ; the k=v you would pass to tik review
  :on-click :confirm                   ; or :sign
- :confirm ["foot" "--hold" "--" "tik" "review" "review.verdict=approved" "{items}"]
+ :confirm ["foot" "--hold" "--" "tik" "review" "--pick" "review.verdict=approved" "{items}"]
  :sign ["tik" "review" "review.verdict=approved" "--yes" "{items}"]
  :poll "PT30S"                        ; how often the store is checked for changes
  :refresh "PT15M"}                    ; a full re-read for guards that depend on time
 ```
+
+With `--pick` the click opens the announced items in `tik review`'s
+[picking mode](/cli/recording-work/#choosing-what-to-sign), which shows
+each one and signs those you mark. Its header says how many of them
+changed or no longer wait.
 
 A click acts on exactly the items its notification announced. Each item
 goes to the program as a pin, `<process>@<hash>` for a definition or

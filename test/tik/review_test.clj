@@ -26,6 +26,7 @@
             [tik.reduce :as red]
             [tik.review :as review]
             [tik.stage :as stage]
+            [tik.tty :as tty]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
             [tik.waiting :as waiting])
@@ -373,6 +374,70 @@
         (is (str/includes? (:out r) (str "approved change " (subs b 0 8) " → reviewed")))
         (is (not (str/includes? (:out r) (subs a 0 8))))
         (is (str/includes? (:out (run root "seb" "status" a)) "stage:   merged"))))))
+
+(defn- pick-run
+  "`run` with `answer` on standard input and no screen, so --pick asks by
+  number."
+  [root who answer & args]
+  (with-redefs [tty/usable? (constantly false) tty/size (constantly nil)]
+    (apply h/run-tik! {:root root :actor who :in answer :env {"NO_COLOR" "1"}} args)))
+
+(deftest pick_excludes_the_options_that_leave_nobody_to_choose
+  (let [[root _ _] (store-with-key!)]
+    (doseq [other [["--yes"] ["--list"] ["--edn"] ["--format" "json"]]
+            :let [r (apply pick-run root "seb" "" "review" "--pick" other)]]
+      (is (= 1 (:exit r)) (str other (:out r)))
+      (is (str/includes? (:err r) (str "does not go with " (first other))) (:err r)))))
+
+(deftest pick_signs_the_chosen_items_and_shows_each_first
+  (let [[root key _] (store-with-key!)
+        mint (fn [title]
+               (let [id (str/trim (first (str/split-lines (:out (run root "claude" "new" "change" "--title" title)))))]
+                 (h/tik! {:root root :actor "claude"} "set" id "merge.commit=46db877")
+                 id))
+        [a b] (sort [(mint "one") (mint "two")])
+        pick (fn [answer & args]
+               (apply pick-run root "seb" answer "review" "review.verdict=approved" "--pick" "--key" key args))
+        stage #(:out (run root "seb" "status" %))]
+    (testing "without a yes nothing is signed"
+      (let [r (pick "3\nq\n")]
+        (is (zero? (:exit r)) (:err r))
+        (is (str/includes? (:out r) "3 waiting"))
+        (is (str/includes? (:out r) "review.verdict = :approved"))
+        (is (str/includes? (:out r) "signed nothing"))))
+    (testing "the definition and one ticket"
+      (let [r (pick "1\nsign 1 3\ny\n")]
+        (is (zero? (:exit r)) (:err r))
+        (is (str/includes? (:out r) "no published definition has this id yet"))
+        (is (str/includes? (:out r) "published change"))
+        (is (str/includes? (:out r) (str "approved change " (subs b 0 8))))
+        (is (str/includes? (stage a) "stage:   merged"))
+        (is (str/includes? (stage b) "stage:   reviewed"))))
+    (testing "a pin of an item that is gone is counted"
+      (let [r (pick "q\n" (str a "@" (waiting/heads-pin (dag/heads (store/events (fstore/file-store root) a))))
+                    (str b "@sha256-stale"))]
+        (is (str/includes? (:out r) "1 of 2 announced items changed or no longer wait") (:err r))
+        (is (= "" (:err r)))))
+    (testing "a changed definition is compared with the published one"
+      (let [f (io/file root "processes" "change.edn")]
+        (spit f (str/replace (slurp f) "one change, merged and reviewed" "something else")))
+      (let [out (:out (pick "1\nq\n"))]
+        (is (str/includes? out "What changed"))
+        (is (str/includes? out "- \"one change, merged and reviewed\""))
+        (is (str/includes? out "+ \"something else\""))))))
+
+(deftest a_ticket_that_changes_before_its_view_cannot_be_signed
+  (let [[root key _] (store-with-key!)
+        id (str/trim (first (str/split-lines (:out (run root "claude" "new" "change" "--title" "one")))))
+        _ (h/tik! {:root root :actor "claude"} "set" id "merge.commit=46db877")
+        inspect review/inspect-rows
+        r (with-redefs [review/inspect-rows
+                        (fn [s who given rows]
+                          (inspect s who given (map #(cond-> % (:id %) (assoc :heads #{"sha256-other"})) rows)))]
+            (pick-run root "seb" "2\nsign 2\n" "review" "review.verdict=approved" "--pick" "--key" key))]
+    (is (str/includes? (:out r) "cannot be marked") (:err r))
+    (is (str/includes? (:out r) "signed nothing"))
+    (is (str/includes? (:out (run root "seb" "status" id)) "stage:   merged"))))
 
 (deftest review_without_the_verdict_offers_only_the_definition
   (let [[root _] (store-with-key!)

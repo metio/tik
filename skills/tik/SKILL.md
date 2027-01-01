@@ -393,6 +393,10 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   first branch those complete is the one signed. Recorded values are
   re-asserted exactly as they stand, and a ticket is offered only when a
   dry run lands the stage without losing one. `--list` signs nothing.
+  `--pick` is for a person at a terminal: it shows each item, signs the
+  marked ones after a yes, and falls back to item numbers on stdin; an
+  agent uses `--list` and pins. A stage's `:review {:facts [path …] :text
+  [path …]}` orders the facts it shows and hides none.
   `--batch [--registry ID]` signs one delegation naming the SHA-512 digest
   of every fact event (ADR 0068), at most 4096, and stores the facts
   without signatures of their own, so a security key is touched once. It
@@ -744,7 +748,8 @@ which admits exactly the actions its actor may take on a ticket right now.
   the `k=v` you pass, and fetches only what it is about to sign, which it
   plans again and signs only when every plan is the one listed, so
   exit 1 with `signed nothing: … is not what the list showed` means
-  the server's list was false or a ticket moved; `--yes` refuses a ticket
+  the server's list was false or a ticket moved, and `sent nothing: …
+  changed on the server` a ticket that moved right before the submit; `--yes` refuses a ticket
   pin without its `+plan-` part, and `review --batch` is refused). A
   command that cannot reach the server or authenticate exits 69 and
   names the server; a refusal exits 3 with its reason. Nothing is

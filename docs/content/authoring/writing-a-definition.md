@@ -133,6 +133,29 @@ maintainer to sign unchanged. What the exit requires is the process's own
 decision: dropping a change needs a signed reason, while "not affected" in
 a vulnerability process is an outcome with evidence of its own.
 
+### What a reviewer sees
+
+`tik review --pick` shows a waiting ticket with the facts the guards of
+its stages read, in the order of the stages. A stage can name the facts
+that matter for its signature, and their order, with `:review`:
+
+```clojure
+{:stage/id :approved
+ :after [:planned]
+ :waits-on :worker
+ :guards [[:signed-by :maintainer [:plan :text]]]
+ :review {:facts [[:intent] [:idea :review] [:plan :text]]
+          :text [[:intent] [:plan :text]]}}
+```
+
+`:facts` lists declared fact paths. `:text` lists those of them that are
+long texts, which are always laid out in full. The key belongs on the
+stage the signature reaches, `:approved` here, and not on the one the
+ticket waits in. It hides nothing: every other fact follows below, and
+what the signature sets always comes first. `tik lint` refuses a path
+the process does not declare. Like every key of a definition it is part
+of the hash, so a ticket shows the order of the definition it pins.
+
 ### Cleanup after an exit
 
 Work stopped halfway can leave something behind: a server provisioned but

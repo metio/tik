@@ -199,6 +199,30 @@
                      (:stage/id s)))]
       (if (= r' reached) reached (recur r')))))
 
+(defn- fact-path?
+  "Is `x` the path of a fact, a vector of keywords?"
+  [x]
+  (and (vector? x) (pos? (count x)) (every? keyword? x)))
+
+(defn- review-problems
+  "What is wrong with the :review of `stage`, the order in which `tik
+  review` shows the facts behind a signature that reaches the stage, as
+  phrases. `declared` holds the fact paths the process declares."
+  [stage declared]
+  (when (contains? stage :review)
+    (let [{:keys [facts text] :or {text []} :as review} (when (map? (:review stage)) (:review stage))]
+      (if-not (and review
+                   (every? #{:facts :text} (keys review))
+                   (vector? facts) (vector? text)
+                   (every? fact-path? facts) (every? fact-path? text))
+        [(str "is " (pr-str (:review stage)) ", but must be {:facts [path …] :text [path …]}"
+              " with :text optional")]
+        (concat
+         (for [path (distinct (concat facts text)) :when (not (declared path))]
+           (str "names fact " path ", which :process/facts does not declare"))
+         (for [path (distinct text) :when (not-any? #(= path %) facts)]
+           (str "names fact " path " under :text but not under :facts")))))))
+
 (def probe-cwds
   "The values of :probe-cwd, where a definition's :probe runs: :repo, in
   the ticket's repository, which is the default, and :scratch, in a
@@ -265,6 +289,9 @@
                      " no :waits-on; name the role, as in :waits-on "
                      (keyword (subs (name id) (count "waiting-on-")))
                      ", so tik next lists the ticket in that role's inbox.")})
+        (for [s stages, problem (review-problems s declared)]
+          {:level :error
+           :msg (str "stage " (:stage/id s) " :review " problem ".")})
         ;; closed guard vocabulary, per the DECLARED version
         (let [vocab (case (:process/guard-vocab process 1)
                       1 guard-operators-v1

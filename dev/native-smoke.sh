@@ -17,7 +17,8 @@
 # two bridge pipelines and an IMAP watch as child processes, which never
 # overlap a pipeline's runs and report the one that times out. A store
 # served over the sync API is worked through a replica and in direct mode,
-# where every verb runs against a loopback server, leaves no file under
+# where every verb runs against a loopback server and `review --pick` opens
+# and closes its screen on a pseudo-terminal of script(1), leaves no file under
 # $XDG_STATE_HOME/tik, and exits 69 once the server is stopped. A store in
 # one SQLite database is written, served and migrated to files. The remote systems are the
 # loopback fakes in dev/native-smoke/fakes.clj (run with babashka), so
@@ -1300,6 +1301,36 @@ if [ -z "${ds_id}" ]; then
 elif ! wait_on "${ds_pid}" 30 sh -c "curl -s -o /dev/null -w '%{http_code}' '${ds_url}/v1/heads' | grep -q 401"; then
   fail "direct: the server did not come up" "${work}/ds-serve.out"
 else
+  # The published definition of the store waits for its first signature, so
+  # the mode has an item to show. Its screen needs stty and the terminal.
+  if command -v script > /dev/null 2>&1; then
+    cat > "${work}/ds-pick.sh" <<EOF
+cd '${dcfg}'
+stty rows 40 columns 100
+env -u TIK_ROOT -u TIK_KEY -u TIK_ACTOR XDG_STATE_HOME='${dstate}' XDG_CONFIG_HOME='${dcfg}' \\
+  TERM=xterm TIK_STORE=direct '${bin}' review --pick
+echo "exit=\$?"
+stty -a
+EOF
+    # several keys, since a slow start would miss a single early one
+    (for _ in 1 2 3 4 5 6 7 8 9 10; do sleep 1; printf q; done) | {
+      if [ "$(uname)" = Darwin ]; then
+        script -q /dev/null sh "${work}/ds-pick.sh"
+      else
+        script -qec "sh '${work}/ds-pick.sh'" /dev/null
+      fi
+    } > "${work}/ds-pick.out" 2>&1 || true
+    if grep -q '1049h' "${work}/ds-pick.out" && grep -q 'exit=0' "${work}/ds-pick.out" \
+      && grep -Eq '(^|[ ;])echo([ ;]|$)' "${work}/ds-pick.out"; then
+      ok "direct: tik review --pick opens its screen and gives the terminal back"
+    else
+      fail "direct: tik review --pick did not open or restore the terminal" "${work}/ds-pick.out"
+    fi
+  elif [ -n "${CI:-}" ]; then
+    fail "direct: script(1) is not installed, so tik review --pick went unchecked" /dev/null
+  else
+    echo "SKIPPED direct: tik review --pick needs script(1)"
+  fi
   direct_verbs > "${work}/ds-verbs.txt"
   while read -r want line; do
     # shellcheck disable=SC2086 # each line is one verb with its words

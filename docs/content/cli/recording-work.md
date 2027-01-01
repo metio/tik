@@ -129,6 +129,49 @@ values you pass reach the server when the list is drawn.
 Publishing a definition needs a key, given with `--key` or
 `TIK_KEY`.
 
+### Choosing what to sign
+
+`tik review --pick` opens the list in the terminal, shows each item and
+signs the ones you mark:
+
+```sh
+tik review review.verdict=approved --pick
+```
+
+| Key | Effect |
+|---|---|
+| `j` `k`, arrows | move through the list, or scroll an open item |
+| Space | mark or unmark the item |
+| `a` | mark or unmark every item |
+| Enter | open the item on the whole screen, and close it |
+| `f` `b`, Page Down, Page Up | scroll the item by a page |
+| `s` | show what the marked items sign, and ask |
+| `y` `n` | sign, or go back to the list |
+| `q`, Ctrl-C | leave, nothing signed |
+
+An item shows what your signature sets, what else waits on you there,
+the facts the decision rests on with who recorded them, and every other
+fact. Long texts stand in full. A definition shows its whole content,
+after what changed since the last published one with the same id.
+A process can [choose the order](/authoring/writing-a-definition/#what-a-reviewer-sees).
+Control characters and invisible ones are written as escapes such as
+`\u001B`, so a recorded text cannot draw on your terminal.
+
+`y` counts once every value you are about to sign has been on the screen,
+either in the opened item or in the confirmation, and it signs exactly
+the marked items. Each is checked again first. When one changed after it
+was shown, nothing is signed and the command exits 1. Against a server
+in direct mode the client also asks for the heads of the tickets right
+before it submits.
+
+Without a terminal that can move its cursor, with `TERM=dumb`, or below
+12 rows and 40 columns, the same list is numbered: `3` shows item 3,
+`sign 1 3-5` signs those after a yes, `q` leaves. `--pick` does not go
+with `--yes`, `--list`, `--edn` or `--format`. Together with `--batch` it
+signs the marked tickets with one delegation.
+
+### One signature for many tickets
+
 A list of forty tickets is forty signatures. `--batch` signs the
 tickets with one:
 
