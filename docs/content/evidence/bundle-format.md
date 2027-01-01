@@ -231,9 +231,11 @@ it, or run this list yourself.
 8. **Key bindings.** For each binding in `identity/`: the issuer signed
    the id-token, using the key at `identity/keys/<kid>.pem`; the token's
    `sub` and `iss` equal the binding's; the token was live at the
-   binding's `:event/at`; the token names the key it binds, as a `nonce`
-   or an `aud` suffix equal to `tik-key-<sha256 of the key>` (ADR 0035);
-   and the key it binds appears in `actors`.
+   binding's `:event/at`; the token names the key it binds (ADR 0035)
+   with `tik-key-` followed by the hex SHA-256 of the key's type and
+   base64 blob joined by one space, without the key's comment, either as
+   its `nonce` or after the `#` at the end of an `aud` entry; and the key
+   it binds appears in `actors`.
 
 9. **Migration anchor.** Every `anchors/<instant>.edn` reads as the
    canonical form above, its name is its own `:anchor/at`, at least one
