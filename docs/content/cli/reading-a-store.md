@@ -243,6 +243,16 @@ tik diff 3184 5
 next. `--at` answers the same question about any past moment by evaluating
 that moment. `diff` shows the evidence gained over the last few events.
 
+`tik status <id> --format json` and `--edn` print the same as data. The
+ticket's full id stands there under two keys with the same value: `id`, the
+key a row of `tik ls` uses, and `ticket`. A filter on `id` therefore reads
+both outputs:
+
+```sh
+tik ls --format json | jq -r '.[].id'
+tik status 3184 --format json | jq -r '.id'
+```
+
 ## Why, and what if
 
 ```sh

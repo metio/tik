@@ -192,6 +192,9 @@
          #(vector (vec (unmet-links links resolve-target (comp :settled? row-of)))
                   (vec (sort-by :sort (mapv (fn [l] (link-row s t l resolve-target row-of)) links)))))
         data {:ticket id
+              ;; the name a row of tik ls gives the same value, so one
+              ;; filter reads both outputs
+              :id id
               :title title
               :rules rules
               :current current

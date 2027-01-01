@@ -152,7 +152,9 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   that the stage still reads through `[:signed-by]`: the actors it names
   may record a new value (`--edn` carries them as `:revisable`), the
   signer alone when a `[:different-person]` guard reads the path.
-- `tik status <id>` — derived stage, facts, links, what's next.
+- `tik status <id>` — derived stage, facts, links, what's next. As data
+  (`--format json`, `--edn`) the ticket's full id stands under `id`, the key
+  a row of `tik ls` uses, and under `ticket` with the same value.
 - `tik retract <id> <k>` / `tik dispute <id> <k>` — withdraw or reject a
   fact; the stage **regresses by derivation** (no manual rollback). A
   dispute rejects the value its author saw when raising it, so only a

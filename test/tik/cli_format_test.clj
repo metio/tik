@@ -10,7 +10,8 @@
   usage text is FORCED into a taxonomy — machine-output (must emit valid
   JSON under --format json) or human-only — so a new or forgotten command
   cannot slip past."
-  (:require [clojure.set :as set]
+  (:require [clojure.edn :as edn]
+            [clojure.set :as set]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [tik.cli]
@@ -92,3 +93,28 @@
           (doseq [line (remove str/blank? (str/split-lines (:out r)))]
             (is (try (parse-json line) true (catch Exception _ false))
                 (str (pr-str argv) " printed invalid JSON:\n" line))))))))
+
+(deftest status-names-the-ticket-id-as-ls-does
+  (let [{:keys [root store]} (h/temp-store!)
+        parse-json (requiring-resolve 'cheshire.core/parse-string)
+        parse-edn #(edn/read-string {:default (fn [_ v] v)} %)
+        [id other] (repeatedly 2 random-uuid)]
+    (doseq [t [id other]]
+      (h/seed-ticket! store {:ticket t :at (Instant/parse "2026-01-01T00:00:00Z") :title (str "ticket " t)}))
+    (h/with-cli-root root
+      (fn []
+        (doseq [[flags parse id-key ticket-key] [[["--format" "json"] parse-json "id" "ticket"]
+                                                 [["--edn"] parse-edn :id :ticket]]
+                :let [out (fn [& argv]
+                            (let [r (tik.cli/run-argv (into (vec argv) flags))]
+                              (is (zero? (:exit r)) (:err r))
+                              (parse (:out r))))
+                      listed (into #{} (map #(get % id-key)) (out "ls" "--all"))]]
+          (is (= 2 (count listed)) (str flags))
+          (is (= listed
+                 (into #{} (map #(get (out "status" (str %)) id-key)) [id other]))
+              (str flags))
+          (doseq [t [id other]
+                  :let [status (out "status" (str t))]]
+            (is (= (str t) (str (get status id-key))) (str flags))
+            (is (= (get status id-key) (get status ticket-key)) (str flags))))))))
