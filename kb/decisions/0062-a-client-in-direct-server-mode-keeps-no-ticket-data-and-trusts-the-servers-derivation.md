@@ -149,6 +149,7 @@ The table names the endpoint each verb uses below `/s/<store>/v1/`.
 | `status <id>`, `explain <id>` | **new** `GET status/<id>`, `GET explain/<id>` | the EDN `tik status` and `tik explain --edn` print |
 | `log <id>` | **new** `GET log/<id>` | the evidence timeline of the evolve fold, rendered on the client |
 | `show <process> [<id>]` | `GET definitions`, and `GET status/<id>` with an id | the definition drawn on the client, with the ticket's reached stages over it |
+| `dispatch plan`, `dispatch why`, `dispatch policy` | `POST dispatch`, `POST dispatch/check`; a write goes through `prepare` and `submit` | the answer derived for a role, and the check of a policy record before it is signed (ADR 0069). The other subcommands of `dispatch` read no store |
 | `agent actions <id>` | **new** `GET actions/<id>` | the frontier for the proven actor |
 | `set`, `agent set`, `attest`, `agent attest`, `comment`, `attach` | **new** `POST prepare`, then `POST submit` | the event bytes to sign; then the event and its sidecars; a blob goes first through `PUT blob/<ticket>/<hash>` |
 | `new <process>` | **new** `POST prepare` with `:create`, then `POST submit` | as above, the create event pinning a published definition (ADR 0054) |
