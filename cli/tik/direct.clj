@@ -25,13 +25,13 @@
     way, run the local verb over them in that private store and submit
     the events and sidecars it wrote, which the server's admission gate
     judges as it judges a prepared event (`review --batch` is refused);
+    `review` prints the list the server draws, in one request, and
+    fetches only the tickets it is about to sign, which it plans again
+    and signs only when each plan is the one it printed;
   - `rollout` and `recur` run the same way over the tickets of their
     process, mint here and submit the new tickets; a population comes from
     the populations.edn the server serves, and its :command, like a
-    definition's :scope, runs only as a script the server serves;
-    `review` prints the list the server draws, in one request, and
-    fetches only the tickets it is about to sign, which it plans again
-    and signs only when each plan is the one it printed.
+    definition's :scope, runs only as a script the server serves.
 
   The client keeps no events, sidecars, definitions, outbox or cache. A
   verb that cannot reach the server, cannot authenticate, or is answered
@@ -1088,12 +1088,13 @@
 
 (defn- recur-verb
   "`tik recur` over the tickets that may already carry the period. A
-  label with whitespace fits no selector, so every ticket of the process
-  is fetched for it."
+  label with whitespace fits no selector, which is split at ASCII
+  whitespace and trimmed of any, so every ticket of the process is fetched
+  for it."
   [c {:keys [opts] :as parsed}]
   (let [p (process-argument parsed "usage: tik recur <process> --period <label> [--at <inst>] [--title T]")
         period (:period opts)
-        where (str "process=" p (when (and (string? period) (not (re-find #"\s" period)))
+        where (str "process=" p (when (and (string? period) (not-any? #(Character/isWhitespace (char %)) period))
                                   (str " fact:period=" period)))]
     (mint-locally! c (map :id (listed c where)) parsed storeops/cmd-recur)))
 

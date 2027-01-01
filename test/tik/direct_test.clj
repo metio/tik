@@ -1632,7 +1632,7 @@
         local (twin srv)]
     (is (zero? (:exit @other)) (said @other))
     (is (zero? (:exit r)) (said r))
-    (apply (:tik local) rollout)
+    (is (zero? (:exit (apply (:tik local) rollout))))
     (is (= (minted srv (:root local)) (minted srv)))))
 
 (deftest a-sidecar-refused-beside-an-event-that-was-not-there-is-a-refusal
@@ -1720,7 +1720,7 @@
 (deftest a-definition-the-server-does-not-hold-is-never-pinned
   (let [srv (server)
         {:keys [tik]} (host srv "alice")
-        refused (fn [why & argv]
+        refused (fn [why argv]
                   (let [r (apply tik argv)]
                     (is (= 1 (:exit r)) (str argv (said r)))
                     (is (str/includes? (:err r) why) (said r))
@@ -1731,14 +1731,14 @@
     (declare-populations! srv {:products {:list ["klimpi"]}})
     (serve-definition! srv proj-process :unarchived)
     (doseq [argv [rollout recurring]]
-      (apply refused "is not archived on the server - the maintainer publishes it with `tik process sign proj`" argv))
+      (refused "is not archived on the server - the maintainer publishes it with `tik process sign proj`" argv))
     (serve-definition! srv proj-process)
-    (apply refused "is not archived on the server - the maintainer publishes it with `tik process sign track`" rollout)
+    (refused "is not archived on the server - the maintainer publishes it with `tik process sign track`" rollout)
     (archive-track! srv)
     (testing "an archived definition nobody published"
       (spit (io/file (:root srv) "definitions.edn") "{:pin :published}\n")
       (doseq [argv [rollout recurring]]
-        (apply refused "is not published" argv)))))
+        (refused "is not published" argv)))))
 
 (deftest retiring-needs-a-declared-population
   (let [srv (rollout-server)
@@ -1801,7 +1801,7 @@
         cut (interposed srv "/v1/submit"
                         (fn [_ answer] (if (= 1 (swap! submits inc)) @answer (fake/connect-failed))))
         local (twin srv)]
-    (apply (:tik local) rollout)
+    (is (zero? (:exit (apply (:tik local) rollout))))
     (with-redefs [remote/submit-chunk 4
                   remote/want-chunk 1]
       (let [r (through cut #(apply tik rollout))]
@@ -1819,12 +1819,14 @@
   (let [srv (rollout-server)
         {:keys [tik state]} (host srv "alice")
         local (twin srv)
-        ok (fn [tik & argv] (let [r (apply tik "recur" "proj" argv)] (is (zero? (:exit r)) (said r)) r))
-        periods [["--period" "2026-W49"] ["--period" "2026"] ["--period" "week one" "--at" "2026-11-30T00:00:00Z"]]]
+        ok (fn [tik argv] (let [r (apply tik "recur" "proj" argv)] (is (zero? (:exit r)) (said r)) r))
+        ;; the last label ends in an em space, which a selector trims
+        periods [["--period" "2026-W49"] ["--period" "2026"] ["--period" "week one" "--at" "2026-11-30T00:00:00Z"]
+                 ["--period" "sprint\u2003" "--at" "2026-11-30T00:00:00Z"]]]
     (doseq [period periods]
-      (is (str/includes? (:out (apply ok tik period)) "created proj for"))
-      (apply ok (:tik local) period))
-    (is (= 3 (count (minted srv))))
+      (is (str/includes? (:out (ok tik period)) "created proj for"))
+      (ok (:tik local) period))
+    (is (= 4 (count (minted srv))))
     (is (= (minted srv (:root local)) (minted srv)))
     (let [ticket (fn [period] (some (fn [t] (when (= period (get (facts-of srv t) [:period])) t)) (keys (minted srv))))]
       (is (= #{#inst "2026-11-30T00:00:00.000-00:00"}
@@ -1833,7 +1835,7 @@
         (is (zero? (:exit (tik "set" (ticket "2026-W49") "population.left=done"))))))
     (let [before (minted srv)]
       (doseq [period periods]
-        (is (str/includes? (:out (apply ok tik period)) "already have proj for")))
+        (is (str/includes? (:out (ok tik (into period ["--title" "another title"]))) "already have proj for")))
       (is (= before (minted srv))))
     (is (empty? (files-under (io/file state "tik"))))))
 
