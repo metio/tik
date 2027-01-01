@@ -90,11 +90,11 @@
   "A store with the sample process, an identity-registry ticket, and the
   IdP's keys pinned — the one-off an operator does and commits.
 
-  Every write signs with a composite key, which a binding cannot bind
-  until ADR 0055 ticket 5, so actors grants the run's composite test key
-  to each actor that writes here. The bound OpenSSH key adds its SSHSIG
-  signatures beside the composite ones (`h/sshsig!`), and those are what
-  the binding has to vouch for."
+  Every write signs with a composite key. A test that binds an OpenSSH
+  key has no binding that covers the composite one, so actors grants the
+  run's composite test key to `seb`, `ci` and `ci-next`. The bound OpenSSH
+  key adds its SSHSIG signatures beside the composite ones (`h/sshsig!`),
+  and those are what its binding has to vouch for."
   []
   (let [root (h/temp-dir! "tik-workload")
         repo (System/getProperty "user.dir")
