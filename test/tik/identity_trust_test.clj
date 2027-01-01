@@ -7,6 +7,9 @@
   the whole risk of reading identity off a log a stranger can append to."
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
+            [clojure.test.check.clojure-test :refer [defspec]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
             [tik.canonical :as canonical]
             [tik.composite-key :as ck]
             [tik.event :as event]
@@ -446,6 +449,38 @@
   (is (not= (trust/key-commitment "ssh-ed25519 AAAAC3Kci")
             (trust/key-commitment "ssh-ed25519 AAAAC3Kother")))
   (is (re-matches #"tik-key-[0-9a-f]{64}" (trust/key-commitment "ssh-ed25519 AAAAC3Kci"))))
+
+(def ^:private bindable-key-types
+  "Every public key type a binding may name."
+  ["mldsa87-p384" "ssh-ed25519" "sk-ssh-ed25519@openssh.com" "ecdsa-sha2-nistp256"
+   "ecdsa-sha2-nistp384" "ecdsa-sha2-nistp521" "sk-ecdsa-sha2-nistp256@openssh.com"
+   "ssh-rsa"])
+
+(def ^:private gen-key-blob
+  (gen/fmap #(.encodeToString (Base64/getEncoder) (byte-array %))
+            (gen/vector gen/byte 1 64)))
+
+(defn- tokens-naming
+  "The claims of a token that commits to `line`, one for each place a token
+  may carry the commitment."
+  [line]
+  (let [c (trust/key-commitment line)]
+    [{:nonce c} {:aud (str "tik#" c)} {:aud ["other" (str "tik#" c)]}]))
+
+(defspec a-token-names-its-own-key-and-no-key-of-another-type 200
+  (prop/for-all [[type-1 type-2] (gen/shuffle bindable-key-types)
+                 blob-1 gen-key-blob
+                 blob-2 gen-key-blob]
+    (let [a (str type-1 " " blob-1)
+          ;; the blob of `a` under another type: only the type tells them apart
+          b (str type-2 " " blob-1)
+          c (str type-2 " " blob-2)]
+      (and (every? identity/binding-key-line? [a b c])
+           (every? (fn [[own other]]
+                     (every? #(and (trust/token-names-key? % own)
+                                   (not (trust/token-names-key? % other)))
+                             (tokens-naming own)))
+                   [[a b] [b a] [a c] [c a]])))))
 
 ;; --- composite keys (ADR 0055 point 2) ----------------------------------
 

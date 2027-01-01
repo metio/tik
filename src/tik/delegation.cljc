@@ -70,13 +70,6 @@
        (uuid? (first p))
        (string? (second p))))
 
-(defn- composite-public-key-line?
-  "Whether `s` has the shape of a composite public key line,
-  `mldsa87-p384 <base64>` (ADR 0055). Whether the base64 holds a key is
-  for the verifier, which decodes it."
-  [s]
-  (boolean (and (string? s) (re-matches #"mldsa87-p384 [A-Za-z0-9+/]+={0,2}" s))))
-
 (defn- manifest-problems
   "What keeps a manifest delegation by `actor` with the claim `body` from
   naming anything."
@@ -98,8 +91,7 @@
   (cond-> []
     (not (identity/principal? actor))
     (conj :delegation/bad-actor)
-    (not (or (composite-public-key-line? public-key)
-             (identity/public-key-line? public-key)))
+    (not (identity/binding-key-line? public-key))
     (conj :delegation/bad-public-key)
     (not (and (instant? at) (instant? not-after)))
     (conj :delegation/no-expiry)

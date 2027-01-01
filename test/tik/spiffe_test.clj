@@ -135,9 +135,10 @@
         repo (System/getProperty "user.dir")
         env {:root (str root) :actor "seb"}
         _ (io/make-parents (io/file root "processes" "x"))
-        ;; a write signs with a composite key, which a binding cannot bind
-        ;; until ADR 0055 ticket 5: ci writes with a composite key of its
-        ;; own, and the bound key adds its SSHSIG signatures beside it
+        ;; every write signs with a composite key, and the binding below
+        ;; covers ci's OpenSSH key only: actors grants ci the composite
+        ;; key it writes with, and the bound key adds its SSHSIG
+        ;; signatures beside it
         _ (h/grant-composite! root "ci" "ci")
         _ (h/signs-no-definitions! root)
         _ (io/copy (io/file repo "processes" "identity-registry.edn")

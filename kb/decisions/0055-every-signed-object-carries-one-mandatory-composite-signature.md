@@ -118,11 +118,22 @@ keeps Ed448 among the rejected alternatives with its reasons.
    new names keep a composite sidecar from ever being parsed as an
    SSHSIG `.sig.` file. The delegated key of ADR 0037 and the key an
    identity binding binds (ADR 0023, 0026, 0035) are composite public
-   keys, and a binding token's nonce commits to the composite
-   fingerprint. An id-token itself stays signed by its issuer with a
-   classical algorithm, which tik cannot change; the binding records that
-   such a token was presented, and the composite signature of the
-   binding event is what a later reader trusts.
+   keys. A binding token commits to the key it binds as ADR 0035 says,
+   with `tik-key-` followed by the hex SHA-256 of the key's type and
+   base64 blob joined by one space, for a composite key and for an
+   OpenSSH key alike. The token carries that commitment as its `nonce` or
+   as an `aud` entry ending in `#<commitment>`. An id-token itself stays
+   signed by its issuer with a classical algorithm, which tik cannot
+   change; the binding records that such a token was presented, and the
+   composite signature of the binding event is what a later reader
+   trusts.
+
+   Amended on 2027-01-01 under ticket d4cd06a3-8af6-4cab-b9de-4e1cf47f123b
+   of the metio store: this point said that the nonce commits to the
+   composite fingerprint, the SHA-256 of the raw key. The code hashes the
+   key's type with its blob, which is the better value: one rule covers
+   every key type, and the same blob under two types gives two
+   commitments.
 
 3. **No toggle.** tik has no `signatures.edn`, no `pq-signers`, no
    `TIK_PQ_KEY` and no flag or setting that admits an event on a

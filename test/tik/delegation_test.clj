@@ -72,6 +72,15 @@
         (is (seq (:problems x)))
         (is (not (d/covers? x (verdict))))))))
 
+(deftest a-delegation-may-name-a-composite-key
+  (let [line "mldsa87-p384 AAAA"]
+    (is (= [] (:problems (one (delegation-event {:delegation/public-key line})))))
+    (doseq [[why bad] {"a blob that is not base64" "mldsa87-p384 !!"
+                       "a second key on a line of its own" (str line "\n" key-line)}]
+      (testing why
+        (is (= [:delegation/bad-public-key]
+               (:problems (one (delegation-event {:delegation/public-key bad})))))))))
+
 (deftest a-delegation-covers-exactly-the-verdicts-it-scopes
   (let [x (one (delegation-event))]
     (is (true? (d/covers? x (verdict))))
