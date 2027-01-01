@@ -143,7 +143,7 @@
    :unstartable [#(and (map? %) (every? (fn [[k v]] (and (ticket-uuid k) (string? v) (not (str/blank? v)))) %))
                  "a map from full ticket id to a note"]})
 
-(defn- group-name
+(defn group-name
   "The one name of the repository `v` names, in a fact or in :open; nil
   for none. A keyword and a string spell the same name, as in a selector:
   :tik, \":tik\" and \"tik\" are \"tik\"."
@@ -207,6 +207,15 @@
         (when-let [[stage role] (stage-pair index current)]
           {:by :stage :stages-of {role [stage]}})
         (when (= :derived kind) (step-roles :derived steps)))))
+
+(defn turns
+  "Whose turn each of `tickets` is under `order`, as {ticket {:by
+  :stages-of {role [stage]}}}: :by names what gave the roles, :declared,
+  :stage or :derived, and a ticket no rule gives to a role is left out.
+  `rank` takes the turns from here."
+  [tickets {:keys [stage-roles]}]
+  (let [index (stage-index stage-roles)]
+    (into {} (keep (fn [t] (when-let [whose (turn index t)] [(:ticket t) whose]))) tickets)))
 
 (defn- since
   "Since when `ticket` waits on `role` without a break. A turn read off
@@ -346,8 +355,9 @@
         full? (fn [g] (boolean (and limit open g (>= (long (open-in g)) (long limit)))))
         ks (conj (vec (remove #(and (= :frees-limit %) (not (and limit open))) (:keys order))) :id)
         brief (fn [t] (-> (select-keys t [:ticket :title]) (assoc :current (vec (sort-by str (:current t))))))
-        turns (map (juxt identity #(turn index %)) tickets)
-        candidates (for [[t {:keys [by stages-of] :as whose}] turns
+        whose-turn (turns tickets order)
+        candidates (for [t tickets
+                         :let [{:keys [by stages-of] :as whose} (whose-turn (:ticket t))]
                          :when (contains? stages-of role)
                          :let [begun? (begun? t) g (group-of t)]]
                      (cond-> (assoc (brief t)
@@ -378,7 +388,7 @@
      :order order
      :ranked (mapv (fn [a b] (assoc (shown a) :why (why ks a b))) ranked (concat (rest ranked) [nil]))
      :held (mapv shown (sort (comparator-of ks) (concat held (:held placed))))
-     :unowned (vec (for [[t whose] (sort-by (comp by-id first) turns)
-                         :when (and (nil? whose) (begun? t))]
+     :unowned (vec (for [t (sort-by by-id tickets)
+                         :when (and (not (contains? whose-turn (:ticket t))) (begun? t))]
                      (assoc (brief t) :acts-next (:acts-next t))))
      :off (parts-off order role readings)}))

@@ -149,6 +149,25 @@
                         {:reason :select/bad-term :term "not"})))
       :else (recur (rest ts) (conj out [false (first ts)])))))
 
+(defn names
+  "The names of a store's definitions the selector `expr` refers to, as
+  {:stages :processes :roles} with a sorted vector of strings each,
+  negated terms included, and :or? when a bare `or` stands in it, which
+  the grammar reads as a word to search for. An actor is no such name."
+  [expr]
+  (let [ts (map second (terms expr))
+        values (fn [k] (for [t ts
+                             :when (str/includes? t "=")
+                             :let [[key v] (str/split t #"=" 2)]
+                             :when (and (= k key) (not (str/blank? v)))]
+                         v))
+        plain #(str/replace % #"^:" "")
+        listed (comp vec sort distinct)]
+    {:stages (listed (map plain (values "stage")))
+     :processes (listed (map plain (values "process")))
+     :roles (listed (map plain (filter #(str/starts-with? % ":") (mapcat values ["waits-on" "acts-next"]))))
+     :or? (boolean (some #{"or"} ts))}))
+
 (defn compile
   "A selector expression -> a predicate over a pre-baked row (see ns
   doc). Total: throws ex-info {:reason :select/bad-term} on a term it
