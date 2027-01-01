@@ -29,6 +29,7 @@
             [tik.cli-core :as core :refer [die]]
             [tik.context :as context]
             [tik.dispatch :as d]
+            [tik.dispatching :as dispatching]
             [tik.render :refer [emit-data]]
             [tik.self :as self]
             [tik.store-registry :as registry])
@@ -550,13 +551,15 @@
       (die (str (pr-str prefix) " names several tickets: " (str/join ", " (sort found)))))))
 
 (defn cmd-dispatch
-  "dispatch run | check | status | retry <ticket>."
-  [{:keys [pos opts runner]}]
+  "dispatch run | check | status | retry <ticket>, and plan, why and
+  policy, which ask the store (tik.dispatching)."
+  [{:keys [pos opts runner] :as parsed}]
   (case (first pos)
+    ("plan" "why" "policy") (dispatching/cmd-dispatch parsed)
     "run" (let [role (role-of opts)
                 cfg (required-config opts)]
             (run-dispatcher! (context cfg (state-dir cfg role) opts {:runner runner}) role))
     "check" (cmd-check opts runner)
     "status" (cmd-status opts)
     "retry" (cmd-retry opts (second pos))
-    (die "usage: tik dispatch run|check --role R --config F | status --role R | retry <ticket> --role R")))
+    (die "usage: tik dispatch run|check --role R --config F | status --role R | retry <ticket> --role R | plan --role R | why <ticket> --role R | policy … --role R")))

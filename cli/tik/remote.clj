@@ -65,11 +65,31 @@
   run on a replica that cannot."
   #{"agent" "probe" "review" "sign" "verify"})
 
+(def dispatch-store-verbs
+  "The subcommands of `tik dispatch` that ask the store. Every other one
+  works with the sessions and the state file of one account."
+  #{"plan" "why" "policy"})
+
+(defn asks-store?
+  "Does `tik dispatch` with the positionals `pos` ask the store?"
+  [pos]
+  (contains? dispatch-store-verbs (first pos)))
+
+(defn- stage-verb?
+  "Does `cmd` with the positionals `pos` act on a stage? The answer to a
+  dispatcher does: over an old copy it could start what is already done."
+  [cmd pos]
+  (or (contains? stage-verbs cmd) (and (= "dispatch" cmd) (asks-store? pos))))
+
 (def ^:private local-verbs
   "The verbs that never sync before or after they run: the sync verbs
-  themselves, servers, and verbs that read no store."
+  themselves, servers, and verbs that read no store; `dispatch` for the
+  subcommands that ask none (`local-verb?`)."
   #{"clone" "sync" "remote" "outbox" "init" "serve" "backend" "mcp" "mcp-auth"
     "help" "version" "lint" "test" "sim" "skill" "keys" "key" "dispatch"})
+
+(defn- local-verb? [cmd pos]
+  (and (contains? local-verbs cmd) (not (and (= "dispatch" cmd) (asks-store? pos)))))
 
 (def want-chunk
   "Tickets per want request."
@@ -735,11 +755,11 @@
   when the last pull is stale, always for a stage verb. A stage verb on a
   replica that cannot pull dies; any other command works offline. A
   change of trust inputs or a rollback always stops a pull."
-  [cmd {:keys [opts transport]}]
-  (when-not (or context/*store* (local-verbs cmd) (nil? cmd))
+  [cmd {:keys [pos opts transport]}]
+  (when-not (or context/*store* (local-verb? cmd pos) (nil? cmd))
     (ensure-url-replica! opts transport)
     (when (core/replica?)
-      (let [stage? (stage-verbs cmd)
+      (let [stage? (stage-verb? cmd pos)
             root (core/root)]
         (if (offline?)
           (when stage? (die (str "tik " cmd " acts on a stage and pulls first; TIK_OFFLINE is set")))
@@ -760,8 +780,8 @@
 (defn after-command!
   "Submit what `cmd` left in the outbox; a failure keeps it there for
   `tik sync`."
-  [cmd {:keys [opts transport]}]
-  (when-not (or context/*store* (local-verbs cmd) (nil? cmd) (offline?))
+  [cmd {:keys [pos opts transport]}]
+  (when-not (or context/*store* (local-verb? cmd pos) (nil? cmd) (offline?))
     (when (and (core/replica?) (seq (replica/pending (core/root))))
       (try (let [{:keys [refused]} (push! opts transport)]
              (when (pos? (long refused))

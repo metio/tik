@@ -43,13 +43,16 @@
   (`selector-only-keys`, beside :facts, :process and :current), so a
   server answers any selector from it, and under :lens what the
   single-ticket lenses print beyond the board's fields (`lens-fields`),
-  so a server answers status and explain from it. The sidecar names
+  so a server answers status and explain from it. The record of a
+  dispatch-policy ticket, and of no other, carries the signed policy
+  under :dispatch (tik.dispatch-policy/dispatch-of). The sidecar names
   behind :unsigned? are part of the event set's token."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.cli-core :as core]
             [tik.credit :as credit]
+            [tik.dispatch-policy :as dispatch-policy]
             [tik.explain :as explain]
             [tik.lint :as lint]
             [tik.next :as next-lens]
@@ -329,8 +332,9 @@
 (def selector-only-keys
   "The keys of a record no board or data body renders: the ones only a
   selector reads (tik.select), :lens, which only the single-ticket
-  lenses read, and :trail, which only a ranking reads (tik.ranking)."
-  #{:haystack :actors :waits-on :derived-from :disputed? :conflicted? :unsigned? :lens :trail})
+  lenses read, :trail, which only a ranking reads (tik.ranking), and
+  :dispatch, which only a dispatcher's answer reads (tik.dispatching)."
+  #{:haystack :actors :waits-on :derived-from :disputed? :conflicted? :unsigned? :lens :trail :dispatch})
 
 (defn lens-fields
   "What tik status and tik explain print about a ticket beyond the fields
@@ -407,6 +411,7 @@
                         :lens (lens-fields state process uncredited)
                         :last-event-ms (reduce (fn [acc e] (max acc (inst-ms (:event/at e)))) 0 events)})
                (not settled?) (assoc :trail (next-lens/trail process timeline reached))
+               (dispatch-policy/policy-ticket? process) (assoc :dispatch (dispatch-policy/dispatch-of state))
                (:contributions explained) (assoc :contributions (:contributions explained))
                (:blocks-error explained) (assoc :blocks-error (:blocks-error explained))
                (seq missing-parents) (assoc :missing-parents missing-parents))
