@@ -172,7 +172,7 @@
 
 (defspec a_view_fits_its_width_and_holds_every_signed_character 60
   (prop/for-all [plan (gen/such-that not-empty gen-text) title gen-text width (gen/choose 40 120)]
-    (let [ctx (fx/ctx fx/feature (fx/log title ["claude" [:intent] title] ["vera" [:idea :review] plan]
+    (let [ctx (fx/ctx fx/feature (fx/log title ["claude" [:intent] (str "i" title)] ["vera" [:idea :review] plan]
                                          ["ana" [:plan :text] plan] ["ana" [:plan :base] "b"]))
           v (view/ticket-view ctx fx/at (fx/row ctx) "seb")
           squeezed #(str/replace % " " "")
