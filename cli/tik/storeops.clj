@@ -219,19 +219,77 @@
       (:out-truncated? r) "printed more than its output limit"
       :else nil)))
 
+(def ^:dynamic *served-probes*
+  "Whether the command strings the store itself states - a definition's
+  :probe and :scope, a population's :command - name a script the store
+  serves below its root, probes/<name>, rather than a file found from the
+  working directory or a shell command: true in direct mode, whose root
+  holds exactly the scripts the server served. A string a server supplies
+  never reaches a shell there."
+  false)
+
+(defn- served-script
+  "The script `s` names as probes/<name>, when the store serves it below
+  its root, else nil."
+  ^File [s]
+  (let [[_ n] (re-matches #"probes/([^/]+)" (str s))
+        f (io/file (str (root)) "probes" (str n))]
+    (when (and n (re-matches wire/probe-script-re n) (.isFile f))
+      (.getAbsoluteFile f))))
+
+(defn- given-argv
+  "The argv that runs `s`, a file it names, else a shell command. The
+  program's working directory is a member's or a ticket's, so a file found
+  from tik's own travels as an absolute path."
+  [s]
+  (let [^File f (resolve-file s)]
+    (if (.exists f) ["sh" (.getPath (.getAbsoluteFile f))] ["sh" "-c" s])))
+
+(defn- population-argv
+  "The argv that runs a population's :command, or {:blocked reason}. Under
+  *served-probes* it is a script the store serves with plain arguments,
+  `[sh] [./][.tik/]probes/<name> [argument …]`, and runs without a shell
+  reading it: .tik/ is where the script lies as seen from the holder of a
+  hidden store, so one declaration works on either side."
+  [command]
+  (if-not *served-probes*
+    ["sh" "-c" command]
+    (let [words (remove empty? (str/split command #"[ \t]+"))
+          [script & args] (if (= "sh" (first words)) (rest words) words)
+          f (some->> script (re-matches #"(?:\./)?(?:\.tik/)?(probes/.+)") second served-script)]
+      (if (and f (every? #(re-matches #"[A-Za-z0-9_@%+=:,./-]+" %) args))
+        (into ["sh" (str f)] args)
+        {:blocked (str "direct mode runs a :command only as a script the server serves,"
+                       " probes/<name> with plain arguments, got " (pr-str command))}))))
+
+(defn- scope-argv
+  "The argv that asks `scope`, or {:blocked reason}. --scope runs as
+  given. A definition's scope under *served-probes* runs only as the
+  script the store serves."
+  [scope from-command?]
+  (if (and *served-probes* (not from-command?))
+    (if-let [f (served-script scope)]
+      ["sh" (str f)]
+      {:blocked (str "direct mode runs a :scope only as a script the server serves,"
+                     " probes/<name>, got " (pr-str scope))})
+    (given-argv scope)))
+
 (defn- command-entries
   "The entries a population's :command prints: one member per line, as
   `subject` or `subject<TAB>dir`; blank lines are skipped. The command
-  runs with cwd at the holder. A failing command dies: an unanswered
-  question about who belongs must never read as an empty population,
-  which --retire would act on. The command runs through the
-  briko.process Runner `runner` (the local one when nil)."
+  runs with cwd at the holder, as `population-argv` allows it. A failing
+  command dies: an unanswered question about who belongs must never read
+  as an empty population, which --retire would act on. The command runs
+  through the briko.process Runner `runner` (the local one when nil)."
   [pop-name command ^File holder runner]
-  (let [r (proc/run ["sh" "-c" command] {:dir (str holder)
-                                          :timeout-ms script-timeout-ms
-                                          :max-out-bytes population-max-bytes
-                                          :err-keep :tail
-                                          :runner runner})]
+  (let [argv (population-argv command)
+        _ (when-let [why (:blocked argv)]
+            (die (str "population " (safe-name pop-name) ": " why)))
+        r (proc/run argv {:dir (str holder)
+                          :timeout-ms script-timeout-ms
+                          :max-out-bytes population-max-bytes
+                          :err-keep :tail
+                          :runner runner})]
     (when-let [problem (script-problem r)]
       (die (str "population " (name pop-name) ": command " problem)))
     (vec (for [[n line] (map-indexed vector (str/split-lines (:out r)))
@@ -261,6 +319,26 @@
                            ": an entry is a string or {:subject \"…\" :dir \"…\"}, got "
                            (pr-str e)))))))
 
+(defn- declared-populations
+  "{:from text :decls map} of the store's populations.edn, :from naming it
+  in a message; dies when it is missing, unreadable or no map. Under
+  *served-probes* the file is a private copy of what the server serves,
+  so the messages name the server's file and never the copy's path."
+  []
+  (let [f (io/file (root) "populations.edn")
+        from (if *served-probes* "the populations.edn the server serves" (str f))
+        decls (try (read-edn-file f)
+                   (catch clojure.lang.ExceptionInfo e
+                     (if *served-probes*
+                       (die (str "malformed EDN in " from " — " (ex-message (or (ex-cause e) e))))
+                       (throw e))))]
+    (cond
+      (map? decls) {:from from :decls decls}
+      (some? decls) (die (str from " must hold a map of population names to declarations"))
+      *served-probes* (die "the server serves no populations.edn")
+      :else (die (str "no populations.edn in " (root)
+                      " — declare the population there first")))))
+
 (defn population-members
   "The members of population `pop-name`, declared in the store's
   populations.edn as {name {:list [...]}} or {name {:command \"…\"}}.
@@ -272,14 +350,9 @@
   through the briko.process Runner `runner` (the local one when nil)."
   ([holder pop-name] (population-members holder pop-name nil))
   ([^File holder pop-name runner]
-  (let [f (io/file (root) "populations.edn")
-        decls (or (read-edn-file f)
-                  (die (str "no populations.edn in " (root)
-                            " — declare the population there first")))
-        _ (when-not (map? decls)
-            (die (str f " must hold a map of population names to declarations")))
+  (let [{:keys [from decls]} (declared-populations)
         spec (or (get decls (keyword (safe-name pop-name)))
-                 (die (str "population " (safe-name pop-name) " is not declared in " f
+                 (die (str "population " (safe-name pop-name) " is not declared in " from
                            (when (seq decls)
                              (str " — declared: "
                                   (str/join ", " (sort (map safe-name (keys decls)))))))))
@@ -311,19 +384,17 @@
                     [subject (:error m)]))})))
 
 (defn- scope-verdict
-  "Whether a member belongs to a rollout's population: run `scope` — a
-  script resolved like a probe, or a shell command — with cwd in the
-  member's repository (the holder for a member without one), TIK_SUBJECT
-  set, and TIK_REPO set when the member has a repository. Exit 0 is :in
+  "Whether a member belongs to a rollout's population: run `argv`, the
+  rollout's `scope-argv`, with cwd in the member's repository (the holder
+  for a member without one), TIK_SUBJECT set, and TIK_REPO set when the
+  member has a repository. Exit 0 is :in
   and exit 1 is :out, the convention `test` and `grep -q` follow. Any
   other exit is an unanswered question, returned as {:error msg}, so a
   broken scope script never reads as an empty population. The script
   runs through the briko.process Runner `runner` (the local one when
   nil)."
-  [scope ^File holder {:keys [subject repo]} runner]
-  (let [^File f (resolve-file scope)
-        argv (if (.exists f) ["sh" (str f)] ["sh" "-c" scope])
-        r (proc/run argv
+  [argv ^File holder {:keys [subject repo]} runner]
+  (let [r (proc/run argv
                     (merge (context/child-env-options
                             (cond-> {"TIK_SUBJECT" subject}
                               repo (assoc "TIK_REPO" repo)))
@@ -337,8 +408,10 @@
       (= 1 (long (:exit r))) :out
       :else {:error (str "scope " (script-problem r))})))
 
-(defn cmd-rollout
-  "rollout <process> [--population P] [--parent <id>] [--parent-title T]
+(defn rollout!
+  "The work of `cmd-rollout`; returns how many members went unanswered.
+
+  rollout <process> [--population P] [--parent <id>] [--parent-title T]
           [--period L] [--at I] [--scope C] [--retire]
   One ticket per member of a population, each carrying its subject fact,
   all wired as link facts on a parent — a checklist whose checkmarks
@@ -376,7 +449,9 @@
   naming the reason. A process that gives that fact a sticky terminal
   stage settles such tickets, so the inbox and probe sweeps drop them.
   Retiring is opt-in because a partial checkout looks exactly like
-  deleted repositories."
+  deleted repositories. Where the holder is only the directory the caller
+  stands in (a bound *holder*, direct mode), the repositories below it say
+  nothing about who belongs, so --retire needs a declared population."
   [{:keys [pos opts runner]}]
   (let [proc-name (or (first pos)
                       (die "usage: tik rollout <process> [--population P] [--parent <id>] [--parent-title T] [--scope C]"))
@@ -386,8 +461,18 @@
         _ (when (and (some? pop-name)
                      (not (or (and (string? pop-name) (seq pop-name)) (keyword? pop-name))))
             (die (str "rollout population must be a name, got " (pr-str pop-name))))
+        _ (when (and (:retire opts) (nil? pop-name) cli-core/*holder*)
+            (die (str "--retire needs a declared population in direct mode: the repositories"
+                      " below the working directory are not a statement of who belongs")))
         {path :path path-error :error} (subject-path proc (some? pop-name))
         _ (when path-error (die (str "process " proc-name " " path-error)))
+        scope (or (:scope opts) (:scope proc))
+        _ (when (and (some? scope) (not (and (string? scope) (seq scope))))
+            (die (str "rollout scope must be a script path or shell command, got "
+                      (pr-str scope))))
+        scope-run (when scope (scope-argv scope (some? (:scope opts))))
+        _ (when-let [why (:blocked scope-run)]
+            (die (str "process " proc-name ": " why)))
         {:keys [members errors]} (if pop-name
                                    (population-members holder pop-name runner)
                                    {:members (git-members holder) :errors []})
@@ -400,12 +485,8 @@
                     [(:subject m) "no directory, and the subject fact is [:repo]"]))
         errors (into errors dirless)
         members (if (seq dirless) (filterv :repo members) members)
-        scope (or (:scope opts) (:scope proc))
-        _ (when (and (some? scope) (not (and (string? scope) (seq scope))))
-            (die (str "rollout scope must be a script path or shell command, got "
-                      (pr-str scope))))
         verdicts (into {} (for [m members]
-                            [(:subject m) (if scope (scope-verdict scope holder m runner) :in)]))
+                            [(:subject m) (if scope-run (scope-verdict scope-run holder m runner) :in)]))
         errors (into errors (for [[subject v] verdicts :when (map? v)] [subject (:error v)]))
         _ (doseq [[subject error] errors]
             (binding [*out* *err*]
@@ -418,7 +499,13 @@
     (rollout-population! {:proc-name proc-name :proc proc :path path :noun noun
                           :pop-name pop-name :members members :verdicts verdicts
                           :unanswered unanswered :opts opts :scope-note scope-note})
-    (when (seq errors) (exit! 1))))
+    (count errors)))
+
+(defn cmd-rollout
+  "`tik rollout`: `rollout!`, then exit 1 when a member went unanswered,
+  so a scheduler logs the failure."
+  [parsed]
+  (when (pos? (long (rollout! parsed))) (exit! 1)))
 
 (defn- rollout-children
   "This process's rollout children, read from the store: every ticket of
@@ -452,7 +539,7 @@
             nil)))
 
 (defn- rollout-population!
-  "The writing half of `cmd-rollout`: retire the children whose subject
+  "The writing half of `rollout!`: retire the children whose subject
   left (only under --retire, otherwise report them), then mint what the
   members in scope lack."
   [{:keys [proc-name path noun verdicts opts scope-note] :as run}]
@@ -737,29 +824,16 @@
                             :when (< 1 (count es))]
                         [n (mapv :path es)]))}))
 
-(def ^:dynamic *served-probes*
-  "Whether a definition's :probe names a script the store serves below
-  its root, probes/<name>, rather than a file found from the working
-  directory: true in direct mode, whose root holds exactly the scripts
-  the server served."
-  false)
-
 (defn- probe-argv
   "The argv that runs `probe`, or {:blocked reason}. --command runs as
   given: a file it names, else a shell command. A definition's probe
   under *served-probes* runs only as the script the store serves."
   [probe from-command?]
   (if (and *served-probes* (not from-command?))
-    (let [[_ n] (re-matches #"probes/([^/]+)" (str probe))
-          f (io/file (str (root)) "probes" (str n))]
-      (if (and n (re-matches wire/probe-script-re n) (.isFile f))
-        ["sh" (.getPath (.getAbsoluteFile f))]
-        {:blocked (str "the server serves no probe script " probe)}))
-    (let [^File f (resolve-file probe)]
-      ;; the probe runs with cwd in the repository, so a file found
-      ;; relative to tik's own working directory travels as an
-      ;; absolute path
-      (if (.exists f) ["sh" (.getPath (.getAbsoluteFile f))] ["sh" "-c" probe]))))
+    (if-let [f (served-script probe)]
+      ["sh" (str f)]
+      {:blocked (str "the server serves no probe script " probe)})
+    (given-argv probe)))
 
 (def ^:dynamic *acting-entry*
   "The registry entry a command in direct mode acts through, {:name :actor

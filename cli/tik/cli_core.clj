@@ -1250,10 +1250,15 @@
   "Why `actor-name` may not pin the definition `hash` in this store, as
   {:reason kw :message text}, or nil when it may. `opts` carrying
   :published-only raises the store's requirement to
-  :published-by-another for this write."
-  [hash actor-name opts]
-  (admit/pin-refusal (root) hash actor-name
-                     (when (:published-only opts) :published-by-another)))
+  :published-by-another for this write. `opts` carrying :archived, the
+  set of definition hashes a server holds, refuses any other hash: a
+  write bound for that server would pin a definition it cannot derive
+  under, whatever its policy asks."
+  [hash actor-name {:keys [archived published-only]}]
+  (if (and (set? archived) (not (contains? archived hash)))
+    {:reason :pin/not-served :message (str hash " is not archived on the server")}
+    (admit/pin-refusal (root) hash actor-name
+                       (when published-only :published-by-another))))
 
 (defn archived-definition
   "The archived definition `hash`, or nil unless its file holds exactly

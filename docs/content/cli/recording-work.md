@@ -301,13 +301,15 @@ tik rollout dependency-audit --parent-title "Q3 audit"
 `recur` mints this period's ticket exactly once: it creates only when no
 ticket already carries that period label. The schedule lives outside the
 log — run it from cron or a timer — and tik derives whether the period
-exists yet. `rollout` creates one ticket per git repository under the
-store, wired to a parent by link facts, so the parent is a checklist whose
-checkmarks derive from each child's evidence. Re-runs create tickets only for
-repositories without one, so scheduling `rollout` keeps the checklist current
-as repositories appear. A scheduled run takes `--period` (the labels `recur`
+exists yet. `rollout` creates one ticket per member of a population, wired to
+a parent by link facts, so the parent is a checklist whose checkmarks derive
+from each child's evidence. The members are the git repositories under the
+store, or the hosts, products or tenants of a
+[declared population](#populations-without-git). Re-runs create tickets only
+for members without one, so scheduling `rollout` keeps the checklist current
+as members appear. A scheduled run takes `--period` (the labels `recur`
 reads) or `--at`: the ticket ids and every claimed instant then follow from
-the process, the repository, the actor, and the period, and two replicas
+the process, the member, the actor, and the period, and two replicas
 running the same rollout write identical events.
 
 ## Standing rules
@@ -391,3 +393,29 @@ the run, and `rollout` exits 1.
 `tik rollout host-patch --period 2026-W47` then mints one ticket per host of
 the staging cluster. A member that drops out of the population is reported
 as `no longer in population staging`, and `--retire` records it.
+
+### Rollouts against a server in direct mode
+
+`rollout` and `recur` run on your host and sign with your key, over the
+tickets the server holds. The server stores the new tickets, and both verbs
+report a ticket only once it is stored.
+
+- **The population** comes from the `populations.edn` in the server's store
+  root. Every actor who can read the store can read that file, so keep
+  secrets out of it.
+- **Your working directory** stands in for the directory that holds the store.
+  A member's `:dir` lies below it, and without a population the members are the
+  git repositories below it.
+- **A `:command` and a `:scope`** run only as a script the server serves from
+  the `probes/` directory of its store. A `:command` may pass plain arguments:
+  `sh .tik/probes/hosts.sh staging` and `probes/hosts.sh staging` both run
+  `probes/hosts.sh`. Put a pipeline such as `aro list | cut -f1,4` into a
+  script there. `--scope` on the command line runs as you give it.
+- **`--retire`** needs a declared population, because the repositories below
+  whatever directory you stand in do not say who belongs.
+- **Definitions**, `track` included, must be archived on the server.
+  `tik process sign <name>` publishes one.
+
+Pass `--period` or `--at` from a scheduler. Two clients that run the same
+rollout at once then write identical events, and a run that was cut short is
+completed by running it again with the same label.

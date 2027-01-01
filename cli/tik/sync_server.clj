@@ -24,8 +24,10 @@
                                   from the warm records
     GET  v1/definitions           the named process definitions, the
                                   archived ones and the signatures that
-                                  publish them (ADR 0054), and the probe
-                                  scripts with the helpers below probes/lib/
+                                  publish them (ADR 0054), the probe
+                                  scripts with the helpers below probes/lib/,
+                                  and the store's populations.edn if it
+                                  has one
     GET  v1/blob/<ticket>/<hash>  one blob
     PUT  v1/blob/<ticket>/<hash>  one blob, checked against its hash
 
@@ -264,6 +266,16 @@
                                             (helper-files (.toPath (io/file dir "lib")))))
                :let [bs (Files/readAllBytes p)]]
            {"name" n "bytes" bs "digest" (canonical/address-of-bytes bs) "executable" (executable? p)}))))
+
+(defn- populations-file
+  "The store's populations.edn as {bytes digest}, or nil when the root
+  holds no regular file of that name. It is served unread: what a
+  population means is the client's question."
+  []
+  (let [p (.toPath (io/file (str (root)) "populations.edn"))]
+    (when (Files/isRegularFile p no-follow)
+      (let [bs (Files/readAllBytes p)]
+        {"bytes" bs "digest" (canonical/address-of-bytes bs)}))))
 
 (defn- served-definitions
   "Everything GET definitions serves, and what its digest covers:
@@ -701,8 +713,12 @@
       (and (= :get request-method) (= path "trust")) (trust s)
       (and (= :get request-method) (= path "registries")) (registries s)
       (and (= :get request-method) (= path "definitions"))
-      (let [served (served-definitions)]
-        (answer 200 (assoc served "digest" (definitions-digest served))))
+      (let [served (served-definitions)
+            populations (populations-file)]
+        ;; outside the digest, which replicas compare to learn whether
+        ;; their definitions are current: none of them keeps this file
+        (answer 200 (cond-> (assoc served "digest" (definitions-digest served))
+                      populations (assoc "populations" populations))))
       (and (#{:get :put} request-method) (re-matches #"blob/[^/]+/[^/]+" path))
       (let [[_ t h] (re-matches #"blob/([^/]+)/([^/]+)" path)]
         (blob s request-method t h request actor l))
