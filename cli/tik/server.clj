@@ -16,6 +16,7 @@
             [tik.rederive-service :as rederive-service]
             [tik.self :as self]
             [tik.serve :as serve]
+            [tik.tls-groups :as tls-groups]
             [tik.webhook-github :as webhook]))
 
 (def usage
@@ -96,6 +97,9 @@
 
       :else
       (do (check-flags! verb parsed)
+          (when-not (= "version" verb)
+            (when-let [problem (tls-groups/problem)]
+              (refuse! 2 (str "refusing to start: " problem))))
           (when (starts-tik verb)
             (when-let [problem (self/cli-build-problem)]
               (refuse! 2 (str "refusing to start: " problem))))
