@@ -55,9 +55,9 @@
    (.getBytes (pr-str (into [(str "tik/" kind)] (map str) parts)) "UTF-8")))
 
 (defn- write-at
-  "The claimed instant of a rollout or probe write onto a log: the run's
-  base instant, or just after the latest event the write observed when that
-  is later. Deterministic for a given base and log, and never ordered before
+  "The claimed instant of a write a replica mints on its own (rollout,
+  probe) onto a log: the run's base instant, or just after the latest
+  event the write observed when that is later. Deterministic for a given base and log, and never ordered before
   an event it saw — a backdated re-assert of a link a human retracted later
   the same day, or a probe's fact over one dated ahead of this host's clock,
   would fold before that event, lose, and be written again on every run."
@@ -948,8 +948,15 @@
   as a fact signed by (actor opts) with the key in `opts`. With a role
   keyword as :reclaim of the last argument, a printed value equal to the
   current one is asserted again when tik.reclaim takes it back for that
-  role under the ticket's pinned definition. The probe
-  comes from (:command opts) or the :probe of the ticket's process
+  role under the ticket's pinned definition.
+
+  A fact claims `base`, an instant every replica of the run shares, or
+  1 ms after the latest event of the log when that is later (`write-at`).
+  The log is read again before each fact and the facts are written in the
+  order of their paths, not of the lines, so replicas that hold the same
+  log and read the same values write the same events (ADR 0021).
+
+  The probe comes from (:command opts) or the :probe of the ticket's process
   definition; it runs through the briko.process Runner `runner` (the
   local one when nil) with cwd in the ticket's repository below
   `holder`, in `holder` itself for a ticket whose subject has no
@@ -975,14 +982,14 @@
 
   :left-behind is the path of a scratch directory that could not be
   removed after the probe ran."
-  [s ^File holder {:keys [id events state process roles] :as ctx} opts runner & [{role :reclaim :keys [withhold]}]]
+  [s ^File holder {:keys [id events state process roles] :as ctx} opts runner ^Instant base & [{role :reclaim :keys [withhold]}]]
   (let [{:keys [nothing refused argv cwd label repo-name subject] :as plan} (probe-plan holder ctx opts)
         [need problem] (unmet plan)
-        base {:id id :label label :collisions []}]
+        answer {:id id :label label :collisions []}]
     (cond
-      nothing (assoc base :outcome :unprobeable :reason nothing)
-      refused (assoc base :outcome :blocked :reason refused)
-      need (assoc base :outcome :blocked :reason problem :need need)
+      nothing (assoc answer :outcome :unprobeable :reason nothing)
+      refused (assoc answer :outcome :blocked :reason refused)
+      need (assoc answer :outcome :blocked :reason problem :need need)
       :else
       (let [{facts :env collisions :collisions} (fact-env state)
             before (stage/effective-reached process events (now) roles)
@@ -1006,23 +1013,25 @@
             (if (= :scratch cwd)
               (in-scratch id (fn [d] (run d {"TMPDIR" d})))
               {:result (run cwd nil)})
-            base (cond-> (assoc base :collisions collisions)
+            answer (cond-> (assoc answer :collisions collisions)
                    left-behind (assoc :left-behind left-behind))]
         (cond
-          problem (assoc base :outcome :blocked :reason problem :need :scratch)
-          (script-problem r) (assoc base :outcome :failed :problem (script-problem r))
+          problem (assoc answer :outcome :blocked :reason problem :need :scratch)
+          (script-problem r) (assoc answer :outcome :failed :problem (script-problem r))
           :else
-          (let [printed (vec (for [line (str/split-lines (:out r))
-                                   :let [[_ k v] (re-matches #"\s*([^=\s]+)=(.*)" line)]
-                                   :when k
-                                   :let [path (parse-key k)]]
-                               {:k k :path path :value (typed-value process path (str/trim v))}))
+          (let [lines (for [line (str/split-lines (:out r))
+                             :let [[_ k v] (re-matches #"\s*([^=\s]+)=(.*)" line)]
+                             :when k
+                             :let [path (parse-key k)]]
+                         {:k k :path path :value (typed-value process path (str/trim v))})
+                ;; stable, so a key printed twice keeps its last value last
+                printed (vec (sort-by (comp pr-str :path) lines))
                 current #(red/ticket-state (credited-events s id))
                 write! (fn [{:keys [k path value]}]
                          (let [log (store/events s id)
                                e (append!* s (event/assert-fact
                                               {:ticket id :actor (actor opts)
-                                               :at (write-at (now) log)
+                                               :at (write-at base log)
                                                :parents (dag/heads log)
                                                :path path :value value})
                                            opts)]
@@ -1040,7 +1049,7 @@
                                      :when (reclaim/reclaims? rule (current) path value)]
                                  (write! line)))
                 after (stage/effective-reached process (credited-events s id) (now) roles)]
-            (assoc base :outcome :ran :facts (mapv :fact asserted)
+            (assoc answer :outcome :ran :facts (mapv :fact asserted)
                    :reclaimed (mapv :fact reclaimed)
                    :appended (mapv :event (into asserted reclaimed))
                    :gained (vec (sort-by str (remove before after))))))))))
@@ -1084,7 +1093,7 @@
           ctxs))
 
 (defn probe!
-  "probe [<id> | --where SELECTOR] [--command C] [--reclaim ROLE]
+  "probe [<id> | --where SELECTOR] [--command C] [--reclaim ROLE] [--at I | --period L]
   Auto-derive facts from the world: for every open ticket carrying a
   [:repo] fact or the :subject fact its definition declares (or just
   <id>), run the probe — an executable printing key=value lines — with
@@ -1109,6 +1118,13 @@
   names a role signs as its member whatever the probe prints, so a member
   of :verifier passing --reclaim verifier signs as the verifier what the
   probe reports for another role.
+
+  `--at INSTANT` or `--period LABEL` (a label recur reads, for its first
+  instant) is the base every fact of the run claims its time from: that
+  instant, or 1 ms after the latest event of the ticket when that is
+  later. A scheduler that fires on several replicas passes one of them, so
+  replicas that read the same values from the same log write the same
+  events. Without either the base is this run's own clock.
 
   Naming an id refuses with exit 1 and the reason when its probe cannot
   run, because \"0 fact(s) derived\" for a probe that never ran is an
@@ -1170,6 +1186,13 @@
         role (when (contains? opts :reclaim)
                (or (reclaim/role-named (:reclaim opts))
                    (die (str "probe --reclaim needs a role name, not " (pr-str (:reclaim opts))))))
+        _ (doseq [k [:period :at]
+                  :let [v (get opts k)]
+                  :when (and (some? v) (not (string? v)))]
+            (die (str "probe --" (name k) " needs a value")))
+        given-base (cond
+                     (:period opts) (period-start (:period opts) (:at opts))
+                     (:at opts) (parse-instant (:at opts)))
         ;; compiled before the store is read, so a malformed selector
         ;; refuses with nothing probed
         pred (when where (query/compiled-selector where))
@@ -1205,7 +1228,7 @@
             :when (probed? ctx)
             :let [{:keys [id label outcome reason need problem facts reclaimed gained collisions]
                    :as result}
-                  (probe-ticket! s holder ctx opts runner {:reclaim role})]]
+                  (probe-ticket! s holder ctx opts runner (or given-base t) {:reclaim role})]]
       (when-let [line (left-behind-line result)]
         (binding [*out* *err*] (println line)))
       (doseq [[n paths] collisions]
@@ -1265,7 +1288,7 @@
       (if (seq messages) 1 0))))
 
 (defn cmd-probe
-  "probe [<id> | --where SELECTOR] [--command C] [--reclaim ROLE]
+  "probe [<id> | --where SELECTOR] [--command C] [--reclaim ROLE] [--at I | --period L]
   `probe!`, ending the command with its exit code when that is not 0."
   [parsed]
   (let [code (probe! parsed)]

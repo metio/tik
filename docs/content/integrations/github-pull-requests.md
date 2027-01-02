@@ -29,6 +29,11 @@ A fact the probe records without moving a stage, such as the pull request
 entering or leaving the merge queue, reaches a subscriber that names it
 with `--facts` (see [Claude Code](/integrations/claude-code/)).
 
+A fact claims the start of the `:min-interval` window its sweep began in, or
+the millisecond after the ticket's latest event when that is later. Two bridges
+with the same actor that read GitHub in one window therefore write the same
+events.
+
 ## Committing what the bridge wrote
 
 The probes' facts are events in the store. In a store that lives in git,

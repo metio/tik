@@ -34,7 +34,8 @@
   (:import (java.io ByteArrayInputStream InputStream)
            (java.net URI)
            (java.nio.file Files LinkOption)
-           (java.nio.file.attribute FileAttribute PosixFilePermissions)))
+           (java.nio.file.attribute FileAttribute PosixFilePermissions)
+           (java.time Instant)))
 
 (def ^:private url "http://127.0.0.1:7777/s/t")
 
@@ -364,6 +365,11 @@
       (ok "set" t "repo=dev")
       (ok "probe" t "--command" "echo severity=low")
       (is (= :low (fact t [:severity]))))
+    (testing "a base given to probe is what its fact claims on the server"
+      (let [latest #(last (sort-by :event/at (events-of srv t)))
+            at (.plusSeconds ^Instant (:event/at (latest)) 2)]
+        (ok "probe" t "--command" "echo severity=high" "--at" (str at))
+        (is (= [:high at] ((juxt (comp :fact/value :event/body) :event/at) (latest))))))
     (testing "sign adds the signatures of another key of the actor"
       (let [k (str (:file (h/composite-key! "direct-alice-2")))
             sidecars #(count (store/sidecar-names (fstore/file-store (:root srv)) t))]

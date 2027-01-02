@@ -22,7 +22,7 @@
             [tik.context :as context]
             [tik.schedule :as schedule]
             [tik.self :as self])
-  (:import (java.time LocalDate ZoneOffset)
+  (:import (java.time Instant)
            (java.util.concurrent LinkedBlockingQueue TimeUnit)))
 
 ;; ------------------------------------------------------------ output
@@ -68,12 +68,12 @@
 (defn run-argv
   "The full argv of one run: the CLI command `self` ([prefix suffix], see
   tik.self/command), the forwarded properties of `props`, the pipeline's
-  verb with its delegate and period, and its config file. A server verb
-  such as `bridge github --webhook` runs on tik-server in its server form
-  (tik.self/server-form), and through the CLI's shim when this build
-  cannot name tik-server."
-  [self props ^LocalDate today tick-argv {:keys [config-path] :as p}]
-  (let [argv (vec (concat (tick-argv today p) (when config-path ["--config" config-path])))
+  verb as `tick-argv` gives it for the fire instant `at`, and its config
+  file. A server verb such as `bridge github --webhook` runs on tik-server
+  in its server form (tik.self/server-form), and through the CLI's shim
+  when this build cannot name tik-server."
+  [self props ^Instant at tick-argv {:keys [config-path] :as p}]
+  (let [argv (vec (concat (tick-argv at p) (when config-path ["--config" config-path])))
         server-argv (self/server-form argv)
         server (when server-argv (self/command! :server))]
     (if server
@@ -180,8 +180,6 @@
 
 ;; ------------------------------------------------------------ the loops
 
-(defn- today [] (LocalDate/now ZoneOffset/UTC))
-
 (defn run-scheduled!
   "Run the scheduled pipelines until `more?` says stop: each fires on its
   grid with jitter, at most one run of a pipeline at a time, each run
@@ -217,7 +215,9 @@
                   [scheds []])]
             (doseq [p started]
               (on-fire)
-              (let [argv (run-argv self props (today) tick-argv p)
+              (let [at (Instant/now)
+                    fired (tick-argv at p)
+                    argv (run-argv self props at tick-argv p)
                     tmo (schedule/timeout-ms p)]
                 (daemon! (str "tik-run " (label p))
                          (bound-fn []
@@ -225,19 +225,19 @@
                                         (catch Throwable e
                                           (emit! :err (label p) (str "run threw: " (ex-message e)))
                                           {:exit 1 :ms 0}))]
-                             (.put ended [(:id p) r]))))))
+                             (.put ended [(:id p) r fired]))))))
             (let [wait (schedule/sleep-ms (vals scheds) (now))
                   done (.poll ended wait TimeUnit/MILLISECONDS)]
               (if-not done
                 (recur scheds outcomes)
-                (let [[id r] done
+                (let [[id r fired] done
                       p (by-id id)
                       t (now)
                       why (reason r (schedule/timeout-ms p))
                       last-o (get outcomes id)
                       report? (schedule/report? last-o (some? why) t repeat-ms)]
                   (emit! (if why :err :info) (label p)
-                         (str (str/join " " (tick-argv (today) p)) " -> "
+                         (str (str/join " " fired) " -> "
                               (if why (str "exit " (:exit r)) "ok")
                               " (" (format "%.1f" (/ (double (:ms r 0)) 1000)) " s)"))
                   (when report? (report! env p r why))
@@ -267,7 +267,7 @@
      (bound-fn []
        (backoff/supervise!
         (fn []
-          (try (run-child! (label p) (run-argv self props (today) tick-argv p) (child-env p) nil)
+          (try (run-child! (label p) (run-argv self props (Instant/now) tick-argv p) (child-env p) nil)
                (catch Exception e
                  (emit! :err (label p) (str "run threw: " (ex-message e)))
                  {:exit 1 :ms 0})))

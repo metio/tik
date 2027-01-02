@@ -252,6 +252,28 @@ GitHub lookups for another. Settled tickets stay out of the sweep, as without
 …` and exits 0. A blank selector is refused, since it would match every
 ticket, and so is a selector together with an id.
 
+### Probe from several replicas
+
+A derived fact claims the time at which `tik probe` started. Two machines that
+probe the same ticket on a schedule then write two events for one observation.
+Give both runs the same instant and they write the same event, which a sync
+keeps once:
+
+```sh
+tik probe --at 2026-08-03T10:00:00Z
+tik probe --period 2026-W32
+```
+
+`--period` takes the labels of `tik recur` and stands for the first instant of
+the period. When the ticket already holds a later event, the fact claims the
+millisecond after that event instead. Both machines need the same log, the same
+`--actor` and the same answer from the probe.
+
+A backend pipeline that runs `probe` on an `:every` interval needs neither
+option: the backend passes `--at` with the start of the interval, counted from
+1970-01-01T00:00Z. A `:period` on the pipeline, or an `--at` or `--period` in
+its `:run`, replaces that.
+
 ### Take back a fact somebody else signed
 
 A process can trust a fact only from a role, with a guard such as

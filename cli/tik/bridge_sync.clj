@@ -349,7 +349,7 @@
           (die (str ":pulls :reclaim refused, nothing probed: " why)))
         (bp/sweep! ctxs
                    {:post-for post-for
-                    :probe! #(storeops/probe-ticket! s holder % popts runner
+                    :probe! #(storeops/probe-ticket! s holder %1 popts runner %2
                                                       {:reclaim role :withhold (config-variables cfg)})
                     :stranded #(storeops/stranded holder ctxs popts (now) %)
                     :now now

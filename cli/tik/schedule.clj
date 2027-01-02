@@ -48,6 +48,15 @@
   ^long [bound r]
   (long (math/floor (* (double bound) (double r)))))
 
+(defn slot-start
+  "The start of the slot that holds `now-ms`, where slots of `every-ms`
+  are counted from the epoch. Unlike a grid point of this process, it is
+  the same on every replica that fires within one slot, so a pipeline can
+  claim it for the events it writes (ADR 0021)."
+  ^long [now-ms every-ms]
+  (let [every (long every-ms)]
+    (* every (quot (long now-ms) every))))
+
 (defn initial
   "The schedule of one pipeline when the backend starts at `now`: its
   first fire is a catch-up, drawn into its jitter window, because a

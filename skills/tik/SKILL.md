@@ -172,7 +172,7 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
 - `tik plan [<file.html>]` — the dependency-link roadmap: ready / blocked /
   done / cyclic, the critical path, and each item's unlock impact — all
   derived, never stale. A `.html` argument writes a fancy self-contained page.
-- `tik probe [<id> | --where SELECTOR] [--command C] [--reclaim ROLE]` — re-derive facts from the world instead of
+- `tik probe [<id> | --where SELECTOR] [--command C] [--reclaim ROLE] [--at I | --period L]` — re-derive facts from the world instead of
   remembering them: run the process's `:probe` (an executable printing
   `key=value` lines) with cwd in the ticket's `[:repo]` repository (or the
   store's holder for a ticket that has only its definition's `:subject`
@@ -190,6 +190,8 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   `GITHUB_TOKEN` and the other variables a bridge reads a secret from: hand a
   probe that calls `gh` its token in `GH_TOKEN`. Declare `:probe-cwd :scratch`
   only when the script needs no checkout for every version with open tickets.
+  Replicas that probe on a schedule pass the same `--at` or `--period`, so they
+  write the same events; the backend passes `--at` to an `:every` probe itself.
   Naming an id refuses with a reason when that ticket cannot be probed. The
   whole-store sweep counts blocked, failed and unprobeable tickets apart,
   names each cause of a block, and exits 1 only when what blocked a ticket is

@@ -216,7 +216,7 @@
   ["tickets" "processes" "templates" "roles.edn" "actors" "definitions.edn"
    "oidc.edn" "jwks" "write-policy.edn"])
 
-(defn- copy-tree!
+(defn copy-tree!
   "Copy the file or directory `src` to `dst`, skipping symbolic links."
   [^File src ^File dst]
   (cond

@@ -15,7 +15,7 @@
             [tik.harness :as h]
             [tik.pipeline-run :as run])
   (:import (java.io StringWriter)
-           (java.time LocalDate)))
+           (java.time Instant)))
 
 ;; ------------------------------------------------------------ pure parts
 
@@ -34,14 +34,14 @@
   (is (= "[weekly]" (run/label {:id :weekly}))))
 
 (deftest a_run_is_started_as_this_tik_with_the_verb_its_delegate_and_its_config
-  (let [today (LocalDate/of 2026 11 27)]
+  (let [at (Instant/parse "2026-11-27T08:15:00Z")]
     (is (= ["/usr/bin/tik" "-Djavax.net.ssl.trustStore=/etc/pki/ca.p12"
             "bridge" "github" "--actor" "github" "--config" "/s/github.edn"]
            (run/run-argv [["/usr/bin/tik"] []] {"javax.net.ssl.trustStore" "/etc/pki/ca.p12"}
-                         today backend/tick-argv
+                         at backend/tick-argv
                          {:id :g :run ["bridge" "github"] :as "github" :config-path "/s/github.edn"})))
     (is (= ["bb" "--config" "/repo/bb.edn" "tik" "recur" "track" "--actor" "claude" "--period" "2026-W48"]
-           (run/run-argv [["bb"] ["--config" "/repo/bb.edn" "tik"]] {} today backend/tick-argv
+           (run/run-argv [["bb"] ["--config" "/repo/bb.edn" "tik"]] {} at backend/tick-argv
                          {:id :w :run ["recur" "track"] :as "claude" :period :iso-week})))))
 
 (deftest a_failure_report_fills_its_placeholders_in_separate_arguments

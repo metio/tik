@@ -129,7 +129,7 @@
                     (bp/sweep! (core/all-ticket-ctx s)
                                {:post-for (fn [_] (gh/graphql-poster gh/graphql-url "t0ken"
                                                                      {:transport transport}))
-                                :probe! #(storeops/probe-ticket! s holder % {:actor "github"} runner
+                                :probe! #(storeops/probe-ticket! s holder %1 {:actor "github"} runner %2
                                                                  {:reclaim (:reclaim cfg)})
                                 :stranded #(storeops/stranded holder (core/all-ticket-ctx s)
                                                               {:actor "github"} (deref clock) %)
@@ -196,6 +196,23 @@
         (is (= {:probed 1} tally))
         (is (re-find #"pr.checks=:success -> proven" out) out)
         (is (= :success (:checks (facts root id))))))))
+
+(deftest the_probes_of_a_sweep_claim_the_start_of_its_interval_window
+  (let [root (store!)
+        ids [(mint! root "repo=widget" "pr.url=\"https://github.com/metio/widget/pull/7\"")
+             (mint! root "repo=widget" "pr.url=\"https://github.com/metio/widget/pull/8\"")]
+        env (harness root)]
+    (reset! (:github env) (answer (node {:n 7 :head head-a}) (node {:n 8 :head head-b})))
+    (reset! (:probe env) {:out "pr.head=\"aaaaaaa\"\n"})
+    ;; later than every event of the tickets, so the base is what is claimed
+    (reset! (:clock env) (Instant/parse "2099-12-01T12:07:31Z"))
+    (is (= {:probed 2} (:tally (sweep! root env :min-interval "PT5M"))))
+    (is (= [(Instant/parse "2099-12-01T12:05:00Z") (Instant/parse "2099-12-01T12:05:00Z")]
+           (h/with-cli-root root
+             #(vec (for [id ids
+                         e (store/events (core/the-store) (parse-uuid id))
+                         :when (= "github" (:event/actor e))]
+                     (:event/at e))))))))
 
 (defn- append-fact!
   "Store a fact on ticket `id` with the time `at` and the create event as
