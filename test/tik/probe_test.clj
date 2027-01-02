@@ -1030,6 +1030,31 @@
         (is (zero? (:exit result)) (str (:out result) (:err result)))
         (is (str/includes? (:out result) "seen = :fast"))))))
 
+(deftest a_host_that_cannot_take_the_lock_of_a_clone_still_probes
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-nolock" "repo=widget")
+        probe (fn [state]
+                (with-redefs [paths/state-home (constantly (str state))]
+                  (h/with-cli-root root #(cli/run-argv ["probe" id "--command" "echo seen=yes" "--edn"]))))
+        check (fn [r]
+                (is (zero? (:exit r)) (str (:out r) (:err r)))
+                (is (= [:ran nil] ((juxt :outcome :busy?) (edn/read-string (:out r)))))
+                (is (str/includes? (:err r) "nothing keeps another probe out of")))]
+    (.mkdirs (io/file root "widget"))
+    (testing "the lock directory cannot be created"
+      (let [state (h/temp-dir! "tik-probe-state")]
+        (.mkdirs (io/file state "tik"))
+        (spit (io/file state "tik" "clone-locks") "")
+        (check (probe state))))
+    (testing "the lock directory cannot be written to"
+      (let [state (h/temp-dir! "tik-probe-state")
+            dir (io/file state "tik" "clone-locks")]
+        (.mkdirs dir)
+        (.setWritable dir false)
+        (try
+          ;; root writes anywhere
+          (when-not (.canWrite dir) (check (probe state)))
+          (finally (.setWritable dir true)))))))
+
 ;; ------------------------------------------------- the answer as data
 
 (deftest one_ticket_is_answered_as_one_map

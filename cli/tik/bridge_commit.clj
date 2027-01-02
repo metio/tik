@@ -109,9 +109,11 @@
 ;; ------------------------------------------------------------ the lock
 
 (defn- unavailable!
-  "Throw the refusal `publish!` turns into a deferred commit."
-  [why]
-  (throw (ex-info "lock unavailable" {::unavailable why})))
+  "Throw the refusal `publish!` turns into a deferred commit. `cause` is
+  ::held when another holder kept the lock for the whole wait, and
+  ::unusable when the lock cannot be taken on this host at all."
+  [cause why]
+  (throw (ex-info "lock unavailable" {::unavailable why ::cause cause})))
 
 (def ^:private holder-script
   "The command flock runs while it holds the lock: it prints `locked`, then
@@ -142,7 +144,7 @@
                             :settle-ms 0})
         (catch Exception e
           (proc/close h)
-          (unavailable! (str "the lock " lock-file " was not free within "
+          (unavailable! ::held (str "the lock " lock-file " was not free within "
                              timeout-s " s (" (ex-message e) ")"))))
       (try (thunk) (finally (proc/close h))))))
 
@@ -196,7 +198,7 @@
     (let [f (.getAbsoluteFile lock-file)
           path (try (.getCanonicalPath f)
                     (catch IOException e
-                      (unavailable! (str "the lock " lock-file " cannot be resolved ("
+                      (unavailable! ::unusable (str "the lock " lock-file " cannot be resolved ("
                                          (ex-message e) ")"))))
           deadline (+ (System/currentTimeMillis) (* 1000 (long timeout-s)))
           acquire (fn []
@@ -204,14 +206,14 @@
                       (or (try (try-file-lock f)
                                (catch Throwable t
                                  (swap! claimed disj path)
-                                 (unavailable! (str "the lock " lock-file " cannot be taken ("
+                                 (unavailable! ::unusable (str "the lock " lock-file " cannot be taken ("
                                                     (or (ex-message t) (.getName (class t))) ")"))))
                           (do (swap! claimed disj path) nil))))
           ch (loop []
                (or (acquire)
                    (if (< (System/currentTimeMillis) deadline)
                      (do (Thread/sleep 50) (recur))
-                     (unavailable! (str "the lock " lock-file " was not free within "
+                     (unavailable! ::held (str "the lock " lock-file " was not free within "
                                         timeout-s " s")))))]
       (try (thunk)
            (finally

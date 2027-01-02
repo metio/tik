@@ -919,26 +919,25 @@
 
 (defn- in-clone
   "Call `f` while no other probe of this account runs in the clone `dir`:
-  {:result r}, or {:busy why} when the clone stayed taken and f was not
-  called. Probes fetch a pull request into the clone of their repository
-  and read FETCH_HEAD, which every ticket of the repository shares, so two
-  at once could sign a fact about the other's commit. The lock guards a
-  working tree of one host. No event depends on it, and a replica
-  elsewhere has its own clone (ADR 0021). A host whose state home takes no
-  lock files still probes, with a warning."
+  {:result r}, or {:busy why} when another probe held the clone for the
+  whole wait and f was not called. Probes fetch a pull request into the
+  clone of their repository and read FETCH_HEAD, which every ticket of the
+  repository shares, so two at once could sign a fact about the other's
+  commit. The lock guards a working tree of one host. No event depends on
+  it, and a replica elsewhere has its own clone (ADR 0021). A host on which
+  the lock cannot be taken at all still probes, with a warning."
   [dir f]
-  (let [lock (clone-lock-file dir)
-        parent (.getParentFile lock)]
-    (.mkdirs parent)
-    (if-not (.isDirectory parent)
-      (do (binding [*out* *err*]
-            (println (str "warning: " parent " cannot be created, so nothing keeps another"
-                          " probe out of " dir)))
-          {:result (f)})
-      (try {:result ((bridge-commit/file-lock lock *clone-wait-s*) f)}
-           (catch clojure.lang.ExceptionInfo e
-             (if-let [why (::bridge-commit/unavailable (ex-data e))]
-               {:busy (str "another probe holds the clone " dir ": " why)}
+  (let [lock (clone-lock-file dir)]
+    (.mkdirs (.getParentFile lock))
+    (try {:result ((bridge-commit/file-lock lock *clone-wait-s*) f)}
+         (catch clojure.lang.ExceptionInfo e
+           (let [{::bridge-commit/keys [unavailable cause]} (ex-data e)]
+             (case cause
+               ::bridge-commit/held {:busy (str "another probe holds the clone " dir ": " unavailable)}
+               ::bridge-commit/unusable
+               (do (binding [*out* *err*]
+                     (println (str "warning: " unavailable ", so nothing keeps another probe out of " dir)))
+                   {:result (f)})
                (throw e)))))))
 
 (def ^:private needs-in-order
