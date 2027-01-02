@@ -129,6 +129,41 @@ values you pass reach the server when the list is drawn.
 Publishing a definition needs a key, given with `--key` or
 `TIK_KEY`.
 
+### What a server made of your signatures
+
+In direct mode `tik review` prints a result once the server holds what it
+is about. After it has sent your signatures it reads the signed tickets
+once more, checks the events that arrived beside yours and derives each
+ticket again:
+
+| Line | Meaning |
+|---|---|
+| `published <process>` | The server stored the definition with your signature. |
+| `approved …` | The server holds your signature, and the listed stage is reached. |
+| `conflicted …` | Somebody recorded another value for a fact you signed before your signature arrived. The line names both values and who gave them. |
+| `signed, but not yet …` | The server holds your signature, and the stage is not reached. The line says what came in between. |
+| `not signed …` | The server does not hold your signature. The line gives its reason, and the ticket waits in the next review when nothing else changed. |
+| `signed in part …` | It holds some of the facts you signed on the ticket. |
+| `signed, result unknown …` | It holds your signature, and what follows from it could not be read or checked. |
+| `unknown …` | The state could not be read after the sending, and the server did not confirm that it stored every signature on the ticket. |
+
+`tik review` does not offer a conflicted fact again, because it cannot
+know which value you mean. Record it yourself, as the line says, and the
+new value replaces both:
+
+```sh
+tik set 018f2f6e review.verdict=approved
+```
+
+The exit code is the first of these that applies:
+
+| Code | Meaning |
+|---|---|
+| 69 | The server did not answer, or what became of a ticket is unknown. Look at `tik status` before you sign again. |
+| 3 | The server refused something. |
+| 1 | A ticket is not approved for another reason, or nothing was signed because the list no longer held. |
+| 0 | Every ticket is approved. |
+
 ### Choosing what to sign
 
 `tik review --pick` opens the list in the terminal, shows each item and

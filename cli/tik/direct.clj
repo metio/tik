@@ -30,7 +30,9 @@
     and signs only when each plan is the one it printed. `review --pick`
     also fetches each ticket it shows, into a private store of its own.
     Right before a review submits, the server names the heads of the
-    tickets again, and nothing is sent when one of them moved;
+    tickets again, and nothing is sent when one of them moved. After it
+    the client reads the signed tickets once more and derives what each
+    became, and only then prints a result (tik.review-result);
   - `rollout` and `recur` run the same way over the tickets of their
     process, mint here and submit the new tickets; a population comes from
     the populations.edn the server serves, and its :command, like a
@@ -55,6 +57,7 @@
             [tik.cli-core :as core]
             [tik.compose :as compose]
             [tik.context :as context]
+            [tik.credit :as credit]
             [tik.dag :as dag]
             [tik.definition :as definition]
             [tik.dispatching :as dispatching]
@@ -65,13 +68,16 @@
             [tik.prepare :as prepare]
             [tik.process :as process]
             [tik.ranking :as ranking]
+            [tik.reduce :as red]
             [tik.register :as register]
             [tik.remote :as remote]
             [tik.role-source :as membership]
             [tik.sync-wire :as wire]
             [tik.review :as review]
+            [tik.review-result :as result]
             [tik.render :refer [emit-data output-format paint-explain paint-stage sid shash tint]]
             [tik.store-registry :as registry]
+            [tik.stage :as stage]
             [tik.storeops :as storeops]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
@@ -182,19 +188,46 @@
            (unavailable! c (ex-message e))
            (throw e)))))
 
-(defn- answer!
-  "The message of a 200 answer to `path`; a 401 ends the command with
-  exit 69 (it cannot authenticate), any other refusal with exit 3 and
-  the server's reason."
+(defn- judged
+  "What the answer [status message] to `path` comes to: {:msg m} for a 200,
+  else {:code :why}, the exit code of a command it ends and the reason. A
+  401 is 69 (it cannot authenticate), any other refusal 3. :lost? marks a
+  200 that says nothing, after which the request may have taken effect."
   [c path [status msg]]
   (cond
-    (and (= 200 status) (map? msg)) msg
-    (= 200 status) (unavailable! c (str "it answered " path " with a malformed message"))
-    (= 401 status) (unavailable! c (str "it refused the connection's assertion ("
-                                        (or (when (map? msg) (get msg "error")) "no reason given") ")"))
-    :else (fail! refused (:url c) " refused " path " (" status "): "
-                 (or (when (map? msg) (str (get msg "error") (some->> (get msg "detail") (str ": "))))
-                     "no reason given"))))
+    (and (= 200 status) (map? msg)) {:msg msg}
+    (= 200 status) {:code unavailable :lost? true :why (str "it answered " path " with a malformed message")}
+    (= 401 status) {:code unavailable
+                    :why (str "it refused the connection's assertion ("
+                              (or (when (map? msg) (get msg "error")) "no reason given") ")")}
+    :else {:code refused
+           :why (str (:url c) " refused " path " (" status "): "
+                     (or (when (map? msg) (str (get msg "error") (some->> (get msg "detail") (str ": "))))
+                         "no reason given"))}))
+
+(defn- stop!
+  "End the command as the {:code :why} of a request that failed says."
+  [c {:keys [code why]}]
+  (if (= unavailable code) (unavailable! c why) (fail! code why)))
+
+(defn- answer!
+  "The message of a 200 answer to `path`; any other ends the command, as
+  `judged` says."
+  [c path answer]
+  (let [{:keys [msg] :as j} (judged c path answer)]
+    (or msg (stop! c j))))
+
+(defn- attempt
+  "`judged` of one request of the server's v1 API, for a caller that goes
+  on without an answer: one that did not arrive or does not read is
+  {:code 69 :why :lost? true :unread? true}."
+  [c method path body]
+  (let [r (try (remote/call c method (str "v1/" path) body)
+               (catch clojure.lang.ExceptionInfo e
+                 (if (#{:remote/unreachable :remote/malformed} (:reason (ex-data e)))
+                   {:code unavailable :lost? true :unread? true :why (ex-message e)}
+                   (throw e))))]
+    (if (map? r) r (judged c path r))))
 
 (defn- get! [c path] (answer! c path (request c :get path)))
 (defn- post! [c path msg] (answer! c path (request c :post path msg)))
@@ -529,36 +562,62 @@
   bytes; submit is idempotent by id, so a repeat is harmless."
   3)
 
+(defn- submitted
+  "Submit `batch` with retries: {:rows [verdict row]}, or the {:code :why}
+  of an `attempt` that got none. An answer whose verdicts are no lists of
+  rows says nothing either, and the batch may be stored."
+  [c batch]
+  (loop [n 1]
+    (let [{:keys [msg unread?] :as r} (attempt c :post "submit" batch)
+          lists (map #(get msg %) ["events" "sidecars"])]
+      (cond
+        (and msg (every? #(and (sequential? %) (every? map? %)) lists)) {:rows (into [] cat lists)}
+        msg {:code unavailable :lost? true :why "it answered submit with a malformed message"}
+        (and unread? (< n submit-tries)) (recur (inc n))
+        :else r))))
+
+(defn- landed-unknown
+  "The reason `why` a submit of `what` got no answer, and what follows."
+  [why what]
+  (str why "; whether " what " landed is unknown, and tik status shows it"))
+
 (defn- submit!
   "Submit `batch` with retries; the verdict rows. When no answer arrives
   the command exits 69 saying the outcome is unknown."
   [c batch what]
-  (loop [n 1]
-    (let [r (try (remote/call c :post "v1/submit" batch)
-                 (catch clojure.lang.ExceptionInfo e
-                   (if (#{:remote/unreachable :remote/malformed} (:reason (ex-data e))) e (throw e))))]
-      (cond
-        (vector? r) (let [msg (answer! c "submit" r)]
-                      (into (vec (get msg "events")) (get msg "sidecars")))
-        (< n submit-tries) (recur (inc n))
-        :else (unavailable! c (str (ex-message r) "; whether " what " landed is unknown,"
-                                   " and tik status shows it"))))))
+  (let [{:keys [rows lost?] :as r} (submitted c batch)]
+    (or rows (stop! c (cond-> r lost? (update :why landed-unknown what))))))
 
-(defn- refused-rows!
-  "End the command with exit 3 when a verdict row of `rows`, one submit's
-  answer, is a refusal. A sidecar refused because the server holds other
+(defn- refusals-in
+  "The refusals among the verdict rows `rows`, one submit's answer, or nil.
+  A sidecar refused because the server holds other
   bytes under its name is no refusal when the answer reports its event
   present: a composite signature is randomized, so another client that
   minted the same event signed it with other bytes, and the gate verified
   those, under the key the name carries, when it stored them."
-  [c rows]
+  [rows]
   (let [present (into #{} (comp (filter #(= "present" (get % "verdict"))) (keep #(get % "id"))) rows)
         signed? #(and (= ":sidecar/exists" (get % "reason"))
                       (contains? present (store/sidecar-target (get % "name"))))]
-    (when-let [bad (seq (remove signed? (filter #(= "refused" (get % "verdict")) rows)))]
-      (fail! refused (:url c) " refused the write: "
-             (str/join "; " (for [r bad] (str (or (get r "id") (get r "name")) " "
-                                              (get r "reason") (some->> (get r "detail") (str ": ")))))))))
+    (seq (remove signed? (filter #(= "refused" (get % "verdict")) rows)))))
+
+(defn- refusal-reason
+  "Why the verdict row `r` is a refusal."
+  [r]
+  (str (get r "reason") (some->> (get r "detail") (str ": "))))
+
+(defn- write-refused
+  "The {:code :why} of a submit whose answer carries the refusals `bad`."
+  [c bad]
+  {:code refused
+   :why (str (:url c) " refused the write: "
+             (str/join "; " (for [r bad] (str (or (get r "id") (get r "name")) " " (refusal-reason r)))))})
+
+(defn- refused-rows!
+  "End the command with exit 3 when `rows`, one submit's answer, holds a
+  refusal (`refusals-in`)."
+  [c rows]
+  (when-let [bad (refusals-in rows)] (stop! c (write-refused c bad))))
 
 (defn- write!
   "Prepare `intent` on the server, check and sign the prepared bytes
@@ -938,6 +997,18 @@
         (fail! 1 "sent nothing: " (str/join ", " (map #(subs % 0 8) moved))
                " changed on the server since it was checked; review again")))))
 
+(defn- submit-message
+  "The submit of `entries`, events and sidecars in one list."
+  [entries]
+  {"events" (filterv #(get % "id") entries)
+   "sidecars" (filterv #(get % "name") entries)})
+
+(defn- put-definition!
+  "`attempt` to publish one of the definitions `added` answers."
+  [c {:keys [hash name bytes signature]}]
+  (attempt c :put (str "definitions/" hash)
+           {"bytes" bytes "signatures" [{"name" name "bytes" signature}]}))
+
 (defn- submit-units!
   "Submit `units` in requests of at most remote/submit-chunk entries. The
   first request that is refused or stays unanswered ends the command;
@@ -952,9 +1023,7 @@
                                    (println (str "tik: " @stored " event(s) the command wrote are stored; " resume))))
                                (exit-fn code))]
       (doseq [entries (remote/submits remote/submit-chunk units)
-              :let [rows (submit! c {"events" (filterv #(get % "id") entries)
-                                     "sidecars" (filterv #(get % "name") entries)}
-                                  "what the command wrote")]]
+              :let [rows (submit! c (submit-message entries) "what the command wrote")]]
         (vswap! stored + (count (filter #(and (get % "id") (not= "refused" (get % "verdict"))) rows)))
         (refused-rows! c rows)))))
 
@@ -974,10 +1043,16 @@
   refused there (exit 3). The verb pins only definitions the server
   served (:archived, core/pin-refusal). `resume` says how to complete a
   run only part of which was stored. With `unmoved?`, `refuse-moved!`
-  runs before anything is sent."
-  [c ts parsed f & {:keys [resume unmoved?]}]
+  runs before anything is sent.
+
+  `settle` does the sending itself, for a verb that reports what the
+  server made of its writes: a function of what `f` returned and of what
+  it wrote (`added`), called while the private store still stands, and
+  not at all when `f` returned nil."
+  [c ts parsed f & {:keys [resume unmoved? settle]}]
   (let [out (volatile! nil)
         heads (volatile! nil)
+        unmoved! #(when unmoved? (refuse-moved! c (:units @out) @heads))
         parsed (update parsed :opts assoc :actor (:actor c) :key (:signing-key c))]
     (in-private-store c ts
                       (fn [refusals _]
@@ -987,15 +1062,16 @@
                         (let [before (held)]
                           (when unmoved?
                             (vreset! heads (into {} (for [t ts] [(str t) (heads-of t)]))))
-                          (try (f (assoc-in parsed [:opts :archived] (archived-hashes)))
-                               (finally (vreset! out (added before)))))))
-    (let [{:keys [units definitions]} @out]
-      (when unmoved? (refuse-moved! c units @heads))
-      (doseq [{:keys [hash name bytes signature]} definitions]
-        (answer! c (str "definitions/" hash)
-                 (request c :put (str "definitions/" hash)
-                          {"bytes" bytes "signatures" [{"name" name "bytes" signature}]})))
-      (submit-units! c units (or resume "run it again to write the rest")))))
+                          (let [answer (try (f (assoc-in parsed [:opts :archived] (archived-hashes)))
+                                            (finally (vreset! out (added before))))]
+                            (when (and settle (some? answer))
+                              (unmoved!)
+                              (settle answer @out))))))
+    (when-not settle
+      (unmoved!)
+      (doseq [d (:definitions @out) :let [r (put-definition! c d)]]
+        (when-not (:msg r) (stop! c r)))
+      (submit-units! c (:units @out) (or resume "run it again to write the rest")))))
 
 (defn- open-ids
   "The ids of the open tickets the server lists, narrowed by `where`."
@@ -1207,6 +1283,189 @@
   (let [named (set ids)]
     (fn [_ _ id _] (when-not (named id) [{:target (str id) :tid nil}]))))
 
+(defn- publish-reviewed!
+  "Publish the `definitions` a review signed (`added`), whose names the
+  rows `listed` hold, and print each once the server stored it. The first
+  that fails ends the command, saying what became of every one."
+  [c definitions listed]
+  (let [names (update-vals (group-by :hash listed) #(str/join ", " (map :process %)))
+        named #(get names (:hash %) (:hash %))]
+    (loop [[d & more] definitions done []]
+      (when d
+        (let [{:keys [msg code why lost?]} (put-definition! c d)]
+          (if msg
+            (do (println (str "published " (named d)))
+                (recur more (conj done d)))
+            (fail! code (when (= unavailable code) (str (:url c) " is unavailable: ")) why
+                   "; " (if lost? "whether it published " "it did not publish ") (named d)
+                   (when lost? " is unknown")
+                   (when (seq done) (str "; published before: " (str/join ", " (map named done))))
+                   (when (seq more) (str "; not tried: " (str/join ", " (map named more))))
+                   "; no ticket was signed")))))))
+
+(defn- submit-reviewed
+  "Submit `units` in requests of at most remote/submit-chunk entries and
+  stop at the first that is refused or stays unanswered: the submission
+  tik.review-result takes, with the :why of one that did not complete."
+  [c units]
+  (loop [[entries & more] (remote/submits remote/submit-chunk units)
+         so-far {:end :complete :stored #{} :refused {} :unsent #{}}]
+    (if (nil? entries)
+      so-far
+      (let [{:keys [rows code] :as r} (submitted c (submit-message entries))
+            bad (refusals-in rows)
+            event-of #(or (get % "id") (store/sidecar-target (get % "name")))
+            so-far (-> so-far
+                       (update :stored into (comp (filter #(#{"stored" "present"} (get % "verdict")))
+                                                  (keep #(get % "id")))
+                               rows)
+                       (update :refused into (for [row (reverse bad)] [(event-of row) (refusal-reason row)])))
+            unsent (into #{} (comp cat (keep #(get % "id"))) more)]
+        (cond
+          (= refused code)
+          (assoc so-far :end :refused :why (:why r) :unsent unsent
+                 :refused (into (:refused so-far) (for [{:strs [id]} entries :when id] [id (:why r)])))
+          code (assoc so-far :end :unanswered :why (:why r) :unsent unsent)
+          bad (assoc so-far :end :refused :why (:why (write-refused c bad)) :unsent unsent)
+          :else (recur more so-far))))))
+
+(defn- own-events
+  "The events of the submit `units` per ticket id, in the order they were
+  written: {id [{:id :path :names}]}, :names being the signatures sent
+  with each."
+  [units]
+  (let [names (group-by store/sidecar-target (for [unit units {:strs [name]} unit :when name] name))]
+    (update-vals (group-by #(get % "ticket") (for [unit units entry unit :when (get entry "id")] entry))
+                 #(vec (for [{:strs [id bytes]} %]
+                         {:id id :names (get names id)
+                          :path (get-in (canonical/parse (String. ^bytes bytes "UTF-8"))
+                                        [:event/body :fact/path])})))))
+
+(defn- usable-row?
+  "Is `row` of a want's answer one that says what the server holds?"
+  [{:strs [ticket heads unknown events sidecars sidecar-names]}]
+  (let [texts? #(and (sequential? %) (every? string? %))
+        files? (fn [k xs] (and (sequential? xs)
+                               (every? #(and (map? %) (string? (get % k)) (bytes? (get % "bytes"))) xs)))]
+    (and (string? ticket) (texts? heads) (texts? unknown) (texts? sidecar-names)
+         (files? "id" events) (files? "name" sidecars))))
+
+(defn- read-back
+  "What the server holds of the tickets `haves`, [[id [event id]] …], beside
+  the named events: {:rows {id want row} :definitions [{hash bytes}]}, and
+  :why when a request got no answer, after which no other is made."
+  [c haves]
+  (loop [[chunk & more] (partition-all remote/want-chunk haves)
+         so-far {:rows {} :definitions []}]
+    (if (nil? chunk)
+      so-far
+      (let [{:keys [msg why]} (attempt c :post "want"
+                                       {"tickets" (vec (for [[id have] chunk]
+                                                         {"ticket" id "have" (vec (sort have)) "sidecars" []}))})
+            {:strs [tickets definitions]} msg]
+        (if (and (sequential? tickets) (every? map? tickets)
+                 (sequential? definitions) (every? map? definitions))
+          (recur more (-> so-far
+                          (update :rows into (comp (filter usable-row?) (map (juxt #(get % "ticket") identity))) tickets)
+                          (update :definitions into definitions)))
+          (assoc so-far :why (or why "it answered want with a malformed message")))))))
+
+(defn- addressed?
+  "Does the definition of a want's answer hash to the name it has there?"
+  [{:strs [hash bytes]}]
+  (and (bytes? bytes) (= hash (canonical/address-of-bytes bytes))))
+
+(defn- checked-row?
+  "Admit what the want row `row` of ticket `id` returned into the private
+  store: is everything in it admissible, and does the store then have the
+  heads the server states?"
+  [id row definitions]
+  (and (some? row)
+       (empty? (admit-tickets! core/*root* {:tickets [row] :definitions definitions}))
+       (= (set (get row "heads")) (heads-of (parse-uuid id)))))
+
+(defn- derived-after
+  "What tik.review-result takes as :derived of the ticket `id`, from its
+  checked events in the private store, or nil when it does not derive or
+  an event of `own` or a newer one of `row` is credited with nothing: the
+  server may credit it by what this client did not fetch."
+  [id own row]
+  (let [own-ids (set (map :id own))
+        newer (into #{} (comp (map #(get % "id")) (remove own-ids)) (get row "events"))
+        {:keys [state process events roles uncredited log]}
+        (try (core/ticket-ctx (core/the-store) (parse-uuid id)) (catch clojure.lang.ExceptionInfo _ nil))]
+    (when (and state (not-any? #(or (own-ids (:event %)) (newer (:event %))) uncredited))
+      {:facts (into {} (for [{:keys [path]} own :when path] [path (red/fact-status state path)]))
+       :reached (stage/effective-reached process events (core/now) roles)
+       :newer (into #{} (comp (filter (comp newer :event/id)) (map :event/actor)) log)})))
+
+(defn- judging-here
+  "The ids, as text, of the tickets in the private store that every ticket
+  is judged by: the identity registries and the role register."
+  [c]
+  (let [pointer (io/file (str core/*root*) membership/pointer-name)
+        inputs (when (.isFile pointer)
+                 [{"name" membership/pointer-name "bytes" (java.nio.file.Files/readAllBytes (.toPath pointer))}])]
+    (distinct (concat (map str (core/registry-ticket-ids (core/the-store)))
+                      (some-> (register-ticket c inputs) list)))))
+
+(defn- reread
+  "Read the signed `tickets` once more from the server, with the tickets
+  they are judged by, and derive each: {:reads {id read} :why}, a read
+  being what tik.review-result/classify takes. `own` is `own-events`.
+
+  The judging tickets are admitted first, and delegations, bindings and
+  roles are then read afresh. When one of them cannot be checked, no
+  ticket derives, because credit rests on them, and none does when a
+  definition is not the one its name promises."
+  [c tickets own]
+  (let [judging (judging-here c)
+        shown (into {} (map (juxt (comp str :id) :heads)) tickets)
+        have (fn [id] (into (set (or (shown id) (heads-of (parse-uuid id)))) (map :id) (own id)))
+        {:keys [rows definitions why]} (read-back c (for [id (distinct (concat judging (keys shown)))] [id (have id)]))
+        sound? (and (every? addressed? definitions)
+                    (every? true? (mapv #(checked-row? % (rows %) definitions) judging)))]
+    (credit/refresh-delegations!)
+    (run! (comp membership/forget! parse-uuid) judging)
+    {:why why
+     :reads (into {} (for [[id {:strs [unknown sidecar-names] :as row}] (select-keys rows (keys shown))
+                           :let [unknown (set unknown)
+                                 names (set sidecar-names)
+                                 held (into #{} (comp (remove (comp unknown :id)) (filter #(every? names (:names %))) (map :id))
+                                            (own id))]]
+                       [id {:held held
+                            :derived (when (and sound? (checked-row? id row definitions))
+                                       (derived-after id (own id) row))}]))}))
+
+(defn- settle-review!
+  "The `settle` of a review against the server of `c`: publish and submit
+  what it signed, read the signed tickets back, print what each became,
+  and end the command unless all of them are approved. Nothing is called
+  published or approved before the server holds it."
+  [c]
+  (fn [{:keys [definitions tickets]} {:keys [units] signed :definitions}]
+    (publish-reviewed! c signed definitions)
+    (when (seq tickets)
+      (let [own (own-events units)
+            {:keys [end] :as submission} (submit-reviewed c units)
+            {:keys [reads why]} (reread c tickets own)
+            outcomes (vec (for [{:keys [id] :as row} tickets]
+                            (result/classify row (own (str id)) submission (reads (str id)))))
+            code (result/exit-code outcomes submission)
+            told (when-not (= :complete end)
+                   (if (= :refused end)
+                     (:why submission)
+                     (str (:url c) " is unavailable: "
+                          (if (every? #(reads (str (:id %))) tickets)
+                            (str (:why submission) "; the lines above show what the server holds")
+                            (landed-unknown (:why submission) "what the command wrote")))))]
+        (doseq [[row outcome] (map vector tickets outcomes)] (println (result/line row outcome)))
+        (flush)
+        (binding [*out* *err*]
+          (when told (println (str "tik: " told)))
+          (when why (println (str "tik: " (:url c) " did not say what it holds after the submit: " why))))
+        (when-not (zero? (long code)) (core/exit! code))))))
+
 (defn- review-fetched
   "`tik review` against a server that does not draw the list: the tickets
   it names as candidates are fetched and checked first, and the list is
@@ -1214,7 +1473,15 @@
   [c {:keys [pos] :as parsed}]
   (let [{:keys [ids judged?]} (review-candidates c pos)]
     (binding [review/*blocked-by* (if judged? (ready-as-named ids) review/*blocked-by*)]
-      (run-locally! c ids parsed review/cmd-review :unmoved? true))))
+      (run-locally! c ids parsed
+                    (fn [{:keys [opts] :as p}]
+                      (let [s (core/the-store)]
+                        (review/review! p (review/local-listing s)
+                                        #(if (:pick opts)
+                                           (review/sign-shown! s (core/now) % opts (constantly nil))
+                                           (review/sign-rows! s % opts (constantly nil)))
+                                        (fn [who given rows] (review/inspect-rows s who given rows)))))
+                    :unmoved? true :settle (settle-review! c)))))
 
 (defn- sign-reviewed!
   "Sign the rows `shown` of the server's list: their tickets are fetched
@@ -1226,8 +1493,9 @@
       (println (str "checking " (count ids) " ticket(s) against the list before signing")))
     (binding [review/*blocked-by* (ready-as-named ids)]
       (run-locally! c ids parsed
-                    (fn [{:keys [opts]}] (review/sign-shown! (core/the-store) (core/now) shown opts))
-                    :unmoved? true))))
+                    (fn [{:keys [opts]}]
+                      (review/sign-shown! (core/the-store) (core/now) shown opts (constantly nil)))
+                    :unmoved? true :settle (settle-review! c)))))
 
 (defn- views
   "The `inspect` of tik.review/review! over the server of `c`, keeping what
