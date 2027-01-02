@@ -211,11 +211,12 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   A probe, a scope script and a population command each have ten minutes;
   past that the script and its process tree are killed and it counts as
   failed. A probe printing more than 1 MiB fails instead of being cut.
-- `tik rollout <process> [--scope C] [--period L]` — one ticket per git
-  repository under the store, linked from a parent whose `status` counts the
-  children per stage. The process's `:scope` (or `--scope`) narrows the
-  population: an executable run in each repository, exit 0 = in, 1 = out,
-  anything else reported and left out with exit 1. Re-runs create tickets only
+- `tik rollout <process> [--scope C] [--period L]` — one ticket per member
+  of a population, by default the git repositories under the store, linked
+  from a parent whose `status` counts the children per stage. The
+  process's `:scope` (or `--scope`) narrows the population: an executable
+  run in each repository, exit 0 = in, 1 = out, anything else reported and
+  left out with exit 1. Re-runs create tickets only
   for uncovered repositories, so a scheduled rollout plus `probe` is a
   **standing rule**: new members arrive with their own ticket, and a
   non-sticky goal stage regresses when the probe sees the evidence go.
@@ -233,7 +234,11 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   child carries; a member with a directory below the holder also gets
   `[:repo]`. `probe` runs a subject ticket without a repository from the
   holder with `TIK_SUBJECT` set. A failing population command stops the
-  run before anything is written.
+  run before anything is written. In direct mode `populations.edn` is the
+  server's, the working directory is the holder, a `:command` or `:scope`
+  runs only as a script the server serves (`probes/<name>`, a `:command`
+  with plain arguments and an optional `sh` and `.tik/` in front), and
+  `--retire` is refused without a declared population.
 - `tik reprocess <id> <new.edn|sha256-…> [--reason R] [--apply]` — migrate
   ONE ticket onto a newer version of its process, named by its file or by
   the hash of a definition the store has archived. In direct mode only the
@@ -735,7 +740,10 @@ which admits exactly the actions its actor may take on a ticket right now.
   the one ticket and check it before they report or countersign;
   `probe`, `review`, `sign` and `reprocess` (which names the new
   definition by hash) run over the tickets they need, fetched
-  the same way, and submit what they wrote (a probe runs in the
+  the same way, and submit what they wrote; `rollout` and `recur` do so
+  over the tickets of their process, mint here, and print the new tickets
+  only once the server stored them, so pass `--period` or `--at` and run
+  the same command again when one was cut short (a probe runs in the
   repository of the ticket's name below the working directory, a
   definition's `probes/<name>` only as the script the server serves
   beside the definitions, refused when it is not served or its bytes do

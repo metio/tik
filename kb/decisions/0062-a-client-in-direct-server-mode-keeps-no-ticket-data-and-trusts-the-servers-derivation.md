@@ -159,6 +159,8 @@ The table names the endpoint each verb uses below `/s/<store>/v1/`.
 | `verify <id>` | `POST want` with no heads, `GET trust` | the ticket's bytes, verified in memory and discarded (part 4) |
 | `verify` (whole store) | refused in direct mode | it is a job of the export host (section 7) |
 | `reprocess <id> <hash>` | `POST want`, `GET trust`, `GET definitions`, then `POST submit` of the migrate and its signature | the dry run is derived on the client over the ticket and the archived definition; `--apply` submits the signed re-pin, which the admission gate judges (ADR 0054) |
+| `rollout <process>` | `GET tickets` for the children and the parent, `POST want`, `GET trust`, `GET definitions`, then `POST submit` | Amended on 2027-01-01 under ticket aa3904f2-e052-4804-942c-a0c0e81c67a1 of the metio store: the client composes and signs the tickets, whose ids and instants follow from the period (ADR 0021), which `prepare` would stamp with the server's time. The population is the `populations.edn` of `GET definitions`; its `:command` and a definition's `:scope` run only as served probe scripts (ADR 0034) |
+| `recur <process>` | `GET tickets` for the period's ticket, `POST want`, `GET trust`, `GET definitions`, then `POST submit` | as `rollout`, one ticket per period and no population. Amended on 2027-01-01 with it |
 | `process sign`, `process publish` | `GET definitions`, then **new** `PUT definitions/<hash>` with the signature | the definition's bytes, signed on the client |
 | `lint`, `test`, `sim`, `keys`, `help` | none | they read no store |
 | `clone`, `sync`, `outbox`, `remote trust` | refused in direct mode | replica verbs, with nothing to act on |
@@ -191,6 +193,11 @@ What the server must add:
   people. The composition is the CLI's own: `prepare` runs the same
   functions `tik set` runs against a local store, with the server's
   current heads as parents.
+- **`populations.edn` in `GET definitions`**, with its digest, for
+  `rollout` (amended on 2027-01-01 under ticket
+  aa3904f2-e052-4804-942c-a0c0e81c67a1 of the metio store). The server
+  does not parse it. Every actor that can authenticate can read it, as it
+  can read every definition and probe script, so it holds no secret.
 - **`PUT definitions/<hash>`** for a definition and its publishing
   signature (ADR 0054), admitted only when the signature verifies for
   an actor the store registers.

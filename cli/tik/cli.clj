@@ -270,11 +270,12 @@
                                                 effects.edn; :command pipes the JSON to ANY
                                                 program; email renders explain and its
                                                 tik> replies close the loop
-  tik rollout <process> [--parent <id>]         one ticket per git repo under the store
-              [--parent-title T]                (context-tagged), wired as link facts on
-              [--period <label>] [--at <inst>]  a parent: a checklist whose checkmarks
-              [--scope C] [--retire]            derive from each child's evidence.
-              [--population P]                  Idempotent; re-runs report coverage.
+  tik rollout <process> [--parent <id>]         one ticket per member of a population (the
+              [--parent-title T]                git repos under the store unless one is
+              [--period <label>] [--at <inst>]  named), wired as link facts on a parent:
+              [--scope C] [--retire]            a checklist whose checkmarks derive from
+              [--population P]                  each child's evidence.
+                                                Idempotent; re-runs report coverage.
                                                 --population (or the process's
                                                 :population) takes the members from
                                                 populations.edn instead: a :list, or a
@@ -282,9 +283,13 @@
                                                 lines; the process's :subject names
                                                 their fact ([:project] by default).
                                                 --scope (or the process's :scope)
-                                                narrows the repos: exit 0 = in, 1 = out.
-                                                Children whose repo left are reported;
-                                                --retire records [:population :left]
+                                                narrows the members: exit 0 = in, 1 = out.
+                                                Children whose member left are reported;
+                                                --retire records [:population :left].
+                                                In direct mode the working directory
+                                                stands in for the store's, and a
+                                                :command or :scope runs only as a script
+                                                the server serves, probes/<name>
                                                 --period/--at pin the claimed instant,
                                                 so schedulers on separate replicas
                                                 mint identical events

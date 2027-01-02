@@ -30,7 +30,11 @@
     and signs only when each plan is the one it printed. `review --pick`
     also fetches each ticket it shows, into a private store of its own.
     Right before a review submits, the server names the heads of the
-    tickets again, and nothing is sent when one of them moved.
+    tickets again, and nothing is sent when one of them moved;
+  - `rollout` and `recur` run the same way over the tickets of their
+    process, mint here and submit the new tickets; a population comes from
+    the populations.edn the server serves, and its :command, like a
+    definition's :scope, runs only as a script the server serves.
 
   The client keeps no events, sidecars, definitions, outbox or cache. A
   verb that cannot reach the server, cannot authenticate, or is answered
@@ -90,7 +94,8 @@
 
 (def served-verbs
   "Every verb direct mode serves through the server."
-  (into (into read-verbs write-verbs) #{"agent" "verify" "witness" "process" "probe" "review" "sign" "reprocess"}))
+  (into (into read-verbs write-verbs) #{"agent" "verify" "witness" "process" "probe" "review" "sign" "reprocess"
+                                                "rollout" "recur"}))
 
 (def store-free-verbs
   "The verbs that read no store themselves and run as they do anywhere.
@@ -360,6 +365,17 @@
                  (fail! refused (:url c) " serves the probe file " name
                         " with content that does not hash to the digest it states"))))))
 
+(defn- populations-bytes
+  "The populations.edn of the GET definitions answer `msg`, checked
+  against the digest the server states for it, or nil when it serves
+  none."
+  ^bytes [c msg]
+  (when-let [{:strs [bytes digest]} (get msg "populations")]
+    (if (and (bytes? bytes) (= digest (canonical/address-of-bytes bytes)))
+      bytes
+      (fail! refused (:url c) " serves populations.edn"
+             " with content that does not hash to the digest it states"))))
+
 (defn- definition-file
   "The definition file `n` names on this host, or nil."
   ^java.io.File [n]
@@ -516,11 +532,21 @@
         :else (unavailable! c (str (ex-message r) "; whether " what " landed is unknown,"
                                    " and tik status shows it"))))))
 
-(defn- refused-rows! [c rows]
-  (when-let [bad (seq (filter #(= "refused" (get % "verdict")) rows))]
-    (apply fail! refused (:url c) " refused the write: "
-           (str/join "; " (for [r bad] (str (or (get r "id") (get r "name")) " "
-                                            (get r "reason") (some->> (get r "detail") (str ": "))))))))
+(defn- refused-rows!
+  "End the command with exit 3 when a verdict row of `rows`, one submit's
+  answer, is a refusal. A sidecar refused because the server holds other
+  bytes under its name is no refusal when the answer reports its event
+  present: a composite signature is randomized, so another client that
+  minted the same event signed it with other bytes, and the gate verified
+  those, under the key the name carries, when it stored them."
+  [c rows]
+  (let [present (into #{} (comp (filter #(= "present" (get % "verdict"))) (keep #(get % "id"))) rows)
+        signed? #(and (= ":sidecar/exists" (get % "reason"))
+                      (contains? present (store/sidecar-target (get % "name"))))]
+    (when-let [bad (seq (remove signed? (filter #(= "refused" (get % "verdict")) rows)))]
+      (fail! refused (:url c) " refused the write: "
+             (str/join "; " (for [r bad] (str (or (get r "id") (get r "name")) " "
+                                              (get r "reason") (some->> (get r "detail") (str ": ")))))))))
 
 (defn- write!
   "Prepare `intent` on the server, check and sign the prepared bytes
@@ -651,29 +677,37 @@
           (unavailable! c "it answered registries with a malformed message"))
         ids))))
 
+(defn- want
+  "What the server answers the want `rows`, asked in requests of at most
+  remote/want-chunk: {:tickets [row] :definitions [{hash bytes}]}."
+  [c rows]
+  (let [answers (mapv #(post! c "want" {"tickets" (vec %)}) (partition-all remote/want-chunk rows))]
+    {:tickets (into [] (mapcat #(get % "tickets")) answers)
+     :definitions (into [] (mapcat #(get % "definitions")) answers)}))
+
 (defn- want-tickets
-  "The tickets with the ids `ids` and the definitions they pin, as the
-  server serves them now: {:tickets [want rows] :definitions [{hash
-  bytes}]}."
+  "The whole tickets with the ids `ids` and the definitions they pin, as
+  `want` answers them."
   [c ids]
-  (let [msg (post! c "want" {"tickets" (vec (for [i ids] {"ticket" (str i) "have" [] "sidecars" []}))})]
-    {:tickets (get msg "tickets") :definitions (get msg "definitions")}))
+  (want c (for [i ids] {"ticket" (str i) "have" [] "sidecars" []})))
 
 (defn- served-definitions
-  "The definitions and probe files the server serves, as `fetched` answers
-  them."
+  "The definitions, probe files and populations.edn the server serves, as
+  `fetched` answers them."
   [c]
   (let [defs (get! c "definitions")]
-    {:files (definitions-of defs) :probes (probe-files c defs)}))
+    {:files (definitions-of defs) :probes (probe-files c defs)
+     :populations (populations-bytes c defs)}))
 
 (defn- fetched
   "The tickets `ts`, the identity-registry tickets and the trust inputs
   and definitions they need, as the server serves them now:
   {:trust [{name bytes}] :tickets [want rows] :definitions [{hash bytes}]
-  :files {[dir name] bytes} :probes {name {:bytes :executable}}}, :files
-  being the definitions it serves by name and by hash with their
-  publishing signatures, :probes the probe scripts and the helpers below
-  probes/lib/ it serves. Every trust input must hash to the digest the
+  :files {[dir name] bytes} :probes {name {:bytes :executable}}
+  :populations bytes}, :files being the definitions it serves by name and
+  by hash with their publishing signatures, :probes the probe scripts and
+  the helpers below probes/lib/ it serves, :populations its
+  populations.edn or nil. Every trust input must hash to the digest the
   server states for it."
   [c ts]
   (let [inputs (trust-inputs c)
@@ -697,9 +731,11 @@
 
 (defn- place-inputs!
   "Write what every ticket is judged by into the store at `root`: the
-  trust inputs, the definition files and the probe files of a `fetched`."
-  [root {:keys [trust files probes]}]
+  trust inputs, the definition files, the probe files and the
+  populations.edn of a `fetched`."
+  [root {:keys [trust files probes populations]}]
   (let [s (fstore/file-store (str root))]
+    (when populations (io/copy ^bytes populations (io/file root "populations.edn")))
     (doseq [[n file] probes] (stage-probe! root n file))
     (doseq [[[k n] bs] files
             :when (re-matches #"[A-Za-z0-9._-]+" n)
@@ -816,12 +852,12 @@
 ;; ------------------------------------------------- local verbs, submitted
 
 (defn- held
-  "What the private store at the bound root holds: per ticket of `ts`
-  its event ids and sidecar names, and the publishing signatures beside
-  its archived definitions."
-  [ts]
+  "What the private store at the bound root holds: per ticket its event
+  ids and sidecar names, and the publishing signatures beside its archived
+  definitions."
+  []
   (let [s (fstore/file-store (str core/*root*))]
-    {:tickets (into {} (for [t ts]
+    {:tickets (into {} (for [t (store/ticket-ids s)]
                          [t {:events (set (map :event/id (store/events s t)))
                              :sidecars (set (store/sidecar-names s t))}]))
      :signatures (set (for [^java.io.File f (.listFiles (io/file (str core/*root*) "processes" "by-hash"))
@@ -829,48 +865,82 @@
                         (.getName f)))}))
 
 (defn- added
-  "What the private store gained over `before` (a `held`), as a submit
-  batch and the definition signatures to PUT: {:batch :definitions}."
-  [ts before]
+  "What the private store gained over `before` (a `held`), tickets it
+  minted included: {:units :definitions}, the definition signatures to PUT
+  and the submit units remote/submits cuts between. A unit is an event
+  with its sidecars, a ticket's events parents first, or the sidecars an
+  event the server already holds gained."
+  [before]
   (let [s (fstore/file-store (str core/*root*))
-        now (held ts)
+        now (held)
+        gained (fn [t k] (into (sorted-set) (remove (get-in before [:tickets t k] #{})) (get-in now [:tickets t k])))
         dir (io/file (str core/*root*) "processes" "by-hash")
         bytes-of #(java.nio.file.Files/readAllBytes (.toPath (io/file dir %)))]
-    {:batch {"events" (vec (for [t ts
-                                 id (sort (remove (get-in before [:tickets t :events])
-                                                  (get-in now [:tickets t :events])))]
-                             {"ticket" (str t) "id" id "bytes" (store/event-bytes s t id)}))
-             "sidecars" (vec (for [t ts
-                                   n (sort (remove (get-in before [:tickets t :sidecars])
-                                                   (get-in now [:tickets t :sidecars])))]
-                               {"ticket" (str t) "name" n "bytes" (store/read-sidecar s t n)}))}
+    {:units (vec (for [t (sort-by str (keys (:tickets now)))
+                       :let [ids (gained t :events)
+                             sidecar (fn [n] {"ticket" (str t) "name" n "bytes" (store/read-sidecar s t n)})
+                             by-event (update-vals (group-by store/sidecar-target (gained t :sidecars))
+                                                   #(mapv sidecar %))]
+                       unit (concat (for [{id :event/id} (remote/parents-first s t ids)]
+                                      (into [{"ticket" (str t) "id" id "bytes" (store/event-bytes s t id)}]
+                                            (by-event id)))
+                                    (for [[id side] (sort-by key by-event) :when (not (ids id))] side))]
+                   unit))
      :definitions (vec (for [n (sort (remove (:signatures before) (:signatures now)))
                              :let [hash (first (str/split n #"\.csig\."))]]
                          {:hash hash :name n :bytes (bytes-of (str hash ".edn")) :signature (bytes-of n)}))}))
 
 (defn- refuse-moved!
-  "End the command, before anything is sent, when a ticket `batch` writes
-  to has other heads on the server than `heads`, {id heads} as it was
+  "End the command, before anything is sent, when a ticket the submit
+  `units` write to has other heads on the server than `heads`, {id heads} as it was
   fetched with. The whole log's heads are compared, which are the ones
   the server names."
-  [c batch heads]
-  (when-let [ids (seq (distinct (map #(get % "ticket") (get batch "events"))))]
-    (let [msg (post! c "want" {"tickets" (vec (for [i ids]
-                                                {"ticket" i "have" (vec (sort (heads i))) "sidecars" []}))})
-          now (into {} (map (juxt #(get % "ticket") #(set (get % "heads")))) (get msg "tickets"))]
+  [c units heads]
+  (when-let [ids (seq (distinct (for [unit units entry unit :when (get entry "id")] (get entry "ticket"))))]
+    (let [rows (:tickets (want c (for [i ids] {"ticket" i "have" (vec (sort (heads i))) "sidecars" []})))
+          now (into {} (map (juxt #(get % "ticket") #(set (get % "heads")))) rows)]
       (when-let [moved (seq (remove #(= (heads %) (now %)) ids))]
         (fail! 1 "sent nothing: " (str/join ", " (map #(subs % 0 8) moved))
                " changed on the server since it was checked; review again")))))
 
+(defn- submit-units!
+  "Submit `units` in requests of at most remote/submit-chunk entries. The
+  first request that is refused or stays unanswered ends the command;
+  when the server then already holds events of the command, stderr says
+  how many, and `resume`, what completes it."
+  [c units resume]
+  (let [stored (volatile! 0)
+        exit-fn core/*exit-fn*]
+    (binding [core/*exit-fn* (fn [code]
+                               (when (pos? (long @stored))
+                                 (binding [*out* *err*]
+                                   (println (str "tik: " @stored " event(s) the command wrote are stored; " resume))))
+                               (exit-fn code))]
+      (doseq [entries (remote/submits remote/submit-chunk units)
+              :let [rows (submit! c {"events" (filterv #(get % "id") entries)
+                                     "sidecars" (filterv #(get % "name") entries)}
+                                  "what the command wrote")]]
+        (vswap! stored + (count (filter #(and (get % "id") (not= "refused" (get % "verdict"))) rows)))
+        (refused-rows! c rows)))))
+
+(defn- archived-hashes
+  "The hashes of the definitions archived in the store at the bound root."
+  []
+  (into #{} (keep #(second (re-matches #"(sha256-[0-9a-f]{64})\.edn" (.getName ^java.io.File %))))
+        (.listFiles (io/file (str core/*root*) "processes" "by-hash"))))
+
 (defn- run-locally!
   "Run the local verb `f` over the tickets `ts` fetched into a private
   store, as the connection's actor with its signing key, then submit
-  what it wrote: the events and sidecars through the server's admission
-  gate, the definitions it published through PUT definitions/<hash>.
-  The server judges client-composed bytes as it judges prepared ones,
-  so a write the frontier no longer admits is refused there (exit 3).
-  With `unmoved?`, `refuse-moved!` runs before anything is sent."
-  [c ts parsed f & {:keys [unmoved?]}]
+  what it wrote, tickets it minted included: the events and sidecars
+  through the server's admission gate, the definitions it published
+  through PUT definitions/<hash>. The server judges client-composed bytes
+  as it judges prepared ones, so a write the frontier no longer admits is
+  refused there (exit 3). The verb pins only definitions the server
+  served (:archived, core/pin-refusal). `resume` says how to complete a
+  run only part of which was stored. With `unmoved?`, `refuse-moved!`
+  runs before anything is sent."
+  [c ts parsed f & {:keys [resume unmoved?]}]
   (let [out (volatile! nil)
         heads (volatile! nil)
         parsed (update parsed :opts assoc :actor (:actor c) :key (:signing-key c))]
@@ -879,32 +949,34 @@
                         (when (seq refusals)
                           (fail! 1 "the server served events that do not check: "
                                  (str/join ", " (map #(or (:id %) (:name %)) refusals))))
-                        (let [before (held ts)]
+                        (let [before (held)]
                           (when unmoved?
                             (vreset! heads (into {} (for [t ts] [(str t) (heads-of t)]))))
-                          (try (f parsed)
-                               (finally (vreset! out (added ts before)))))))
-    (let [{:keys [batch definitions]} @out]
-      (when unmoved? (refuse-moved! c batch @heads))
+                          (try (f (assoc-in parsed [:opts :archived] (archived-hashes)))
+                               (finally (vreset! out (added before)))))))
+    (let [{:keys [units definitions]} @out]
+      (when unmoved? (refuse-moved! c units @heads))
       (doseq [{:keys [hash name bytes signature]} definitions]
         (answer! c (str "definitions/" hash)
                  (request c :put (str "definitions/" hash)
                           {"bytes" bytes "signatures" [{"name" name "bytes" signature}]})))
-      (when (or (seq (get batch "events")) (seq (get batch "sidecars")))
-        (refused-rows! c (submit! c batch "what the command wrote"))))))
+      (submit-units! c units (or resume "run it again to write the rest")))))
 
 (defn- open-ids
   "The ids of the open tickets the server lists, narrowed by `where`."
   [c where]
   (keep :id (:data (derived c "tickets" {"where" where}))))
 
+(defn- working-directory
+  "The directory this command stands in, which takes the place of a store
+  holder: a ticket's repository or a member's directory lies below it."
+  ^java.io.File []
+  (.getCanonicalFile (io/file ".")))
+
 (defn- probe-verb [c {:keys [pos opts] :as parsed}]
   (let [ts (if-let [ref (first pos)] [(ticket-id c ref)] (open-ids c (:where opts)))
-        here (.getCanonicalFile (io/file "."))
+        here (working-directory)
         code (volatile! 0)]
-    ;; the probe runs in this host's checkout: the ticket's repository is
-    ;; the directory of its name below the working directory, as below a
-    ;; store holder
     (run-locally! c ts parsed
                   (fn [p]
                     (binding [core/*holder* here
@@ -1052,6 +1124,76 @@
              "publish the file with tik process sign <file.edn>, then name the hash it prints"))
     (run-locally! c [t] (assoc parsed :pos [(str t) target]) admin/cmd-reprocess)))
 
+;; ------------------------------------------------------------ rollout and recur
+
+(defn- process-argument
+  "The process name a minting verb was given, which goes into a selector:
+  the name of a definition the server can serve, or the end of the
+  command with `usage`."
+  [{:keys [pos]} usage]
+  (let [p (str (first pos))]
+    (if (re-matches wire/named-definition-re (str p ".edn")) p (fail! 1 usage))))
+
+(defn- listed
+  "The rows of every ticket, settled ones included, `where` selects on
+  the server."
+  [c where]
+  (:data (derived c "tickets" {"where" where "all" "true"})))
+
+(defn- titled-ids
+  "The ids of the tickets whose title is exactly `title`. The server
+  selects by the words of the title, which a selector can carry."
+  [c title]
+  (for [row (listed c (str/join " " (map #(str "~" %) (remove str/blank? (str/split title #"\s+")))))
+        :when (= title (str (:title row)))]
+    (:id row)))
+
+(defn- mint-locally!
+  "`run-locally!` for a verb that mints, its output held back until the
+  server has stored what it wrote, so no ticket is reported that the
+  server refused."
+  [c ts parsed f]
+  (let [out (java.io.StringWriter.)]
+    (run-locally! c ts parsed
+                  (fn [p] (binding [*out* out] (f p)))
+                  :resume "run it again with the same --period or --at to write the rest")
+    (print (str out))
+    (flush)))
+
+(defn- rollout-verb
+  "`tik rollout` over the process's tickets and the parent candidates,
+  settled ones included: a child that left counts into a returning
+  subject's ticket id, and a second run of a settled parent's period
+  mints that same id."
+  [c {:keys [opts] :as parsed}]
+  (let [p (process-argument parsed "usage: tik rollout <process> [--population P] [--parent <id>] [--parent-title T] [--scope C]")
+        title (or (:parent-title opts) (str p " rollout"))
+        _ (when-not (string? title) (fail! 1 "rollout --parent-title needs a value"))
+        parent (when-let [ref (:parent opts)] (ticket-id c ref))
+        ts (distinct (concat (map :id (listed c (str "process=" p)))
+                             (if parent [parent] (titled-ids c title))))
+        here (working-directory)
+        unanswered (volatile! 0)]
+    (mint-locally! c ts (cond-> parsed parent (assoc-in [:opts :parent] (str parent)))
+                   (fn [p]
+                     (binding [core/*holder* here
+                               storeops/*served-probes* true]
+                       (vreset! unanswered (storeops/rollout! p)))))
+    ;; only now, when the tickets of the members that answered are stored
+    (when (pos? (long @unanswered)) (core/exit! 1))))
+
+(defn- recur-verb
+  "`tik recur` over the tickets that may already carry the period. A
+  label with whitespace fits no selector, which is split at ASCII
+  whitespace and trimmed of any, so every ticket of the process is fetched
+  for it."
+  [c {:keys [opts] :as parsed}]
+  (let [p (process-argument parsed "usage: tik recur <process> --period <label> [--at <inst>] [--title T]")
+        period (:period opts)
+        where (str "process=" p (when (and (string? period) (not-any? #(Character/isWhitespace (char %)) period))
+                                  (str " fact:period=" period)))]
+    (mint-locally! c (map :id (listed c where)) parsed storeops/cmd-recur)))
+
 ;; ------------------------------------------------------------ dispatch
 
 (defn run
@@ -1073,5 +1215,7 @@
       (= "probe" cmd) (probe-verb c parsed)
       (= "review" cmd) (review-verb c parsed)
       (= "reprocess" cmd) (reprocess-verb c parsed)
-      (= "sign" cmd) (sign-verb c parsed))))
+      (= "sign" cmd) (sign-verb c parsed)
+      (= "rollout" cmd) (rollout-verb c parsed)
+      (= "recur" cmd) (recur-verb c parsed))))
 

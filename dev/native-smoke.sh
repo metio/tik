@@ -1249,8 +1249,18 @@ ckey "${work}/witness_ckey"
 } > "${ds}/actors"
 echo '{:pin :any}' > "${ds}/definitions.edn"
 cp "${repo}/processes/support-request.edn" "${ds}/processes/support-request.edn"
+cat > "${ds}/processes/ds-proj.edn" <<'EOF'
+{:process/id :ds-proj :process/version 1 :process/guard-vocab 1 :lint {:runbooks :off}
+ :process/stages [{:stage/id :tracked :guards []}]}
+EOF
+echo '{:products {:list ["klimpi" "aro"]}}' > "${ds}/populations.edn"
 ds_id=$(TIK_ROOT="${ds}" as_smoke new support-request --title "direct" --no-repo --edn 2>"${work}/ds-new.err" \
   | sed -n 's/.*:id "\{0,1\}\([0-9a-f-]\{36\}\).*/\1/p' | head -n 1)
+# a server admits only definitions it has archived, which minting does
+for p in ds-proj track; do
+  TIK_ROOT="${ds}" as_smoke new "${p}" --title "archives ${p}" --no-repo >> "${work}/ds-archive.out" 2>&1 \
+    || fail "direct: the served store archives ${p}" "${work}/ds-archive.out"
+done
 ds_port=$(free_port)
 ds_url="http://127.0.0.1:${ds_port}"
 TIK_ROOT="${ds}" "${server}" serve --host 127.0.0.1 --port "${ds_port}" --mcp-origin "${ds_url}" \
@@ -1294,6 +1304,8 @@ direct_verbs() {
 0 probe ${ds_id} --command true
 0 review --yes
 0 sign ${ds_id}
+0 rollout ds-proj --population products --period 2026-W49
+0 recur ds-proj --period 2026-W49
 EOF
 }
 if [ -z "${ds_id}" ]; then

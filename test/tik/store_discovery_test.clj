@@ -314,6 +314,20 @@
         (is (re-find #"1 ticket\(s\) created, 0 already covered, 1 repo\(s\) total, 2 outside the scope"
                      (:out r)))))))
 
+(deftest a_scope_script_named_from_the_working_directory_runs_in_each_repository
+  ;; the script lies below this JVM's working directory and is named
+  ;; relative to it, while it runs with cwd in the member's repository
+  (let [top (scoped-store!)
+        script (io/file "target" (str "scope-" (random-uuid) ".sh"))]
+    (io/make-parents script)
+    (try
+      (spit script "test -f go.mod\n")
+      (let [r (tik-in top "rollout" "rule" "--scope" (str script))]
+        (is (zero? (:exit r)) (:err r))
+        (is (re-find #"2 ticket\(s\) created, 0 already covered, 2 repo\(s\) total, 1 outside the scope"
+                     (:out r))))
+      (finally (io/delete-file script true)))))
+
 (deftest rollout_scope_failures_are_reported_never_read_as_out
   (let [top (scoped-store!)]
     (testing "an exit other than 0 or 1 is unanswered: reported, left out, exit 1"
