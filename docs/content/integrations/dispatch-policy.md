@@ -17,7 +17,7 @@ tik dispatch policy --role worker
 ```
 
 `plan` starts, wakes and ends nothing. It says what to do, and the caller does
-it. In direct mode the server answers; on a replica the command pulls first,
+it, for example [`tik dispatch run`](/integrations/agent-sessions/). In direct mode the server answers; on a replica the command pulls first,
 since an old copy could start what is already done.
 
 ## Putting a policy in force

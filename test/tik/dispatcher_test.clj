@@ -5,12 +5,13 @@
   what is ended, what is on disk when, and what a failing command stops.
   The last tests run real processes: what a session leaves behind, and
   the lock that admits one dispatcher."
-  (:require [briko.json :as json]
+  (:require [briko.fs :as bfs]
+            [briko.json :as json]
             [briko.process :as proc]
             [briko.process.fake :as fake]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [tik.cli-core :as core]
             [tik.dispatch :as d]
             [tik.dispatcher :as dispatcher]
@@ -23,6 +24,10 @@
 (def ^:private start (.toEpochMilli (Instant/parse "2026-12-26T12:00:00Z")))
 (def ^:private ticket-a "11111111-1111-4111-8111-111111111111")
 (def ^:private ticket-b "22222222-2222-4222-8222-222222222222")
+
+;; syncing every state file to the disk takes most of a simulated day
+(use-fixtures :once
+  (fn [run] (with-redefs [bfs/atomic-write! (fn [path content _] (spit path content) path)] (run))))
 
 ;; ------------------------------------------------------------ a scripted account
 
@@ -80,7 +85,7 @@
      :now #(:now @w)
      :sleep (fn [ms] (swap! w update :now + ms))
      :signal! (fn [pid kill?] (swap! w update :signals conj [pid kill?]))
-     :log-argv (fn [ticket] ["log" ticket])}))
+     :tik-argv identity}))
 
 (defn- looks!
   "`n` looks of `c`, a minute apart, from [mem state]; returns both after the last."
@@ -229,6 +234,21 @@
       (is (= 1 (get-in (dispatcher/read-state (:dir c)) [:tickets ticket-a :stalls])))
       (is (= [[200 false] [200 true]] (:signals @w)) "what its tool call left running is stopped"))))
 
+(deftest a_failed_end_is_judged_by_what_the_session_does_within_half_a_minute
+  (doseq [[what after-end restart] [["it turned idle in the same process" (fn [_ s] (assoc s "status" "idle")) []]
+                                    ["it stopped late" (fn [waited s] (cond-> s (<= 10000 (long waited)) (assoc "state" "stopped"))) [ticket-a]]]]
+    (testing what
+      (let [w (world :sessions [(session ticket-a (- (long start) hour))])
+            c (ctx w)]
+        (swap! w assoc-in [:answer :end]
+               (fn [_] (let [ended (:now @w)
+                             s (first (:sessions @w))]
+                         (swap! w assoc-in [:answer :list]
+                                (fn [_] {:out (json/write-string [(after-end (- (long (:now @w)) (long ended)) s)])})))
+                 {:exit 1}))
+        (looks! c w 3)
+        (is (= restart (:restart (on-disk c))))))))
+
 (deftest a_failed_end_is_taken_back_when_the_list_cannot_be_read
   (let [w (world :sessions [(session ticket-a (- (long start) hour))])
         c (ctx w :give-up-after 1)]
@@ -360,7 +380,7 @@
                 (d/check-config {:mode :end :list ["cat" (file "sessions")] :queue ["echo" "{\"waiters\":[]}"]
                                  :end ["sh" "-c" "echo '[]' > \"$1\"" "{ticket}" (file "sessions")]})
                 (str dir) {:actor "worker"}
-                {:now #(deref clock) :sleep #(swap! clock + %) :log-argv (constantly ["cat" (file "log")])})
+                {:now #(deref clock) :sleep #(swap! clock + %) :tik-argv (constantly ["cat" (file "log")])})
             state {:tik/dispatch 1 :sessions [] :tickets {} :problems []}]
         (binding [*err* (java.io.StringWriter.)]
           (let [[mem state] (dispatcher/look! c {} state)
@@ -387,7 +407,7 @@
                              {:pos ["run"] :opts {:role "worker" :config ~(str config)}})))]
               {:extra-env {"TIK_ROOT" (str (.getParent (io/file config)))}}))
 
-(deftest one_dispatcher_per_state_directory
+(deftest ^{:ci-full "starts two JVMs"} one_dispatcher_per_state_directory
   (let [dir (h/temp-dir! "tik-dispatch-lock")
         config (io/file dir "d.edn")
         tik #(h/run-tik! {:root dir} "dispatch" % "--role" "worker" "--config" (str config) "--edn")

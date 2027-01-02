@@ -167,7 +167,7 @@ ckey "${work}/bridge_ckey"
 } > "${store}/actors"
 # The sample processes name github, gitlab, redmine and odoo as their
 # bridge; here one actor signs for every bridge.
-echo '{:bridge {:members ["bridge"]}}' > "${store}/roles.edn"
+echo '{:bridge {:members ["bridge"]} :supervisor {:members ["smoke"]}}' > "${store}/roles.edn"
 export TIK_ROOT="${store}"
 # The notifier keeps its cursor and socket here, never in the caller's.
 export XDG_STATE_HOME="${work}/state" XDG_RUNTIME_DIR="${work}/run"
@@ -270,6 +270,55 @@ EOF
   wait "${dispatch_pid}" 2>/dev/null || true
 else
   fail "dispatch: no ticket to judge a session of"
+fi
+
+# In :mode :run the binary starts itself to ask for the plan and for what
+# the prompt holds, and runs the configured start command with the prompt
+# on stdin. The command here notes its ticket and lists a session for it.
+cp processes/dispatch-policy.edn "${store}/processes/"
+cat > "${store}/processes/smoke-turn.edn" <<'EOF'
+{:process/id :smoke-turn :process/version 1 :process/guard-vocab 2
+ :process/roles {:worker {:members ["smoke"]}}
+ :process/facts {[:note] :string}
+ :process/stages [{:stage/id :todo :waits-on :worker :guards []}
+                  {:stage/id :done :after [:todo] :stage/sticky? true :guards [[:fact [:note]]]}]}
+EOF
+minted() { grep -Em1 '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' "$1"; }
+if as_smoke new dispatch-policy --title "every role" --no-repo > "${work}/run-policy.out" 2>&1 \
+   && as_smoke new smoke-turn --title "smoke turn" --no-repo > "${work}/run-ticket.out" 2>&1 \
+   && as_smoke dispatch policy set standing '{:order :oldest-first}' --role every-role --yes \
+        --ticket "$(minted "${work}/run-policy.out")" > "${work}/run-set.out" 2>&1; then
+  tid=$(minted "${work}/run-ticket.out")
+  echo '[]' > "${work}/run-sessions.json"
+  cat > "${work}/run-start.sh" <<EOF
+echo "\$1" >> "${work}/run-started"
+cat > "${work}/run-prompt"
+echo "[{\\"ticket\\":\\"\$1\\",\\"id\\":\\"smoke\\",\\"state\\":\\"working\\",\\"status\\":\\"idle\\",\\"pid\\":$$}]" > "${work}/run-sessions.json"
+EOF
+  cat > "${work}/dispatch-start.edn" <<EOF
+{:mode :run :interval "PT1S" :state-dir "${work}/dispatch-start"
+ :list ["cat" "${work}/run-sessions.json"] :end ["false" "{ticket}"]
+ :start ["sh" "${work}/run-start.sh" "{ticket}"] :readings ["echo" "{\"cap\":1}"]
+ :prompt {:start "{title} {why} {explain} {status}" :wake "{ticket}"}}
+EOF
+  "${bin}" dispatch run --role worker --config "${work}/dispatch-start.edn" --actor smoke \
+    > "${work}/dispatch-start.out" 2>&1 &
+  dispatch_pid=$!
+  pids="${pids} ${dispatch_pid}"
+  start_status() { "${bin}" dispatch status --role worker --config "${work}/dispatch-start.edn" --format json; }
+  # the session is idle, so only its mark keeps the next looks from waking it
+  started_saw() { start_status | grep '"outcome":"started"' | grep -q '"verdict":"ended-turn"'; }
+  if wait_on "${dispatch_pid}" 120 started_saw && sleep 3 && started_saw \
+     && [ "$(cat "${work}/run-started")" = "${tid}" ] && grep -q "smoke turn" "${work}/run-prompt"; then
+    ok "dispatch: run starts the ticket the signed policy names, once, with its prompt on stdin"
+  else
+    start_status > "${work}/dispatch-start-status.out" 2>&1 || true
+    fail "dispatch: run in :mode :run" "${work}/dispatch-start.out" "${work}/dispatch-start-status.out" "${work}/run-prompt"
+  fi
+  kill "${dispatch_pid}" 2>/dev/null || true
+  wait "${dispatch_pid}" 2>/dev/null || true
+else
+  fail "dispatch: no policy in force for :mode :run" "${work}/run-policy.out" "${work}/run-ticket.out" "${work}/run-set.out"
 fi
 
 # ------------------------------------------------------------- two binaries

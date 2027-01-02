@@ -16,6 +16,36 @@
 (def ^:private now (.toEpochMilli (Instant/parse "2026-12-26T12:00:00Z")))
 (defn- ago [ms] (- (long now) (long ms)))
 
+(deftest the_settings_that_start_sessions
+  (let [run {:mode :run :list ["l"] :end ["e" "{ticket}"] :start ["s" "{ticket}"] :readings ["r"]
+             :prompt {:start "{ticket} {title} {role} {why} {request} {explain} {status}" :wake "go on"}}
+        refused #(try (d/check-config %) nil (catch clojure.lang.ExceptionInfo e [(:key (ex-data e)) (str/includes? (ex-message e) (str (:key (ex-data e))))]))]
+    (is (nil? (refused run)))
+    (doseq [[k bad] [[:start [nil [] "s" ["s"]]] [:readings [nil [] "r"]] [:start-timeout ["5m" nil 5]] [:echo [nil :session [[]] ["x"]]]
+                     [:prompt [nil "text" {} {:start "x"} {:start "x" :wake ""} {:start "{tikcet}" :wake "x"} {:start "x" :wake "{}"}]]
+                     [:mode [:start nil]] [:strat [["s"]]]]
+            v bad]
+      (is (= [k true] (refused (assoc run k v))) (pr-str k v)))
+    (is (nil? (refused (-> (dissoc run :start :readings :prompt) (assoc :mode :end)))))))
+
+(deftest a_prompt_is_filled_once_and_cut_to_its_size
+  (let [fill #(d/prompt % "worker" {:ticket "t" :title "{status}" :why :moved} %2)
+        size #(alength (.getBytes ^String % "UTF-8"))
+        long-text (str/join (repeat 90000 "äb"))]
+    (is (= "t {status} its ticket moved  e" (fill "{ticket} {title} {why} {request} {explain}" {:explain "e"})))
+    (is (str/includes? (fill "{explain}{status}" {:explain "$1 \\ {title}" :status "s"}) "$1 \\ {title}s"))
+    (doseq [texts [{:explain long-text :status "s"} {:explain "e" :status long-text} {:explain long-text :status long-text}]
+            :let [text (fill "{explain}{status}" texts)]]
+      (is (<= (- (* 200 1024) 400) (size text) (* 200 1024)))
+      (is (str/includes? text "cut here"))
+      (is (not (str/includes? text "\uFFFD"))))
+    (is (not (str/includes? (fill "{explain}{status}" {:explain (subs long-text 0 1000) :status "s"}) "cut here")))))
+
+(deftest of_two_sessions_of_a_ticket_the_working_one_counts
+  (let [s (fn [id state status started] {:ticket "t" :id id :state state :status status :started started})]
+    (is (= "b" (:id (get (d/by-ticket [(s "a" "stopped" nil 9) (s "b" "working" "busy" 1)]) "t"))))
+    (is (= "a" (:id (get (d/by-ticket [(s "a" "stopped" nil 9) (s "b" "stopped" nil 1)]) "t"))))))
+
 (def ^:private required {:list ["sessions"] :end ["end" "{ticket}"]})
 (def ^:private cfg (d/check-config (assoc required :queue ["queue"])))
 

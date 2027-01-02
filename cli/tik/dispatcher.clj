@@ -2,23 +2,30 @@
 ;; SPDX-License-Identifier: 0BSD
 (ns tik.dispatcher
   "`tik dispatch`: watch the agent sessions of one role in this account,
-  end a stalled one and show them all. The decisions are pure functions in
-  tik.dispatch; this namespace runs the configured commands, keeps the
-  state file and signals what an ended session left behind.
+  end a stalled one, carry out what the server answers for the role, and
+  show them all. The decisions are pure functions in tik.dispatch and
+  tik.dispatch-marks; this namespace runs the configured commands, keeps
+  the state file and signals what an ended session left behind.
 
   A session is no child of this process. It is known only through the
-  :list command, read afresh on every look, and ended only through the
-  :end command. The dispatcher starts and wakes no session and signs no
-  event. A look that could not read the sessions, the processes, the queue
-  or a ticket's log ends nothing that depends on it, and says so.
+  :list command, read afresh on every look, ended only through the :end
+  command and started, resumed or woken only through the :start command. A
+  look that could not read the sessions, the processes, the queue or a
+  ticket's log ends nothing that depends on it, and says so.
+
+  Which ticket is next is the server's answer to `tik dispatch plan`, asked
+  again before every action. This process holds no order, limit or
+  selector, and it signs no event.
 
   What it keeps is the working state of one machine, about processes and
   never about tickets: a lock that admits one dispatcher per state
-  directory, the last look, and per ticket the count of stalled ends in a
-  row with the give-up mark. The CPU readings of tool calls live in memory
-  only, so after a restart a tool call is watched for a full :hang before
-  it can count as hanging."
+  directory, the last look, per ticket the count of stalled ends in a row
+  with the give-up mark, the mark of its last start, and when its session
+  was last ended. Losing it can repeat a start and changes no stage. The CPU
+  readings of tool calls live in memory only, so after a restart a tool
+  call is watched for a full :hang before it can count as hanging."
   (:require [briko.fs :as bfs]
+            [briko.json :as json]
             [briko.paths :as paths]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -29,12 +36,14 @@
             [tik.cli-core :as core :refer [die]]
             [tik.context :as context]
             [tik.dispatch :as d]
+            [tik.dispatch-marks :as marks]
             [tik.dispatching :as dispatching]
             [tik.render :refer [emit-data]]
             [tik.self :as self]
             [tik.store-registry :as registry])
   (:import (java.io File)
-           (java.lang ProcessHandle)))
+           (java.lang ProcessHandle)
+           (java.nio.file Files)))
 
 (def ^:private log-reuse-ms
   "How long a ticket's log that was read answers for: reading it costs the
@@ -46,6 +55,18 @@
   failed as well as one that worked: the session can stay on the list for a while, and a
   second end of it would count twice."
   1800000)
+
+(def ^:private end-repeat-ms
+  "How long a session that stays on the list after it was ended is not
+  ended again for the same reason."
+  86400000)
+
+(def ^:private stop-wait-ms
+  "How long a session may take to stop after an end command that failed."
+  30000)
+
+(def ^:private most-logs "How many logs the marks of one look may ask for." 10)
+(def ^:private most-acts "How many starts and ends one look may carry out." 50)
 
 (def ^:private stop-grace-ms
   "How long a process an ended session left behind has between TERM and KILL."
@@ -60,7 +81,7 @@
   "Print the `parts` to stderr as one tik dispatch line."
   [& parts]
   (binding [*out* *err*]
-    (println (str/join " " (cons "tik dispatch:" parts)))
+    (println (d/one-line (str/join " " (cons "tik dispatch:" parts))))
     (flush)))
 
 ;; ------------------------------------------------------------ commands
@@ -73,7 +94,7 @@
     (if (zero? (long exit))
       out
       {:problem (str what " failed (exit " exit "): "
-                     (or (last (remove str/blank? (str/split-lines (str err)))) "no message"))})))
+                     (or (d/last-line err) "no message"))})))
 
 (defn- reading
   "What `parse` makes of the output of `argv`, as {:value v}, or
@@ -108,8 +129,8 @@
 (defn- read-log
   "The log of `ticket`, read by this build's own CLI as a child process: in
   direct mode an unreachable server ends the process that asks it."
-  [{:keys [log-argv] :as ctx} ticket]
-  (reading ctx (str "the log of " ticket) (log-argv ticket) (context/child-env-options) parse-log))
+  [{:keys [tik-argv] :as ctx} ticket]
+  (reading ctx (str "the log of " ticket) (tik-argv ["log" ticket "--edn"]) (context/child-env-options) parse-log))
 
 (defn- log-of
   "[mem' reading] of the log of `ticket`, from memory for ten minutes
@@ -209,7 +230,7 @@
                        (str (pr-str state) "\n"))
                      {:private? true}))
 
-(defn- retried
+(defn- retries-in
   "The tickets `tik dispatch retry` named since the dispatcher last looked."
   [dir]
   (vec (sort (filter d/ticket-id? (map #(.getName ^File %) (.listFiles (retry-dir dir)))))))
@@ -289,12 +310,19 @@
        first))
 
 (defn- still-runs?
-  "Is the session `id` still busy in the process `pid`? True as well when the
-  list cannot be read, since nothing then shows that it ended."
-  [ctx id pid]
-  (let [{:keys [value]} (read-sessions ctx)]
-    (or (= :unread value)
-        (boolean (some #(= [id pid "working" "busy"] ((juxt :id :pid :state :status) %)) value)))))
+  "Does the session `id` still run in the process `pid` after an end command
+  that failed? A session can stop a while after the command gave up on it,
+  so it is asked for half a minute. True as well when the list cannot be
+  read, since nothing then shows that it ended."
+  [{:keys [now sleep] :as ctx} id pid]
+  (let [deadline (+ (long (now)) (long stop-wait-ms))]
+    (loop []
+      (let [{:keys [value]} (read-sessions ctx)]
+        (cond
+          (= :unread value) true
+          (not-any? #(and (= [id pid] ((juxt :id :pid) %)) (not (contains? #{"done" "stopped" "failed"} (:state %)))) value) false
+          (< (long (now)) deadline) (do (sleep 5000) (recur))
+          :else true)))))
 
 (defn- end!
   "End the session of the judged `j`, unless a fresh look finds it changed:
@@ -338,22 +366,359 @@
             (run! log problems)
             [(leave-alone mem why) (update ended :problems into problems)]))))))
 
+;; ------------------------------------------------------------ the server's answer
+
+;; A RUN is one look's work on the answer: {:mem :state :sessions :account
+;; :starter :held :seen :asking :answer :said :stop?}. :held are the tickets
+;; the marks hold back, {ticket reason}, :seen the digests of the logs read,
+;; :asking the blocked sessions that asked in two looks in a row, and :said
+;; the lines that stand as long as their decision does.
+
+(defn- decision
+  "Print one decision: its time, tag, ticket and reason."
+  [{:keys [now]} tag ticket why]
+  (log (d/iso (now)) tag ticket (or why "")))
+
+(defn- say
+  "Print a decision that stands, unless it was printed before and stood
+  since. One per `tag` and `about` stands at a time."
+  ([ctx run tag ticket why] (say ctx run tag ticket why ticket))
+  ([ctx run tag ticket why about]
+   (let [k [tag about]]
+     (when-not (or (= why (get-in run [:said k])) (= why (get-in run [:mem :said k])))
+       (decision ctx tag ticket why))
+     (assoc-in run [:said k] why))))
+
+(defn- problem
+  "`run` with the problem `why`, which is printed once while it lasts."
+  [ctx run why]
+  (-> (say ctx run "PROBLEM" "-" why why)
+      (update-in [:state :problems] #(vec (distinct (conj (vec %) why))))))
+
+(defn- hold [ctx run ticket why]
+  (-> (say ctx run "HELD" ticket why) (assoc-in [:held ticket] why)))
+
+(defn- save! [ctx run] (write-state! ctx (:state run)) run)
+
+(defn- advance
+  "`state` after the `event` of the start of `ticket`. A start that took
+  place or failed has used the offer of a restart; one that never ran leaves
+  it."
+  [state ticket event]
+  (let [before (get-in state [:marks ticket])
+        after (marks/step before event)]
+    (cond-> (if after (assoc-in state [:marks ticket] after) (update state :marks dissoc ticket))
+      (and (marks/open? before) (not= after (:prior before)) (get-in state [:tickets ticket]))
+      (assoc-in [:tickets ticket :restart?] false))))
+
+(defn- settle
+  "`state` with every open start that the listed `sessions` settle."
+  [{:keys [cfg now]} state sessions]
+  (let [listed (d/by-ticket sessions)]
+    (reduce-kv (fn [state ticket mark]
+                 (if-let [event (marks/settling mark (listed ticket) (now) (:start-timeout-ms cfg))]
+                   (advance state ticket event)
+                   state))
+               state (:marks state))))
+
+(defn- file-bytes
+  "The content of the file `path`, nil when it is none, cannot be read or is
+  larger than `most` bytes."
+  [path most]
+  (let [f (io/file path)]
+    (when (and (.isFile f) (<= (.length f) (long most)))
+      (try (Files/readAllBytes (.toPath f)) (catch java.io.IOException _ nil)))))
+
+(defn- ask
+  "[run answer] of one question to the server, by this build's own CLI as a
+  child process: an unreachable server is then a failed reading. nil for an
+  answer that cannot be acted on."
+  [{:keys [dir role tik-argv] :as ctx} {:keys [state sessions account held starter] :as run}]
+  (let [file (str (io/file (str dir) "readings.edn"))
+        _ (bfs/atomic-write! file
+                             (canonical/emit (d/plan-readings {:sessions sessions :marks (:marks state) :tickets (:tickets state)
+                                                               :account account :held held :starter starter}))
+                             {:private? true})
+        {:keys [value] why :problem}
+        (reading ctx "the server's answer" (tik-argv ["dispatch" "plan" "--role" role "--readings" file "--edn"])
+                 (context/child-env-options) #(d/parse-answer % role))]
+    (cond
+      why [(problem ctx run why) nil]
+      (:refused value) [(problem ctx run (:refused value)) nil]
+      :else [(assoc run :answer value) value])))
+
+(defn- digest-log
+  "[run digest] of what counts in the log of `ticket`, nil with a problem
+  when it cannot be read. A log is read once per look."
+  [{:keys [cfg] :as ctx} run ticket]
+  (if-let [digest (get-in run [:seen ticket])]
+    [run digest]
+    (let [{:keys [value] why :problem} (read-log ctx ticket)]
+      (if (= :unread value)
+        [(problem ctx run why) nil]
+        (let [digest (marks/seen value (:echo cfg))]
+          [(assoc-in run [:seen ticket] digest) digest])))))
+
+(defn- sift
+  "`run` with the ticket of the answer's `entry` held when its mark says so."
+  [ctx {:keys [state starter] :as run} {:keys [ticket] :as entry}]
+  (let [facts {:mark (get-in state [:marks ticket])
+               :restart? (get-in state [:tickets ticket :restart?])
+               :given-up? (some? (get-in state [:tickets ticket :given-up]))
+               :starter starter}
+        verdict (marks/sift entry facts)
+        read-log? (= :read-log (:do verdict))]
+    (if (and read-log? (not (get-in run [:seen ticket])) (<= (long most-logs) (long (:logs run 0))))
+      (hold ctx run ticket "not judged yet, this look read enough logs")
+      (let [[run digest] (if read-log? (digest-log ctx (update run :logs (fnil inc 0)) ticket) [run nil])
+            {:keys [why] :as verdict} (cond (not read-log?) verdict
+                                            digest (marks/sift entry (assoc facts :seen digest))
+                                            :else {:do :hold :why "its log could not be read"})]
+        (case (:do verdict)
+          :go run
+          :hold (hold ctx run ticket why)
+          :echo (-> run
+                    (update :state advance ticket {:event :echoed :heads (:heads entry)})
+                    (as-> run (hold ctx run ticket why))))))))
+
+(defn- offers [answer] (mapcat answer [:continue :start :next]))
+
+(defn- ask-sifted
+  "[run answer] once the answer offers no ticket a mark holds back. Each
+  round holds at least one more ticket, so the rounds end."
+  [ctx run]
+  (loop [run run]
+    (let [[run answer] (ask ctx run)
+          sifted (when answer (reduce (partial sift ctx) run (remove #(contains? (:held run) (:ticket %)) (offers answer))))]
+      (cond
+        (nil? answer) [run nil]
+        (= (:held run) (:held sifted)) [sifted answer]
+        :else (recur sifted)))))
+
+(defn- end-due?
+  "May the session of `ticket` be ended for `cause` now? One that stays on the
+  list is not ended for the same reason on every look."
+  [{:keys [now]} state ticket cause]
+  (let [{before :cause :keys [until]} (get-in state [:ends ticket])]
+    (or (nil? until) (not= cause before) (<= (long until) (long (now))))))
+
+(defn- actions
+  "What the `answer` asks for, in the order it is carried out: ends, then
+  sessions that go on, then starts."
+  [ctx {:keys [state asking]} answer]
+  (concat (for [{:keys [ticket why] :as e} (:end answer) :when (end-due? ctx state ticket why)]
+            (assoc e :do :end :cause why :text (d/why-text e)))
+          (for [{:keys [ticket why]} (:keep answer)
+                :when (and (= :blocked why) (asking ticket) (end-due? ctx state ticket :question))]
+            {:do :end :ticket ticket :cause :question :text (asking ticket)})
+          (for [e (:continue answer)] (assoc e :do :wake :text (d/why-text e)))
+          (for [e (:start answer)] (assoc e :do :start :text (d/why-text e)))))
+
+(defn- texts
+  "[texts problem]: what `tik explain` and `tik status` print for `ticket`,
+  as far as the prompt `template` holds them."
+  [{:keys [cfg actor tik-argv] :as ctx} ticket template]
+  (reduce (fn [[found _] k]
+            (let [args (case k :explain ["explain" ticket "--actor" actor] :status ["status" ticket])
+                  out (captured ctx (str "tik " (name k) " " ticket) (tik-argv args) (:read-timeout-ms cfg) (context/child-env-options))]
+              (if (map? out) (reduced [nil (:problem out)]) [(assoc found k out) nil])))
+          [{} nil] (d/prompt-needs template)))
+
+(defn- start!
+  "Start, resume or wake the session of the offered `entry`. The mark is on
+  disk before the command runs, so a dispatcher that dies in between finds
+  an open start and settles it from the session list."
+  [{:keys [cfg runner now role] :as ctx} run {:keys [ticket] how :do :as entry}]
+  (let [template (get (:prompt cfg) how)
+        [run digest] (digest-log ctx run ticket)
+        [found why] (when digest (texts ctx ticket template))]
+    (if-not found
+      (hold ctx (cond-> run why (as-> run (problem ctx run why))) ticket "what its prompt needs could not be read")
+      (let [request (some-> (get-in entry [:requested :at]) inst-ms)
+            pid (:pid ((d/by-ticket (:sessions run)) ticket))
+            run (-> run
+                    (update :state advance ticket {:event :start :heads (:heads entry) :seen digest :request request :pid pid
+                                                   :starter (:starter run) :at (now)})
+                    (update-in [:state :ends] dissoc ticket)
+                    (update-in [:mem :said] dissoc ["HELD" ticket])
+                    (cond-> (get-in run [:state :tickets ticket :given-up])
+                      (update-in [:state :tickets ticket] #(-> (dissoc % :given-up) (assoc :stalls 0)))))]
+        (save! ctx run)
+        (decision ctx (if (= :wake how) "WAKE" "START") ticket (:text entry))
+        (let [{:keys [exit out err]} (self/run-captured (d/start-argv cfg ticket)
+                                                        {:timeout-ms (:start-timeout-ms cfg) :runner runner
+                                                         :in (d/prompt template role entry found)})
+              why (or (d/last-line err) (d/last-line out) (str "it exited " exit))
+              run (update run :state advance ticket
+                          (if (= 124 exit) {:event :deadline} {:event :exited :exit exit :why why}))
+              refused (fn [run tag]
+                        (decision ctx tag ticket why)
+                        (assoc-in run [:state :last-refused] {:ticket ticket :at (now) :why why}))]
+          (save! ctx (case (long exit)
+                       0 (assoc-in run [:held ticket] "it was started in this look")
+                       75 (assoc (refused run "REFUSED") :stop? true)
+                       (-> (refused run "FAILED") (assoc-in [:held ticket] (str "the start failed: " why))))))))))
+
+(defn- end-for!
+  "End the session of `ticket` for `cause`. What the end leaves is on disk
+  before the command runs and is taken back when the session outlives a
+  command that failed. Until the command returned, the end is noted as one
+  that may have failed, so that a dispatcher that dies in between ends the
+  session soon after. The digest of the log is dropped afterwards: what is
+  signed while the command runs is news to the session."
+  [{:keys [cfg now] :as ctx} run {:keys [ticket cause text]}]
+  (let [session ((d/by-ticket (:sessions run)) ticket)
+        [run digest] (if (= :question cause) (digest-log ctx (update run :seen dissoc ticket) ticket) [run nil])]
+    (if (and (= :question cause) (nil? digest))
+      (update run :asking dissoc ticket)
+      (let [before (:state run)
+            event {:event :ended :cause cause :listed? true :seen digest :why text :at (now)}
+            noted (fn [state ms & {:as more}]
+                    (assoc-in state [:ends ticket] (merge {:cause cause :until (+ (long (now)) (long ms))} more)))
+            ended (-> before (advance ticket event) (cond-> (= :settled cause) (update :tickets dissoc ticket)))
+            _ (write-state! ctx (noted ended leave-alone-ms))
+            _ (decision ctx "END" ticket text)
+            r (captured ctx "the end command" (d/end-argv cfg ticket) (:end-timeout-ms cfg) {})
+            failure (when (map? r) (:problem r))
+            run (update run :seen dissoc ticket)]
+        (if (and failure (still-runs? ctx (:id session) (:pid session)))
+          (let [why (str "the session of " ticket " was not ended: " failure)]
+            (decision ctx "FAILED" ticket why)
+            (save! ctx (-> (assoc run :state (noted before leave-alone-ms :problem why))
+                           (update-in [:state :problems] conj why))))
+          (let [{:keys [value]} (read-sessions ctx)
+                listed? (or (= :unread value) (contains? (d/by-ticket value) ticket))
+                run (assoc run :state (if (and (= :other-role cause) (not listed?))
+                                        (-> ended (advance ticket (assoc event :listed? false)) (update :ends dissoc ticket))
+                                        (noted ended end-repeat-ms)))]
+            (save! ctx (if failure (problem ctx run (str "the session of " ticket " ended, but " failure)) run))))))))
+
+(defn- standing-questions
+  "[memory {ticket reason}]: for how many looks in a row each session of
+  `judged` stood at a question while the answer kept it as blocked, and the
+  tickets of those that did in two."
+  [before judged answer]
+  (let [blocked (into #{} (comp (filter #(= :blocked (:why %))) (map :ticket)) (:keep answer))
+        found (for [{:keys [verdict why input]} judged
+                    :let [{:keys [id ticket pid]} (:session input)]
+                    :when (and (= :question verdict) (blocked ticket))]
+                [[id pid] ticket why (inc (long (get before [id pid] 0)))])]
+    [(into {} (for [[k _ _ n] found] [k n]))
+     (into {} (for [[_ ticket why n] found :when (<= 2 (long n))] [ticket why]))]))
+
+(defn- summary
+  "What the state file keeps of the last `answer` for the status. `left` are
+  the actions it asks for that were not carried out."
+  [answer left]
+  (let [row (fn [slot? {:keys [ticket title text] what :do}]
+              {:ticket ticket :title (some-> title d/one-line) :do (name what) :why (some-> text d/one-line) :slot slot?})]
+    {:slots (select-keys (:slots answer) [:cap :policy :held :free])
+     :policy {:state (some-> (:state (:policy answer)) name)
+              :broken (mapv pr-str (:broken (:policy answer)))}
+     :next (into (mapv (partial row true) left)
+                 (map #(row false (assoc % :do (if (:how %) :wake :start) :text (d/why-text %))))
+                 (:next answer))}))
+
+(defn- carry-out!
+  "`run` after the actions the server's answers ask for, each on an answer of
+  its own; in a mode other than :run they are only named."
+  [{:keys [cfg] :as ctx} run judged]
+  (loop [run run n 0]
+    (let [[run answer] (ask-sifted ctx run)
+          run (if (or (nil? answer) (pos? n))
+                run
+                (let [[questions asking] (standing-questions (get-in run [:mem :questions]) judged answer)]
+                  (-> run (assoc :asking asking) (assoc-in [:mem :questions] questions))))
+          left (when answer (actions ctx run answer))
+          finish (fn [run left]
+                   (assoc-in run [:state :answer] (summary answer left)))]
+      (cond
+        (nil? answer) (cond-> run (zero? n) (update :mem dissoc :questions))
+        (not= :run (:mode cfg))
+        (finish (reduce (fn [run {:keys [ticket text] what :do}]
+                          (say ctx run (str "WOULD-" (str/upper-case (name what))) ticket text))
+                        run left)
+                left)
+        (or (empty? left) (<= (long most-acts) n)) (finish run left)
+        :else
+        (let [action (first left)
+              run ((if (= :end (:do action)) end-for! start!) ctx run action)
+              {:keys [value] why :problem} (when-not (:stop? run) (read-sessions ctx))]
+          (cond
+            (:stop? run) (finish run left)
+            (= :unread value) (finish (problem ctx run why) (rest left))
+            :else (recur (assoc run :sessions value) (inc n))))))))
+
+(defn- serve!
+  "[mem state] after this look asked the server and did what it answers."
+  [{:keys [cfg now] :as ctx} mem state sessions judged]
+  (let [{account :value why :problem} (if (:readings cfg)
+                                        (reading ctx "the readings command" (:readings cfg) {} d/parse-readings)
+                                        {:value :unread})
+        t (long (now))
+        ends (into {} (filter (fn [[_ e]] (< t (long (:until e))))) (:ends state))
+        run {:mem mem :sessions sessions :account (when-not (= :unread account) account) :asking {} :held {} :said {}
+             :starter (when (:start cfg) (marks/fingerprint (:start cfg) file-bytes))
+             :state (-> (assoc state :ends ends)
+                        (update :problems #(vec (distinct (into (vec %) (keep :problem) (vals ends))))))}
+        {:keys [answer] :as run} (carry-out! ctx (if why (problem ctx run why) run) judged)
+        named (when answer
+                (into (into #{} (map :ticket) (:sessions run))
+                      (comp (mapcat answer) (map :ticket)) [:continue :start :next :end :keep :held]))
+        run (cond-> run answer (update-in [:state :marks] marks/named named (now)))]
+    (save! ctx run)
+    ;; a ticket is judged only in looks whose answer offers it, and stays
+    ;; held in between for as long as it has its mark
+    [(update (:mem run) :said
+             #(into (:said run) (filter (fn [[[tag ticket] _]] (and (= "HELD" tag) (get-in run [:state :marks ticket]) (not (contains? (:said run) [tag ticket]))))) %))
+     (:state run)]))
+
+;; ------------------------------------------------------------ adopting
+
+(defn- adoption-file ^File [dir] (io/file (str dir) "adopt.edn"))
+
+(defn- adopt-waiting
+  "[state text]: `state` with the marks `tik dispatch adopt` left in `dir`,
+  and the text they were read from, nil for none. A dispatcher that starts
+  sessions keeps the marks of its own starts."
+  [{:keys [cfg dir]} state]
+  (let [f (adoption-file dir)
+        text (when (.exists f) (slurp f))
+        found (when text (try (edn/read-string text) (catch Exception _ nil)))]
+    [(cond
+       (nil? text) state
+       (not (and (map? found) (every? marks/mark? (vals found))))
+       (update state :problems conj (str f " holds no list of marks and was dropped"))
+       (and (= :run (:mode cfg)) (seq (:marks state)))
+       (update state :problems conj "the marks to adopt were dropped: this dispatcher has marks of its own")
+       :else (assoc state :marks found))
+     text]))
+
+(defn- drop-adoption! [{:keys [dir]} text]
+  (let [f (adoption-file dir)]
+    (when (and text (.exists f) (= text (slurp f))) (.delete f))))
+
 (defn- drop-retries!
   "Remove the retry requests for `tickets`, which the state file holds."
   [{:keys [dir]} tickets]
   (doseq [t tickets] (.delete (io/file (retry-dir dir) t))))
 
 (defn look!
-  "One look: apply the retries, read and judge every session, write the
-  state file and, in mode :end, end at most one stalled session.
-  `mem` is what this process remembers between looks and `state` what the
+  "One look: apply the adopted marks and the retries, read and judge every
+  session, write the state file, end at most one stalled session in the
+  modes :end and :run, and with a :start command ask the server what the
+  role does now. Only :run carries the answer out. `mem` is what this process remembers between looks and `state` what the
   file holds; returns both as they are after the look."
   [{:keys [cfg dir now] :as ctx} mem state]
-  (let [retries (retried dir)
+  (let [retries (retries-in dir)
         [mem {:keys [sessions judged problems held]}] (observe ctx mem nil)
         read? (not= :unread sessions)
-        tickets (d/forget (:tickets state) retries)
-        [mem tickets log-problems] (clear-marks ctx mem tickets)
+        [state adoption] (adopt-waiting ctx (assoc state :problems []))
+        problems (into (:problems state) problems)
+        ;; settled first, so that a retry of an open start is not taken for
+        ;; the start it came after
+        state (d/retried (if read? (settle ctx state sessions) state) retries (if read? sessions []))
+        [mem tickets log-problems] (clear-marks ctx mem (:tickets state))
         t (long (now))
         left-alone (into {} (filter (fn [[_ f]] (< t (long (:until f))))) (:left-alone mem))
         state (-> state
@@ -369,11 +734,14 @@
                 (update :logs #(into {} (filter (fn [[_ l]] (< (- t (long (:at l))) (long log-reuse-ms)))) %)))]
     (write-state! ctx state)
     (drop-retries! ctx retries)
-    (if-let [j (when (= :end (:mode cfg)) (candidate ctx mem state judged))]
-      (let [[mem state] (end! ctx mem state j)]
-        (write-state! ctx state)
-        [mem state])
-      [mem state])))
+    (drop-adoption! ctx adoption)
+    (let [stalled (when (contains? #{:end :run} (:mode cfg)) (candidate ctx mem state judged))
+          [mem state] (if stalled (end! ctx mem state stalled) [mem state])
+          _ (when stalled (write-state! ctx state))
+          sessions (if (and stalled (:start cfg)) (:value (read-sessions ctx)) sessions)]
+      (if (and (:start cfg) (not= :unread sessions))
+        (serve! ctx mem state sessions judged)
+        [mem state]))))
 
 ;; ------------------------------------------------------------ the verbs
 
@@ -385,15 +753,15 @@
       (let [^ProcessHandle p (.get h)]
         (if kill? (.destroyForcibly p) (.destroy p))))))
 
-(defn- cli-log-argv
-  "The argv of this build's CLI that prints the log of `ticket` from the
-  store this invocation chose."
-  [opts ticket]
+(defn- own-argv
+  "The argv of this build's CLI that runs `args` on the store this invocation
+  chose, as its actor unless `args` name one."
+  [opts args]
   (self/argv (or (self/cli-command!) (die "dispatch: this process cannot name its own tik executable"))
              (self/runtime-properties)
              (concat (when registry/*selected* ["--store" registry/*selected*])
-                     ["log" ticket "--edn"]
-                     (when (:actor opts) ["--actor" (:actor opts)]))))
+                     args
+                     (when (and (:actor opts) (not-any? #{"--actor"} args)) ["--actor" (:actor opts)]))))
 
 (defn- role-of
   "The role --role names, with or without the colon of a keyword."
@@ -429,11 +797,11 @@
   (read-config opts))
 
 (defn context
-  "What the looks of `cfg` need: `more` replaces the clock, the sleep, the
-  signals or the runner."
+  "What the looks of `cfg` need: `more` names the :role and replaces the
+  clock, the sleep, the signals or the runner."
   [cfg dir opts more]
   (merge {:cfg cfg :dir dir :actor (args/actor opts)
-          :log-argv (partial cli-log-argv opts)
+          :tik-argv (partial own-argv opts)
           :now #(System/currentTimeMillis)
           :sleep #(Thread/sleep (long %))
           :signal! signal-process!
@@ -507,6 +875,17 @@
     (println (str "  given up: " ticket " after " stalls " stalled end(s), " since)))
   (doseq [[k label] [[:last-start "last session start"] [:last-end "last stalled end"]] :when (k st)]
     (println (str "  " label ": " (k st))))
+  (when-let [{:keys [cap policy held free]} (:slots st)]
+    (println (str "  slots: " free " free, " held " held, cap " (or cap "unknown") ", policy " (or policy "the cap"))))
+  (when-let [{:keys [state broken]} (:policy st)]
+    (when-not (= "in-force" state) (println (str "  policy " state ": nothing starts")))
+    (doseq [b broken] (println (str "  broken: " b))))
+  (doseq [{:keys [ticket title why slot] what :do} (:next st)]
+    (println (str "  " (if slot "now" "with more slots") ": " what " " ticket (when title (str "  " title)) " - " why)))
+  (doseq [{:keys [ticket outcome since why]} (:marks st)]
+    (println (str "  mark: " ticket " " outcome " " since (when why (str " - " why)))))
+  (when-let [{:keys [ticket at why]} (:last-refused st)]
+    (println (str "  last refused: " ticket " " at " - " why)))
   (doseq [p (:problems st)] (println (str "  problem: " p))))
 
 (defn- cmd-check
@@ -514,7 +893,10 @@
   [opts runner]
   (let [role (role-of opts)
         cfg (required-config opts)
-        [_ {:keys [judged problems held]}] (observe (context cfg nil opts {:runner runner}) {} nil)
+        ctx (context cfg nil opts {:runner runner :role role})
+        [_ {:keys [judged problems held]}] (observe ctx {} nil)
+        unread (when (:readings cfg) (:problem (reading ctx "the readings command" (:readings cfg) {} d/parse-readings)))
+        problems (cond-> problems unread (conj unread))
         st (d/status role false {:mode (:mode cfg) :looked-at (System/currentTimeMillis)
                                  :sessions (mapv d/session-row judged)
                                  :problems (cond-> problems held (conj held))})]
@@ -529,21 +911,37 @@
   [opts]
   (let [role (role-of opts)
         dir (state-dir (when (:config opts) (read-config opts)) role)
-        state (some-> (read-state dir) (update :tickets d/forget (retried dir)))
+        state (some-> (read-state dir) (d/retried (retries-in dir) []))
         st (cond-> (d/status role (dispatching? dir) state)
              (nil? state) (update :problems conj (str "no dispatcher has written a state file in " dir)))]
     (when-not (emit-data opts st)
       (print-status st))))
 
+(defn- cmd-adopt
+  "Hand the dispatcher the marks of another starter, a JSON array on stdin."
+  [opts]
+  (let [role (role-of opts)
+        cfg (required-config opts)
+        dir (state-dir cfg role)
+        records (try (json/parse-string (slurp *in*)) (catch Exception _ nil))
+        found (marks/adopted records d/ticket-id? (System/currentTimeMillis))]
+    (when (and (= :run (:mode cfg)) (seq (:marks (read-state dir))))
+      (die (str "the dispatcher of " role " starts sessions and has marks of its own; nothing was adopted")))
+    (bfs/ensure-private-directory! dir {:existing :narrow})
+    (bfs/atomic-write! (str (adoption-file dir)) (pr-str found) {:private? true})
+    (println (str (count found) " mark(s) for the next look of the dispatcher of " role))))
+
 (defn- cmd-retry
-  "Ask the dispatcher to forget the stalled ends of a ticket and its mark."
+  "Ask the dispatcher to forget the stalled ends of a ticket, that it was
+  given up and the mark of its last start."
   [opts prefix]
   (let [role (role-of opts)
         dir (state-dir (when (:config opts) (read-config opts)) role)
-        known (keys (:tickets (read-state dir)))
+        {:keys [tickets marks sessions]} (read-state dir)
+        known (distinct (concat (keys tickets) (keys marks) (keep :ticket sessions)))
         found (when-not (str/blank? prefix) (filterv #(str/starts-with? % prefix) known))]
     (case (count found)
-      0 (die (str "no stalled end of ticket " (pr-str prefix) " is recorded for " role))
+      0 (die (str "the dispatcher of " role " knows no stalled end, start or session of ticket " (pr-str prefix)))
       1 (let [rd (retry-dir dir)]
           (bfs/ensure-private-directory! (str rd) {:existing :narrow})
           (spit (io/file rd (first found)) "")
@@ -551,15 +949,16 @@
       (die (str (pr-str prefix) " names several tickets: " (str/join ", " (sort found)))))))
 
 (defn cmd-dispatch
-  "dispatch run | check | status | retry <ticket>, and plan, why and
+  "dispatch run | check | status | adopt | retry <ticket>, and plan, why and
   policy, which ask the store (tik.dispatching)."
   [{:keys [pos opts runner] :as parsed}]
   (case (first pos)
     ("plan" "why" "policy") (dispatching/cmd-dispatch parsed)
     "run" (let [role (role-of opts)
                 cfg (required-config opts)]
-            (run-dispatcher! (context cfg (state-dir cfg role) opts {:runner runner}) role))
+            (run-dispatcher! (context cfg (state-dir cfg role) opts {:runner runner :role role}) role))
     "check" (cmd-check opts runner)
     "status" (cmd-status opts)
+    "adopt" (cmd-adopt opts)
     "retry" (cmd-retry opts (second pos))
-    (die "usage: tik dispatch run|check --role R --config F | status --role R | retry <ticket> --role R | plan --role R | why <ticket> --role R | policy … --role R")))
+    (die "usage: tik dispatch run|check|adopt --role R --config F | status --role R | retry <ticket> --role R | plan --role R | why <ticket> --role R | policy … --role R")))

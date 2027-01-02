@@ -154,12 +154,15 @@
                                                 them with :on-click :sign
   tik dispatch run --role R --config F          watch the agent sessions of a role in this account:
              [--actor A]                        judge each one every minute and, with :mode :end,
-                                                end a stalled one; it starts none, signs nothing
+                                                end a stalled one; with :mode :run also start, wake
+                                                and end what tik dispatch plan names. Signs nothing
   tik dispatch check --role R --config F        try each configured command once, print the verdicts
   tik dispatch status --role R [--config F]     what the dispatcher last saw, the tickets to start
-             [--edn | --format json]            again and those given up
-  tik dispatch retry <ticket> --role R          forget the stalled ends of a ticket and that it
-             [--config F]                       was given up
+             [--edn | --format json]            again and those given up, the last starts, the slots
+  tik dispatch retry <ticket> --role R          forget the stalled ends of a ticket, that it was
+             [--config F]                       given up and its last start
+  tik dispatch adopt --role R --config F        take over the starts of another starter, a JSON
+             < list.json                        array of {ticket, heads, outcome}
   tik dispatch plan --role R [--readings F]     what the role's dispatcher does now: sessions to
                                                 continue, end and keep, tickets to start, and why
                                                 each other one waits. Starts nothing
