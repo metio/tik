@@ -24,7 +24,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.args :refer [actor]]
-            [tik.cli-core :refer [append!* append-covered!* archive-process! check-covered! die load-process now publish-definition!
+            [tik.cli-core :refer [append!* append-covered!* archive-process! check-covered! die load-process named-process now publish-definition!
                                   registry-events resolve-id root
                                   signing-key the-store ticket-ctx
                                   ticket-row]]
@@ -35,9 +35,12 @@
             [tik.delegation-trust :as delegation-trust]
             [tik.derivation-cache :as dc]
             [tik.event :as event]
+            [tik.definition :as definition]
             [tik.inspect :as inspect]
+            [tik.pick :as pick]
             [tik.process :as process]
             [tik.render :refer [emit-data shash]]
+            [tik.review-view :as view]
             [tik.sign :as sign]
             [tik.stage :as stage]
             [tik.store.protocol :as store]
@@ -262,7 +265,7 @@
       (println (format "%3d  definition %-24s %s…" (swap! n inc) process (shash hash))))
     (doseq [{:keys [id title process stage steps]} tickets]
       (println (format "%3d  %-10s %-24s %s" (swap! n inc) (subs (str id) 0 8)
-                       (str process " → " (name stage)) title))
+                       (str process " → " (name stage)) (view/visible title)))
       (doseq [[path value] steps]
         (println (str "       " (show-path path) " = " (pr-str value)))))))
 
@@ -352,22 +355,105 @@
       (die (str "signed nothing: " (str/join ", " problems) "; review again")))
     (sign-rows! s checked opts)))
 
+(defn- published-before
+  "The published definition that the definition `hash` with the id `id`
+  replaces, for `definition-view`: {:process :hash :publishers :count}, or
+  nil. Of the archived definitions of that id somebody published, it is
+  one of the highest version, by the lowest hash."
+  [id hash]
+  (let [known (for [^java.io.File f (.listFiles (io/file (root) "processes" "by-hash"))
+                    :let [[_ h] (re-matches #"(sha256-[0-9a-f]{64})\.edn" (.getName f))]
+                    :when (and h (not= h hash))
+                    :let [proc (try (canonical/parse (slurp f)) (catch clojure.lang.ExceptionInfo _ nil))]
+                    :when (and (map? proc) (= id (:process/id proc)) (int? (:process/version proc)))]
+                {:process proc :hash h})
+        published (fn [[_ same]]
+                    (seq (for [{h :hash :as d} (sort-by :hash same)
+                               :let [{:keys [archived publishers]} (definition/publication h)]
+                               :when (and archived (seq publishers))]
+                           (assoc d :publishers publishers))))
+        same (some published (sort-by (comp - key) (group-by (comp :process/version :process) known)))]
+    (some-> (first same) (assoc :count (count same)))))
+
+(defn- inspect-definition
+  "The view of the listed definition `row` for `who`, or why it is not
+  what the list says."
+  [who {nm :process :keys [hash]}]
+  (let [proc (named-process nm)]
+    (if (= hash (process/process-hash proc))
+      {:view (view/definition-view {:name nm :hash hash :process proc}
+                                   (published-before (:process/id proc) hash) who)}
+      {:changed (str "the definition " nm " has other content now")})))
+
+(defn- inspect-ticket
+  "The view of the listed ticket `row` for `who`, derived from the events
+  of `s` at `t`, or why it is not what the list says. `given` holds the
+  passed [key text] pairs."
+  [s t who given {:keys [id] :as row}]
+  (let [ctx (ticket-ctx s id)]
+    (if-let [why (or (seq (differences row (waiting/entry ctx t id who given (constantly true))))
+                     (some-> (pinned-content-problem s id) list))]
+      {:changed (str/join "; " why)}
+      {:view (view/ticket-view ctx t row who)})))
+
+(defn inspect-rows
+  "What tik.pick/run! shows of the listed `rows` ({:process :hash :pin} and
+  tickets), by :pin: {:view v}, derived from the store `s`, or {:changed
+  why}. A row that no longer derives has changed."
+  [s who given rows]
+  (into {}
+        (for [{:keys [id pin] :as row} rows]
+          [pin (try (if id (inspect-ticket s (now) who given row) (inspect-definition who row))
+                    (catch clojure.lang.ExceptionInfo e
+                      (if (:reason (ex-data e)) {:changed (ex-message e)} (throw e))))])))
+
+(defn refuse-pick-with!
+  "End the command when `opts` ask for --pick beside an option that leaves
+  nobody to choose."
+  [opts]
+  (when (:pick opts)
+    (when-let [other (first (filter opts [:yes :list :edn :format]))]
+      (die (str "tik review --pick asks which items to sign, so it does not go with --" (name other))))))
+
+(defn- announced
+  "How many of the items the pins among `filters` name are missing from the
+  listed `rows`, as a line for the header of --pick, or nil when none is.
+  A pin without a plan names the row whose pin adds one."
+  [filters rows]
+  (let [pins (filter #(str/includes? % "@") filters)
+        listed (map :pin rows)
+        gone (remove (fn [p] (some #(or (= p %) (str/starts-with? % (str p "+plan-"))) listed)) pins)]
+    (when (seq gone)
+      (str (count gone) " of " (count pins) " announced items changed or no longer wait"))))
+
+(defn- choose
+  "What of the listed `rows` ({:definitions :tickets}) to sign as `who`:
+  those the reviewer picks, or all of them after --yes or the reviewer's
+  yes, or nil."
+  [rows who {:keys [pick yes]} notice inspect]
+  (cond
+    pick (pick/run! rows who notice inspect)
+    (or yes (confirmed? (+ (count (:definitions rows)) (count (:tickets rows))) who)) rows))
+
 (defn review!
   "The flow of `tik review` with the positionals and options `parsed`:
   draw the list, print it, ask, sign. `listing`, a function of the actor,
   the passed [key text] pairs and the filters, answers {:definitions
   :unlinted :tickets} as tik.waiting/listing does; `sign!` signs the rows
-  it is given, {:definitions :tickets :given}."
-  [{:keys [pos opts]} listing sign!]
+  it is given, {:definitions :tickets :given}. With --pick the reviewer
+  chooses the rows in tik.pick, which shows each as `inspect`, a function
+  of the actor, the passed pairs and rows, answers it (`inspect-rows`)."
+  [{:keys [pos opts]} listing sign! inspect]
   (let [who (actor opts)
         given (given-pairs pos)
         {:keys [definitions unlinted tickets]} (listing who given (filters pos))
         total (+ (count definitions) (count tickets))]
     (print-unlinted! unlinted)
-    (binding [*out* *err*]
-      (doseq [p (waiting/unmatched-pins (filters pos) tickets)]
-        (println (str "tik review: " (subs p 0 (min 8 (count p))) " no longer waits with the plan its"
-                      " pin names, so the pin selects nothing; review it again"))))
+    (when-not (and (:pick opts) (pos? total))
+      (binding [*out* *err*]
+        (doseq [p (waiting/unmatched-pins (filters pos) tickets)]
+          (println (str "tik review: " (subs p 0 (min 8 (count p))) " no longer waits with the plan its"
+                        " pin names, so the pin selects nothing; review it again")))))
     (cond
       (emit-data opts {:definitions definitions :tickets tickets}) nil
 
@@ -375,7 +461,7 @@
 
       :else
       (do
-        (print-list definitions tickets)
+        (when-not (:pick opts) (print-list definitions tickets))
         (when-not (:list opts)
           (when (and (seq definitions) (nil? (signing-key opts)))
             (die "publishing a definition needs a key: pass --key or set TIK_KEY"))
@@ -383,18 +469,23 @@
             (when (nil? (signing-key opts))
               (die "a batch review signs its delegation: pass --key or set TIK_KEY"))
             (registry-id (the-store) opts))
-          (if (or (:yes opts) (confirmed? total who))
-            (sign! {:definitions definitions :tickets tickets :given given})
+          (if-let [chosen (choose {:definitions definitions :tickets tickets} who opts
+                                  (announced (filters pos) (concat definitions tickets)) (partial inspect who given))]
+            (sign! (assoc chosen :given given))
             (println "signed nothing")))))))
 
 (defn cmd-review
-  "review [k=v …] [PROCESS|TICKET …] [--list] [--yes]: list what waits on
-  this actor alone, then sign it in one batch."
+  "review [k=v …] [PROCESS|TICKET …] [--list] [--yes] [--pick]: list what
+  waits on this actor alone, then sign it in one batch. With --pick the
+  marked rows are planned again after the reviewer's yes, and a change to
+  one of them stops the signing (`sign-shown!`)."
   [{:keys [opts] :as parsed}]
+  (refuse-pick-with! opts)
   (let [s (the-store)]
     (review! parsed
              (fn [who given filters]
                (let [wanted? (waiting/wanted-fn filters)]
                  (assoc (waiting/definitions who wanted? (dc/definition-standing wanted?))
                         :tickets (waiting-tickets s (now) who given wanted?))))
-             (fn [shown] (sign-rows! s shown opts)))))
+             (fn [shown] (if (:pick opts) (sign-shown! s (now) shown opts) (sign-rows! s shown opts)))
+             (fn [who given rows] (inspect-rows s who given rows)))))

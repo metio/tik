@@ -377,6 +377,8 @@
                                                 a pin, the :pin of a row in --list
                                                 --format json, names one item only while
                                                 the same facts would be signed
+         [--pick]                               --pick shows each item and signs the ones
+                                                you mark, in the terminal or by number
          [--batch [--touch-key K]]              --batch signs one delegation that names
                                                 every fact event by its SHA-512 digest;
                                                 --touch-key (or TIK_TOUCH_KEY) names
@@ -554,7 +556,7 @@
     "format" "from" "github" "help" "hidden" "host" "intro" "issuer" "jwks" "jwks-url"
     "key"
     "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "origin" "out" "params" "parent" "parent-title"
-    "password" "password-command" "password-file" "period" "population" "port" "pricing" "public-key" "published-only"
+    "password" "password-command" "password-file" "period" "pick" "population" "port" "pricing" "public-key" "published-only"
     "rank" "readings" "reason" "reclaim" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
     "threshold" "title" "touch-key"
     "to" "token-env" "token-file" "ttl" "until" "user" "verbose" "verify" "watch" "webhook" "where"

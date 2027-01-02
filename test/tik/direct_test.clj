@@ -17,11 +17,14 @@
             [tik.cli-core :as core]
             [tik.context :as context]
             [tik.derivation-cache :as dc]
+            [tik.dag :as dag]
             [tik.direct :as direct]
+            [tik.event :as event]
             [tik.harness :as h]
             [tik.process :as process]
             [tik.remote :as remote]
             [tik.review :as review]
+            [tik.tty :as tty]
             [tik.serve :as serve]
             [tik.sign :as sign]
             [tik.store-registry :as registry]
@@ -1321,6 +1324,148 @@
     (testing "another pin credits nothing"
       (let [r ((:tik (host srv "alice" :anchor (str/join (repeat 64 "b")))) "verify" t)]
         (is (not (zero? (:exit r))))))))
+
+;; ------------------------------------------------------------ review --pick
+
+(defn- by-number
+  "(f) with `answer` on standard input and no screen for --pick."
+  [answer f]
+  (with-redefs [tty/usable? (constantly false) tty/size (constantly nil)]
+    (with-in-str answer (f))))
+
+(defn- number-of
+  "The number `tik review --pick` gives the ticket `id` in its output."
+  [out id]
+  (second (re-find (re-pattern (str "(\\d+) +" (subs id 0 8))) out)))
+
+(deftest pick-fetches-what-it-shows-and-signs-what-is-chosen
+  (let [srv (review-server)
+        {:keys [ready recorded]} (:ids srv)
+        {:keys [tik hops]} (recording-host srv (constantly nil))
+        pick (fn [answer & args] (by-number answer #(apply tik "review" "ok=true" "depends" "--pick" args)))
+        listing (pick "q\n")
+        n (number-of (:out listing) ready)]
+    (testing "the list takes one request and a quit sends nothing"
+      (is (zero? (:exit listing)) (:err listing))
+      (is (= ["review"] (mapv :path @hops)))
+      (is (str/includes? (:out listing) "signed nothing")))
+    (testing "a view fetches the one ticket it shows, once"
+      (let [r (pick (str n "\n" n "\nq\n"))]
+        (is (str/includes? (:out r) "ok = true") (:err r))
+        (is (= 1 (count (filter #(contains? (wanted [%]) ready) @hops))))
+        (is (not (contains? (wanted @hops) recorded)))
+        (is (not (wrote? @hops)))))
+    (testing "the chosen ticket is signed after the server named its heads again"
+      (let [r (pick (str "sign " n "\ny\n"))
+            paths (mapv :path @hops)]
+        (is (zero? (:exit r)) (:err r))
+        (is (str/includes? (:out r) (str "approved depends " (subs ready 0 8))))
+        (is (= ["want" "submit"] (take-last 2 paths)))
+        (is (= #{ready} (wanted (take-last 2 @hops))))
+        (is (not (str/includes? (:out r) (str "approved depends " (subs recorded 0 8)))))))
+    (testing "what every ticket is judged by is fetched once for all views"
+      (let [r (pick "1\n2\n3\nq\n")
+            asked (frequencies (map :path @hops))]
+        (is (= 3 (count (re-seq #"Your signature sets" (:out r)))) (:err r))
+        (is (= {"trust" 1 "registries" 1 "definitions" 1} (select-keys asked ["trust" "registries" "definitions"])))
+        (is (= 1 (count (filter #(contains? (wanted [%]) (:registry srv)) @hops))))
+        (is (= 3 (asked "want")) "the registry and the two tickets beside a definition")))
+    (testing "no private directory is left behind"
+      (let [private-dir @#'direct/private-dir
+            made (atom [])]
+        (with-redefs [direct/private-dir (fn [] (let [d (private-dir)] (swap! made conj d) d))]
+          (pick (str n "\nq\n"))
+          (is (= 1 (count @made)))
+          (pick (str "sign " (number-of (:out (pick "q\n")) recorded) "\ny\n")))
+        (is (< 2 (count @made)))
+        (is (not-any? #(.exists ^java.io.File %) @made))))))
+
+(deftest an-uncredited-event-is-not-shown-and-does-not-stop-the-signing
+  (let [srv (review-server)
+        s (fstore/file-store (:root srv))
+        {:keys [tik hops]} (recording-host srv (constantly nil))]
+    (doseq [[k argv answer] [[:ready ["--pick"] "1\nsign 1\ny\n"] [:recorded ["--yes"] ""]]
+            :let [id (get-in srv [:ids k])
+                  t (parse-uuid id)]]
+      ;; no signature: one the actor's key did not make is not admitted
+      (store/append! s (event/assert-fact {:ticket t :actor "bob" :at (java.time.Instant/now)
+                                           :parents (dag/heads (store/events s t))
+                                           :path [:other] :value "planted"}))
+      (is (str/includes? (on-server! srv "status" id) "uncredited: 1 event(s)"))
+      (let [r (by-number answer #(apply tik "review" "ok=true" id argv))]
+        (is (zero? (:exit r)) (:err r))
+        (is (str/includes? (:out r) (str "approved depends " (subs id 0 8))) (:err r))
+        (is (not (str/includes? (:out r) "planted")))
+        (is (= ["want" "submit"] (take-last 2 (map :path @hops))))
+        (is (str/includes? (on-server! srv "status" id) "(by alice)"))))))
+
+(deftest a-ticket-that-moves-before-the-submit-stops-the-whole-review
+  (let [srv (review-server)
+        {:keys [ready recorded]} (:ids srv)
+        move! #(on-server! srv "set" ready "other=moved")
+        wants (atom 0)
+        ;; the last want before the submit is the one that compares heads
+        run (fn [route argv answer moves-at]
+              (reset! wants 0)
+              (let [{:keys [tik hops]} (recording-host srv (fn [path]
+                                                             (when (and (= "want" path) (= moves-at (swap! wants inc)))
+                                                               (move!))
+                                                             (route path)))]
+                [(by-number answer #(apply tik "review" "ok=true" ready recorded argv)) @hops]))]
+    (doseq [[route argv answer moves-at] [[(constantly nil) ["--yes"] "" 2]
+                                          [(constantly nil) ["--pick"] "sign 1 2\ny\n" 4]
+                                          [without-review ["--yes"] "" 2]
+                                          [without-review ["--pick"] "sign 1 2\ny\n" 2]]
+            :let [[r hops] (run route argv answer moves-at)]]
+      (is (= 1 (:exit r)) (str argv (:out r) (:err r)))
+      (is (str/includes? (:err r) (str "sent nothing: " (subs ready 0 8) " changed on the server")) (:err r))
+      (is (= "want" (:path (last hops))))
+      (is (not (wrote? hops)) (str argv)))
+    (is (not (str/includes? (on-server! srv "status" recorded) "(by alice)")))))
+
+(deftest a-server-whose-events-do-not-check-gets-no-view
+  (let [srv (review-server)
+        {:keys [ready]} (:ids srv)
+        forge (fn [msg] (update msg "tickets"
+                                (partial mapv (fn [t] (update t "events" (partial mapv #(assoc % "bytes" (.getBytes "{}" "UTF-8"))))))))
+        {:keys [tik hops]} (recording-host srv (constantly nil) nil
+                                           (fn [path r] (cond-> r (= "want" path) (update :body #(wire/encode (forge (wire/decode %)))))))
+        r (by-number "1\nsign 1\n" #(tik "review" "ok=true" ready "--pick"))]
+    (is (str/includes? (:out r) "events that do not check") (:err r))
+    (is (str/includes? (:out r) "signed nothing"))
+    (is (not (wrote? @hops)))))
+
+(deftest pick-works-against-a-server-without-the-review-route
+  (let [srv (review-server)
+        {:keys [ready]} (:ids srv)
+        {:keys [tik hops]} (recording-host srv without-review)
+        r (by-number "1\nsign 1\ny\n" #(tik "review" "ok=true" ready "--pick"))]
+    (is (zero? (:exit r)) (:err r))
+    (is (str/includes? (:out r) "Your signature sets"))
+    (is (str/includes? (:out r) (str "approved depends " (subs ready 0 8))))
+    (is (= ["want" "submit"] (take-last 2 (map :path @hops))))))
+
+(deftest a-view-pins-the-anchor-of-its-entry
+  (let [srv (server)
+        t (str (:ticket srv))
+        _ (spit (io/file (:root srv) "processes" "depends.edn") (pr-str depends-process))
+        digest (retire-classical! srv)
+        {:keys [pin] :as row} {:id (:ticket srv) :pin "p"}
+        seen (fn [anchor]
+               (let [inspect review/inspect-rows
+                     answer (atom nil)]
+                 (with-redefs [review/review! (fn [_ _ _ view]
+                                                (reset! answer (get (view "alice" [] [row]) pin)))
+                               review/inspect-rows
+                               ;; whether the create is credited is the subject here
+                               (fn [s who given rows]
+                                 (if-let [r (first rows)]
+                                   {pin {:view (:state (core/ticket-ctx s (:id r)))}}
+                                   (inspect s who given rows)))]
+                   ((:tik (host srv "alice" :anchor anchor)) "review" "--pick"))
+                 @answer))]
+    (is (= "seeded" (get-in (seen digest) [:view :title])) t)
+    (is (str/includes? (str (:changed (seen (str/join (repeat 64 "b"))))) "do not check"))))
 
 ;; ------------------------------------------------------------ show
 

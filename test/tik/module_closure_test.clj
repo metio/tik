@@ -83,7 +83,7 @@
   "What tik-server must not link: the CLI's verb table and what only its
   verbs run, the outbound clients and parsers a request must never reach."
   '#{tik.cli tik.main.cli tik.write tik.agent tik.storeops tik.reclaim tik.audit tik.review
-     tik.author tik.authoring tik.admin tik.design tik.desktop-notifier tik.dispatcher
+     tik.review-view tik.pick tik.tty tik.author tik.authoring tik.admin tik.design tik.desktop-notifier tik.dispatcher
      tik.bridge tik.bridge-sync tik.bridge-actions tik.bridge-pulls tik.bridge-pimdir
      tik.github tik.github-actions tik.github-pulls tik.gitlab tik.odoo tik.odoo-describe
      tik.redmine tik.forge tik.mail tik.mime tik.imap tik.pop3 tik.oidc tik.oid4vci})

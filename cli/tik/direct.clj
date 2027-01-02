@@ -27,7 +27,10 @@
     judges as it judges a prepared event (`review --batch` is refused);
     `review` prints the list the server draws, in one request, and
     fetches only the tickets it is about to sign, which it plans again
-    and signs only when each plan is the one it printed;
+    and signs only when each plan is the one it printed. `review --pick`
+    also fetches each ticket it shows, into a private store of its own.
+    Right before a review submits, the server names the heads of the
+    tickets again, and nothing is sent when one of them moved;
   - `rollout` and `recur` run the same way over the tickets of their
     process, mint here and submit the new tickets; a population comes from
     the populations.edn the server serves, and its :command, like a
@@ -38,7 +41,8 @@
   with a malformed message exits 69 (EX_UNAVAILABLE) naming the server;
   a refusal by the server exits 3 with its reason. Nothing is queued and
   nothing falls back to a replica or a checkout on disk."
-  (:require [briko.fs :as bfs]
+  (:require [briko.exit :as exit]
+            [briko.fs :as bfs]
             [tik.admin :as admin]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -673,6 +677,28 @@
           (unavailable! c "it answered registries with a malformed message"))
         ids))))
 
+(defn- want
+  "What the server answers the want `rows`, asked in requests of at most
+  remote/want-chunk: {:tickets [row] :definitions [{hash bytes}]}."
+  [c rows]
+  (let [answers (mapv #(post! c "want" {"tickets" (vec %)}) (partition-all remote/want-chunk rows))]
+    {:tickets (into [] (mapcat #(get % "tickets")) answers)
+     :definitions (into [] (mapcat #(get % "definitions")) answers)}))
+
+(defn- want-tickets
+  "The whole tickets with the ids `ids` and the definitions they pin, as
+  `want` answers them."
+  [c ids]
+  (want c (for [i ids] {"ticket" (str i) "have" [] "sidecars" []})))
+
+(defn- served-definitions
+  "The definitions, probe files and populations.edn the server serves, as
+  `fetched` answers them."
+  [c]
+  (let [defs (get! c "definitions")]
+    {:files (definitions-of defs) :probes (probe-files c defs)
+     :populations (populations-bytes c defs)}))
+
 (defn- fetched
   "The tickets `ts`, the identity-registry tickets and the trust inputs
   and definitions they need, as the server serves them now:
@@ -685,16 +711,8 @@
   server states for it."
   [c ts]
   (let [inputs (trust-inputs c)
-        ids (distinct (concat (map str ts) (registry-ids c)))
-        answers (mapv (fn [chunk]
-                        (post! c "want" {"tickets" (vec (for [i chunk] {"ticket" i "have" [] "sidecars" []}))}))
-                      (partition-all remote/want-chunk ids))
-        defs (get! c "definitions")]
-    {:trust inputs
-     :tickets (into [] (mapcat #(get % "tickets")) answers)
-     :definitions (into [] (mapcat #(get % "definitions")) answers)
-     :files (definitions-of defs) :probes (probe-files c defs)
-     :populations (populations-bytes c defs)}))
+        tickets (want-tickets c (distinct (concat (map str ts) (registry-ids c))))]
+    (merge {:trust inputs} tickets (served-definitions c))))
 
 (defn- stage-probe!
   "Write one served probe file to probes/<name> below `root`, for its
@@ -711,11 +729,11 @@
     (java.nio.file.Files/setPosixFilePermissions
      target (java.nio.file.attribute.PosixFilePermissions/fromString (if executable "rwx------" "rw-------")))))
 
-(defn- checked-store!
-  "Admit what `fetched` served into a fresh store at `root` by the steps
-  a replica's pull runs (bytes, canonical form, parents, signatures):
-  the refusals, an empty vector when everything passed."
-  [root {:keys [trust tickets definitions files probes populations]}]
+(defn- place-inputs!
+  "Write what every ticket is judged by into the store at `root`: the
+  trust inputs, the definition files, the probe files and the
+  populations.edn of a `fetched`."
+  [root {:keys [trust files probes populations]}]
   (let [s (fstore/file-store (str root))]
     (when populations (io/copy ^bytes populations (io/file root "populations.edn")))
     (doseq [[n file] probes] (stage-probe! root n file))
@@ -725,7 +743,14 @@
       (.mkdirs dir)
       (java.nio.file.Files/write (.toPath (io/file dir n)) ^bytes bs
                                  ^"[Ljava.nio.file.OpenOption;" (make-array java.nio.file.OpenOption 0)))
-    (doseq [{:strs [name bytes]} trust] (store/put-trust-input! s name bytes))
+    (doseq [{:strs [name bytes]} trust] (store/put-trust-input! s name bytes))))
+
+(defn- admit-tickets!
+  "Admit the tickets of a `want-tickets` into the store at `root` by the
+  steps a replica's pull runs (bytes, canonical form, parents,
+  signatures): the refusals, an empty vector when everything passed."
+  [root {:keys [tickets definitions]}]
+  (let [s (fstore/file-store (str root))]
     (doseq [{:strs [hash bytes]} definitions :when (and (store/address? hash) (bytes? bytes))]
       (store/put-definition! s hash bytes))
     (binding [core/*root* (str root)]
@@ -741,14 +766,30 @@
           (store/put-sidecar! s ticket name bytes))
         (vec (admit/refused result))))))
 
+(defn- checked-store!
+  "Write what `fetched` served into a fresh store at `root`, its tickets
+  through `admit-tickets!`, whose refusals it answers."
+  [root served]
+  (place-inputs! root served)
+  (admit-tickets! root served))
+
+(defn- with-private-root
+  "(f) with the root bound to the private directory `dir` and the
+  migration anchor to the one the acting entry pins, which the private
+  root itself names nowhere. Whatever judges or derives served events in a
+  private store runs inside it, so every such store credits alike."
+  [c dir f]
+  (binding [core/*root* (str dir)
+            core/*anchor-pin* (:anchor c)]
+    (f)))
+
 (defn- in-private-store
   "Run `f` with the root bound to a private directory holding the
   tickets `ts` as the server serves them, checked; the directory is
   removed when `f` returns or ends the command. `f` gets the refusals of
   the check and the heads the server's receipt names for the first of
   `ts`. A command `f` ends with exit 0 counts as a return. The check and
-  `f` pin the migration anchor the acting entry pins, which the private
-  root itself names nowhere."
+  `f` run `with-private-root`."
   [c ts f]
   (let [d (private-dir)
         served (fetched c ts)
@@ -756,13 +797,14 @@
                   (set (get-in (derived c (str "status/" t)) [:receipts 0 "heads"])))
         code (volatile! nil)]
     (try
-      (binding [core/*anchor-pin* (:anchor c)]
-        (let [refusals (checked-store! d served)]
-          (binding [core/*root* (str d)
-                    core/*exit-fn* (fn [n] (vreset! code n) (throw (ex-info "exit" {::exit n})))]
-            (try (f refusals receipt)
-                 (catch clojure.lang.ExceptionInfo e
-                   (when-not (contains? (ex-data e) ::exit) (throw e)))))))
+      (with-private-root
+        c d
+        (fn []
+          (let [refusals (checked-store! d served)]
+            (binding [core/*exit-fn* (fn [n] (vreset! code n) (throw (ex-info "exit" {::exit n})))]
+              (try (f refusals receipt)
+                   (catch clojure.lang.ExceptionInfo e
+                     (when-not (contains? (ex-data e) ::exit) (throw e))))))))
       (finally (bfs/delete-tree! d)))
     (when (and @code (not (zero? (long @code)))) (core/exit! @code))))
 
@@ -848,6 +890,19 @@
                              :let [hash (first (str/split n #"\.csig\."))]]
                          {:hash hash :name n :bytes (bytes-of (str hash ".edn")) :signature (bytes-of n)}))}))
 
+(defn- refuse-moved!
+  "End the command, before anything is sent, when a ticket the submit
+  `units` write to has other heads on the server than `heads`, {id heads} as it was
+  fetched with. The whole log's heads are compared, which are the ones
+  the server names."
+  [c units heads]
+  (when-let [ids (seq (distinct (for [unit units entry unit :when (get entry "id")] (get entry "ticket"))))]
+    (let [rows (:tickets (want c (for [i ids] {"ticket" i "have" (vec (sort (heads i))) "sidecars" []})))
+          now (into {} (map (juxt #(get % "ticket") #(set (get % "heads")))) rows)]
+      (when-let [moved (seq (remove #(= (heads %) (now %)) ids))]
+        (fail! 1 "sent nothing: " (str/join ", " (map #(subs % 0 8) moved))
+               " changed on the server since it was checked; review again")))))
+
 (defn- submit-units!
   "Submit `units` in requests of at most remote/submit-chunk entries. The
   first request that is refused or stays unanswered ends the command;
@@ -883,9 +938,11 @@
   as it judges prepared ones, so a write the frontier no longer admits is
   refused there (exit 3). The verb pins only definitions the server
   served (:archived, core/pin-refusal). `resume` says how to complete a
-  run only part of which was stored."
-  [c ts parsed f & [resume]]
+  run only part of which was stored. With `unmoved?`, `refuse-moved!`
+  runs before anything is sent."
+  [c ts parsed f & {:keys [resume unmoved?]}]
   (let [out (volatile! nil)
+        heads (volatile! nil)
         parsed (update parsed :opts assoc :actor (:actor c) :key (:signing-key c))]
     (in-private-store c ts
                       (fn [refusals _]
@@ -893,9 +950,12 @@
                           (fail! 1 "the server served events that do not check: "
                                  (str/join ", " (map #(or (:id %) (:name %)) refusals))))
                         (let [before (held)]
+                          (when unmoved?
+                            (vreset! heads (into {} (for [t ts] [(str t) (heads-of t)]))))
                           (try (f (assoc-in parsed [:opts :archived] (archived-hashes)))
                                (finally (vreset! out (added before)))))))
     (let [{:keys [units definitions]} @out]
+      (when unmoved? (refuse-moved! c units @heads))
       (doseq [{:keys [hash name bytes signature]} definitions]
         (answer! c (str "definitions/" hash)
                  (request c :put (str "definitions/" hash)
@@ -985,7 +1045,7 @@
   [c {:keys [pos] :as parsed}]
   (let [{:keys [ids judged?]} (review-candidates c pos)]
     (binding [review/*blocked-by* (if judged? (ready-as-named ids) review/*blocked-by*)]
-      (run-locally! c ids parsed review/cmd-review))))
+      (run-locally! c ids parsed review/cmd-review :unmoved? true))))
 
 (defn- sign-reviewed!
   "Sign the rows `shown` of the server's list: their tickets are fetched
@@ -997,11 +1057,44 @@
       (println (str "checking " (count ids) " ticket(s) against the list before signing")))
     (binding [review/*blocked-by* (ready-as-named ids)]
       (run-locally! c ids parsed
-                    (fn [{:keys [opts]}] (review/sign-shown! (core/the-store) (core/now) shown opts))))))
+                    (fn [{:keys [opts]}] (review/sign-shown! (core/the-store) (core/now) shown opts))
+                    :unmoved? true))))
+
+(defn- views
+  "The `inspect` of tik.review/review! over the server of `c`, keeping what
+  it fetched in the private directory `dir`. Its first call fetches what
+  every ticket is judged by, the identity registry included; each call
+  fetches the tickets it is asked about in one request. The rows are
+  judged by the checked events alone. Nothing is signed from this store."
+  [c dir]
+  (let [inputs (delay (let [trust (trust-inputs c)
+                            registry (registry-ids c)]
+                        (place-inputs! dir (assoc (served-definitions c) :trust trust))
+                        (when (seq registry) (admit-tickets! dir (want-tickets c registry)))))]
+    (fn [who given rows]
+      (with-private-root
+        c dir
+        (fn []
+          @inputs
+          (let [ids (keep :id rows)
+                refused (group-by :ticket (when (seq ids) (admit-tickets! dir (want-tickets c ids))))
+                bad (fn [{:keys [id]}] (when id (get refused id)))]
+            (into (review/inspect-rows (core/the-store) who given (remove bad rows))
+                  (for [row rows :when (bad row)]
+                    [(:pin row) {:changed (str "the server served events that do not check: "
+                                               (str/join ", " (map #(or (:id %) (:name %)) (bad row))))}]))))))))
+
+(defn- with-views
+  "(f inspect) with the `views` over a private directory that is removed
+  once f returns, throws or the command ends."
+  [c f]
+  (let [dir (private-dir)]
+    (exit/call-with-cleanup #(bfs/delete-tree! dir) #(f (views c dir)))))
 
 (defn- review-verb [c {:keys [pos opts] :as parsed}]
   (when (:batch opts)
     (fail! 1 "tik review --batch signs a delegation on the identity registry; it is not served in direct mode"))
+  (review/refuse-pick-with! opts)
   (let [filters (review/filters pos)]
     (if-let [listed (served-review c (review/given-pairs pos) filters)]
       (do
@@ -1009,9 +1102,12 @@
         ;; and without a prompt nobody sees the ones of this run
         (when-let [p (when (and (:yes opts) (not (:list opts))) (waiting/planless-pin filters))]
           (fail! 1 "the pin " p " names no plan; take :pin from tik review --list --format json"))
-        (review/review! (update parsed :opts assoc :actor (:actor c) :key (:signing-key c))
-                        (constantly listed)
-                        #(sign-reviewed! c parsed %)))
+        (with-views
+          c (fn [inspect]
+              (review/review! (update parsed :opts assoc :actor (:actor c) :key (:signing-key c))
+                              (constantly listed)
+                              #(sign-reviewed! c parsed %)
+                              inspect))))
       (review-fetched c parsed))))
 
 (defn- sign-verb [c {:keys [pos] :as parsed}]
@@ -1060,7 +1156,7 @@
   (let [out (java.io.StringWriter.)]
     (run-locally! c ts parsed
                   (fn [p] (binding [*out* out] (f p)))
-                  "run it again with the same --period or --at to write the rest")
+                  :resume "run it again with the same --period or --at to write the rest")
     (print (str out))
     (flush)))
 
