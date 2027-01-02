@@ -301,8 +301,10 @@
 
 (def ^:private forged-lower
   "A message whose topmost header is from an untrusted verifier and whose
-  lower one forges a pass in the trusted id."
-  (crlf "Authentication-Results: relay.example.net; dkim=none"
+  lower one forges a pass in the trusted id. It states a time, so the
+  DKIM gate is all that refuses it."
+  (crlf (h/received-header)
+        "Authentication-Results: relay.example.net; dkim=none"
         "Message-ID: <forged-1@example.org>"
         "Authentication-Results: mx13.migadu.com; dkim=pass header.d=example.org"
         "From: alice@example.org"

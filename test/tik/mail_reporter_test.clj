@@ -60,11 +60,12 @@
          extra))
 
 (defn- mail
-  "An RFC 822 message from `from`, with an Authentication-Results header unless `ar` is nil."
-  [{:keys [from subject body ar msgid]
-    :or {subject "help" body "the body" ar "mx.support.example; dkim=pass header.d=customer.example"}}]
+  "An RFC 822 message from `from`, with an Authentication-Results header unless `ar` is nil.
+  `time-header` is the header line that states its time, or nil for none."
+  [{:keys [from subject body ar msgid time-header]
+    :or {time-header (h/received-header) subject "help" body "the body" ar "mx.support.example; dkim=pass header.d=customer.example"}}]
   (str (when ar (str "Authentication-Results: " ar "\n"))
-       (h/received-header) "\n"
+       (when time-header (str time-header "\n"))
        "From: " from "\n"
        (when msgid (str "Message-ID: " msgid "\n"))
        "Subject: " subject "\n\n" body))
@@ -229,6 +230,13 @@
       (is (= 1 (:exit r)))
       (is (empty? (store/ticket-ids store)))
       (is (= {} (reporter/read-table table)))))
+  (testing "a mail refused for its time leaves no row for its sender"
+    (doseq [[status time-header] [[1 nil] [75 "Date: 1 Jan 2999 00:00:00 +0000"]]]
+      (let [{:keys [store table] :as fx} (fixture)
+            r (run-email fx (cfg fx) (mail {:from "alice@customer.example" :time-header time-header}))]
+        (is (= status (:exit r)) (:err r))
+        (is (empty? (store/ticket-ids store)))
+        (is (= {} (reporter/read-table table))))))
   (testing "a config that slips past the checks without DKIM records no fact"
     (let [{:keys [root store table] :as fx} (fixture)
           c (assoc (dissoc (cfg fx) :dkim) ::bridge/reporter-key (key-bytes key-a))

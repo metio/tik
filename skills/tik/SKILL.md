@@ -447,7 +447,15 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   set automatically by the sender's client from what the outbound email
   sink stamped), or a `[tik <id>]` subject tag — else it opens a new ticket.
   A reply's `tik> key=value` lines become signed facts; everything else is a
-  comment. With `:dkim {:require true :authserv-id "your-mx"}` in the config,
+  comment. A message needs a readable `Date:` or `Received:` header, also
+  one you write by hand: its events carry the time it states (`Date:`, else
+  the oldest `Received:`, which also replaces a `Date:` more than five
+  minutes after it). With neither it is refused, nothing is written and
+  `bridge email` exits 1. One more than five minutes ahead of the clock is
+  deferred, nothing is written and `bridge email` exits 75, so the MTA
+  retries; `bridge pop3` and a one-shot `bridge imap` read it again on the
+  next run, `bridge imap --watch` when it restarts, `bridge pimdir` on a
+  full sweep. With `:dkim {:require true :authserv-id "your-mx"}` in the config,
   the sender's From must be DKIM-authenticated before it is trusted enough
   to attribute events to an actor: the topmost `Authentication-Results`
   header, the one your MTA prepended, must carry a trusted authserv-id and a
@@ -522,8 +530,9 @@ trust flows through the bridge (ADR 0019), verifiable offline forever:
   read without following links, else skipped and reported. A cursor in
   `$XDG_STATE_HOME/tik/bridge-pimdir` follows the change feed; a lost
   cursor, another store_id/incarnation or a changed config reads in full,
-  which only finds `:dup`s. An ingest `:error` holds the cursor so the
-  item is read again; refusals and body problems move past it. `--watch`
+  which finds `:dup`s and ingests mail deferred before whose time has come.
+  An ingest `:error` holds the cursor so the item is read again; refusals,
+  a deferred mail among them, and body problems move past it. `--watch`
   polls `PRAGMA data_version`. JVM/native only, not under bb.
 - A mailbox with `:reporter {:key <secret-spec> :table <dir>}` records the
   DKIM-authenticated sender of each NEW ticket as the fact `[:reporter
