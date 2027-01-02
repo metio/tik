@@ -330,7 +330,8 @@
                   ["show" "support-request"] ["agent" "actions" t] ["agent" "set" t "a=b"]
                   ["agent" "attest" t ":x"] ["set" t "a=b"] ["retract" t "a"] ["dispute" t "a"]
                   ["attest" t ":x"] ["comment" t "words"] ["new" "support-request" "--title" "x"]
-                  ["verify" t] ["witness" t "--key" (get-in srv [:keys "witness"])] ["probe" t "--command" "true"] ["review" "--yes"] ["sign" t] ["process" "sign" "support-request"]]]
+                  ["verify" t] ["witness" t "--key" (get-in srv [:keys "witness"])] ["probe" t "--command" "true"] ["review" "--yes"] ["sign" t] ["process" "sign" "support-request"]
+                  ["rollout" "proj" "--population" "products"] ["recur" "proj" "--period" "2026-W49"]]]
       (let [r (apply tik argv)]
         (is (= 69 (:exit r)) (str argv "\n" (:out r) (:err r)))
         (is (str/includes? (:err r) url) (str argv))))
@@ -1498,3 +1499,351 @@
           (is (str/blank? (:out r))))))
     (is (zero? (:exit (tik "show" "support-request"))))
     (is (= before (dirs)) "the private directory is gone in every case")))
+
+;; ------------------------------------------------------------ rollout and recur
+
+(def ^:private proj-process
+  {:process/id :proj :process/version 1 :process/guard-vocab 1 :lint {:runbooks :off}
+   :process/stages [{:stage/id :tracked :guards []}
+                    {:stage/id :retired :after [:tracked] :stage/sticky? true
+                     :guards [[:fact [:population :left]]]}]})
+
+(defn- serve-definition!
+  "Serve `proc` as processes/proj.edn of `srv`, archived unless
+  `unarchived?`."
+  [srv proc & [unarchived?]]
+  (spit (io/file (:root srv) "processes" "proj.edn") (pr-str proc))
+  (when-not unarchived?
+    (binding [core/*root* (:root srv)] (core/archive-process! proc))))
+
+(defn- archive-track! [srv]
+  (binding [core/*root* (:root srv)] (core/archive-process! (core/load-process "track"))))
+
+(defn- declare-populations! [srv populations]
+  (spit (io/file (:root srv) "populations.edn") (pr-str populations)))
+
+(defn- rollout-server
+  "`server` with `proj-process` and track archived, and the population
+  products of klimpi and aro."
+  []
+  (let [srv (server)]
+    (serve-definition! srv proj-process)
+    (archive-track! srv)
+    (declare-populations! srv {:products {:list ["klimpi" "aro"]}})
+    srv))
+
+(defn- minted
+  "The event ids of every ticket in the store at `root` but the seeded
+  one of `srv`: {ticket #{id}}."
+  ([srv] (minted srv (:root srv)))
+  ([srv root]
+   (let [s (fstore/file-store (str root))]
+     (into {} (for [t (store/ticket-ids s) :when (not= t (:ticket srv))]
+                [t (set (map :event/id (store/events s t)))])))))
+
+(defn- facts-of
+  "{path value} of the facts asserted on ticket `t` of `srv`."
+  [srv t]
+  (into {} (for [e (sort-by :event/at (events-of srv t)) :when (= :fact/assert (:event/type e))]
+             ((juxt :fact/path :fact/value) (:event/body e)))))
+
+(defn- children
+  "{subject [ticket]} of the tickets of `srv` with a fact at `path`."
+  ([srv] (children srv [:project]))
+  ([srv path]
+   (reduce (fn [m t] (if-let [v (get (facts-of srv t) path)] (update m v (fnil conj []) t) m))
+           {} (sort-by str (keys (minted srv))))))
+
+(defn- twin
+  "A store of its own with the definitions, populations and trust inputs
+  of `srv` and none of its tickets; `tik` runs there as alice."
+  [srv]
+  (let [{:keys [root]} (h/temp-store!)]
+    (doseq [n ["actors" "definitions.edn" "populations.edn" "processes/proj.edn" "processes/track.edn"]
+            :let [from (io/file (:root srv) n)] :when (.exists from)]
+      (io/make-parents (io/file root n))
+      (io/copy from (io/file root n)))
+    {:root (str root)
+     :tik (fn [& argv]
+            (binding [core/*root* (str root)]
+              (cli/run-argv (into (mapv str argv) ["--actor" "alice" "--key" (get-in srv [:keys "alice"])]))))}))
+
+(defn- standing-in
+  "Run `f` as if the command's working directory were `dir`."
+  [dir f]
+  (with-redefs-fn {#'direct/working-directory (fn [] (.getCanonicalFile (io/file dir)))} f))
+
+(defn- said [r] (str (:out r) (:err r)))
+
+(deftest a-rollout-over-a-list-needs-no-git-and-mints-what-a-local-run-mints
+  (let [srv (rollout-server)
+        {:keys [tik state]} (host srv "alice")
+        rollout ["rollout" "proj" "--population" "products" "--period" "2026-W49"]
+        local (twin srv)
+        r (apply tik rollout)
+        by-subject (children srv)
+        parents (remove (set (mapcat val by-subject)) (keys (minted srv)))]
+    (is (zero? (:exit r)) (said r))
+    (is (str/includes? (:out r) "2 ticket(s) created"))
+    (testing "one parent, and one child per member with its fact, its link and alice's signature"
+      (is (= #{"klimpi" "aro"} (set (keys by-subject))))
+      (is (= 1 (count parents)))
+      (doseq [[subject [t & more]] by-subject]
+        (is (nil? more))
+        (is (= (str t) (get (facts-of srv (first parents)) [:link (keyword subject)])))
+        (is (= (count (events-of srv t))
+               (count (filter #(str/includes? % ".csig.")
+                              (store/sidecar-names (fstore/file-store (:root srv)) t)))))))
+    (is (empty? (files-under (io/file state "tik"))))
+    (testing "an independent local store mints the same events"
+      (let [r (apply (:tik local) rollout)]
+        (is (zero? (:exit r)) (said r))
+        (is (= (minted srv) (minted srv (:root local))))))
+    (testing "a second run writes nothing"
+      (let [before (minted srv)
+            r (apply tik rollout)]
+        (is (zero? (:exit r)) (said r))
+        (is (str/includes? (:out r) "0 ticket(s) created"))
+        (is (= before (minted srv)))))))
+
+(defn- interposed
+  "`network` of `srv` that calls `f` with the hop and the server's answer,
+  a delay, in place of answering hops whose path ends with `path`."
+  [srv path f]
+  (fake/transport [[(constantly true)
+                    (fn [hop]
+                      (let [answer (delay (hop-answer ((:router srv) (ring-request hop))))]
+                        (if (str/ends-with? (.getPath (URI. (str (:url hop)))) path) (f hop answer) @answer)))]]))
+
+(deftest two-clients-running-one-rollout-at-once-store-the-events-of-one
+  (let [srv (rollout-server)
+        a (host srv "alice")
+        b (host srv "alice")
+        rollout ["rollout" "proj" "--population" "products" "--period" "2026-W49"]
+        other (volatile! nil)
+        run cli/run-argv
+        transport (interposed srv "/v1/submit"
+                              (fn [_ answer]
+                                (when-not @other
+                                  (vreset! other ::running)
+                                  (vreset! other (with-redefs [cli/run-argv run] (apply (:tik b) rollout))))
+                                @answer))
+        r (through transport #(apply (:tik a) rollout))
+        local (twin srv)]
+    (is (zero? (:exit @other)) (said @other))
+    (is (zero? (:exit r)) (said r))
+    (is (zero? (:exit (apply (:tik local) rollout))))
+    (is (= (minted srv (:root local)) (minted srv)))))
+
+(deftest a-sidecar-refused-beside-an-event-that-was-not-there-is-a-refusal
+  (let [srv (rollout-server)
+        {:keys [tik]} (host srv "alice")
+        refuse #(assoc % "verdict" "refused" "reason" ":sidecar/exists")
+        r (through (answering srv "/v1/submit" #(update % "sidecars" (partial mapv refuse)))
+                   #(tik "rollout" "proj" "--population" "products" "--period" "2026-W49"))]
+    (is (= 3 (:exit r)) (said r))
+    (is (str/includes? (:err r) ":sidecar/exists"))
+    (is (not (str/includes? (:out r) "created")))))
+
+(deftest a-member-without-an-answer-fails-the-run-after-the-others-are-stored
+  (let [srv (rollout-server)
+        {:keys [tik]} (host srv "alice")
+        here (h/temp-dir! "tik-direct-holder")]
+    (.mkdirs (io/file here "work" "aro"))
+    (declare-populations! srv {:products {:list ["klimpi" {:subject "aro" :dir "work/aro"}
+                                                 {:subject "gone" :dir "no-such-directory"}]}})
+    (let [r (standing-in here #(tik "rollout" "proj" "--population" "products" "--period" "2026-W49"))]
+      (is (= 1 (:exit r)) (said r))
+      (is (str/includes? (:err r) "gone: no such directory"))
+      (is (= #{"klimpi" "aro"} (set (keys (children srv)))))
+      (is (= "work/aro" (get (facts-of srv (first (get (children srv) "aro"))) [:repo]))))))
+
+(deftest a-population-command-and-a-scope-run-only-as-served-scripts
+  (let [srv (rollout-server)
+        {:keys [tik]} (host srv "alice")
+        marker (io/file (h/temp-dir! "tik-direct-marker") "ran")
+        rollout (fn [& more] (apply tik "rollout" "proj" "--population" "hosts" "--period" "2026-W49" more))
+        refused (fn [what]
+                  (let [before (minted srv)
+                        r (rollout)]
+                    (is (= 1 (:exit r)) (str what (said r)))
+                    (is (str/includes? (:err r) "direct mode runs a :") what)
+                    (is (not (.exists marker)) what)
+                    (is (= before (minted srv)) what)))]
+    (probe-file! (:root srv) "members.sh" (str "touch '" marker "'\nfor m in \"$@\"; do echo \"$m\"; done\n") "rw-r--r--")
+    (probe-file! (:root srv) "scope.sh" "test \"$TIK_SUBJECT\" != b:2\n" "rw-r--r--")
+    (testing "any other command is refused before anything runs"
+      (doseq [command ["probes/members.sh a | cat" "probes/members.sh $(id)" (str "true; touch " marker)
+                       "probes/../members.sh" "probes/absent.sh" (str "touch " marker) "sh" "probes/members.sh a\nb"]]
+        (declare-populations! srv {:hosts {:command command}})
+        (refused command)))
+    (declare-populations! srv {:hosts {:command "sh .tik/probes/members.sh a:1 b:2"}})
+    (testing "a definition's scope that is no served script is refused before the population is asked"
+      (doseq [scope [(str "touch " marker) "probes/absent.sh" "probes/scope.sh x"]]
+        (serve-definition! srv (assoc proj-process :scope scope))
+        (refused scope)))
+    (testing "served scripts run, the scope once per member"
+      (serve-definition! srv (assoc proj-process :scope "probes/scope.sh"))
+      (let [r (rollout)]
+        (is (zero? (:exit r)) (said r))
+        (is (.exists marker))
+        (is (= ["a:1"] (keys (children srv))))))
+    (testing "--scope runs as given"
+      (let [r (rollout "--scope" "test \"$TIK_SUBJECT\" = b:2")]
+        (is (zero? (:exit r)) (said r))
+        (is (= #{"a:1" "b:2"} (set (keys (children srv)))))))))
+
+(deftest a-populations-file-is-checked-and-named-as-the-servers
+  (let [srv (rollout-server)
+        {:keys [tik]} (host srv "alice")
+        rollout #(tik "rollout" "proj" "--population" "products" "--period" "2026-W49")
+        definitions (fn [f] (answering srv "/v1/definitions" f))]
+    (testing "bytes that differ from the stated digest"
+      (let [r (through (definitions #(assoc-in % ["populations" "bytes"] (.getBytes "{}"))) rollout)]
+        (is (= 3 (:exit r)) (said r))
+        (is (str/includes? (:err r) "populations.edn with content that does not hash"))))
+    (testing "a server that serves none"
+      (let [r (through (definitions #(dissoc % "populations")) rollout)]
+        (is (= 1 (:exit r)) (said r))
+        (is (str/includes? (:err r) "the server serves no populations.edn"))))
+    (testing "messages about its content name the server's file"
+      (doseq [[text why] [["{:products" "malformed EDN in the populations.edn the server serves"]
+                          ["[]" "the populations.edn the server serves must hold a map"]
+                          ["{:other {:list []}}" "is not declared in the populations.edn the server serves"]]]
+        (spit (io/file (:root srv) "populations.edn") text)
+        (let [r (rollout)]
+          (is (= 1 (:exit r)) (said r))
+          (is (str/includes? (:err r) why) (said r))
+          (is (not (str/includes? (said r) "tik-direct")) "no private path"))))
+    (is (empty? (minted srv)))))
+
+(deftest a-definition-the-server-does-not-hold-is-never-pinned
+  (let [srv (server)
+        {:keys [tik]} (host srv "alice")
+        refused (fn [why argv]
+                  (let [r (apply tik argv)]
+                    (is (= 1 (:exit r)) (str argv (said r)))
+                    (is (str/includes? (:err r) why) (said r))
+                    (is (not (str/includes? (:out r) "created")))
+                    (is (empty? (minted srv)))))
+        rollout ["rollout" "proj" "--population" "products" "--period" "2026-W49"]
+        recurring ["recur" "proj" "--period" "2026-W49"]]
+    (declare-populations! srv {:products {:list ["klimpi"]}})
+    (serve-definition! srv proj-process :unarchived)
+    (doseq [argv [rollout recurring]]
+      (refused "is not archived on the server - the maintainer publishes it with `tik process sign proj`" argv))
+    (serve-definition! srv proj-process)
+    (refused "is not archived on the server - the maintainer publishes it with `tik process sign track`" rollout)
+    (archive-track! srv)
+    (testing "an archived definition nobody published"
+      (spit (io/file (:root srv) "definitions.edn") "{:pin :published}\n")
+      (doseq [argv [rollout recurring]]
+        (refused "is not published" argv)))))
+
+(deftest retiring-needs-a-declared-population
+  (let [srv (rollout-server)
+        {:keys [tik]} (host srv "alice")
+        here (h/temp-dir! "tik-direct-holder")
+        rollout (fn [& more] (standing-in here #(apply tik "rollout" "proj" more)))
+        ok (fn [& more] (let [r (apply rollout more)] (is (zero? (:exit r)) (said r)) r))]
+    (testing "a dropped member's ticket is retired, and a returning one gets a new ticket"
+      (ok "--population" "products" "--period" "2026-W49")
+      (declare-populations! srv {:products {:list ["klimpi"]}})
+      (is (str/includes? (:out (ok "--population" "products" "--period" "2026-W50" "--retire"))
+                         "aro: no longer in population products — retired"))
+      (let [[t] (get (children srv) "aro")]
+        (is (= "no longer in population products" (get (facts-of srv t) [:population :left]))))
+      (declare-populations! srv {:products {:list ["klimpi" "aro"]}})
+      (ok "--population" "products" "--period" "2026-W50")
+      (is (= {"klimpi" 1 "aro" 2} (update-vals (children srv) count))))
+    (testing "the repositories below the working directory are members, and retire nothing"
+      (doseq [d ["one" "group/two"]] (.mkdirs (io/file here d ".git")))
+      (let [before (minted srv)
+            r (rollout "--period" "2026-W50" "--retire")]
+        (is (= 1 (:exit r)) (said r))
+        (is (str/includes? (:err r) "--retire needs a declared population in direct mode"))
+        (is (= before (minted srv))))
+      (ok "--period" "2026-W50")
+      (is (= #{:one "group/two"} (set (keys (children srv [:repo]))))))))
+
+(deftest a-rollout-finds-its-parent-by-its-exact-title-or-its-id
+  (let [srv (rollout-server)
+        {:keys [tik]} (host srv "alice")
+        track! (fn [title]
+                 (binding [core/*root* (:root srv)]
+                   (parse-uuid (first (str/split-lines
+                                       (:out (cli/run-argv ["new" "track" "--no-repo" "--title" title "--actor" "alice"
+                                                            "--key" (get-in srv [:keys "alice"])])))))))
+        near (track! "notes on the proj rollout")
+        named (track! "elsewhere")
+        links (fn [t] (count (filter #(= :link (first (key %))) (facts-of srv t))))
+        ok (fn [& more]
+             (let [r (apply tik "rollout" "proj" "--population" "products" more)]
+               (is (zero? (:exit r)) (said r))))
+        tickets #(count (minted srv))]
+    (ok "--period" "2026-W49")
+    (is (zero? (links near)))
+    (is (= 5 (tickets)) "two tracks, one parent and two children")
+    (testing "a later period links a new member from the open parent"
+      (declare-populations! srv {:products {:list ["klimpi" "aro" "ilo"]}})
+      (ok "--period" "2026-W50")
+      (is (= 6 (tickets))))
+    (testing "--parent takes a prefix"
+      (ok "--period" "2026-W50" "--parent" (subs (str named) 0 8))
+      (is (= 6 (tickets)))
+      (is (= 3 (links named))))))
+
+(deftest a-large-rollout-lands-over-several-requests-and-a-cut-one-is-completed
+  (let [srv (rollout-server)
+        {:keys [tik]} (host srv "alice")
+        rollout ["rollout" "proj" "--population" "products" "--period" "2026-W49"]
+        submits (atom 0)
+        cut (interposed srv "/v1/submit"
+                        (fn [_ answer] (if (= 1 (swap! submits inc)) @answer (fake/connect-failed))))
+        local (twin srv)]
+    (is (zero? (:exit (apply (:tik local) rollout))))
+    (with-redefs [remote/submit-chunk 4
+                  remote/want-chunk 1]
+      (let [r (through cut #(apply tik rollout))]
+        (is (= 69 (:exit r)) (said r))
+        (is (str/includes? (:err r) "2 event(s) the command wrote are stored; run it again with the same --period or --at"))
+        (is (not (str/includes? (:out r) "created")))
+        (is (= 2 (reduce + (map count (vals (minted srv)))))))
+      (reset! submits 0)
+      (let [r (through (interposed srv "/v1/submit" (fn [_ answer] (swap! submits inc) @answer)) #(apply tik rollout))]
+        (is (zero? (:exit r)) (said r))
+        (is (< 1 @submits))))
+    (is (= (minted srv (:root local)) (minted srv)))))
+
+(deftest recur-mints-a-periods-ticket-once
+  (let [srv (rollout-server)
+        {:keys [tik state]} (host srv "alice")
+        local (twin srv)
+        ok (fn [tik argv] (let [r (apply tik "recur" "proj" argv)] (is (zero? (:exit r)) (said r)) r))
+        ;; the last label ends in an em space, which a selector trims
+        periods [["--period" "2026-W49"] ["--period" "2026"] ["--period" "week one" "--at" "2026-11-30T00:00:00Z"]
+                 ["--period" "sprint\u2003" "--at" "2026-11-30T00:00:00Z"]]]
+    (doseq [period periods]
+      (is (str/includes? (:out (ok tik period)) "created proj for"))
+      (ok (:tik local) period))
+    (is (= 4 (count (minted srv))))
+    (is (= (minted srv (:root local)) (minted srv)))
+    (let [ticket (fn [period] (some (fn [t] (when (= period (get (facts-of srv t) [:period])) t)) (keys (minted srv))))]
+      (is (= #{#inst "2026-11-30T00:00:00.000-00:00"}
+             (set (map #(java.util.Date/from (:event/at %)) (events-of srv (ticket "2026-W49"))))))
+      (testing "a settled ticket still covers its period"
+        (is (zero? (:exit (tik "set" (ticket "2026-W49") "population.left=done"))))))
+    (let [before (minted srv)]
+      (doseq [period periods]
+        (is (str/includes? (:out (ok tik (into period ["--title" "another title"]))) "already have proj for")))
+      (is (= before (minted srv))))
+    (is (empty? (files-under (io/file state "tik"))))))
+
+(deftest a-minting-verb-sends-only-a-definitions-name-to-the-server
+  (let [srv (rollout-server)
+        {:keys [tik paths]} (counting-host srv "alice")]
+    (doseq [argv [["rollout"] ["rollout" "proj and stage=:x"] ["recur" "../proj" "--period" "2026"]]]
+      (let [r (apply tik argv)]
+        (is (= 1 (:exit r)) (str argv (said r)))
+        (is (str/includes? (:err r) (str "usage: tik " (first argv))))
+        (is (empty? @paths))))))

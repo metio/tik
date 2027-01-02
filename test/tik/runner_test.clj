@@ -16,7 +16,8 @@
             [tik.cli-core :as core]
             [tik.harness :as h]
             [tik.notifier :as notifier]
-            [tik.reporter :as reporter]))
+            [tik.reporter :as reporter]
+            [tik.storeops :as storeops]))
 
 (defn- run
   "One in-process CLI invocation of `argv` against the store at `root`,
@@ -105,6 +106,29 @@
         r (run root runner "rollout" "proj" "--population" "hosts" "--period" "2026-W43")]
     (is (= 1 (:exit r)))
     (is (re-find #"population hosts: command exited 3 — inventory down" (output r)))))
+
+(deftest a-served-population-command-is-a-served-script-with-plain-arguments
+  (let [root (population-store! "tik-runner-served")
+        script (io/file root "probes" "members.sh")
+        argv (fn [command] (h/with-cli-root root #(#'storeops/population-argv command)))]
+    (.mkdirs (.getParentFile script))
+    (spit script "echo alpha\n")
+    (testing "outside direct mode a shell reads it"
+      (is (= ["sh" "-c" "probes/members.sh | sort"] (argv "probes/members.sh | sort"))))
+    (binding [storeops/*served-probes* true]
+      (doseq [[command args] {"probes/members.sh" []
+                              "./probes/members.sh" []
+                              "sh probes/members.sh" []
+                              "sh .tik/probes/members.sh a:1 b.example:443" ["a:1" "b.example:443"]
+                              "  sh\t./.tik/probes/members.sh  x=1,2 --flag @f %+_/ " ["x=1,2" "--flag" "@f" "%+_/"]}]
+        (is (= (into ["sh" (.getAbsolutePath script)] args) (argv command)) command))
+      (doseq [command ["probes/members.sh | sort" "probes/members.sh $(id)" "probes/members.sh `id`"
+                       "probes/members.sh; id" "probes/members.sh *" "probes/members.sh 'a b'"
+                       "probes/members.sh a\nid" "probes/members.sh ~" "probes/members.sh > x"
+                       "probes/../members.sh" "probes/../probes/members.sh" "probes/absent.sh" "probes/"
+                       "/probes/members.sh" "bash probes/members.sh" "sh -c probes/members.sh"
+                       "sh" "" "members.sh" "sh sh probes/members.sh"]]
+        (is (string? (:blocked (argv command))) (pr-str command))))))
 
 ;; ------------------------------------------------------------ effects
 

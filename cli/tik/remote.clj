@@ -71,11 +71,11 @@
   #{"clone" "sync" "remote" "outbox" "init" "serve" "backend" "mcp" "mcp-auth"
     "help" "version" "lint" "test" "sim" "skill" "keys" "key" "dispatch"})
 
-(def ^:private want-chunk
+(def want-chunk
   "Tickets per want request."
   200)
 
-(def ^:private submit-chunk
+(def submit-chunk
   "Entries per submit request, below the server's bound."
   1500)
 
@@ -567,7 +567,7 @@
                       (replica/unmark! root t n)
                       1)))))))
 
-(defn- parents-first
+(defn parents-first
   "The events of ticket `t` that `inner` holds among the pending `ids`,
   ordered so each comes after every one of its parents among them, in
   (at, id) order among those ready."
@@ -634,7 +634,7 @@
                 (mapv sidecar ns)))]
     unit))
 
-(defn- submits
+(defn submits
   "The entries of `units` cut into submits of at most `n`, never inside a
   unit."
   [n units]

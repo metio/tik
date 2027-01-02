@@ -28,6 +28,12 @@ lines, and is chosen with `--population` or the definition's
    ticket stores a reference to it, so editing a population changes which
    tickets the next run mints or retires and never what an existing
    ticket derives.
+   Amended on 2027-01-01 under ticket aa3904f2-e052-4804-942c-a0c0e81c67a1
+   of the metio store: a server hands the file to clients in direct mode
+   unread (ADR 0062), and such a client runs a `:command` or a
+   definition's `:scope` only as a script the server serves,
+   `probes/<name>`, a `:command` with plain arguments. A string a server
+   supplies never reaches a client's shell.
 3. **An unanswered question never reads as an empty population.** A
    failing population command stops the run before anything is written. A
    member whose directory is missing or outside the holder is reported,
