@@ -180,7 +180,11 @@ Before the first run:
 would be refused, writes nothing, and exits 1 when something would be.
 `--threshold N` asks for N authorities on a change of the authorities
 themselves; role edits always take one. Run `init` again with the same
-keys to complete a run that stopped part way.
+keys and flags to complete a run that stopped part way. `init`
+changes nothing an authority already signed: it refuses when the register
+declares other humans, authorities or members than its flags and
+`roles.edn` give, and when `:register-root` on this host pins another
+register.
 
 In a store on disk `init` then writes the file `role-register`, pins the
 roots for this host and removes `roles.edn`. In a replica it writes the
@@ -207,6 +211,7 @@ them; compare them with the authorities' keys.
 | an authority's edit that puts an agent into a role reserved for humans | failure |
 | a second register ticket; `tik quarantine` moves one out | failure |
 | a register the `role-register` file does not name, or a file naming none | failure |
+| an edit that is not in force yet, because it or one it builds on is dated ahead of the clock | note |
 | roots that differ from the pin | failure |
 | a register without a pin, with its roots | note |
 | an edit by somebody who is no authority | note |

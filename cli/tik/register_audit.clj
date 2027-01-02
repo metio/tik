@@ -46,6 +46,15 @@
       (note "role register edit " event " by " actor " for " (pr-str path)
             " counts for nothing (" (name reason) ")"))))
 
+(defn not-yet-rows
+  "The rows for the edits among a register's `events` that are not in force
+  at `at`, because they or an edit they build on are dated later."
+  [events at]
+  (for [{:keys [event actor path from]} (register/not-yet events at)
+        :when (register/register-path? path)]
+    (note "role register edit " event " by " actor " for " (pr-str path)
+          " is not in force before " from ", ahead of this clock: it or an edit it builds on is dated then")))
+
 (defn problem-row
   "The row for one problem of the register ticket `id`'s fold."
   [id {:keys [reason events]}]
@@ -79,6 +88,7 @@
        [(fail "role register " id " has no genesis whose roots name it, so no edit counts")])
      (when genesis (some-> (pin-row fold pin) list))
      (edit-rows fold)
+     (when at (not-yet-rows events at))
      (for [{:keys [event role actors]} (register/kind-violations fold events kinds)]
        (fail "role register edit " event " puts " (str/join ", " actors)
              ", whom the register does not declare human, into " (name role) ", which "

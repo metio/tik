@@ -115,6 +115,56 @@
       (is (zero? (:exit r)) (text r))
       (is (= (count ordered) (count (events fx))) "a run with nothing left to do adds nothing"))))
 
+(deftest init-changes-nothing-an-authority-signed
+  (testing "the humans a first run declared"
+    (let [fx (rf/store!)
+          alice (str "alice=" (rf/fingerprint (:claude fx)))
+          with-alice (into (rf/init-args fx) ["--human" alice])
+          _ (is (zero? (:exit (apply rf/tik fx with-alice))))
+          fx (assoc fx :ticket (membership/pointed-id (:root fx)))
+          n (count (events fx))
+          r (apply rf/tik fx (rf/init-args fx))]
+      (is (= 1 (:exit r)))
+      (is (str/includes? (text r) "it declares the humans alice, seb") (text r))
+      (is (= #{"alice" "seb"} (set (keys (get-in (resolved fx) [:register :humans])))))
+      (is (zero? (:exit (apply rf/tik fx with-alice))) "the same flags have nothing left to do")
+      (is (= n (count (events fx))))))
+  (testing "a role edited since, beside an old roles.edn"
+    (let [fx (rf/registered!)
+          roles (io/file (:root fx) "roles.edn")]
+      (is (zero? (:exit (rf/tik fx "roles" "remove" "supervisor" "claude" "--touch-key" (first (:touch fx))))))
+      (spit roles (pr-str rf/bindings))
+      (let [n (count (events fx))]
+        (doseq [dry? [true false]
+                :let [r (apply rf/tik fx (cond-> (rf/init-args fx) dry? (conj "--dry-run")))]]
+          (is (= 1 (:exit r)))
+          (is (str/includes? (text r) "role supervisor holds seb, and roles.edn says claude, seb") (text r)))
+        (is (= ["seb"] (members fx :supervisor)))
+        (is (= n (count (events fx))))
+        (is (.exists roles)))))
+  (testing "the threshold, and the keys in another order"
+    (let [{[k1 k2] :keys [t1 t2] :touch :as fx} (rf/registered!)
+          n (count (events fx))
+          r (apply rf/tik fx (into (rf/init-args fx) ["--threshold" "2"]))]
+      (is (= 1 (:exit r)))
+      (is (str/includes? (text r) "its threshold") (text r))
+      (is (zero? (:exit (rf/tik fx "register" "init" "--key" k2 "--touch-key" t2 "--key" k1 "--touch-key" t1))))
+      (is (= n (count (events fx)))))))
+
+(deftest init-refuses-while-the-host-pins-another-register
+  (let [{[_ k2] :keys [_ t2] :touch :as fx} (rf/registered!)
+        pinned (slurp (:registry fx))]
+    (io/delete-file (membership/pointer-file (:root fx)))
+    (doseq [more [["--dry-run"] []]
+            :let [r (apply rf/tik fx "register" "init" "--key" k2 "--touch-key" t2 more)]]
+      (is (= 1 (:exit r)))
+      (is (str/includes? (text r) (str "this host pins the role register " (:ticket fx))) (text r)))
+    (is (= pinned (slurp (:registry fx))))
+    (is (= [(:ticket fx)] (store/ticket-ids (fstore/file-store (:root fx)))))
+    (is (not (.exists (membership/pointer-file (:root fx)))))
+    (is (zero? (:exit (apply rf/tik fx (rf/init-args fx)))) "the pinned register's keys restore the pointer")
+    (is (= (:ticket fx) (membership/pointed-id (:root fx))))))
+
 (deftest init-refuses-keys-actors-does-not-register
   (let [fx (rf/store!)]
     (spit (io/file (:root fx) "actors") (str (h/composite-actors-line "seb" "root-1") "\n"))
@@ -222,6 +272,36 @@
       (io/delete-file f)
       (put! fx e [(sidecar sk/flag-user-present)]))
     (is (= [] (members fx :worker)) "the same edit counts with the touch")))
+
+(deftest no-edit-is-made-on-one-dated-ahead-of-the-clock
+  (let [fx (rf/registered!)
+        [k] (:keys fx)
+        [t] (:touch fx)
+        later (.plusSeconds (Instant/now) 600)
+        ahead (event/assert-fact {:ticket (:ticket fx) :actor "seb" :at later :parents (dag/heads (events fx))
+                                  :path (register/role-path :worker) :value ["claude"]})
+        bytes (.getBytes ^String (canonical/emit (dissoc ahead :event/id)) "UTF-8")]
+    (put! fx ahead [(event-signature/signed k (:event/id ahead) bytes)
+                    (rf/touch-sidecar t (:event/id ahead) bytes)])
+    (let [n (count (events fx))]
+      (doseq [args [["roles" "remove" "supervisor" "claude" "--touch-key" t]
+                    ["roles" "add" "supervisor" "claude" "--touch-key" t]
+                    (rf/init-args fx)]
+              :let [r (apply rf/tik fx args)]]
+        (is (= 1 (:exit r)))
+        (is (str/includes? (text r) (str "would not be in force before " (:event/at ahead))) (text r)))
+      (is (= n (count (events fx)))))
+    (let [child (event/assert-fact {:ticket (:ticket fx) :actor "seb" :at (Instant/now) :parents [(:event/id ahead)]
+                                    :path (register/role-path :supervisor) :value ["seb"]})
+          evs (conj (events fx) child)]
+      (is (= [[(:event/id ahead) (:event/at ahead)] [(:event/id child) (:event/at ahead)]]
+             (map (juxt :event :from) (register/not-yet evs (Instant/now))))
+          "an edit waits for the one it builds on")
+      (is (= [] (register/not-yet evs (:event/at ahead)))))
+    (let [r (rf/tik fx "verify")]
+      (is (zero? (:exit r)) (text r))
+      (is (str/includes? (text r) (str "role register edit " (:event/id ahead) " by seb")))
+      (is (str/includes? (text r) "is not in force before")))))
 
 (deftest a-delegation-credits-no-register-edit
   (let [fx (rf/registered!)

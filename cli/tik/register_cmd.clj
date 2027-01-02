@@ -85,6 +85,16 @@
     (membership/forget! t)
     e))
 
+(defn- not-in-force
+  "Why no edit can be added to the register with `events` now, or nil: an
+  edit builds on every one before it, and counts from the latest instant
+  any of them claims."
+  [events]
+  (when-let [waiting (seq (register/not-yet events (now)))]
+    (let [{:keys [event from]} (last (sort-by :from waiting))]
+      (str "the role register holds " (count waiting) " event(s) dated ahead of this clock, and an edit"
+           " made now would not be in force before " from " (" event ")"))))
+
 (defn- assertion
   "The edit of the register `id` that sets `path` to `value`."
   [s id who path value]
@@ -188,7 +198,37 @@
                :when line]
            (str (subs line 0 (min 48 (count line))) "…")))))
 
-(defn- print-plan [{:keys [ticket roots authorities humans roles uncountable]}]
+(defn- same-authorities?
+  "Whether two authorities values name the same entries under the same
+  threshold, in whatever order."
+  [a b]
+  (and (= (:threshold a) (:threshold b))
+       (= (set (:authorities a)) (set (:authorities b)))))
+
+(defn- differing
+  "Where the register `fold` (tik.role-source/fold-ticket) already decides
+  something other than the plan, as one text each. init completes a
+  register and never changes what an authority signed into it."
+  [{:keys [genesis events credited] :as fold} {:keys [authorities humans roles]}]
+  (when genesis
+    (let [counted (into #{} (comp (filter #(contains? credited (:event/id %)))
+                                  (map #(get-in % [:event/body :fact/path])))
+                        events)
+          names #(if (seq %) (str/join ", " %) "nobody")]
+      (vec (concat
+            (when-not (same-authorities? authorities fold)
+              ["its authorities, their touch keys or its threshold are others than these flags give"])
+            (when (and (counted register/path-humans) (not= humans (:humans fold)))
+              [(str "it declares the humans " (names (sort (keys (:humans fold)))) " with keys other than"
+                    " these flags give for " (names (sort (keys humans)))
+                    " - repeat the --human flags it was created with")])
+            (for [[role members] roles
+                  :let [held (get-in fold [:roles role :members])]
+                  :when (and (contains? (:roles fold) role) (not= members held))]
+              (str "role " (name role) " holds " (names held) ", and roles.edn says " (names members)
+                   " - remove the stale roles.edn, and change a role with tik roles add or remove")))))))
+
+(defn- print-plan [{:keys [ticket roots authorities humans roles uncountable differs]}]
   (println (str "register: " ticket))
   (println "roots (base64 -d of each key line's key, then shasum -a 256, prints the same):")
   (doseq [r roots] (println (str "  " r)))
@@ -199,13 +239,14 @@
     (println (str "human: " h " with " (count fprs) " key(s)")))
   (doseq [[role members] roles]
     (println (str "role " (name role) ": " (str/join ", " members))))
-  (doseq [u uncountable] (println (str "refused: " (uncountable-text u)))))
+  (doseq [u uncountable] (println (str "refused: " (uncountable-text u))))
+  (doseq [d differs] (println (str "refused: the register exists, and " d))))
 
 (defn- write-register!
   "Write what the store's ticket lacks of `plan`: the create event and the
-  genesis, each signed by every signer, then the humans and each role
-  whose value differs, signed by the first. A run that stopped part way is
-  completed by the next one with the same keys."
+  genesis, each signed by every signer, then the humans and each role no
+  edit that counts decides yet, signed by the first. A run that stopped
+  part way is completed by the next one with the same keys."
   [s {:keys [ticket actor authorities humans roles]} signers opts]
   (let [opts (assoc opts :key (:key (first signers)))
         held (store/events s ticket)
@@ -216,7 +257,7 @@
                                          :process-hash register/definition-hash}))
         _ (write-signed! s create signers opts)
         genesis (or (first (filter #(and (= register/path-authorities (get-in % [:event/body :fact/path]))
-                                         (= authorities (get-in % [:event/body :fact/value]))
+                                         (same-authorities? authorities (get-in % [:event/body :fact/value]))
                                          (= actor (:event/actor %)))
                                    held))
                     (assertion s ticket actor register/path-authorities authorities))
@@ -231,7 +272,7 @@
                 (pr-str (:problems before)))))
     (doseq [[path value] edits]
       (write-signed! s (assertion s ticket actor path value) [(first signers)] opts))
-    (let [after (membership/fold-ticket s ticket nil)]
+    (let [after (membership/fold-ticket s ticket (now))]
       (when-not (and (= humans (:humans after))
                      (every? (fn [[r ms]] (= ms (get-in after [:roles r :members]))) roles))
         (die (str "the register " ticket " was written, and does not count every edit: "
@@ -268,22 +309,35 @@
 (defn cmd-init
   "register init: mint the role register rooted in the given keys, import
   roles.edn into it and take it into use. Refuses, writing nothing, when a
-  member of roles.edn would never count under the register."
+  member of roles.edn would never count under the register, when the
+  register exists and decides otherwise, and when this host pins another."
   [{:keys [opts] :as parsed}]
   (let [signers (init-signers parsed)
         {:keys [ticket] :as plan} (init-plan parsed signers)
         used (try (membership/pointed-id (root)) (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
-        refused? (seq (:uncountable plan))]
+        pinned (some-> (seq (core/register-pin)) register/register-id)
+        held (membership/fold-ticket (the-store) ticket nil)
+        plan (assoc plan :differs (vec (differing held plan)))
+        refused? (or (seq (:uncountable plan)) (seq (:differs plan)))]
     (when (and used (not= used ticket))
       (die (str "this store already uses the role register " used " - nothing was written")))
+    (when (and pinned (not= pinned ticket))
+      (die (str "this host pins the role register " pinned " for this store, and these keys make " ticket
+                " - nothing was written; if the pin is wrong, remove :register-root from the store's entry in "
+                (registry/path))))
+    (when-let [why (not-in-force (:events held))]
+      (die (str why " - nothing was written")))
     (when (:dry-run opts)
       (when-not (emit-data opts (update plan :ticket str))
         (print-plan plan)
         (println "dry run - nothing was written"))
       (exit! (if refused? 1 0)))
-    (when refused?
+    (when (seq (:uncountable plan))
       (die (str "the register would drop members of roles.edn - nothing was written\n  "
                 (str/join "\n  " (map uncountable-text (:uncountable plan))))))
+    (when (seq (:differs plan))
+      (die (str "the role register " ticket " exists, and init changes nothing in it - nothing was written\n  "
+                (str/join "\n  " (:differs plan)))))
     (when-let [lines (seq (unregistered plan))]
       (die (str "actors registers these keys not for " (:actor plan) ", and the store admits no event"
                 " they sign - nothing was written; add each with tik actor add --namespaces tik-event:\n  "
@@ -380,6 +434,7 @@
                       ", and a signed edit would change nothing: tik register init creates the role register")))
         fold (:register source)
         _ (when-not (identity/principal? member) (die (str "not an actor name: " member)))
+        _ (when-let [why (not-in-force (:events source))] (die (str "refused: " why " - nothing was written")))
         signer (require-signer source who opts)
         known? (contains? (:roles fold) role)
         members (get-in fold [:roles role :members] [])]
@@ -402,8 +457,11 @@
                               " decides who is in it, and the members a definition declares stop counting")))
             e (write-signed! s (assertion s ticket who (register/role-path role) value)
                              [signer] (assoc opts :key (:key signer)))
-            reason (get-in @(:credits (role-source)) [:reasons (:event/id e)])]
+            {:keys [credits register events]} (role-source)
+            reason (get-in @credits [:reasons (:event/id e)])]
         (core/cache-flush!)
-        (if reason
-          (die (str "the edit " (:event/id e) " is stored and counts for nothing: " (name reason)))
-          (println "ok"))))))
+        (cond
+          reason (die (str "the edit " (:event/id e) " is stored and counts for nothing: " (name reason)))
+          (contains? (:credited register) (:event/id e)) (println "ok")
+          :else (die (str "the edit " (:event/id e) " is stored and not in force: "
+                          (or (not-in-force events) "this store does not show it"))))))))

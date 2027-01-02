@@ -257,6 +257,22 @@
                                                  (:event/parents e)))))))]
       (filterv #(ok? (:event/id %)) events))))
 
+(defn not-yet
+  "The `events` that `fold` at `at` leaves out because they, or one they
+  build on, claim a later instant: [{:event id :actor a :path p :from
+  instant}], :from being the first instant a fold reads them and :path nil
+  for what is no fact."
+  [events ^Instant at]
+  (let [order (parents-first (red/dedupe-events events))
+        ancestry (ancestor-index order)
+        at-of (into {} (map (juxt :event/id :event/at)) order)
+        later (fn [^Instant a ^Instant b] (if (.isAfter b a) b a))]
+    (vec (for [e order
+               :let [from (reduce later (:event/at e) (map at-of (ancestry (:event/id e))))]
+               :when (.isAfter ^Instant from at)]
+           {:event (:event/id e) :actor (:event/actor e)
+            :path (get-in e [:event/body :fact/path]) :from from}))))
+
 (defn- maximal
   "The edits in `edits` that are no ancestor of another one there."
   [ancestry edits]
