@@ -28,6 +28,11 @@ From the [releases page](https://github.com/metio/tik/releases):
 - **`tik.jar`** — the uberjar, for Windows and Intel Macs. Runs every
   verb of both binaries on any JDK 21: `java -jar tik.jar --help`. The
   container image is the universal deployment path.
+  Its TLS connections offer the groups of the JDK that runs it. On JDK
+  25.0.5 or later, this option makes them offer what the native binaries
+  do, ML-KEM-1024 first:
+  `-Djdk.tls.namedGroups=SecP384r1MLKEM1024,X25519MLKEM768,x25519,secp384r1,secp256r1,secp521r1`,
+  before `-jar`.
 
 ```sh
 chmod +x tik-linux-amd64-glibc

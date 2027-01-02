@@ -113,6 +113,8 @@ jobs:
           done
       - name: tik-server serves the skills in skills/ byte for byte
         run: sh dev/native-skill-smoke.sh target/tik-server
+      - name: The native binaries offer the ML-KEM hybrid groups and report a list without effect
+        run: sh dev/native-tls-smoke.sh target/tik target/tik-server
       - name: The native binaries run the local service, the bridges, backend and notify
         run: sh dev/native-smoke.sh target/tik target/tik-server
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

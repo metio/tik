@@ -36,9 +36,11 @@
             [tik.register-cmd :as register-cmd]
             [tik.reporter-cmd :as reporter-cmd]
             [tik.review :as review]
+            [tik.self :as self]
             [tik.store-registry :as registry]
             [tik.storeops :as storeops]
             [tik.submit :as submit]
+            [tik.tls-groups :as tls-groups]
             [tik.workcmd :as workcmd]
             [tik.write :as write]))
 
@@ -848,10 +850,21 @@
             (println "  this is a bug in tik — TIK_DEBUG=1 shows the trace"))
           (exit! 1))))))
 
+(defn- check-tls-groups!
+  "Say on stderr when a -Djdk.tls.namedGroups of this process has no
+  effect, and exit 2 when `argv` runs a server verb, as tik-server does."
+  [argv]
+  (when-let [problem (tls-groups/problem)]
+    (let [server? (self/server-form (second (store-prefix argv)))]
+      (binding [*out* *err*]
+        (println (str "tik: " (if server? "refusing to start: " "warning: ") problem)))
+      (when server? (exit! 2)))))
+
 (defn -main
   "The binary entry point: dispatch with the shared escape handling,
   every exit! terminating the process (the default *exit-fn*)."
   [& args]
+  (check-tls-groups! args)
   (dispatch-guarded (vec args) {}))
 
 (defn run-argv-to

@@ -21,6 +21,12 @@
 # zlib1g-dev on Debian and Ubuntu), which GraalVM does not ship. Alpine
 # users run the uberjar with babashka instead.
 #
+# JSSE reads the TLS named groups when the image is built and ignores
+# -Djdk.tls.namedGroups at run time, so the list every connection of a
+# binary offers is fixed here: the ML-KEM hybrids first, then classical
+# groups for a peer that has no hybrid. tik.tls-groups reports a run-time
+# list that differs.
+#
 # TIK_MAIN builds one image of another entry point instead, under
 # TIK_TARGET (default target) as tik; dev/measure_split.clj builds its
 # images this way. TIK_LINK=dynamic links zlib dynamically for a host
@@ -30,6 +36,7 @@ cd "$(dirname "$0")/.."
 
 TIK_BUILD_COMMIT=${TIK_BUILD_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo dev)}
 export TIK_BUILD_COMMIT
+tls_groups=SecP384r1MLKEM1024,X25519MLKEM768,x25519,secp384r1,secp256r1,secp521r1
 link="--static-nolibc"
 if [ "${TIK_LINK:-static}" = dynamic ]; then link=""; fi
 
@@ -50,6 +57,7 @@ image() {
     --install-exit-handlers \
     --enable-http --enable-https \
     --enable-native-access=ALL-UNNAMED \
+    -Djdk.tls.namedGroups="${tls_groups}" \
     -march=compatibility \
     --features=clj_easy.graal_build_time.InitClojureClasses \
     --initialize-at-build-time=com.fasterxml.jackson \

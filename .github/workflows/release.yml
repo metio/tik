@@ -83,6 +83,8 @@ jobs:
         # native-image carries only what its build captured; a skill that
         # did not make it into the image would ship as an empty listing.
         run: sh dev/native-skill-smoke.sh target/tik-server
+      - name: The native binaries offer the ML-KEM hybrid groups and report a list without effect
+        run: sh dev/native-tls-smoke.sh target/tik target/tik-server
       - name: The native binaries run the local service, the bridges, backend and notify
         # serve (board and MCP, both eras), one sweep of every bridge against
         # loopback fakes, TLS against an untrusted and a trusted certificate,

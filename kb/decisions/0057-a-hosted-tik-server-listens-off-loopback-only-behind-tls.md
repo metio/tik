@@ -46,6 +46,15 @@ key store when its file changes, so a certificate renewed outside the
 process takes effect without a restart. A loopback listener stays plain
 HTTP, as today.**
 
+Amended on 2027-01-02 under ticket 04343590 of the metio store: the key
+exchange is ECDHE or one of its ML-KEM hybrids. The listener sets its named
+groups through `SSLParameters` on `SslContextFactory.Server` to the list
+the native binaries offer as clients,
+`SecP384r1MLKEM1024,X25519MLKEM768,x25519,secp384r1,secp256r1,secp521r1`.
+A JSSE server takes the first key share of the client that it supports, so
+the list decides which groups the listener accepts and not which one it
+prefers.
+
 - **Start-time refusals.** A non-loopback host without a key store, a
   key store that does not open, a certificate whose names do not cover
   the host of every `:mcp-origin` the listener serves, and an

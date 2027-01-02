@@ -7,6 +7,24 @@ tags: [upgrade, operations]
 Releases that need nothing from you have no entry here; the release notes
 list every change.
 
+## TLS groups of the native binaries
+
+The native `tik` and `tik-server` offer the ML-KEM hybrid groups first on
+every TLS connection, then x25519, secp384r1, secp256r1 and secp521r1. They
+no longer offer x448 and the ffdhe groups, so a server that accepts nothing
+else cannot be reached with them; run `tik.jar` for such a server.
+
+A `-Djdk.tls.namedGroups` has no effect on a native binary. `tik-server`
+refuses to start when it is set to another list than the built-in one, and
+`tik` prints a warning. Remove it from systemd units and scripts
+before upgrading:
+
+```sh
+grep -rn jdk.tls.namedGroups ~/.config/systemd/user ~/.local/scripts
+```
+
+See [the local service](/integrations/local-service/) for the list.
+
 ## tik and tik-server
 
 The release that ships `tik-server` splits tik into two binaries from one

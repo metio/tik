@@ -11,6 +11,7 @@
 
 (deftest exec-names-the-cli
   (is (= [["/x/tik"] []] (self/command :cli {:exec ["/x/tik"] :props native})))
+  (is (= [["/x/tik" "--flag"] []] (self/command :cli {:exec ["/x/tik" "--flag"] :props native})))
   (is (= [["/opt/tik-server"] []]
          (self/command :server {:exec ["/x/tik"] :props (assoc native "tik.self.exe" "/opt/tik-server")}))
       ":exec names the CLI only"))
@@ -44,6 +45,17 @@
   (is (= ["/jvm/bin/java" "-Djavax.net.ssl.trustStore=/ca.p12" "-cp" "x" "clojure.main" "-m" "tik.main.cli" "ls"]
          (self/argv [["/jvm/bin/java"] ["-cp" "x" "clojure.main" "-m" "tik.main.cli"]]
                     {"javax.net.ssl.trustStore" "/ca.p12" "java.home" "/jvm"} ["ls"]))))
+
+(deftest a-java-exec-takes-the-properties-before-its-jar
+  (doseq [java ["java" "/jvm/bin/java" "java.exe"]]
+    (is (= [java "-Djdk.tls.namedGroups=x25519" "-jar" "tik.jar" "ls"]
+           (self/argv (self/command :cli {:exec [java "-jar" "tik.jar"] :props native})
+                      {"jdk.tls.namedGroups" "x25519"} ["ls"])))))
+
+(deftest the-named-groups-reach-every-child
+  (doseq [props [(assoc native "tik.self.exe" "/opt/tik") {"java.home" "/jvm" "java.class.path" "a.jar"}]]
+    (is (= "-Djdk.tls.namedGroups=x25519"
+           (second (self/argv (self/command :cli {:props props}) {"jdk.tls.namedGroups" "x25519"} ["ls"]))))))
 
 (deftest a-captured-run-answers-whole-or-says-why
   (testing "a program's outputs and exit"

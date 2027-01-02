@@ -18,7 +18,8 @@
             [clojure.string :as str]
             [tik.args :as args]
             [tik.build-info :as build-info]
-            [tik.context :as context])
+            [tik.context :as context]
+            [tik.tls-groups :as tls-groups])
   (:import (java.io File)))
 
 (def binary-names
@@ -49,6 +50,19 @@
             (when (file? f) f)))
         (remove str/blank? (str/split (str path) (re-pattern File/pathSeparator)))))
 
+(def ^:private java-programs
+  "The file names of a JVM launcher, whose `-D` options go before -jar."
+  #{"java" "java.exe"})
+
+(defn- exec-command
+  "The [prefix suffix] of a configured `exec`: split after a JVM launcher,
+  which hands everything behind its -jar to the program, and whole for
+  any other program, which takes `-D` options as its first arguments."
+  [[program & more :as exec]]
+  (if (java-programs (.getName (File. ^String program)))
+    [[program] (vec more)]
+    [(vec exec) []]))
+
 (defn command
   "The command that runs `role` (:cli or :server) of this build, as
   [prefix suffix], or nil when it cannot be named.
@@ -64,7 +78,7 @@
   (let [exe (get props "tik.self.exe")
         bin (binary-names role)]
     (cond
-      (and (= :cli role) (seq exec)) [(vec exec) []]
+      (and (= :cli role) (seq exec)) (exec-command exec)
 
       ;; babashka is a native image too, so it is asked first
       (get props "babashka.version")
@@ -93,8 +107,11 @@
 
 (def forwarded-properties
   "System properties a child inherits as `-D` arguments: the trust store
-  a private CA needs reaches every run."
-  ["javax.net.ssl.trustStore" "javax.net.ssl.trustStorePassword" "javax.net.ssl.trustStoreType"])
+  a private CA needs, and the TLS named groups an operator asks for. A
+  native child ignores the groups, and gets them so that its own start
+  check (tik.tls-groups) can say so."
+  ["javax.net.ssl.trustStore" "javax.net.ssl.trustStorePassword" "javax.net.ssl.trustStoreType"
+   tls-groups/property])
 
 (defn runtime-properties
   "The properties `command` reads, and the forwarded ones, from this
@@ -235,7 +252,7 @@
             theirs (when (zero? (long exit))
                      (try (edn/read-string out) (catch Exception _ nil)))
             ours (build-info/build-identity)
-            exe (str/join " " (first cmd))]
+            exe (str/join " " (apply concat cmd))]
         (cond
           (nil? theirs)
           (str exe " prints no build identity (`version --edn` exited " exit
