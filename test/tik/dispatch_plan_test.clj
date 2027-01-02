@@ -336,6 +336,11 @@
     (is (= [(id-of 2)] (tickets-in a :continue)))
     (is (= [(id-of 1) (id-of 0)] (tickets-in a :next)))))
 
+(deftest sessions_to_wake_come_before_those_to_resume
+  (let [a (decide (board {} {}) (policy {}) {:cap 1 :sessions [(session 0 :stopped) (session 1 :done)]})]
+    (is (= [(id-of 1)] (tickets-in a :continue)))
+    (is (= [(id-of 0)] (tickets-in a :next)))))
+
 (deftest a_request_takes_the_last_free_slot
   (let [b (board {:hours 90} {:hours 1})
         a (decide b (policy {} :in-force :requests [(request 1)]) {:cap 2 :sessions [(session 7 :busy)]})]

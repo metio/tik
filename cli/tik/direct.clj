@@ -201,7 +201,7 @@
     (if (seq ps) (str "?" (str/join "&" ps)) "")))
 
 (defn- read-edn [text]
-  (edn/read-string {:default (fn [_ v] v)} text))
+  (edn/read-string {:readers canonical/edn-readers :default (fn [_ v] v)} text))
 
 (defn- derivation
   "The parsed EDN and the receipts in `msg`, the answer to the derived

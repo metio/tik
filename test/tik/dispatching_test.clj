@@ -460,6 +460,23 @@
             (policy srv "set" "override" "{:slots 2}" "--role" "every-role" "--for" "PT1H" "--yes")))
       (is (= :in-force (:state (:policy (plan srv "worker"))))))))
 
+(deftest a-stored-instant-after-9999-stops-no-command-in-direct-mode
+  (let [srv (server)
+        steers (direct srv "steers")]
+    (ok (as srv "eve" "set" (:worker srv) "dispatch.override={:until #inst \"+10000-01-01T00:00:00Z\"}"))
+    (is (= 200 (first (ask srv "alice" "dispatch/check" {"role" ":verifier"}))))
+    (doseq [verb ["status" "explain" "log"]]
+      (is (zero? (:exit (steers verb (:worker srv)))) verb))
+    (is (str/includes? (ok (steers "status" (:worker srv))) "+10000-01-01T00:00:00Z"))
+    (is (zero? (:exit (steers "dispatch" "policy" "--role" "worker"))))
+    (is (= :broken (:state (:policy (plan srv "worker")))))
+    (ok (steers "dispatch" "policy" "set" "standing" "{:slots 1}" "--role" "every-role"))
+    (ok (steers "dispatch" "policy" "end" "--role" "worker"))
+    (is (= :in-force (:state (:policy (plan srv "worker")))))
+    (testing "the value stays in the log, and the commands go on"
+      (ok (steers "dispatch" "policy" "set" "override" "{:slots 1}" "--role" "worker" "--for" "PT1H"))
+      (is (= 1 (get-in (plan srv "worker") [:policy :fields :slots :value]))))))
+
 (deftest a-malformed-register-is-refused-with-and-without-readings
   (let [srv (server)]
     (spit (io/file (:root srv) "roles.edn") "{:worker")

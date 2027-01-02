@@ -565,7 +565,7 @@
     (if (= ::exited text)
       (refusal 400 "read/refused" (str/trim (str err)))
       (answer 200 (cond-> {"edn" text
-                           "receipts" (receipts-of (edn/read-string {:default (fn [_ v] v)} text))
+                           "receipts" (receipts-of (edn/read-string {:readers canonical/edn-readers :default (fn [_ v] v)} text))
                            "trust" (:digest (trust-memory/current s))}
                     skipped
                     (assoc "skipped" (vec (for [{:keys [id message]} (sort-by (comp str :id) @skipped)]
