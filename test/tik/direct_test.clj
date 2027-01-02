@@ -2027,3 +2027,28 @@
     (testing "the commands that write the register are refused in direct mode"
       (doseq [argv [["roles" "add" "worker" "ana" "--touch-key" (first touch)] ["register" "pin"]]]
         (is (not (zero? (:exit (apply (:tik (host srv "seb")) argv)))) (str argv))))))
+
+(deftest a-view-reads-the-register-the-server-uses
+  (let [{:keys [root keys claude ticket] :as fx} (rf/registered!)
+        id (parse-uuid (str/trim (:out (rf/as-claude fx "new" "work" "--title" "a task"))))
+        srv {:root root :keys {"seb" (first keys) "claude" claude}
+             :router (serve/store-router {:host "127.0.0.1" :port 7777
+                                          :stores {"t" {:ctx {:name "t" :root root :actor "seb"}
+                                                        :origin url :board? false}}})}
+        roots (:roots (membership/fold-ticket (fstore/file-store root) ticket nil))
+        seen (fn [pin]
+               (let [answer (atom nil)]
+                 (with-redefs [review/review! (fn [_ _ _ view] (reset! answer (view "seb" [] [{:id id :pin "p"}])))
+                               review/inspect-rows
+                               (fn [s _ _ [row]]
+                                 {(:pin row) (get-in (core/ticket-ctx s (:id row)) [:roles :worker :members])})]
+                   (let [r ((:tik (apply host srv "seb" (when pin [:register-root pin]))) "review" "--pick")]
+                     (assoc r :members (get @answer "p"))))))]
+    (testing "the definition names no worker, so the member comes from the register"
+      (doseq [pin [nil roots]
+              :let [r (seen pin)]]
+        (is (= ["claude"] (vec (:members r))) (str pin (:out r) (:err r)))))
+    (testing "a pin the served register does not match shows nothing"
+      (let [r (seen [(str/join (repeat 64 "a"))])]
+        (is (nil? (:members r)))
+        (is (not (zero? (:exit r))) (str (:out r) (:err r)))))))
