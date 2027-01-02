@@ -466,6 +466,10 @@
                                0 4))}
    {:sym 'tik.lint/lint :f tik.lint/lint
     :gen (one gen-garbage-definition)}
+   ;; the register readers walk the guards of every definition in a store,
+   ;; including ones nobody linted
+   {:sym 'tik.lint/guard-nodes :f tik.lint/guard-nodes
+    :gen (one gen-garbage-guard)}
    {:sym 'tik.process/signing-roles :f tik.process/signing-roles
     :gen (one gen-garbage-guard)}
    ;; every definition in a store feeds the role kinds, including ones
