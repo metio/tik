@@ -34,7 +34,7 @@
 (def mailbox-id-pattern #"[a-z0-9][a-z0-9._-]{0,62}")
 
 (def ^:private mailbox-keys
-  #{:id :imap :process :default-actor :from->actor :dkim :reporter :block})
+  #{:id :imap :process :default-actor :from->actor :dkim :reporter :block :max-date-age})
 
 (def ^:private imap-keys
   #{:host :port :tls :user :password :mailbox :folders :search :poll-ms})
