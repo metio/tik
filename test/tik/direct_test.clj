@@ -2155,3 +2155,68 @@
           r (tik "probe" (random-uuid) "--server")]
       (is (= 3 (:exit r)))
       (is (str/includes? (:err r) "too old for probe --server")))))
+
+(defn- disturbed
+  "`network` of `srv` in which `f` answers the requests of `method` for a
+  probe, as a hop's answer, unless it returns nil."
+  [srv method f]
+  (fake/transport [[(constantly true)
+                    (fn [hop]
+                      (let [r (ring-request hop)]
+                        (or (when (and (= method (:request-method r)) (str/includes? (:uri r) "/v1/probe/")) (f))
+                            (hop-answer ((:router srv) r)))))]]))
+
+(defn- refusal-hop [status error]
+  {:status status :headers {"content-type" wire/content-type} :body (wire/encode {"error" error})})
+
+(def ^:private disturbances
+  {"a stopped server" fake/connect-failed
+   "a lost answer" fake/timed-out
+   "a spent request budget" #(refusal-hop 429 "limit/actor-requests")
+   "a refused assertion" #(refusal-hop 401 "sync/unauthenticated")
+   "a failing server" #(refusal-hop 500 "sync/internal")
+   "a proxy's error page" (constantly {:status 502 :headers {"content-type" "text/html"} :body "<h1>"})
+   "a proxy's sign-in page" (constantly {:status 200 :headers {"content-type" "text/html"} :body "<h1>"})
+   "a message without a state" (constantly {:status 200 :headers {"content-type" wire/content-type} :body (wire/encode {})})
+   "an outcome that cannot be read" (constantly {:status 200 :headers {"content-type" wire/content-type}
+                                                 :body (wire/encode {"state" "ended" "outcome" "ran"
+                                                                     "facts" [{"key" "a" "value" "{"}]})})})
+
+(deftest probe-server-never-denies-a-probe-the-server-accepted
+  (let [{:keys [srv id ran restart!]} (probing)
+        {:keys [tik]} (host srv "alice")
+        denied #"nothing was queued|refused|is unavailable"]
+    (doseq [[what answer] disturbances]
+      (testing (str what " for a while")
+        (restart!)
+        (reset! ran [])
+        (let [left (atom 2)
+              r (binding [direct/*probe-poll-ms* 1]
+                  (through (disturbed srv :get #(when (<= 0 (swap! left dec)) (answer)))
+                           #(tik "probe" id "--server")))]
+          (is (zero? (:exit r)) (:err r))
+          (is (= 1 (count @ran)))))
+      (testing (str what " to the end")
+        (restart!)
+        (let [r (binding [direct/*probe-poll-ms* 1 direct/*probe-wait-ms* 20]
+                  (through (disturbed srv :get answer) #(tik "probe" id "--server")))]
+          (is (= 75 (:exit r)) (:err r))
+          (is (str/includes? (:err r) "is unknown"))
+          (is (not (re-find denied (:err r))) (:err r)))))
+    (testing "a refusal that asking again cannot change ends the wait"
+      (let [r (through (disturbed srv :get #(refusal-hop 409 "probe/not-configured")) #(tik "probe" id "--server"))]
+        (is (= 75 (:exit r)))
+        (is (str/includes? (:err r) "probe/not-configured"))))))
+
+(deftest probe-server-tells-a-request-that-was-not-accepted-from-one-that-may-have-been
+  (let [{:keys [srv id]} (probing)
+        {:keys [tik]} (host srv "alice")]
+    (doseq [[code answer] [[69 fake/connect-failed]
+                           [69 #(refusal-hop 401 "sync/unauthenticated")]
+                           [3 #(refusal-hop 429 "limit/actor-requests")]
+                           [75 fake/timed-out]
+                           [75 #(refusal-hop 502 "x")]
+                           [75 (constantly {:status 202 :headers {"content-type" wire/content-type} :body (wire/encode {})})]]]
+      (let [r (through (disturbed srv :post answer) #(tik "probe" id "--server"))]
+        (is (= code (:exit r)) (:err r))
+        (is (= (= 75 code) (str/includes? (:err r) "is unknown")) (:err r))))))

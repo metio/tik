@@ -343,15 +343,21 @@ signed by the actor of the server's pipeline, never in your name. The server
 probes only tickets that one of its pipelines
 [probes on change](/integrations/local-service/#probes-on-change-and-on-request)
 and refuses the others with the reason. The command waits up to two minutes
-and prints what a local run prints.
+and prints the changed facts and the stages gained. Its lines leave out the
+repository a local run names, and the last one names the server.
+
+Once the server took the request, the probe may run and sign facts whatever
+happens to the connection. The command therefore keeps asking when the server
+cannot be reached or answers with an error, and exits with 75 when it learned no
+outcome. `tik status` shows the facts that were signed. Asking again is safe.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | The probe ran. |
 | 1 | The probe was blocked, failed, or the ticket has nothing to probe. |
-| 3 | The server refused the request. |
-| 69 | The server could not be reached. |
-| 75 | The outcome is unknown: the probe still waits or runs, or the server restarted and forgot the request. |
+| 3 | The server refused the request, and nothing was queued. |
+| 69 | The server could not be reached or did not accept the connection's key, and nothing was queued. |
+| 75 | The outcome is unknown: the probe still waits or runs, the server restarted and forgot the request, or its answers did not arrive. |
 
 `--server` needs an id and is refused with `--where`, `--command`, `--reclaim`,
 `--at` and `--period`, and for a store that is not in direct mode.

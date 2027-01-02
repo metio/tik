@@ -222,7 +222,8 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   `tik probe <id> --server` has the server probe the ticket as its pipeline's
   actor and waits for the outcome: exit 0 ran, 1 blocked or failed, 3 refused
   (no `:on-change` pipeline picks the ticket), 69 not reached, 75 outcome
-  unknown, so ask again. It takes an id and no `--where`, `--command` or
+  unknown. After 3 and 69 nothing was queued; after 75 the probe may still
+  sign facts, so read `tik status` or ask again. It takes an id and no `--where`, `--command` or
   `--reclaim`. Use it after the forge moved without an event on the ticket.
   A probe, a scope script and a population command each have ten minutes;
   past that the script and its process tree are killed and it counts as

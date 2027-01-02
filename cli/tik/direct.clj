@@ -43,6 +43,7 @@
   nothing falls back to a replica or a checkout on disk."
   (:require [briko.exit :as exit]
             [briko.fs :as bfs]
+            [briko.http :as http]
             [tik.admin :as admin]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -1021,41 +1022,102 @@
   about whether the probe ran."
   75)
 
-(defn- refused-probe!
-  "End the command on the refusal `answer` of `path`, a probe request."
-  [c path [status msg :as answer]]
-  (let [error (when (map? msg) (get msg "error"))]
+(defn- unknown-outcome!
+  "End the command: the server took, or may have taken, the request for a
+  probe of `ticket`, and `why` its outcome cannot be told."
+  [ticket & why]
+  (fail! outcome-unknown "the outcome of the probe of " ticket " is unknown: " (str/join why)))
+
+(defn- in-short
+  "What the refusal [status message] says, on one line."
+  [[status msg]]
+  (str "it answered " status (when-let [e (when (map? msg) (get msg "error"))] (str " " e))))
+
+(def ^:private never-sent
+  "The failures of a connection that was not opened, so that the server
+  read nothing of the request."
+  #{::http/connect-failed ::http/connect-timeout ::http/tls-failed})
+
+(defn- ask-for-probe!
+  "Ask for a probe of the ticket `ref` names: the message of the accepted
+  request. A server that was not reached, or that refused, ends the
+  command as for any verb. One whose answer got lost, or that failed while
+  it answered, may have queued the probe, so the outcome is unknown."
+  [c ref]
+  (let [path (str "probe/" ref)
+        [status msg :as answer]
+        (try (remote/call c :post (str "v1/" path))
+             (catch clojure.lang.ExceptionInfo e
+               (case (:reason (ex-data e))
+                 :remote/unreachable (if (never-sent (:type (ex-data (ex-cause e))))
+                                       (unavailable! c (ex-message e))
+                                       (unknown-outcome! ref (ex-message e)))
+                 :remote/malformed (unknown-outcome! ref (ex-message e))
+                 (throw e))))
+        {:strs [ticket request error]} (when (map? msg) msg)]
     (cond
+      (and (= 202 status) (string? ticket) (parse-uuid ticket) (string? request)) msg
+      (or (<= 200 (long status) 299) (<= 500 (long status)))
+      (unknown-outcome! ref (:url c) ": " (in-short answer))
       (and (= 404 status) (= "sync/not-found" error))
       (fail! refused (:url c) " is too old for probe --server; nothing was asked")
-      (= "probe/unknown-request" error)
-      (fail! outcome-unknown (:url c) " no longer knows the request, as after a restart;"
-             " whether the probe ran is unknown")
       :else (answer! c path answer))))
 
+(declare probe-data)
+
+(defn- look-at-probe
+  "One look at the accepted request `token` for a probe of ticket `id`,
+  taking `timeout-ms` at most: {:ended data}, {:going state}, {:retry why}
+  when the server could not be asked or gave no usable answer for now, or
+  {:lost why} when asking again cannot help."
+  [c id token timeout-ms]
+  (try
+    (let [[status msg :as answer]
+          (remote/call c :get (str "v1/probe/" id (query {"request" token})) nil {:timeout-ms timeout-ms})
+          {:strs [state error]} (when (map? msg) msg)]
+      (cond
+        (and (= 200 status) (= "ended" state)) (if-let [data (probe-data id msg)]
+                                               {:ended data}
+                                               {:retry "it answered with a malformed message"})
+        (and (= 200 status) (#{"waiting" "running"} state)) {:going state}
+        (= "probe/unknown-request" error) {:lost "it no longer knows the request, as after a restart"}
+        (or (#{200 401 408 429} status) (<= 500 (long status))) {:retry (in-short answer)}
+        :else {:lost (in-short answer)}))
+    (catch clojure.lang.ExceptionInfo e
+      (if (#{:remote/unreachable :remote/malformed} (:reason (ex-data e)))
+        {:retry (ex-message e)}
+        (throw e)))))
+
 (defn- await-probe!
-  "The message of the ended request `token` for a probe of ticket `id`."
+  "What the probe of ticket `id` behind the accepted request `token` found,
+  as `probe-data`. The probe may run and sign facts whatever happens to
+  the connection, so a look that fails is repeated until the wait is over,
+  and the command then says that the outcome is unknown."
   [c id token]
-  (let [path (str "probe/" id)
-        asked (str path (query {"request" token}))
-        until (+ (System/currentTimeMillis) (long *probe-wait-ms*))]
+  (let [until (+ (System/currentTimeMillis) (long *probe-wait-ms*))]
     (loop []
-      (let [[status msg :as answer] (request c :get asked)]
+      (let [left (- until (System/currentTimeMillis))
+            {:keys [ended going retry lost]} (look-at-probe c id token (max 1000 (min 30000 left)))]
         (cond
-          (not= 200 status) (refused-probe! c path answer)
-          (= "ended" (get (answer! c path answer) "state")) msg
+          ended ended
+          lost (unknown-outcome! (sid id) (:url c) ": " lost)
           (<= until (System/currentTimeMillis))
-          (fail! outcome-unknown "the probe of " (sid id) " is still " (get msg "state") " on " (:url c)
-                 " after " (quot (long *probe-wait-ms*) 1000) " s; its outcome is unknown")
+          (unknown-outcome! (sid id) "after " (quot (long *probe-wait-ms*) 1000) " s "
+                            (if going
+                              (str "it is still " going " on " (:url c))
+                              (str (:url c) " gives no answer: " retry)))
           :else (do (Thread/sleep (long *probe-poll-ms*)) (recur)))))))
 
 (defn- probe-data
-  "What `tik probe <id> --edn` prints, from the ended request `msg`."
+  "What `tik probe <id> --edn` prints, from the ended request `msg`, or nil
+  when the message is malformed."
   [id {:strs [outcome facts reclaimed gained reason]}]
   (let [pairs (fn [xs] (mapv (fn [{:strs [key value]}] [key (read-edn value)]) xs))]
-    (cond-> {:ticket (parse-uuid id) :outcome (keyword outcome)}
-      (= "ran" outcome) (assoc :facts (pairs facts) :reclaimed (pairs reclaimed) :gained (mapv keyword gained))
-      reason (assoc :reason reason))))
+    (when (#{"ran" "failed" "blocked" "unprobeable"} outcome)
+      (try (cond-> {:ticket (parse-uuid id) :outcome (keyword outcome)}
+             (= "ran" outcome) (assoc :facts (pairs facts) :reclaimed (pairs reclaimed) :gained (mapv keyword gained))
+             reason (assoc :reason reason))
+           (catch RuntimeException _ nil)))))
 
 (defn- probe-on-server
   "`probe <id> --server`: ask the server to probe one ticket, wait for the
@@ -1068,16 +1130,8 @@
   (when-not (first pos)
     (fail! 1 "probe --server needs the id of the ticket to probe"))
   (output-format opts)
-  (let [path (str "probe/" (ticket-ref (first pos)))
-        [status msg :as answer] (request c :post path)
-        _ (when-not (= 202 status) (refused-probe! c path answer))
-        {:strs [ticket request]} (when (map? msg) msg)
-        _ (when-not (and (string? ticket) (parse-uuid ticket) (string? request))
-            (unavailable! c (str "it answered " path " with a malformed message")))
-        {:keys [outcome facts reclaimed gained reason] :as data}
-        (try (probe-data ticket (await-probe! c ticket request))
-             (catch RuntimeException e
-               (if (ex-data e) (throw e) (unavailable! c (str "it answered " path " with a malformed message")))))]
+  (let [{:strs [ticket request]} (ask-for-probe! c (ticket-ref (first pos)))
+        {:keys [outcome facts reclaimed gained reason] :as data} (await-probe! c ticket request)]
     (when-not (emit-data opts data)
       (if (= :ran outcome)
         (do (doseq [[fs note] [[facts nil] [reclaimed " (reclaimed)"]] [k v] fs]
