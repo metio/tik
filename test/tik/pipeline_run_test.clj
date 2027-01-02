@@ -127,6 +127,16 @@
     (is (str/includes? out "[s/x] root=/stores/s") "the run got its store's root")
     (is (str/includes? err "[s/x] to stderr from env") "stderr stays stderr")))
 
+(deftest a_captured_run_answers_its_caller_and_not_the_journal
+  (let [dir (h/temp-dir! "tik-run")
+        run (fn [n] (capture #(run/run-child! "[s/x]" ["sh" (stub! dir) "ok" (str (io/file dir "log"))] {} 5000
+                                              {:capture-out n})))
+        [r out err] (run 1000)]
+    (is (= [0 "to stdout from ok\n" false] ((juxt :exit :out :out-truncated?) r)))
+    (is (= "" out))
+    (is (str/includes? err "[s/x] to stderr from ok") "stderr is still streamed")
+    (is (= ["to s" true] ((juxt :out :out-truncated?) (first (run 4)))))))
+
 (deftest a_run_that_outlives_its_timeout_is_killed
   (let [dir (h/temp-dir! "tik-run")
         log (io/file dir "log")

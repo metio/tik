@@ -148,6 +148,12 @@ whoever waits. Agents and
    - *A probed ticket's entry covers the log read before the probe plus
      the events the probe appended.* The probe's own facts do not make
      the ticket due again, and an event stored while the probe ran does.
+   - *The events digest is shared.* Amended on 2027-01-02 by ADR 0072:
+     every probe that ran also leaves this digest in a record of its own
+     per ticket, actor and reclaim role. Events alone do not make a ticket
+     due when either the cursor or that record covers them. The
+     fingerprint, the mergeability and the role stay with the cursor, so a
+     pull request that moved is probed whatever the record says.
    - *Mergeability is compared on its own, and only once settled.* It
      changes when the base moves, which touches nothing else in the
      snapshot. GitHub computes it lazily and answers `UNKNOWN` until then,

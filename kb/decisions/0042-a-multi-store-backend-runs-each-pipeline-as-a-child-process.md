@@ -102,6 +102,9 @@ property-tested without a clock or a process.
 - **Restarts.** A `:watch` pipeline restarts after 1 s, doubling to 60 s
   while it keeps failing fast, and starts over at 1 s once a run lasted a
   minute.
+- **On change.** Amended on 2027-01-02 by ADR 0072: an `:on-change`
+  pipeline has no grid. It probes a ticket after an event on it or on
+  request, one ticket at a time per store, through the same child process.
 
 ### 4. Failure reports
 

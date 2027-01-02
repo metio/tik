@@ -333,7 +333,13 @@
                                                 for: an unchanged value the process wants
                                                 signed by ROLE is signed again when an
                                                 actor outside the roles it trusts for it
-                                                signed it; refused unless you hold ROLE
+                                                signed it; refused unless you hold ROLE.
+                                                With an id, --edn or --format edn|json
+                                                prints the outcome as one map
+  tik probe <id> --server                       in direct mode, ask the server to run that
+                                                probe and sign as its own actor; waits up
+                                                to two minutes. Exit 0 = it ran, 1 = it did
+                                                not, 3 = refused, 75 = outcome unknown
   tik next [--actor A] [--role :r] [--all]      the inbox: tickets waiting on your
                                                 role first, then what unlocks the most
                                                 work, escape hatches last; --actor =
@@ -590,7 +596,7 @@
     "key"
     "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "note" "origin" "out" "params" "parent" "parent-title"
     "password" "password-command" "password-file" "period" "pick" "population" "port" "pricing" "public-key" "published-only"
-    "rank" "readings" "reason" "reclaim" "registry" "repo" "retire" "role" "root" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
+    "rank" "readings" "reason" "reclaim" "registry" "repo" "retire" "role" "root" "scope" "serve" "server" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
     "threshold" "ticket" "title" "touch-key"
     "to" "token-env" "token-file" "ttl" "until" "user" "verbose" "verify" "watch" "webhook" "where"
     "withdraw"

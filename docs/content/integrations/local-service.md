@@ -291,7 +291,8 @@ the registry does not hold, or an entry with `:url`, refuses the backend.
   and `:serve :trusted-proxies ["127.0.0.1"]` names the reverse proxies
   whose `X-Forwarded-For` names that source. A store's own `:limits`
   bound its actors and blobs: `:actor/requests` and `:actor/bytes` (each
-  `{:per-minute n :burst m}`), `:submit/events` and `:store/blob-bytes`.
+  `{:per-minute n :burst m}`), `:submit/events`, `:store/blob-bytes` and
+  `:probe/waiting`.
   A limit left out keeps its default; the defaults and the answers are in
   [Remote stores](../cli/administration.md#remote-stores).
 - `TIK_ROOT`, `TIK_STORE`, `TIK_KEY`, `TIK_PQ_KEY` and `TIK_ACTOR` must
@@ -458,8 +459,10 @@ own store, and nothing one run keeps in memory reaches another store's.
 |---|---|---|
 | `:every` | The interval of a scheduled pipeline, as an ISO-8601 duration. Fires sit on a grid from the backend's start, so they do not drift by the run time. | |
 | `:jitter` | Each fire lands at a random point within this window after its grid point. | `PT1M`, at most half of `:every` |
-| `:timeout` | A run still going after this is stopped (SIGTERM, then SIGKILL five seconds later) and counts as failed. | `:every` |
+| `:timeout` | A run still going after this is stopped (SIGTERM, then SIGKILL five seconds later) and counts as failed. | `:every`, and `PT12M` with `:on-change` |
 | `:watch` | A continuous pipeline, restarted after 1 s, doubling to 60 s while it keeps failing fast, and back to 1 s once a run lasted a minute. | |
+| `:on-change` | `true` for a pipeline that probes a ticket after an event on it or on request, in place of `:every` and `:watch`. | |
+| `:quiet` | How long a changed ticket must be quiet before an `:on-change` pipeline probes it, from `PT1S` to `PT1M`. | `PT10S` |
 | `:config` | The verb's config file, relative to the store's root, absolute, or `~/…`; it must exist when the backend starts. | the verb's default file at the store's root |
 | `:as`, `:key` | The delegate the run signs as, and its key, which the store's `actors` file must grant to it. | the store's actor and key |
 
@@ -489,6 +492,51 @@ The backend's own keys:
 Two pipelines of stores with different `:org` may not sign with the same
 key unless `:allow-shared-keys` names the pair of stores: one
 organisation's delegate never signs for another's.
+
+## Probes on change and on request
+
+A pipeline with `:on-change true` probes a ticket soon after the ticket
+gained an event, so a stage that waits for a probed fact does not wait for
+the next timed run:
+
+```clojure
+{:id :feature-changes :store :work :on-change true :as "github"
+ :key {:credential "github-work-key"}
+ :run ["probe" "--where" "process=feature" "--reclaim" "bridge"]}
+```
+
+Its `:run` is `probe --where SELECTOR`, optionally with `--reclaim ROLE`, and
+nothing else. The selector decides which tickets, and so which probe scripts,
+the server runs. When several such pipelines of a store pick one ticket, the
+first in the file probes it. `:period`, `:jitter` and `:config` are refused.
+
+- **When.** The backend looks for changes every two seconds. A ticket is
+  probed once it was quiet for `:quiet`, and at the latest a minute after its
+  first change. The facts of the probe itself do not count as a change; an
+  event stored while the probe runs does. Settled tickets are left alone.
+- **One at a time.** Each store probes one ticket at a time, requested tickets
+  first, and waits ten seconds between two probes of the same ticket.
+- **Failures.** A failed probe is tried again after a minute, then after
+  longer delays of up to ten minutes. `:on-failure` runs when one ticket
+  failed three times in a row, and at once when the host lacks what a probe
+  needs, such as the checkout. A blocked ticket waits for its next event, a
+  request or a timed sweep.
+- **Starts.** The first start probes nothing. Later starts probe the tickets
+  that changed while the backend was down.
+- **Cost.** Looking for changes is one indexed query on a SQLite store. A file
+  store lists the event directory of every ticket each time, so use SQLite
+  for a large one.
+
+A change that exists only at the forge, such as a finished check, is no event
+on the ticket. Keep a timed pipeline for those, or ask for a probe:
+[`tik probe <id> --server`](/cli/recording-work/#ask-the-server-for-a-probe).
+An actor may wait for the probes of 20 tickets at once; `:probe/waiting` in the
+store's `:limits` changes that.
+
+What the last probe of a ticket read is kept under
+`$XDG_STATE_HOME/tik/probed/`, per ticket, actor and role. Pipelines that probe
+the same tickets should name the same `:as` and the same `--reclaim`, or each
+repeats what the other probed. Losing the directory costs probes, not facts.
 
 ### Mailboxes
 

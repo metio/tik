@@ -147,6 +147,11 @@ becomes credited without a new event on its ticket, for example through
 a delegation that arrives later, waits for the ticket's next event or
 pull request change.
 
+Events that another probe by the same actor for the same role already read do
+not run it again, whether that was a `tik probe` or a pipeline that
+[probes on change](/integrations/local-service/#probes-on-change-and-on-request).
+A change of the pull request always does.
+
 A pull request can start to conflict without a push, because its base
 branch moved. GitHub then answers `UNKNOWN` until it has computed the
 mergeability again, and `UNKNOWN` alone runs no probe: the ticket is

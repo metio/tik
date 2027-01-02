@@ -28,6 +28,10 @@
       {:id :dashboard   :every \"PT1H\" :run [\"probe\"] :as \"tik-backend\"}
       {:id :notify      :every \"PT5M\" :run [\"effects\"] :as \"tik-backend\"}]}
 
+  A multi-store backend (tik.backend-stores) knows a third kind: a probe
+  with `:on-change true`, run when a ticket changed or a client asks for
+  it (tik.probe-runner).
+
   A scheduled probe is given `--at`, the start of the `:every` slot it
   fires in, so replicas that fire in one slot write the same events."
   (:require [briko.backoff :as backoff]
@@ -38,6 +42,7 @@
             [tik.cli-core :refer [*exit-fn* die now root]]
             [tik.context :as context]
             [tik.pipeline-run :as run]
+            [tik.probe-runner :as probes]
             [tik.quarantine :as quarantine]
             [tik.self :as self]
             [tik.slot :as slot]
@@ -234,7 +239,7 @@
     (when (contains? p :store)
       (die (str (label p) " names a :store, but this config has no :stores;"
                 " a single-store backend runs against TIK_ROOT")))
-    (when-let [k (first (filter #{:config :jitter :timeout} (keys p)))]
+    (when-let [k (first (filter #{:config :jitter :timeout :on-change :quiet} (keys p)))]
       (die (str (label p) " names " k ", which only a multi-store backend (a config with :stores) honours")))
     (when-let [problem (first (stores/pipeline-problems p))]
       (die (str (label p) " " problem)))))
@@ -303,7 +308,11 @@
         remaining (atom *backend-ticks*)
         more? #(or (nil? @remaining) (pos? (long @remaining)))
         on-fire #(when @remaining (swap! remaining dec))
-        {watchers true scheduled false} (group-by (comp boolean :watch) pipelines)
+        {watchers :watch scheduled :every on-change :on-change}
+        (group-by #(cond (:watch %) :watch (:on-change %) :on-change :else :every) pipelines)
+        probes (into {} (for [[n ps] (group-by (comp :name :tik/store) on-change)]
+                          [n (probes/open (get-in opened [n :ctx]) ps)]))
+        opened (into {} (for [[n o] opened] [n (cond-> o (probes n) (assoc :probes (probes n)))]))
         {:keys [host port limits trusted-proxies] :or {host "127.0.0.1" port 7777}} (:serve cfg)
         stop (when (:serve cfg)
                ((requiring-resolve 'tik.serve/start-store-router!)
@@ -311,6 +320,7 @@
                  :limits limits :trusted-proxies trusted-proxies}))]
     (println (str "tik backend: " (count opened) " store(s) (" (str/join ", " (sort (keys opened))) "), "
                   (count watchers) " continuous, " (count scheduled) " scheduled pipeline(s)"
+                  (when (seq on-change) (str ", " (count on-change) " on change"))
                   (when stop (str "; serving http://" host ":" port "/s/<store>/"))))
     (doseq [[n {:keys [ctx token origin]}] (sort opened)]
       (println (str "  " n ": " (:root ctx) " as " (:actor ctx) " (" (:org ctx) ")"
@@ -325,13 +335,15 @@
       (context/with-store ctx
         (quarantine/report-inadmissible-in-background!
          #(run/emit! :warning (str "[" n "/admission]") %))))
-    (let [env (run-env cfg)]
-      (doseq [job exports] (export/start-job! job env))
-      (doseq [p watchers] (run/start-watcher! p env))
+    (let [env (run-env cfg)
+          _ (doseq [job exports] (export/start-job! job env))
+          _ (doseq [p watchers] (run/start-watcher! p env))
+          stops (mapv #(probes/start! env %) (vals probes))]
       (cond
         (seq scheduled) (run/run-scheduled! scheduled (assoc env :more? more? :on-fire on-fire))
         (and *backend-ticks* (empty? scheduled)) nil
-        :else @(promise)))
+        :else @(promise))
+      (doseq [end! stops] (end!)))
     (when stop (stop))))
 
 (defn- run-checked-stores

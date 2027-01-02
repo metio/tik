@@ -354,6 +354,14 @@
       (throw (ex-info (str "ticket's process is not a name: " (pr-str p))
                       {:reason :ticket/bad-process :process p})))))
 
+(defn current-definition
+  "The process definition named by the ticket `state`, as it stands in
+  processes/ now (the definition a probe is looked up in, not the one the
+  ticket pins), or nil when the file is gone."
+  [state]
+  (let [f (process-file (process-name state))]
+    (when (.exists f) (read-edn-file f))))
+
 (defn load-pinned-process
   "The definition a ticket derives under: its pinned hash from the
   archive when present, else the named file (with a warning when that

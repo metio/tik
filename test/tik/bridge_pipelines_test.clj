@@ -16,7 +16,9 @@
             [tik.composite-key]
             [tik.context :as context]
             [tik.harness :as h]
-            [tik.self :as self]))
+            [tik.register-fixture :as rf]
+            [tik.self :as self]
+            [tik.store-registry :as registry]))
 
 (use-fixtures :each (fn [t] (try (t) (finally (context/strict! false)))))
 
@@ -292,3 +294,42 @@
       (is (re-find #"\[metio/github-metio\] bridge github --actor github -> ok" out))
       (is (re-find #"\[infra/odoo-work\] bridge odoo --actor odoo -> ok" out))
       (is (not (str/includes? out "leaked"))))))
+
+(deftest an_on_change_pipeline_is_judged_by_the_signed_register_and_not_by_roles_edn
+  (let [{:keys [root claude registry]} (rf/registered!)
+        opened (fn [role]
+                 (with-redefs [registry/path (constantly (str registry))]
+                   (problems {:stores {:work {:root root :org "metio" :actor "claude" :key claude}}
+                              :pipelines [{:id :changes :store :work :on-change true
+                                           :run ["probe" "--where" "process=work" "--reclaim" role]}]})))]
+    (spit (io/file root "roles.edn") (pr-str {:maintainer {:members ["claude"]} :worker {:members ["seb"]}}))
+    (is (= "" (opened "worker")))
+    (is (re-find #"pipeline :changes: claude is no member of the role :maintainer" (opened "maintainer")))
+    (testing "a register that is refused stops the start"
+      (spit (io/file root "role-register") "no id")
+      (is (re-find #"pipeline :changes: malformed .*role-register" (opened "worker"))))))
+
+(deftest an_on_change_pipeline_opens_with_its_times_and_a_role_its_actor_holds
+  (let [{:keys [metio ks] :as e} (estate!)
+        pl {:id :changes :store :metio :on-change true :as "github" :key (:key (ks "github-metio"))
+            :run ["probe" "--where" "process=feature" "--reclaim" "bridge"]}
+        opened (fn [p] (open (cfg e p)))]
+    (is (= [{:quiet-ms 10000 :timeout-ms nil} {:quiet-ms 5000 :timeout-ms 120000}]
+           (for [p [pl (assoc pl :quiet "PT5S" :timeout "PT2M")]]
+             (select-keys (first (:pipelines (opened p))) [:quiet-ms :timeout-ms]))))
+    (testing "the register names the role and not the actor"
+      (spit (io/file metio "roles.edn") (pr-str {:bridge {:members ["claude"]}}))
+      (is (re-find #"pipeline :changes: github is no member of the role :bridge" (problems (cfg e pl)))))
+    (testing "and both"
+      (spit (io/file metio "roles.edn") (pr-str {:bridge {:members ["github"]}}))
+      (is (empty? (:problems (opened pl)))))
+    (testing "a role file that cannot be read stops the start"
+      (spit (io/file metio "roles.edn") "{")
+      (is (re-find #"pipeline :changes: malformed role register" (problems (cfg e pl))))
+      (spit (io/file metio "roles.edn") (pr-str {:bridge {:members ["github"]}})))
+    (testing "a backend starts with nothing else to run"
+      (let [f (io/file (:base e) "on-change.edn")]
+        (spit f (pr-str (assoc (cfg e pl) :exec ["sh" "-c" "exit 1"])))
+        (let [r (binding [backend/*backend-ticks* 1] (cli/run-argv ["backend" "--config" (str f)]))]
+          (is (zero? (:exit r)) (:err r))
+          (is (str/includes? (:out r) "0 scheduled pipeline(s), 1 on change")))))))

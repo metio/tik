@@ -91,6 +91,14 @@
     (is (= 1 (count (store/ticket-ids store)))
         "the good pipeline minted despite the broken one failing every tick")))
 
+(deftest a_single_store_backend_has_no_on_change_pipeline
+  (let [{:keys [root]} (h/temp-store!)]
+    (spit (io/file root "pipelines.edn")
+          (pr-str {:pipelines [{:id :x :on-change true :run ["probe" "--where" "process=track"]}]}))
+    (let [r (run-backend root)]
+      (is (= 1 (:exit r)))
+      (is (re-find #":on-change, which only a multi-store backend" (str (:out r) (:err r)))))))
+
 (deftest malformed_pipeline_fails_closed
   (let [{:keys [root]} (h/temp-store!)]
     (testing "a pipeline with neither :every nor :watch is refused"

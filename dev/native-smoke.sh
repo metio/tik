@@ -19,10 +19,11 @@
 # served over the sync API is worked through a replica and in direct mode,
 # where every verb runs against a loopback server and `review --pick` opens
 # and closes its screen on a pseudo-terminal of script(1), leaves no file under
-# $XDG_STATE_HOME/tik, and exits 69 once the server is stopped. A store in
-# one SQLite database is written, served and migrated to files. The remote systems are the
-# loopback fakes in dev/native-smoke/fakes.clj (run with babashka), so
-# nothing real is contacted. native-image carries only what its build
+# $XDG_STATE_HOME/tik but the empty lock of a probed checkout, and exits 69 once
+# the server is stopped. A store in one SQLite database is written, served and
+# migrated to files. The remote systems are the loopback fakes in
+# dev/native-smoke/fakes.clj (run with babashka), so nothing real is contacted.
+# native-image carries only what its build
 # reached, so a namespace, class or resource the build missed fails here
 # and not on somebody's machine. The release workflow runs this against
 # target/tik and target/tik-server after dev/build-native.sh.
@@ -1284,8 +1285,9 @@ fi
 # ------------------------------------------------------------- direct mode
 
 # A registry entry with :mode :direct (ADR 0062): every verb runs against
-# the server's v1 API and leaves no file under $XDG_STATE_HOME/tik, and
-# once the server is stopped every verb exits 69.
+# the server's v1 API and leaves no file under $XDG_STATE_HOME/tik but the
+# empty lock of a checkout it probed in (ADR 0072), and once the server is
+# stopped every verb exits 69.
 ds="${work}/direct-store"
 dstate="${work}/direct-state"
 dcfg="${work}/direct-config"
@@ -1404,10 +1406,11 @@ EOF
       fail "direct: tik ${line}" "${work}/ds-verb.out" "${work}/ds-serve.out"
     fi
   done < "${work}/ds-verbs.txt"
-  if [ -z "$(find "${dstate}/tik" -type f 2>/dev/null)" ]; then
-    ok "direct: no file under XDG_STATE_HOME/tik after every verb"
+  find "${dstate}/tik" -type f ! \( -path "${dstate}/tik/clone-locks/*" -size 0 \) \
+    > "${work}/ds-state.out" 2>/dev/null || true
+  if [ ! -s "${work}/ds-state.out" ]; then
+    ok "direct: no file under XDG_STATE_HOME/tik after every verb but an empty checkout lock"
   else
-    find "${dstate}/tik" -type f > "${work}/ds-state.out"
     fail "direct: files under XDG_STATE_HOME/tik" "${work}/ds-state.out"
   fi
   kill "${ds_pid}" 2>/dev/null || true

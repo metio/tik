@@ -52,6 +52,18 @@
                                   the role, the order and the readings as
                                   EDN text; any registered actor may ask
 
+  A store whose backend has an :on-change pipeline also probes a ticket
+  for a client (tik.probe-runner):
+
+    POST v1/probe/<id>            ask for a probe of one ticket; the body is
+                                  empty, so nothing but the ticket is asked
+    GET  v1/probe/<id>?request=   what became of that request: waiting,
+                                  running, or ended with the outcome, the
+                                  facts and the stages gained
+
+  Neither runs or signs anything. The backend's own thread runs the probe
+  the ticket's process names, as the pipeline's actor.
+
   explain takes any actor the store's actors file registers, so a
   reader sees another role's frontier without that role's key; it reads
   and signs nothing for that actor.
@@ -99,6 +111,7 @@
             [tik.query :as query]
             [tik.rank :as rank]
             [tik.ranking :as ranking]
+            [tik.probe-runner :as probes]
             [tik.registry-memory :as registry-memory]
             [tik.role-source :as membership]
             [tik.store.protocol :as store]
@@ -135,16 +148,28 @@
 (defn- refusal [status reason & [detail]]
   (answer status (cond-> {"error" (str reason)} detail (assoc "detail" (str detail)))))
 
+(def max-probe-body-bytes
+  "The most that is read of the body of a probe request, which should have
+  none: enough to tell a small body from no body."
+  1024)
+
+(defn- body-limit
+  "The largest body read of a request for `uri`."
+  ^long [uri]
+  (if (str/starts-with? (str uri) "/v1/probe/") max-probe-body-bytes max-request-bytes))
+
 (defn- read-body
-  "The bytes of `request`'s body, or nil when it exceeds max-request-bytes."
+  "The bytes of `request`'s body, or nil when it exceeds the limit of its
+  route."
   ^bytes [request]
-  (let [b (:body request)]
+  (let [b (:body request)
+        most (body-limit (:uri request))]
     (cond
       (nil? b) (byte-array 0)
-      (bytes? b) (when (<= (alength ^bytes b) max-request-bytes) b)
-      (string? b) (let [bs (.getBytes ^String b "UTF-8")] (when (<= (alength bs) max-request-bytes) bs))
-      (instance? InputStream b) (let [bs (.readNBytes ^InputStream b (inc (long max-request-bytes)))]
-                                  (when (<= (alength bs) max-request-bytes) bs))
+      (bytes? b) (when (<= (alength ^bytes b) most) b)
+      (string? b) (let [bs (.getBytes ^String b "UTF-8")] (when (<= (alength bs) most) bs))
+      (instance? InputStream b) (let [bs (.readNBytes ^InputStream b (inc most))]
+                                  (when (<= (alength bs) most) bs))
       :else nil)))
 
 ;; ------------------------------------------------------------ the index
@@ -766,10 +791,43 @@
       (derived s inspect/cmd-next {:opts {:edn true :actor actor :all (= "true" (query-param request "all"))}}
                (fn [_] (receipts s (map :id (remove dc/unexplained (:rows (dc/warm-records s (core/now)))))))))))
 
-(defn- route [s actor l {:keys [request-method uri] :as request}]
+;; ------------------------------------------------------------ probes
+
+(defn- ask-for-probe
+  "The answer to `actor` asking for a probe of ticket `id`."
+  [s probes actor l id]
+  (let [most (:probe/waiting (limits/limits l))
+        {:keys [request over]} (probes/request! probes s actor id most)]
+    (cond
+      request (answer 202 {"ticket" (str id) "request" request "state" "waiting"})
+      over (limits/probe-waiting-refusal l actor over)
+      :else (refusal 409 "probe/not-selected"
+                     "no :on-change pipeline of this store selects the ticket"))))
+
+(defn- probe-route
+  "The answer on probe/`ref`: a POST queues a probe of the ticket, a GET
+  says what became of one."
+  [s probes actor l ref {:keys [request-method] :as request}]
+  (let [body (read-body request)
+        id (core/resolve-id-soft s ref)]
+    (cond
+      (nil? body) (refusal 413 "sync/too-large")
+      (pos? (alength ^bytes body)) (refusal 400 "probe/body" "a probe request names its ticket in the path and carries no body")
+      (nil? probes) (refusal 409 "probe/not-configured" "this store has no :on-change pipeline")
+      (nil? id) (refusal 404 "read/no-ticket" (str "no unique ticket matching '" ref "'"))
+      (= :post request-method) (ask-for-probe s probes actor l id)
+      :else (if-let [m (probes/request-status probes id (query-param request "request"))]
+              (answer 200 m)
+              (refusal 410 "probe/unknown-request"
+                       "the server restarted since, or keeps the answer no longer")))))
+
+(defn- route [s actor l probes {:keys [request-method uri] :as request}]
   (let [path (subs uri (count "/v1/"))]
     (or (when (= :get request-method) (derived-read s actor path request))
     (cond
+      (and (#{:get :post} request-method) (re-matches #"probe/[^/]+" path))
+      (probe-route s probes actor l (subs path (count "probe/")) request)
+
       (and (= :get request-method) (= path "heads")) (heads s)
       (and (= :get request-method) (= path "changes")) (changes s request)
       (and (= :get request-method) (= path "trust")) (trust s)
@@ -836,11 +894,12 @@
   names, for a server reached at `origin`, the origin its clients name in
   their connection assertions. `policy` (tik.limits/Policy, a map of
   limits in a config) states the store's limits, `store-name` names it
-  to the policy and in the log. The handler remembers which of the
+  to the policy and in the log, and `probes` are the store's change-driven
+  probes (tik.probe-runner/open), nil when it has none. The handler remembers which of the
   store's tickets are plain, for its requests alone (tik.registry-memory). The store's blob usage is counted from
   the store on the first upload."
   ([origin] (handler origin {}))
-  ([origin {:keys [policy store-name]}]
+  ([origin {:keys [policy store-name probes]}]
    (let [l (limits/store-limiter policy store-name #(blob-usage (the-store)))
          plain (registry-memory/memory)]
      (fn [request]
@@ -849,6 +908,6 @@
          (if-let [reason (:refused verdict)]
            (assoc-in (refusal 401 reason) [:headers "WWW-Authenticate"] auth/scheme)
            (or (limits/actor-request-refusal l (:actor verdict))
-               (do (front/allow-body! request (inc max-request-bytes))
+               (do (front/allow-body! request (inc (body-limit (:uri request))))
                    (binding [core/*registry-reader* #(registry-memory/registry-tickets plain %)]
-                     (route s (:actor verdict) l request))))))))))
+                     (route s (:actor verdict) l probes request))))))))))

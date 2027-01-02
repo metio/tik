@@ -9,6 +9,7 @@
             [briko.fs :as bfs]
             [briko.paths :as paths]
             [briko.process.fake :as fake]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -21,7 +22,7 @@
             [tik.reduce :as red]
             [tik.store.protocol :as store]
             [tik.store-registry :as registry]
-            [tik.storeops])
+            [tik.storeops :as storeops])
   (:import (java.io File)
            (java.nio.file Files LinkOption)
            (java.nio.file.attribute FileAttribute PosixFilePermissions)
@@ -986,3 +987,101 @@
     (is (re-find (re-pattern (str "cannot probe 1 ticket\\(s\\): no scratch directory: .*: " (subs id 0 8))) (:out r))
         (:out r))
     (is (str/includes? (:err r) "a scratch directory for none of the 1 open ticket(s)") (:err r))))
+
+;; ------------------------------------------------- one probe per clone
+
+(defn- held-clone-probe
+  "Probe `id` in the store at `root` while another thread runs a probe of
+  `busy`, which ends once `release` is delivered; the probe waits `wait-s`
+  seconds for its clone. {:result :other}, both as the CLI answers."
+  [root busy id wait-s release & argv]
+  (let [state (str (h/temp-dir! "tik-probe-state"))
+        entered (promise)
+        slow (fake/runner [[(constantly true) (fn [_ _] (deliver entered true) (deref release 20000 nil) {:out "seen=slow\n"})]])
+        fast (fake/runner [[(constantly true) (fn [_ _] {:out "seen=fast\n"})]])]
+    ;; both threads run below one redefinition of the root: two would undo each other
+    (with-redefs [paths/state-home (constantly state)]
+      (h/with-cli-root root
+        #(let [other (future (cli/run-argv ["probe" busy "--command" "x"] {:runner slow}))]
+           (is (deref entered 20000 false))
+           (let [result (binding [storeops/*clone-wait-s* wait-s]
+                          (cli/run-argv (into ["probe" id "--command" "x"] argv) {:runner fast}))]
+             (deliver release true)
+             {:result result :other (deref other 30000 nil)}))))))
+
+(deftest a_probe_waits_for_another_one_in_its_clone_and_for_no_other_clone
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-lock" "repo=widget")
+        same (mint! root "track" "repo=widget")
+        apart (mint! root "track" "repo=gadget")]
+    (doseq [d ["widget" "gadget"]] (.mkdirs (io/file root d)))
+    (testing "another clone is free"
+      (let [{:keys [result other]} (held-clone-probe root id apart 1 (promise))]
+        (is (zero? (:exit result)) (str (:out result) (:err result)))
+        (is (zero? (:exit other)))))
+    (testing "the same clone is taken for longer than the probe waits"
+      (let [{:keys [result]} (held-clone-probe root id same 1 (promise) "--edn")
+            answer (edn/read-string (:out result))]
+        (is (= 1 (:exit result)))
+        (is (= [:blocked true nil] ((juxt :outcome :busy? :need) answer)) (pr-str answer))))
+    (testing "it runs once the other one ends"
+      (let [release (promise)
+            _ (future (Thread/sleep 1500) (deliver release true))
+            {:keys [result]} (held-clone-probe root id same 20 release)]
+        (is (zero? (:exit result)) (str (:out result) (:err result)))
+        (is (str/includes? (:out result) "seen = :fast"))))))
+
+(deftest a_host_that_cannot_take_the_lock_of_a_clone_still_probes
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-nolock" "repo=widget")
+        probe (fn [state]
+                (with-redefs [paths/state-home (constantly (str state))]
+                  (h/with-cli-root root #(cli/run-argv ["probe" id "--command" "echo seen=yes" "--edn"]))))
+        check (fn [r]
+                (is (zero? (:exit r)) (str (:out r) (:err r)))
+                (is (= [:ran nil] ((juxt :outcome :busy?) (edn/read-string (:out r)))))
+                (is (str/includes? (:err r) "nothing keeps another probe out of")))]
+    (.mkdirs (io/file root "widget"))
+    (testing "the lock directory cannot be created"
+      (let [state (h/temp-dir! "tik-probe-state")]
+        (.mkdirs (io/file state "tik"))
+        (spit (io/file state "tik" "clone-locks") "")
+        (check (probe state))))
+    (testing "the lock directory cannot be written to"
+      (let [state (h/temp-dir! "tik-probe-state")
+            dir (io/file state "tik" "clone-locks")]
+        (.mkdirs dir)
+        (.setWritable dir false)
+        (try
+          ;; root writes anywhere
+          (when-not (.canWrite dir) (check (probe state)))
+          (finally (.setWritable dir true)))))))
+
+;; ------------------------------------------------- the answer as data
+
+(deftest one_ticket_is_answered_as_one_map
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-edn" "repo=widget")
+        ask (fn [& argv]
+              (let [r (apply in root "probe" id "--edn" argv)]
+                (is (= 1 (count (str/split-lines (:out r)))) (:out r))
+                (assoc (edn/read-string (:out r)) :exit (:exit r))))]
+    (testing "blocked: the host has no checkout"
+      (is (= {:ticket (parse-uuid id) :outcome :blocked :need :checkout :exit 1}
+             (dissoc (ask "--command" "true") :reason))))
+    (.mkdirs (io/file root "widget"))
+    (is (= {:ticket (parse-uuid id) :outcome :ran :facts [["seen" :yes]] :reclaimed [] :gained [] :exit 0}
+           (ask "--command" "echo seen=yes")))
+    (let [failed (ask "--command" "exit 3")]
+      (is (= [:failed 1] ((juxt :outcome :exit) failed)))
+      (is (string? (:problem failed))))
+    (is (= [:unprobeable 1] ((juxt :outcome :exit) (ask))) "track declares no :probe")
+    (testing "json carries the same"
+      (is (str/includes? (:out (in root "probe" id "--format" "json" "--command" "true")) "\"outcome\":\"ran\"")))
+    (testing "a sweep has no such answer, and runs nothing"
+      (doseq [argv [["--edn"] ["--format" "json"] ["--where" "process=track" "--edn"]]]
+        (let [r (apply in root "probe" "--command" "echo swept=yes" argv)]
+          (is (= 1 (:exit r)))
+          (is (str/includes? (str (:out r) (:err r)) "name its id"))))
+      (is (not (str/includes? (:out (in root "status" id)) "swept"))))
+    (testing "--server needs a store in direct mode"
+      (let [r (in root "probe" id "--server")]
+        (is (= 1 (:exit r)))
+        (is (str/includes? (str (:out r) (:err r)) "direct mode"))))))

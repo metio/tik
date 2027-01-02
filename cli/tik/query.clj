@@ -256,8 +256,8 @@
                   nil)))
          (all-ticket-ctx s ids))))
 
-(defn- warm-selector-rows
-  "The rows of `selector-rows` from the request's warm records, which
+(defn warm-selector-rows
+  "The rows of `selector-rows` from the store's warm records, which
   carry the same fields. An error record carries none: it may stand for a
   failure in a part of the record no selector reads, so its ticket goes
   through selector-rows itself, which answers it or skips and names it.

@@ -13,11 +13,12 @@
             [briko.process :as proc]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [tik.bridge-commit :as bridge-commit]
             [tik.context :as context]
             [tik.canonical :as canonical]
             [tik.args :refer [actor parse-key read-edn-file typed-value]]
             [tik.cli-core :as cli-core :refer [all-ticket-ctx append!* archive-process! available-processes blob-dir
-                                  cache-flush! credited-events
+                                  cache-flush! credited-events current-definition
                                   db-path die display-title exit! git-tracked? link-lines
                                   load-process load-ticket now parse-instant process-file
                                   process-name repo-key resolve-file resolve-id role-source roles-for
@@ -26,12 +27,13 @@
             [tik.event :as event]
             [tik.lint :as lint]
             [tik.next :as next-lens]
+            [tik.probe-record :as record]
             [tik.sync-wire :as wire]
             [tik.process :as process]
             [tik.query :as query]
             [tik.reclaim :as reclaim]
             [tik.reduce :as red]
-            [tik.render :refer [shash sid tint]]
+            [tik.render :refer [emit-data output-format shash sid tint]]
             [tik.verify :as verify]
             [tik.role-source :as membership]
             [tik.stage :as stage]
@@ -859,14 +861,6 @@
      :unset #{"TIK_ROOT"}}
     (cli-core/store-variables-of-probe)))
 
-(defn current-definition
-  "The process definition named by the ticket `state`, as it stands in
-  processes/ now (the definition a probe is looked up in, not the one the
-  ticket pins), or nil when the file is gone."
-  [state]
-  (let [f (process-file (process-name state))]
-    (when (.exists f) (read-edn-file f))))
-
 (defn- scratch-parent!
   "The directory below tik's state home that holds the scratch
   directories, made private to this account; throws an ex-info when that
@@ -908,6 +902,43 @@
           (nil? @dir) {:problem (no-scratch e)}
           @result {:result @result :left-behind @dir}
           :else (throw e))))))
+
+(def ^:dynamic *clone-wait-s*
+  "How many seconds a probe waits for another one that runs in the same
+  clone. A change-family probe takes a few seconds, so a minute is a queue
+  of several; a longer wait would hold up every other ticket of a sweep."
+  60)
+
+(defn- clone-lock-file
+  "The lock file of the clone `dir`: below tik's state home, never in the
+  clone, where it would show as an untracked file, and named by a hash of
+  the canonical path, so every way to spell the clone takes one lock."
+  ^File [dir]
+  (io/file (paths/state-home) "tik" "clone-locks"
+           (str (subs (canonical/sha256-hex (.getCanonicalPath (io/file (str dir)))) 0 32) ".lock")))
+
+(defn- in-clone
+  "Call `f` while no other probe of this account runs in the clone `dir`:
+  {:result r}, or {:busy why} when another probe held the clone for the
+  whole wait and f was not called. Probes fetch a pull request into the
+  clone of their repository and read FETCH_HEAD, which every ticket of the
+  repository shares, so two at once could sign a fact about the other's
+  commit. The lock guards a working tree of one host. No event depends on
+  it, and a replica elsewhere has its own clone (ADR 0021). A host on which
+  the lock cannot be taken at all still probes, with a warning."
+  [dir f]
+  (let [lock (clone-lock-file dir)]
+    (.mkdirs (.getParentFile lock))
+    (try {:result ((bridge-commit/file-lock lock *clone-wait-s*) f)}
+         (catch clojure.lang.ExceptionInfo e
+           (let [{::bridge-commit/keys [unavailable cause]} (ex-data e)]
+             (case cause
+               ::bridge-commit/held {:busy (str "another probe holds the clone " dir ": " unavailable)}
+               ::bridge-commit/unusable
+               (do (binding [*out* *err*]
+                     (println (str "warning: " unavailable ", so nothing keeps another probe out of " dir)))
+                   {:result (f)})
+               (throw e)))))))
 
 (def ^:private needs-in-order
   "What a probe can need of this host or its configuration, in the order
@@ -1040,7 +1071,8 @@
   local one when nil) with cwd in the ticket's repository below
   `holder`, in `holder` itself for a ticket whose subject has no
   repository, or in a scratch directory with TMPDIR set to it when the
-  definition says :probe-cwd :scratch (`in-scratch`). Its environment
+  definition says :probe-cwd :scratch (`in-scratch`). In a repository it
+  runs alone among the probes of this account (`in-clone`). Its environment
   names the store (`store-variables`) and lacks tik.context/bridge-secret-variables and the names in :withhold of
   the last argument, so a probe never sees the token of the bridge that
   started it. That hides variables and is no sandbox: the probe runs as
@@ -1051,7 +1083,9 @@
     :unprobeable  there is nothing to probe; :reason says why
     :blocked      the probe did not run; :reason says why, and :need names
                   the unmet need of `probe-plan` when the cause is this
-                  host's or its configuration's and not the ticket's
+                  host's or its configuration's and not the ticket's.
+                  :busy? says that another probe held the ticket's clone
+                  for longer than *clone-wait-s*, which passes by itself
     :failed       the probe ran and answered nothing usable; :problem
     :ran          the probe ran; :facts [[key value] ...] it asserted
                   because they changed, :reclaimed those it took back for
@@ -1088,14 +1122,16 @@
                                     :max-out-bytes probe-max-bytes
                                     :err-keep :tail
                                     :runner runner})))
-            {r :result :keys [problem left-behind]}
-            (if (= :scratch cwd)
-              (in-scratch id (fn [d] (run d {"TMPDIR" d})))
-              {:result (run cwd nil)})
+            {r :result :keys [problem busy left-behind]}
+            (cond
+              (= :scratch cwd) (in-scratch id (fn [d] (run d {"TMPDIR" d})))
+              (contains? (:needs plan) :checkout) (in-clone cwd #(run cwd nil))
+              :else {:result (run cwd nil)})
             answer (cond-> (assoc answer :collisions collisions)
                    left-behind (assoc :left-behind left-behind))]
         (cond
           problem (assoc answer :outcome :blocked :reason problem :need :scratch)
+          busy (assoc answer :outcome :blocked :reason busy :busy? true)
           (script-problem r) (assoc answer :outcome :failed :problem (script-problem r))
           :else
           (let [lines (for [line (str/split-lines (:out r))
@@ -1135,6 +1171,26 @@
                    :appended (mapv :event (into asserted reclaimed))
                    :gained (vec (sort-by str (remove before after))))))))))
 
+(defn probe-recorded!
+  "`probe-ticket!` with the same arguments and answer, keeping what the
+  probe read (tik.probe-record) once it ran: the log of `ctx`, as it was
+  before the run, and the events the probe appended. An event somebody
+  else stored meanwhile is in neither, so it leaves the ticket due, and so
+  does a probe that was blocked or failed. Nothing is kept for a --command,
+  which is not the ticket's own probe, or in direct mode, whose root is a
+  private copy that goes away. A record that cannot be written costs one
+  more probe, so it is a warning and the facts stand."
+  [s holder ctx opts runner base & [{role :reclaim :as more}]]
+  (let [{:keys [id outcome appended] :as result} (probe-ticket! s holder ctx opts runner base more)]
+    (when (and (= :ran outcome) (nil? (:command opts)) (nil? *acting-entry*))
+      (try (record/record! (root) (actor opts) role id
+                           (record/events-digest (concat (map :event/id (:log ctx)) appended)))
+           (catch Exception e
+             (binding [*out* *err*]
+               (println (str "warning: what the probe of " (sid id) " read was not recorded: "
+                             (ex-message e)))))))
+    result))
+
 (defn left-behind-line
   "The warning about the scratch directory the probe-ticket! result
   `result` left, or nil."
@@ -1172,6 +1228,21 @@
                    (update acc :unreadable conj [(:id ctx) (ex-message e)]))))
           {:matched [] :unreadable []}
           ctxs))
+
+(defn probe-answer
+  "The probe-ticket! result `result` as `tik probe <id> --edn` prints it:
+  one map, every key present only when it says something."
+  [{:keys [id] :as result}]
+  (into {:ticket id}
+        (filter (comp some? val))
+        (select-keys result [:outcome :need :reason :problem :facts :reclaimed :gained :busy?])))
+
+(defn one-ticket-format!
+  "Die when `opts` ask for a machine format of a sweep: a sweep's lines
+  cover many tickets and the host, and no single answer stands for them."
+  [named opts]
+  (when (and (not named) (not= :human (output-format opts)))
+    (die "probe --edn and --format print the answer of one ticket; name its id")))
 
 (defn probe!
   "probe [<id> | --where SELECTOR] [--command C] [--reclaim ROLE] [--at I | --period L]
@@ -1250,12 +1321,21 @@
   probe reads the same one, and the variables a bridge falls back to for
   its token are removed.
 
+  With --edn or --format edn|json a named ticket is answered by one map
+  on stdout (`probe-answer`) in place of the lines, whatever the outcome,
+  and the exit code says the same as without it. A sweep refuses both.
+
   Returns the exit code of a sweep, so that a caller with work left after
   the last probe ends the command itself. Naming an id whose probe did not
   run or failed ends the command here."
   [{:keys [pos opts runner]}]
   (let [named (first pos)
         where (:where opts)
+        _ (when (:server opts)
+            (die (str "probe --server asks the server of a store in direct mode, and this"
+                      " store is not one; leave it out to run the probe here")))
+        _ (one-ticket-format! named opts)
+        data? (not= :human (output-format opts))
         _ (when (and named where)
             (die (str "probe takes either a ticket id or --where, not both"
                       " — the id already chooses the ticket")))
@@ -1309,7 +1389,7 @@
             :when (probed? ctx)
             :let [{:keys [id label outcome reason need problem facts reclaimed gained collisions]
                    :as result}
-                  (probe-ticket! s holder ctx opts runner (or given-base t) {:reclaim role})]]
+                  (probe-recorded! s holder ctx opts runner (or given-base t) {:reclaim role})]]
       (when-let [line (left-behind-line result)]
         (binding [*out* *err*] (println line)))
       (doseq [[n paths] collisions]
@@ -1318,7 +1398,11 @@
                         " is ambiguous between "
                         (str/join " and " (map pr-str paths))
                         " — exported for neither"))))
-      (case outcome
+      (when data?
+        (emit-data opts (probe-answer result))
+        (when-not (= :ran outcome) (exit! 1)))
+      (case (if data? :answered outcome)
+        :answered nil
         ;; Naming an id asks for THIS ticket's probe; when it cannot run,
         ;; the answer is why, not a summary line that reads like success.
         (:unprobeable :blocked)
@@ -1347,8 +1431,11 @@
     ;; the count of facts alone cannot separate "every probe ran and the
     ;; world had not moved" from "no probe ran"; both are 0, and only one
     ;; of them measured anything
-    (if (and pred (empty? ctxs))
+    (cond
+      data? nil
+      (and pred (empty? ctxs))
       (println (str "no ticket matches --where " where " — nothing probed"))
+      :else
       (println (str @changed " fact(s) derived from the world — signed like"
                     " any other claim"
                     " (" @ran " probe(s) ran"

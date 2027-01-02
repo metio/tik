@@ -115,21 +115,27 @@
   `:warning`), and stop it after `timeout-ms` (nil: no bound). A run
   still going when the backend exits is stopped the same way. Returns
   {:exit :ms :timed-out?}; a command that cannot start is exit 127 and
-  a timed-out run exit 124."
-  [lbl argv env timeout-ms]
+  a timed-out run exit 124.
+
+  With `:capture-out n` stdout is an answer for the caller and no journal
+  text: its first n bytes come back as :out, :out-truncated? says that
+  there was more, and none of it is streamed."
+  [lbl argv env timeout-ms & [{:keys [capture-out]}]]
   (let [t0 (System/currentTimeMillis)
-        r (process/run argv {:env env
-                             :timeout-ms (or timeout-ms :none)
-                             :max-out-bytes 0
-                             :max-err-bytes 0
-                             :on-out-line (bound-fn* (fn [line] (emit! :info lbl line)))
-                             :on-err-line (bound-fn* (fn [line] (emit! :warning lbl line)))
-                             :stop-grace-ms stop-grace-ms})]
+        r (process/run argv (cond-> {:env env
+                                     :timeout-ms (or timeout-ms :none)
+                                     :max-out-bytes (or capture-out 0)
+                                     :max-err-bytes 0
+                                     :on-err-line (bound-fn* (fn [line] (emit! :warning lbl line)))
+                                     :stop-grace-ms stop-grace-ms}
+                              (not capture-out)
+                              (assoc :on-out-line (bound-fn* (fn [line] (emit! :info lbl line))))))]
     (when-not (:launched? r)
       (emit! :err lbl (str "cannot start " (first argv) ": " (:err r))))
-    {:exit (:exit r)
-     :ms (if (:launched? r) (- (System/currentTimeMillis) t0) 0)
-     :timed-out? (:timed-out? r)}))
+    (cond-> {:exit (:exit r)
+             :ms (if (:launched? r) (- (System/currentTimeMillis) t0) 0)
+             :timed-out? (:timed-out? r)}
+      capture-out (assoc :out (:out r) :out-truncated? (boolean (:out-truncated? r))))))
 
 ;; ------------------------------------------------------------ failure reports
 

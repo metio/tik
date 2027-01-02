@@ -11,7 +11,8 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [tik.github-pulls :as pulls]))
+            [tik.github-pulls :as pulls]
+            [tik.probe-record :as record]))
 
 (def ^:private recorded
   (edn/read-string (slurp (io/file "test/tik/github_pulls_recorded.edn"))))
@@ -302,9 +303,9 @@
           (is (= ["id0"] (:unchanged (plan answered stored role))) (pr-str stored role)))))))
 
 (deftest the_events_digest_names_a_set_of_ids
-  (is (= (pulls/events-digest ["a" "b"]) (pulls/events-digest ["b" "a" "b"])))
-  (is (not= (pulls/events-digest ["a" "b"]) (pulls/events-digest ["a" "b" "c"])))
-  (is (not= (pulls/events-digest []) (pulls/events-digest ["a"]))))
+  (is (= (record/events-digest ["a" "b"]) (record/events-digest ["b" "a" "b"])))
+  (is (not= (record/events-digest ["a" "b"]) (record/events-digest ["a" "b" "c"])))
+  (is (not= (record/events-digest []) (record/events-digest ["a"]))))
 
 (deftest the_cursor_keeps_only_watched_tickets_and_only_finished_probes
   (let [w (watched "https://github.com/metio/tik/pull/1" "https://github.com/metio/tik/pull/2")]

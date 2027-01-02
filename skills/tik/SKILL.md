@@ -217,6 +217,14 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   probe speaks for: a member of `:verifier` passing `--reclaim verifier` signs
   as the verifier what the probe printed for the bridge. An actor outside ROLE,
   and a ROLE nothing names, are refused with nothing probed.
+  With an id, `--edn` prints the result as one map (`:outcome :facts
+  :reclaimed :gained`, and `:reason` or `:problem`). In direct mode
+  `tik probe <id> --server` has the server probe the ticket as its pipeline's
+  actor and waits for the outcome: exit 0 ran, 1 blocked or failed, 3 refused
+  (no `:on-change` pipeline picks the ticket), 69 not reached, 75 outcome
+  unknown. After 3 and 69 nothing was queued; after 75 the probe may still
+  sign facts, so read `tik status` or ask again. It takes an id and no `--where`, `--command` or
+  `--reclaim`. Use it after the forge moved without an event on the ticket.
   A probe, a scope script and a population command each have ten minutes;
   past that the script and its process tree are killed and it counts as
   failed. A probe printing more than 1 MiB fails instead of being cut.

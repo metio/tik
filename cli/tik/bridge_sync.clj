@@ -33,6 +33,7 @@
             [tik.gitlab :as gl]
             [tik.odoo :as od]
             [tik.odoo-describe :as odd]
+            [tik.probe-record :as record]
             [tik.reclaim :as reclaim]
             [tik.redmine :as rm]
             [tik.render :as render :refer [sid]]
@@ -350,8 +351,9 @@
           (die (str ":pulls :reclaim refused, nothing probed: " why)))
         (bp/sweep! ctxs
                    {:post-for post-for
-                    :probe! #(storeops/probe-ticket! s holder %1 popts runner %2
-                                                      {:reclaim role :withhold (config-variables cfg)})
+                    :probe! #(storeops/probe-recorded! s holder %1 popts runner %2
+                                                        {:reclaim role :withhold (config-variables cfg)})
+                    :probed-digest #(record/probed-digest (root) (:actor popts) role %)
                     :stranded #(storeops/stranded holder ctxs popts (now) %)
                     :now now
                     :cursor-file (if-let [d (:state-dir pcfg)]

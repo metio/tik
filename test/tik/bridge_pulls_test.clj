@@ -19,6 +19,7 @@
             [tik.event :as event]
             [tik.github :as gh]
             [tik.harness :as h]
+            [tik.probe-record :as record]
             [tik.reduce :as red]
             [tik.store.protocol :as store]
             [tik.storeops :as storeops])
@@ -129,8 +130,9 @@
                     (bp/sweep! (core/all-ticket-ctx s)
                                {:post-for (fn [_] (gh/graphql-poster gh/graphql-url "t0ken"
                                                                      {:transport transport}))
-                                :probe! #(storeops/probe-ticket! s holder %1 {:actor "github"} runner %2
-                                                                 {:reclaim (:reclaim cfg)})
+                                :probe! #(storeops/probe-recorded! s holder %1 {:actor "github"} runner %2
+                                                                   {:reclaim (:reclaim cfg)})
+                                :probed-digest #(record/probed-digest root "github" (:reclaim cfg) %)
                                 :stranded #(storeops/stranded holder (core/all-ticket-ctx s)
                                                               {:actor "github"} (deref clock) %)
                                 :now #(deref clock)
@@ -249,6 +251,40 @@
       (is (= :success (:checks (facts root id)))))
     (is (= {:unchanged 1} (:tally (sweep! root env))))
     (is (= 2 (probes-run env)))))
+
+(defn- digest-now
+  "The digest of the log of ticket `id` as it stands."
+  [root id]
+  (h/with-cli-root root
+    #(record/events-digest (map :event/id (store/events (core/the-store) (parse-uuid (str id)))))))
+
+(deftest a_ticket_another_source_probed_is_probed_again_only_when_its_pull_request_moves
+  (let [{:keys [root id env]} (watched-pr-7)
+        probe-elsewhere! (fn []
+                           (h/with-cli-root root
+                             #(let [s (core/the-store)]
+                                (storeops/probe-recorded! s (core/store-holder)
+                                                          (first (core/all-ticket-ctx s [(parse-uuid (str id))]))
+                                                          {:actor "github"} (:runner env) @(:clock env)))))]
+    (sweep! root env)
+    (is (= (digest-now root id) (record/probed-digest root "github" nil id))
+        "a sweep's own probe leaves the record the change-driven pipelines read")
+    (in root "set" id "result.verdict=accepted")
+    (is (= :ran (:outcome (probe-elsewhere!))))
+    (is (= {:unchanged 1} (:tally (sweep! root env))))
+    (testing "a push is seen whatever the record says"
+      (reset! (:github env) (answer (node {:n 7 :head head-b})))
+      (is (= {:probed 1} (:tally (sweep! root env)))))
+    (testing "so is the next event"
+      (in root "set" id "result.verdict=rejected")
+      (is (= {:probed 1} (:tally (sweep! root env)))))))
+
+(deftest a_sweep_leaves_the_record_of_a_ticket_it_does_not_watch
+  (let [{:keys [root env]} (watched-pr-7)
+        other (mint! root "repo=widget")]
+    (record/record! root "github" nil other "d")
+    (sweep! root env)
+    (is (= "d" (record/probed-digest root "github" nil other)))))
 
 (deftest a_moved_base_alone_makes_the_next_sweep_probe_the_ticket
   (let [{:keys [root id env]} (watched-pr-7)

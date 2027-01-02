@@ -135,6 +135,17 @@
   (is (stores/multi-store? good))
   (is (not (stores/multi-store? {:pipelines []})) "a pipelines.edn stays single-store"))
 
+(defn- on-change
+  "The good config with one sound :on-change pipeline changed by `m`."
+  [m]
+  (assoc good :pipelines [(merge {:id :x :store :alpha :on-change true
+                                  :run ["probe" "--where" "process=x" "--reclaim" "bridge"]}
+                                 m)]))
+
+(deftest an-on-change-pipeline-is-accepted
+  (is (= [] (stores/check (on-change {}))))
+  (is (= [] (stores/check (on-change {:quiet "PT5S" :timeout "PT2M" :as "prober" :key "/k/p"})))))
+
 (deftest the-config-matrix
   (doseq [[why cfg expect]
           [["no stores" (assoc good :stores {}) ":stores must map"]
@@ -183,6 +194,25 @@
            ["pipeline unknown key" (assoc good :pipelines [{:id :x :store :alpha :every "PT1M" :run ["probe"] :root "/b"}]) "unknown key(s) :root"]
            ["pipeline bad every" (assoc good :pipelines [{:id :x :store :alpha :every "5m" :run ["probe"]}]) "is not an ISO-8601 duration"]
            ["pipeline no schedule" (assoc good :pipelines [{:id :x :store :alpha :run ["probe"]}]) "needs :every"]
+           ["on-change not true" (on-change {:on-change "yes"}) ":on-change must be true"]
+           ["on-change and every" (on-change {:every "PT1M"}) "more than one of :every, :watch and :on-change"]
+           ["on-change and watch" (on-change {:watch true}) "more than one of :every, :watch and :on-change"]
+           ["on-change runs a bridge" (on-change {:run ["bridge" "github"]}) "and nothing else"]
+           ["on-change without a selector" (on-change {:run ["probe"]}) "and nothing else"]
+           ["on-change names a ticket" (on-change {:run ["probe" "00000000" "--where" "process=x"]}) "and nothing else"]
+           ["on-change passes a command" (on-change {:run ["probe" "--where" "process=x" "--command" "y"]}) "and nothing else"]
+           ["on-change blank selector" (on-change {:run ["probe" "--where" " "]}) "blank selector"]
+           ["on-change bad selector" (on-change {:run ["probe" "--where" "bogus=1"]}) "runs probe --where"]
+           ["on-change bad role" (on-change {:run ["probe" "--where" "process=x" "--reclaim" "a b"]}) "names no role"]
+           ["on-change period" (on-change {:period :day}) ":period is not for an :on-change pipeline"]
+           ["on-change jitter" (on-change {:jitter "PT1S"}) ":jitter is not for an :on-change pipeline"]
+           ["on-change config" (on-change {:config "x.edn"}) ":config is not for an :on-change pipeline"]
+           ["on-change quiet too short" (on-change {:quiet "PT0.5S"}) "from PT1S to PT1M"]
+           ["on-change quiet too long" (on-change {:quiet "PT2M"}) "from PT1S to PT1M"]
+           ["on-change quiet no duration" (on-change {:quiet 10}) "from PT1S to PT1M"]
+           ["on-change timeout" (on-change {:timeout "PT0S"}) "is not a positive"]
+           ["quiet on a schedule" (assoc good :pipelines [{:id :x :store :alpha :every "PT1M" :quiet "PT5S" :run ["probe"]}]) ":quiet is for an :on-change pipeline"]
+           ["bad probe cap" (assoc-in good [:stores :alpha :limits] {:probe/waiting 0}) ":probe/waiting must be a positive integer"]
            ["pipeline twice" (assoc good :pipelines [{:id :x :store :alpha :every "PT1M" :run ["probe"]}
                                                      {:id :x :store :beta :every "PT1M" :run ["probe"]}]) "is named twice"]
            ["non-string run" (assoc good :pipelines [{:id :x :store :alpha :every "PT1M" :run ["probe" 1]}]) "vector of strings"]

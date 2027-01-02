@@ -210,7 +210,8 @@
   against its own actors and origin; a store with an origin also
   answers the sync API below /s/<name>/v1/ (tik.sync-server), whose
   assertions verify against that store's actors alone. `stores` maps a
-  name to {:ctx :token :origin :board? :limits}. Before anything else,
+  name to {:ctx :token :origin :board? :limits :probes}, :probes being the
+  store's change-driven probes (tik.probe-runner) when it has any. Before anything else,
   each request pays the bucket of its source address (tik.limits), at
   the listener's `limits` and with X-Forwarded-For read only from the
   `trusted-proxies`; one bucket for every store, so a source cannot
@@ -220,12 +221,12 @@
   (let [endpoint (when (some #(or (:token %) (:origin %)) (vals stores)) (requiring-resolve 'tik.mcp/http-endpoint))
         sync-handler (when (some :origin (vals stores)) (requiring-resolve 'tik.sync-server/handler))
         handlers (into {}
-                       (for [[n {:keys [ctx token origin board?] store-limits :limits}] stores]
+                       (for [[n {:keys [ctx token origin board? probes] store-limits :limits}] stores]
                          [n {:ctx ctx
                              :handler (request-handler {:host host :port port :board? board?
                                                         :mcp (when (or token origin)
                                                                (endpoint {:token token :origin origin :port port :ctx ctx}))
-                                                        :sync-api (when origin (sync-handler origin {:policy store-limits :store-name n}))})}]))
+                                                        :sync-api (when origin (sync-handler origin {:policy store-limits :store-name n :probes probes}))})}]))
         guard (loopback-guard host port)
         address-guard (limits/address-guard {:policy limits :trusted-proxies trusted-proxies})]
     (fn [{:keys [uri] :as request}]

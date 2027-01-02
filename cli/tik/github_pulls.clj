@@ -176,15 +176,6 @@
   [snap]
   (canonical/sha256-hex (pr-str (into (sorted-map) (dissoc snap :mergeable)))))
 
-(defn events-digest
-  "The content address of a set of event ids, whatever their order or
-  repetition. It is taken over every event of a ticket's log, credited or
-  not, so it changes exactly when the log gains an event. The newest
-  event would miss one synced in with an older :at, and the heads would
-  miss a parent stored after its child."
-  [ids]
-  (canonical/sha256-hex (str/join "\n" (sort (distinct ids)))))
-
 (defn cursor-key
   "What the cursor keeps for a ticket: the fingerprint of its pull
   request, the digest of its events and, unless nil, the settled
@@ -280,15 +271,16 @@
   "Why a ticket is due: #{:new} when the cursor has no `entry` for it,
   otherwise :pull, :events, :mergeable and :reclaim for the parts of the
   entry that differ. A nil `mergeable`, which GitHub has not settled, and a
-  nil `role`, a sweep that reclaims nothing, never differ. Empty when
-  nothing changed."
-  [entry fingerprint digest mergeable role]
+  nil `role`, a sweep that reclaims nothing, never differ. Neither do the
+  events when `probed`, the digest the last probe of any source read,
+  covers them. Empty when nothing changed."
+  [entry fingerprint digest probed mergeable role]
   (if (nil? entry)
     #{:new}
     (let [[fp seen settled reclaimed] (read-cursor-key entry)]
       (cond-> #{}
         (not= fp fingerprint) (conj :pull)
-        (not= seen digest) (conj :events)
+        (and (not= seen digest) (or (nil? probed) (not= probed digest))) (conj :events)
         (and mergeable (not= settled mergeable)) (conj :mergeable)
         (and role (not= reclaimed role)) (conj :reclaim)))))
 
@@ -300,6 +292,8 @@
                  read this sweep
     :events      {ticket-id events-digest} of the watched tickets
     :cursor      {ticket-id cursor-key} from the last sweep
+    :probed      {ticket-id events-digest} that the last probe of each
+                 ticket read, whoever started it (tik.probe-record)
     :attempted   {ticket-id Instant}, when each ticket was last probed,
                  whatever came of it
     :max-probes  the most tickets to probe
@@ -318,7 +312,7 @@
   Returns {:probe [{… :fingerprint :events :mergeable :due reasons}]
   :unchanged [ids] :deferred [ids]}, reasons a non-empty subset of #{:new
   :pull :events :mergeable :reclaim}."
-  [{:keys [watch snapshots events cursor attempted max-probes reclaim]}]
+  [{:keys [watch snapshots events cursor probed attempted max-probes reclaim]}]
   (let [rows (for [{:keys [id owner name number] :as w} watch
                    :let [snap (get snapshots [(owner-key owner) name number])]
                    :when snap
@@ -326,7 +320,7 @@
                          digest (get events (str id))
                          mergeable (:mergeable snap)]]
                (assoc w :fingerprint fp :events digest :mergeable mergeable
-                      :due (due-reasons (get cursor (str id)) fp digest mergeable reclaim)))
+                      :due (due-reasons (get cursor (str id)) fp digest (get probed (str id)) mergeable reclaim)))
         due (->> (filter (comp seq :due) rows)
                  ;; nil, a ticket never attempted, sorts before any Instant
                  (sort-by (juxt #(get attempted (str (:id %))) (comp str :id))))]

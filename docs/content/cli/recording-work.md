@@ -281,6 +281,17 @@ In direct mode a sweep with `--where` fetches only the matching tickets, so it
 names the causes and exits 0. With an id, `tik probe` exits 1 whenever that
 ticket's probe did not run or failed.
 
+One probe runs at a time in a repository directory, since probes may fetch into
+it. Another one waits up to a minute for it, and its ticket then counts as
+blocked. Probes in different directories, and those with `:probe-cwd
+:scratch`, do not wait for each other.
+
+With an id, `--edn` or `--format json` prints the result as one map: the
+`:outcome` (`:ran`, `:blocked`, `:unprobeable` or `:failed`), the `:facts` that
+changed, those `:reclaimed`, the stages `:gained`, and the `:reason` or
+`:problem` of a probe that did not run. A sweep has no such answer and refuses
+both options.
+
 `--where` narrows that sweep to the tickets a selector picks, in the grammar
 of `tik ls --where` (see [Reading a store](/cli/reading-a-store/)):
 
@@ -316,6 +327,40 @@ A backend pipeline that runs `probe` on an `:every` interval needs neither
 option: the backend passes `--at` with the start of the interval, counted from
 1970-01-01T00:00Z. A `:period` on the pipeline, or an `--at` or `--period` in
 its `:run`, replaces that.
+
+### Ask the server for a probe
+
+In [direct mode](/decisions/0062-a-client-in-direct-server-mode-keeps-no-ticket-data-and-trusts-the-servers-derivation/), `--server` has the
+server probe the ticket instead of this host:
+
+```sh
+tik probe 3184 --server
+```
+
+Use it when something changed outside the ticket, such as a finished check, or
+when the process counts a fact only from the server's own actor. The facts are
+signed by the actor of the server's pipeline, never in your name. The server
+probes only tickets that one of its pipelines
+[probes on change](/integrations/local-service/#probes-on-change-and-on-request)
+and refuses the others with the reason. The command waits up to two minutes
+and prints the changed facts and the stages gained. Its lines leave out the
+repository a local run names, and the last one names the server.
+
+Once the server took the request, the probe may run and sign facts whatever
+happens to the connection. The command therefore keeps asking when the server
+cannot be reached or answers with an error, and exits with 75 when it learned no
+outcome. `tik status` shows the facts that were signed. Asking again is safe.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The probe ran. |
+| 1 | The probe was blocked, failed, or the ticket has nothing to probe. |
+| 3 | The server refused the request, and nothing was queued. |
+| 69 | The server could not be reached or did not accept the connection's key, and nothing was queued. |
+| 75 | The outcome is unknown: the probe still waits or runs, the server restarted and forgot the request, or its answers did not arrive. |
+
+`--server` needs an id and is refused with `--where`, `--command`, `--reclaim`,
+`--at` and `--period`, and for a store that is not in direct mode.
 
 ### Take back a fact somebody else signed
 
