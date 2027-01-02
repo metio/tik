@@ -1055,17 +1055,29 @@
                                  (some pinned? (delegation-trust/naming @manifests e bytes)))))]
             id))))
 
+(defn- reserves-a-role?
+  "Whether one of the definitions `procs` declares a role `:admits :humans`."
+  [procs]
+  (boolean (some (fn [proc] (some #(and (map? %) (= :humans (:admits %)))
+                                  (let [roles (:process/roles proc)] (when (map? roles) (vals roles)))))
+                 (filter map? procs))))
+
 (defn- register-checks
   "The rows of the signed register `register` (`signed-register`; nil for
   none), for the pinned definition `proc` under the role `kinds` the bundle
-  declares and the roots `pin` the reader expects: what
+  declares and the roots `pin` the reader expects. `reserved?` says whether
+  a definition of the bundle admits only humans to a role. They are what
   tik.register-audit reports of a store's register, as far as it concerns
   this ticket's roles."
-  [{:keys [whole]} proc kinds pin]
+  [{:keys [whole]} proc kinds pin reserved?]
   (cond
     (and (nil? whole) pin)
     [(bad (str "this bundle carries no signed role register, and you expect the roots "
                (str/join ", " pin)))]
+    (and (nil? whole) reserved?)
+    [(note (str "a definition here reserves a role for humans, and no signed role register travels:"
+                " nothing checks whose key stands behind its facts, and only --expect-register-root"
+                " tells a store without one from a bundle it was removed from"))]
     (nil? whole) []
     :else
     (let [{:keys [ticket events roots]} whole
@@ -1277,7 +1289,8 @@
                                      #(authenticated layout* events %))
          reached (stage/effective-reached proc events now roles)
          cs (vec (concat (checks layout* events opts)
-                         (register-checks register proc kinds (:register-root opts))
+                         (register-checks register proc kinds (:register-root opts)
+                                          (reserves-a-role? (bundled-definitions layout*)))
                          (map (comp bad register-audit/unpinned-text)
                               (register-audit/unpinned-facts proc roles events))))]
      {:format m

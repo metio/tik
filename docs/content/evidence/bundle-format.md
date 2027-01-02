@@ -286,14 +286,19 @@ it, or run this list yourself.
    the roots, which prove nothing until somebody compares them with the
    authorities' keys. `tik rederive` also applies the threshold of an
    authority change and the revocation of removed keys, and fails an edit
-   that puts an agent into a role reserved for humans.
-12. **Facts only a human may assert.** Where the pinned definition
-   declares a role `:admits :humans`, a fact counts for it only when a
+   that puts an agent into a role reserved for humans. Where a definition
+   in the bundle declares a role `:admits :humans` and no `register/`
+   travels, both print a note: only the pin tells a store without a
+   register from a bundle whose register was removed. Neither can see that
+   a newer edit was left out, such as the removal of a member, because the
+   register without it is complete in itself.
+12. **Facts only a human may assert.** Where the definition the ticket
+   pins after its last migration declares a role `:admits :humans`, a fact counts for it only when a
    composite key the register pins for its author stands behind it: the
    key that signed the event, or the key that signed a delegation covering
    it, by throwaway key or by digest. The bundle fails when the last fact
    on a path such a role must sign is an assertion by a member without
-   one.
+   one, and when that definition does not travel.
 
 ### The result of verify.sh
 

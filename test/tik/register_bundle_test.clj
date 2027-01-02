@@ -131,6 +131,25 @@
     (testing "an edit lacks its touch"
       (both-fail fx (spoiled #(drop-sidecars! % fx (register-event % fx [:role :worker :members]) ".sig."))
                  "without a touch of the authority's security key" "claims the authority seb"))
+    (testing "an edit signed by the security key without a touch"
+      (both-fail fx (spoiled (fn [d]
+                               (let [e (register-event d fx [:role :worker :members])
+                                     bytes (.getBytes ^String (canonical/emit (dissoc e :event/id)) "UTF-8")
+                                     {:keys [name signature]} (rf/touch-sidecar (first (:touch fx)) (:event/id e) bytes :flags 0)
+                                     file (io/file (register-dir d fx) name)]
+                                 (is (.isFile file) "it takes the place of the touched one")
+                                 (io/copy ^bytes signature file))))
+                 "without a touch of the authority's security key" "claims the authority seb"))
+    (testing "a register under an id its roots do not give"
+      (both-fail fx (spoiled (fn [d] (let [dir (.getParentFile (register-dir d fx))]
+                                       (.renameTo dir (io/file (.getParentFile dir) (str (random-uuid)))))))
+                 "is not signed by every root it names" "no genesis that carries the id of its roots"))
+    (testing "the register removed"
+      (let [removed (spoiled #(h/delete-tree! (io/file % "register")))]
+        (doseq [out (both-pass fx removed)]
+          (is (str/includes? out "no signed role register travels") out))
+        (both-fail fx removed "carries no signed role register" "carries no signed role register"
+                   "--expect-register-root" roots)))
     (testing "a tampered edit"
       (both-fail fx (spoiled (fn [d]
                                (let [e (register-event d fx [:role :maintainer :members])
@@ -232,6 +251,28 @@
       (let [unpinned (approved-by way (:file (h/composite-key! "bundle-unpinned")))]
         (both-fail unpinned (bundle! unpinned (:ticket unpinned))
                    "no key the role register pins for seb" "no key the role register pins for seb")))))
+
+(deftest the-definition-in-force-says-which-facts-need-a-pinned-key
+  (let [unpinned (:file (h/composite-key! "bundle-unpinned"))
+        migrated (fn [pinned?]
+                   (let [fx (rf/registered!)
+                         v2 (io/file (:root fx) "processes" "work-v2.edn")
+                         id (new-ticket! fx)]
+                     (h/grant-composite! (:root fx) "seb" "bundle-unpinned")
+                     (rf/tik (cond-> fx (not pinned?) (assoc :keys [unpinned])) "set" id "ok=true")
+                     (spit v2 (pr-str (assoc rf/definition :process/version 2)))
+                     (let [r (rf/tik fx "reprocess" id (str v2) "--apply")]
+                       (is (zero? (:exit r)) (str (:out r) (:err r))))
+                     [fx (bundle! fx id)]))]
+    (let [[fx dest] (migrated true)
+          [_ script] (both-pass fx dest)
+          defs (.listFiles (io/file dest "processes" "by-hash"))]
+      (is (str/includes? script "asserts [:ok] in the humans-only role :maintainer with a key"))
+      (testing "and fails when it does not travel"
+        (doseq [^File d defs] (.delete d))
+        (both-fail fx dest "does not travel" "does not travel")))
+    (let [[fx dest] (migrated false)]
+      (both-fail fx dest "no key the role register pins for seb" "no key the role register pins for seb"))))
 
 (deftest the-kinds-other-definitions-declare-travel
   (let [bare (update rf/definition :process/roles update-vals #(dissoc % :admits))

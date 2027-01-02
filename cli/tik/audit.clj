@@ -1791,6 +1791,8 @@ register_ok=no
 if [ ! -d register ]; then
   if [ -n \"$expect_root\" ]; then
     echo \"FAIL  this bundle carries no signed role register, and you expect the roots $expect_root\"; fail=1
+  elif grep -qsF '{:admits :humans' processes/by-hash/*.edn; then
+    echo 'note  a definition here reserves a role for humans, and no signed role register travels: nothing checks whose key stands behind its facts, and only --expect-register-root tells a store without one from a bundle it was removed from'
   fi
 else
   rdir=$vdir/register
@@ -1951,11 +1953,25 @@ behind_pinned() { # $1 an event .edn, $2 its actor; $rdir/pins holds the actor's
   done
   return $bp
 }
+pin_in_force() { # the definition hash the ticket pins: the one its last create or migrate event names, by instant and then id
+  for f in tickets/*/events/*.edn; do
+    [ -e \"$f\" ] || continue
+    pf=$(tr '\\n' ' ' < \"$f\" | sed -n \\
+      -e 's/.*:event\\/body {.*:ticket\\/process-hash \"\\(sha256-[0-9a-f]\\{64\\}\\)\".*:event\\/type :ticket\\/create} *$/\\1/p' \\
+      -e 's/.*:event\\/body {.*:process\\/hash \"\\(sha256-[0-9a-f]\\{64\\}\\)\".*:event\\/type :process\\/migrate} *$/\\1/p')
+    [ -n \"$pf\" ] || continue
+    echo \"$(epoch_ms \"$(sed -n 's/.*:event\\/at #inst \"\\([^\"]*\\)\".*/\\1/p' \"$f\" | head -n 1)\") $(basename \"$f\" .edn) $pf\"
+  done | LC_ALL=C sort -k1,1n -k2,2 | tail -n 1 | cut -d' ' -f3
+}
 if [ \"$register_ok\" = yes ]; then
-  phash=$(sed -n 's/.*:ticket\\/process-hash \"\\(sha256-[0-9a-f]\\{64\\}\\)\".*/\\1/p' tickets/*/events/*.edn 2>/dev/null | head -n 1)
+  phash=$(pin_in_force)
   def=processes/by-hash/$phash.edn
   : > \"$rdir/guards\"
-  [ ! -f \"$def\" ] || grep -o '\\[:signed-by :[^] ]* \\[[^]]*\\]\\]' \"$def\" | LC_ALL=C sort -u > \"$rdir/guards\"
+  if [ -f \"$def\" ]; then
+    grep -o '\\[:signed-by :[^] ]* \\[[^]]*\\]\\]' \"$def\" | LC_ALL=C sort -u > \"$rdir/guards\"
+  else
+    echo \"FAIL  the definition the ticket pins (${phash:-none}) does not travel, so nothing says which facts only a human may assert\"; fail=1
+  fi
   reg_latest '[:register :humans]' > \"$rdir/humans\"
   while read -r g; do
     role=$(printf %s \"$g\" | sed 's/^\\[:signed-by \\(:[^ ]*\\) .*/\\1/')

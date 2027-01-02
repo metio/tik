@@ -133,7 +133,11 @@ tik rederive evidence.tgz --expect-register-root <64 hex>,<64 hex>
 ./verify.sh --expect-register-root <64 hex>,<64 hex>
 ```
 
-The bundle then fails unless its register has exactly those roots. The
+The bundle then fails unless its register has exactly those roots. Without
+the pin, a bundle whose `register/` was removed still passes: both verifiers
+print a note when a definition in it reserves a role for humans. An edit
+left out of the register, such as the removal of a member, shows in neither,
+so ask the store itself who is a member today. The
 fingerprint of a composite key is the SHA-256 of its raw bytes, which
 `base64 -d | sha256sum` prints for the base64 in its `actors` line.
 
