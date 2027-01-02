@@ -637,13 +637,17 @@
 (defn- max-date-age
   "The Duration a config's `:max-date-age` names, or the default when it
   has none. Throws ex-info on anything but a positive ISO-8601 duration
-  string."
+  string that our clock can subtract."
   ^Duration [cfg]
   (if-not (contains? cfg :max-date-age)
     default-max-date-age
     (let [v (:max-date-age cfg)
           age (when (string? v)
-                (try (Duration/parse v) (catch java.time.DateTimeException _ nil)))]
+                (try (let [d (Duration/parse v)]
+                       (floor-date Instant/EPOCH (now) d)
+                       d)
+                     (catch java.time.DateTimeException _ nil)
+                     (catch ArithmeticException _ nil)))]
       (if (and age (pos? (compare age Duration/ZERO)))
         age
         (throw (ex-info (str "mailbox " (pr-str (or (:id cfg) "default")) ": :max-date-age "
@@ -651,9 +655,9 @@
                         {:reason :mail/max-date-age :max-date-age v}))))))
 
 (defn- signed-at
-  "The one `:at` every event of an ingest carries: the message's Date:
-  header, which the sender chose and we sign, raised to the floor when it
-  is older than the config's `:max-date-age` (tik.mail/floor-date),
+  "The `:at` of a mail that opens a ticket: the message's Date: header,
+  raised to the floor when it is older than the config's
+  `:max-date-age` (tik.mail/floor-date),
   clamped to our own clock when it lies ahead (cli-core/claimed-at), and
   our own clock when it is missing."
   ^Instant [cfg msg]
@@ -776,14 +780,14 @@
                                              {:reason :mail/unknown-sender :from from})))
               opts (assoc opts :actor actor-name)
               auto? (auto-generated? msg)
-              ;; the sender's Date: header is attacker-controlled and we
-              ;; are the actor signing these events, so it is bounded in
-              ;; both directions, and one time serves the whole ingest: no
-              ;; event sorts before its create
-              at (signed-at cfg msg)
               path (str "mail/" msgid)
               ref (ticket-ref-of msg)
               existing (when ref (resolve-or-nil s ref))]
+          ;; The sender chose the Date: header and we sign it. A create is
+          ;; bounded in both directions, because :elapsed-since measures
+          ;; from it; a reply keeps its date, however old, because replies
+          ;; take effect in the order of their dates. Each branch reads its
+          ;; time once and signs the whole ingest at it.
           (cond
             (and existing (already-have? s existing msgid))
             (do (refuse-msgid-collision! s existing msgid
@@ -791,7 +795,7 @@
                 {:outcome :dup :id existing :msgid msgid})
 
             existing
-            (do
+            (let [at (claimed-at (parse-date (:date msg)) (now))]
               (mail-blob! s existing actor-name at path (str subject "\n\n" body) opts)
               (let [facts (when-not auto?
                             (remove (comp (reporter-facts cfg) first)
@@ -829,6 +833,7 @@
                       ;; can resolve is worse than a row with no ticket
                       _ (when reporter-id
                           (reporter/remember! (reporter/table-of (:reporter cfg)) reporter-id from (now)))
+                      at (signed-at cfg msg)
                       e (event/create-ticket {:ticket id :actor actor-name :at at
                                               :title (or (not-empty subject) "(no subject)")
                                               :process (keyword proc-name)
