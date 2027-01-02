@@ -36,6 +36,11 @@ them.
    ADR 0010 separates authorship from authorization to avoid. Each agent
    keeps its own key in `ssh-agent` or on a security key, and no key
    bytes leave the agent's machine.
+   Amended on 2027-01-02 by ADR 0072: a caller may ask the server to
+   probe a ticket. The caller passes a ticket id and no content, and the
+   facts are signed by the delegate of a configured pipeline, whose key
+   the backend holds for its scheduled runs (ADR 0042), never in the
+   caller's name.
 
 3. **Writes are signed by the client and verified by the server.** The
    server composes the event for an intent and the client signs it:
