@@ -157,7 +157,7 @@ The table names the endpoint each verb uses below `/s/<store>/v1/`.
 | `set`, `agent set`, `attest`, `agent attest`, `comment`, `attach` | **new** `POST prepare`, then `POST submit` | the event bytes to sign; then the event and its sidecars; a blob goes first through `PUT blob/<ticket>/<hash>` |
 | `new <process>` | **new** `POST prepare` with `:create`, then `POST submit` | as above, the create event pinning a published definition (ADR 0054) |
 | `probe <id>` | `GET status/<id>` and `GET definitions`, then `prepare`/`submit` per changed fact | the probe command runs on the client, in the client's checkout of the ticket's repository. Amended on 2026-12-29 under ticket a01ddb50-c6e5-4d4e-8b0b-3ee1e49af9e1 of the metio store: or in a scratch directory when the definition says `:probe-cwd :scratch`, and the probe is told the registry entry the client acts through (ADR 0067). Amended on 2027-01-02 by ADR 0072: `probe <id> --server` sends `POST probe/<id>` and polls `GET probe/<id>`, and the probe runs on the server as its pipeline's delegate |
-| `review` | **new** `POST review` for the list; to sign, `POST want` of the listed tickets, `GET trust` and `GET definitions`, then `POST submit` and `PUT definitions/<hash>` | the whole list, drawn by the server; the listed tickets, planned again on the client and signed only when each plan is the one shown (section 8). *Amended by ADR 0070:* right before the submit a second `POST want` names the heads of the tickets written to, and nothing is sent when one moved |
+| `review` | **new** `POST review` for the list; to sign, `POST want` of the listed tickets, `GET trust` and `GET definitions`, then `POST submit` and `PUT definitions/<hash>` | the whole list, drawn by the server; the listed tickets, planned again on the client and signed only when each plan is the one shown (section 8). *Amended by ADR 0070:* right before the submit a second `POST want` names the heads of the tickets written to, and nothing is sent when one moved. Amended on 2027-01-02 under ticket 5370114b-061b-4005-b1fe-a18225cc7663 of the metio store: after the submit one more `POST want` names the signed tickets with the reviewer's own new events, and the tickets every ticket is judged by (the identity registries and the role register). The client derives each result from the checked answer, and prints nothing as published or approved before the server holds it |
 | `sign` (the caller's own unsigned events) | **new** `GET unsigned?actor=self`, then `POST submit` of sidecars | the bytes of the caller's events missing a sidecar for this key |
 | `witness <id>` | `POST want` with no heads, then `POST submit` of the witness sidecars | the ticket's bytes, verified in memory before countersigning (part 4) |
 | `verify <id>` | `POST want` with no heads, `GET trust` | the ticket's bytes, verified in memory and discarded (part 4) |
@@ -281,6 +281,14 @@ Nothing is queued, and no partly signed state is kept.**
   new event with new parents and a new `:event/at`, which asserts the
   same value again and derives as one fact (ADR 0011), so the worst
   outcome of a blind retry is a duplicate assertion in the log.
+- `review` reads the signed tickets once after the submit, also when its
+  answer was lost, and says per ticket what the server holds (amended on
+  2027-01-02 under ticket 5370114b-061b-4005-b1fe-a18225cc7663 of the
+  metio store). Its exit code is the first that applies: 69 when the
+  submit got no answer or what became of a ticket is unknown, 3 when the
+  server refused something, 1 when a ticket is not approved for another
+  reason, such as a competing value, and 0 when every ticket is approved.
+  69 goes before 3 because its reader has to look before acting.
 - A command never falls back to a replica or a checkout it finds on
   disk. Today a replica that cannot pull warns "working offline from the
   replica" and reads stale data for every verb outside `stage-verbs`

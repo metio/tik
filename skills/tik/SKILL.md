@@ -774,7 +774,15 @@ which admits exactly the actions its actor may take on a ticket right now.
   plans again and signs only when every plan is the one listed, so
   exit 1 with `signed nothing: … is not what the list showed` means
   the server's list was false or a ticket moved, and `sent nothing: …
-  changed on the server` a ticket that moved right before the submit; `--yes` refuses a ticket
+  changed on the server` a ticket that moved right before the submit;
+  after the submit it reads the signed tickets once more and prints one
+  line per ticket from what the server holds: `approved`, `conflicted`
+  (somebody wrote another value to a fact you signed: settle it with the
+  `tik set` the line names, since review does not list it again),
+  `signed, but not yet`, `not signed`, `signed in part`, `signed, result
+  unknown` or `unknown`; it exits 69 when a result is unknown or the
+  submit got no answer, else 3 when the server refused something, else 1
+  when a ticket is not approved, and 0 only when all are; `--yes` refuses a ticket
   pin without its `+plan-` part, and `review --batch` is refused). A
   command that cannot reach the server or authenticate exits 69 and
   names the server; a refusal exits 3 with its reason. Nothing is
