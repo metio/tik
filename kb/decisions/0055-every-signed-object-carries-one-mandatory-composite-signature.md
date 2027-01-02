@@ -107,7 +107,7 @@ keeps Ed448 among the rejected alternatives with its reasons.
    | process definition publication (ADR 0015, ADR 0054) | `tik-process` | the `processes/by-hash/` file |
    | witness mark over ticket heads | `tik-witness` | the canonical witness body of point 9 |
    | migration anchor | `tik-anchor` | the canonical anchor body of point 8 |
-   | role register edit (ADR 0039, proposed) | `tik-event` | the edit event's stored bytes |
+   | role register edit (ADR 0039) | `tik-event` | the edit event's stored bytes |
    | skill manifest | `tik-skill-manifest` | the manifest bytes |
    | evidence bundle | `tik-evidence-bundle` | the bundle's signed region (ADR 0025) |
    | actor proof (backend key probe, ADR 0038 and 0050 connection proofs) | `tik-actor-proof` | the challenge |
