@@ -187,12 +187,13 @@ jobs:
           tik() { TIK_ROOT="${root}" TIK_ACTOR=ci TIK_KEY="${RUNNER_TEMP}/ci_key" bb tik "$@"; }
           tik process sign support-request
           # :triaged demands a triager's signature over [:category], and the
-          # definition declares somebody else. Putting ci in the role through
-          # the store's REGISTER is what makes the expectation below a test of
+          # definition declares nobody. Putting ci in the role through the
+          # store's roles.edn, which decides roles in a store without a signed
+          # role register, is what makes the expectation below a test of
           # roles.edn travelling: a bundle without it re-derives under the
           # definition's own members, :triaged is not reached, and the gate
           # fails.
-          tik roles add triager ci
+          echo '{:triager {:members ["ci"]}}' > "${root}/roles.edn"
           id=$(tik new support-request --title "evidence gate" | head -1)
           tik set "$id" category=:billing severity=:low
           tik bundle "$id" --out "${RUNNER_TEMP}/evidence.tgz"

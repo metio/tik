@@ -553,8 +553,11 @@
   ssh-keygen for SSHSIG signatures — no tik required. The bundle is evidence
   precisely because the recipient needs nothing of ours to check it,
   and that is why a rung-2 key is re-earned here from the issuer's own
-  signature rather than taken from a list we wrote."
-  "#!/bin/sh
+  signature rather than taken from a list we wrote.
+
+  Joined from two literals, because a class file holds a string constant of
+  at most 65535 bytes."
+  (str "#!/bin/sh
 # Verifies this tik evidence bundle. Requires coreutils and OpenSSL 3.5 or
 # later, which checks composite signatures (ML-DSA-87 with ECDSA P-384,
 # RFC 10073), the migration anchor and identity bindings, plus ssh-keygen
@@ -1269,7 +1272,8 @@ if [ -n \"$expect_anchor\" ]; then
   fi
 fi
 
-# L1, events a delegation names (ADR 0068): a delegation whose body is
+"
+       "# L1, events a delegation names (ADR 0068): a delegation whose body is
 #   {:claim :delegation :delegation/events #{\"sha512-<128 hex>\" ...}}
 # and nothing else, 1 to 4096 digests, vouches for each :fact/assert event
 # of its own actor whose stored bytes have one of these SHA-512 digests.
@@ -2059,7 +2063,7 @@ rm -rf \"$vdir\"
 if [ \"$fail\" != 0 ]; then echo 'bundle: FAIL'; exit 1; fi
 if [ \"$unchecked\" != 0 ]; then echo 'bundle: UNCHECKED'; exit 3; fi
 echo 'bundle: PASS'
-")
+"))
 
 
 (defn bundle-readme
