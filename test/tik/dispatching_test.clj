@@ -6,7 +6,9 @@
   the same answer, readings come from the role's members only, and no
   write overwrites a policy it was not read from."
   (:require [briko.http.fake :as fake]
+            [briko.json :as json]
             [briko.paths :as paths]
+            [briko.process.fake :as process-fake]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -16,6 +18,8 @@
             [tik.derivation-cache :as dc]
             [tik.direct :as direct]
             [tik.dispatch-reports :as reports]
+            [tik.dispatch :as dispatch]
+            [tik.dispatcher :as dispatcher]
             [tik.dispatching :as dispatching]
             [tik.harness :as h]
             [tik.remote :as remote]
@@ -247,6 +251,42 @@
           (is (= here (plan srv "worker" readings)))
           (is (= here (canonical/parse (ok ((direct (assoc srv :router (router srv)) "alice")
                                             "dispatch" "plan" "--role" "worker" "--readings" file "--edn"))))))))))
+
+(deftest a-dispatcher-starts-what-the-policy-of-a-store-names
+  (let [srv (server)
+        old (get-in srv [:ids :old])
+        sessions (atom [])
+        started (atom [])
+        clock (atom (inst-ms (core/now)))
+        runner (process-fake/runner
+                [[["sessions"] (fn [_ _] {:out (json/write-string @sessions)})]
+                 [dispatch/processes-argv {:out "1 0 Fri Dec 25 10:00:01 2026 0:00.00"}]
+                 [["account"] {:out "{\"cap\":1}"}]
+                 [#(= "start" (first %))
+                  (fn [[_ ticket] {:keys [in]}]
+                    (swap! started conj [ticket in])
+                    (swap! sessions conj {"ticket" ticket "id" ticket "state" "working" "status" "busy" "pid" (+ 7 (count @sessions))
+                                          "startedAt" @clock "lastOutputAt" @clock "toolPids" []})
+                    {})]
+                 [(constantly true) (fn [argv _] (select-keys (apply on-store srv argv) [:exit :out :err]))]])
+        ctx (dispatcher/context
+              (dispatch/check-config {:mode :run :list ["sessions"] :end ["end" "{ticket}"] :start ["start" "{ticket}"]
+                                      :readings ["account"] :prompt {:start "{title}: {explain}{status}" :wake "{ticket}"}})
+              (str (h/temp-dir! "tik-dispatching-run")) {:actor "alice"}
+              {:role "worker" :runner runner :now #(deref clock) :tik-argv identity})
+        before (events-of srv)
+        look #(binding [*err* (java.io.StringWriter.)] (apply dispatcher/look! ctx %))
+        after-one (look [{} {:tik/dispatch 1 :sessions [] :tickets {} :problems []}])]
+    (is (= [old] (map first @started)) (pr-str (:problems (second after-one))))
+    (is (re-find #"(?s)^old: .*proposed" (second (first @started))))
+    (swap! clock + 60000)
+    (let [after-two (look after-one)]
+      (is (= [old] (map first @started)) "its session holds the one slot")
+      (swap! sessions assoc-in [0 "status"] "idle")
+      (look after-two)
+      (is (= [:old :docs] (names srv (for [[ticket] @started] {:ticket (parse-uuid ticket)})))
+          "the idle session is not woken, and its slot goes to the next ticket"))
+    (is (= before (events-of srv)) "no event was signed")))
 
 (deftest a-reader-without-readings-gets-the-last-report
   (let [srv (server)

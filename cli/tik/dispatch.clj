@@ -12,6 +12,8 @@
     session x its tool calls x its ticket's log --judge--> verdict
     verdicts x group memory --group--> verdicts, those that fell silent together held
     ticket entry x log --after-end, cleared?--> count of stalled ends and give-up mark
+    sessions x marks --plan-readings--> what the server is asked with
+    entry of its answer --prompt--> what a started session reads
     all of it --status--> what `tik dispatch status` prints
 
   An instant is a number of epoch milliseconds in here and an ISO-8601
@@ -20,7 +22,8 @@
   (:require [briko.json :as json]
             [clojure.math :as math]
             [clojure.string :as str]
-            [tik.canonical :as canonical])
+            [tik.canonical :as canonical]
+            [tik.dispatch-marks :as marks])
   (:import (java.time Duration Instant LocalDateTime ZoneOffset)
            (java.time.format DateTimeFormatter)
            (java.util Locale)))
@@ -30,7 +33,8 @@
 (def defaults
   "The settings of a config file that leaves them out. :observed names the
   facts bridges and probes record; one of them says nothing about whether
-  somebody dealt with a ticket."
+  somebody dealt with a ticket. :echo names those a start or an end of a
+  session causes itself."
   {:mode :report
    :queue nil
    :interval "PT1M"
@@ -43,6 +47,11 @@
    :end-timeout "PT5M"
    :observed [[:pr] [:merge] [:gate] [:session] [:ci :standing]
               [:plan :standing] [:result :standing] [:repo :class]]
+   :start nil
+   :readings nil
+   :prompt nil
+   :start-timeout "PT5M"
+   :echo [[:session]]
    :state-dir nil})
 
 (defn- refuse
@@ -66,6 +75,28 @@
     x
     (refuse k (str "must be a vector of strings, not " (pr-str x)))))
 
+(def ^:private placeholder #"\{([^{}\s]*)\}")
+
+(def ^:private prompt-fields
+  #{"ticket" "title" "role" "why" "request" "explain" "status"})
+
+(defn- templates
+  "The prompt texts `x`, {:start text :wake text}."
+  [x]
+  (when-not (and (map? x) (= #{:start :wake} (set (keys x))) (every? #(and (string? %) (not (str/blank? %))) (vals x)))
+    (refuse :prompt "must be {:start text :wake text}"))
+  (doseq [text (vals x) [_ field] (re-seq placeholder text)]
+    (when-not (prompt-fields field)
+      (refuse :prompt (str "holds {" field "}; it can hold " (str/join ", " (map #(str "{" % "}") (sort prompt-fields)))))))
+  x)
+
+(defn- fact-paths
+  "The fact paths `x` of setting `k`."
+  [k x]
+  (if (and (vector? x) (every? #(and (vector? %) (seq %) (every? keyword? %)) x))
+    x
+    (refuse k "must be a vector of fact paths, such as [[:pr] [:ci :standing]]")))
+
 (defn check-config
   "The settings of the parsed config file `c`, durations in milliseconds
   under a key ending in -ms. Throws an ex-info naming the key that is
@@ -75,7 +106,8 @@
     (throw (ex-info "dispatch config: the file must hold a map" {:reason :dispatch/config})))
   (when-let [k (first (sort-by str (remove (conj (set (keys defaults)) :list :end) (keys c))))]
     (refuse k "is not a setting"))
-  (let [{:keys [mode queue busy-cpu give-up-after observed state-dir] :as m} (merge defaults c)
+  (let [{:keys [mode queue busy-cpu give-up-after state-dir] :as m} (merge defaults c)
+        optional (fn [k f] (when (some? (get m k)) (f (get m k))))
         cfg {:mode mode
              :list (argv :list (:list m))
              :end (argv :end (:end m))
@@ -88,9 +120,18 @@
              :give-up-after give-up-after
              :read-timeout-ms (millis :read-timeout (:read-timeout m))
              :end-timeout-ms (millis :end-timeout (:end-timeout m))
-             :observed observed
+             :observed (fact-paths :observed (:observed m))
+             :start (optional :start #(argv :start %))
+             :readings (optional :readings #(argv :readings %))
+             :prompt (optional :prompt templates)
+             :start-timeout-ms (millis :start-timeout (:start-timeout m))
+             :echo (fact-paths :echo (:echo m))
              :state-dir state-dir}]
-    (when-not (contains? #{:report :end} mode) (refuse :mode "must be :report or :end"))
+    (when-not (contains? #{:report :end :run} mode) (refuse :mode "must be :report, :end or :run"))
+    (doseq [k (when (= :run mode) [:start :readings :prompt])]
+      (when-not (get cfg k) (refuse k "is missing: :mode :run needs it")))
+    (when-not (or (nil? (:start cfg)) (some #(str/includes? % "{ticket}") (:start cfg)))
+      (refuse :start "must hold {ticket}, the ticket whose session it starts"))
     (when-not (some #(str/includes? % "{ticket}") (:end cfg))
       (refuse :end "must hold {ticket}, the ticket whose session it ends"))
     (when (< (long (:hang-ms cfg)) (long (:quiet-ms cfg))) (refuse :hang "must not be shorter than :quiet"))
@@ -98,17 +139,22 @@
       (refuse :busy-cpu "must be a positive number of CPU seconds an hour"))
     (when-not (and (int? give-up-after) (pos? (long give-up-after)))
       (refuse :give-up-after "must be a positive integer"))
-    (when-not (and (vector? observed)
-                   (every? #(and (vector? %) (seq %) (every? keyword? %)) observed))
-      (refuse :observed "must be a vector of fact paths, such as [[:pr] [:ci :standing]]"))
     (when-not (or (nil? state-dir) (and (string? state-dir) (seq state-dir)))
       (refuse :state-dir "must be a path"))
     cfg))
 
+(defn- for-ticket [argv ticket] (mapv #(str/replace % "{ticket}" ticket) argv))
+
 (defn end-argv
   "The command `cfg` configures to end the session of `ticket`."
   [cfg ticket]
-  (mapv #(str/replace % "{ticket}" ticket) (:end cfg)))
+  (for-ticket (:end cfg) ticket))
+
+(defn start-argv
+  "The command `cfg` configures to start, resume or wake the session of
+  `ticket`."
+  [cfg ticket]
+  (for-ticket (:start cfg) ticket))
 
 ;; ------------------------------------------------------------ readings
 
@@ -479,6 +525,151 @@
               m))
           tickets sessions))
 
+;; ------------------------------------------------------------ the server's answer
+
+(defn- small-count? [x] (and (int? x) (<= 0 (long x))))
+
+(defn parse-readings
+  "{:cap :open :unstartable} of `text`, what the readings command printed,
+  or :unread when it is no JSON object with a cap. :open is absent when the
+  command does not name it: the server then knows that nobody counted."
+  [text]
+  (let [v (parse-json text)
+        {:strs [cap open unstartable]} (when (map? v) v)]
+    (if (and (small-count? cap) (<= (long cap) 1000)
+             (or (nil? open) (and (map? open) (every? small-count? (vals open))))
+             (or (nil? unstartable) (and (map? unstartable) (every? ticket-id? (keys unstartable))
+                                         (every? text? (vals unstartable)))))
+      (cond-> {:cap cap :unstartable (or unstartable {})} open (assoc :open open))
+      :unread)))
+
+(defn- activity
+  "How much a session occupies its ticket, lowest first."
+  [{:keys [state status]}]
+  (cond (and (= "working" state) (not= "idle" status)) 0
+        (= "blocked" state) 1
+        (= "working" state) 2
+        (contains? #{"done" "stopped" "failed"} state) 3
+        :else 0))
+
+(defn by-ticket
+  "{ticket session} of `sessions`: of several sessions of one ticket the one
+  that is at work, else the youngest."
+  [sessions]
+  (into {} (for [[ticket ss] (group-by :ticket sessions) :when ticket]
+             [ticket (first (sort-by (juxt activity #(- (long (:started % 0)))) ss))])))
+
+(def ^:private most-sessions
+  "How many sessions the server takes in one question."
+  100)
+
+(defn- shortened [s n] (let [s (str s)] (if (< (long n) (count s)) (str (subs s 0 (dec (long n))) "…") s)))
+
+(defn- asked-session
+  "The session `s` as the server reads it, with the last start of `mark`.
+  A state this version does not know counts as working, so that no second
+  session starts beside it."
+  [{:keys [ticket id state status pid waiting-for]} mark]
+  (let [known? (contains? #{"working" "blocked" "done" "stopped" "failed"} state)]
+    (cond-> {:ticket ticket :id (shortened (or id "unnamed") 200) :state (if known? state "working") :process (some? pid)}
+      (and known? (contains? #{"busy" "idle"} status)) (assoc :status status)
+      waiting-for (assoc :waiting-for (shortened waiting-for 200))
+      mark (assoc :started (cond-> {:heads (:heads mark)}
+                             (:request mark) (assoc :request (Instant/ofEpochMilli (:request mark))))))))
+
+(defn plan-readings
+  "The readings of one question to the server: the sessions with their
+  marks, what the readings command answered (`account`, nil when it failed),
+  the tickets to start again, and `held`, {ticket reason} the marks hold
+  back."
+  [{:keys [sessions marks tickets account held starter]}]
+  (let [listed (by-ticket sessions)
+        [asked beyond] (split-at most-sessions (sort-by (juxt activity :ticket) (vals listed)))
+        again (into (sorted-set) (for [[id e] tickets :when (:restart? e)] id))
+        again (into again (for [id (keys listed) :when (marks/restart? (get marks id) starter)] id))]
+    (cond-> {:sessions (mapv #(asked-session % (get marks (:ticket %))) asked)
+             :restart (vec again)
+             :unstartable (update-vals (merge (:unstartable account)
+                                              (into {} (map #(vector (:ticket %) "its session is one too many for a question")) beyond)
+                                              held)
+                                       #(shortened % 300))}
+      account (assoc :cap (:cap account))
+      (:open account) (assoc :open (:open account)))))
+
+(defn parse-answer
+  "The server's answer in `text` for `role`, its ticket ids as strings,
+  {:refused why} when it is one this version must not act on, or :unread."
+  [text role]
+  (let [v (try (canonical/parse text) (catch Exception _ :unread))
+        lists [:continue :start :next :end :keep]
+        entry? (fn [e] (and (map? e) (ticket-id? (str (:ticket e)))))]
+    (cond
+      (not (map? v)) :unread
+      (not= 1 (:format v)) {:refused (str "the server's answer has the format " (pr-str (:format v)) ", and this tik knows 1")}
+      (not (and (keyword? (:role v)) (= role (subs (str (:role v)) 1))))
+      {:refused (str "the server answered for the role " (pr-str (:role v)) " instead of " role)}
+      (not (and (every? #(and (sequential? (get v %)) (every? entry? (get v %))) lists)
+                (every? #(and (sequential? (:heads %)) (every? text? (:heads %))) (mapcat v [:continue :start :next])))) :unread
+      :else (reduce (fn [v k] (update v k (partial mapv #(update % :ticket str)))) v (conj lists :held)))))
+
+(defn why-text
+  "The reason of the answer's `entry` in words."
+  [{:keys [why]}]
+  (let [k (if (map? why) (:key why) why)]
+    (case k
+      :requested "asked for"
+      :restart "to be started again"
+      :moved "its ticket moved"
+      :settled "its ticket is settled"
+      :other-role "its ticket waits on another role"
+      (if (keyword? k) (str "next in the order, by " (name k)) "next in the order"))))
+
+;; ------------------------------------------------------------ the prompt
+
+(def ^:private most-prompt-bytes (* 200 1024))
+
+(defn- cut
+  "`text` within `budget` UTF-8 bytes, with a line that says so when it was
+  longer."
+  [text budget]
+  (let [bs (.getBytes ^String text "UTF-8")
+        note "\n[cut here: the text is longer than a prompt may hold]\n"]
+    (if (<= (alength bs) (long budget))
+      text
+      (str (str/replace (String. bs 0 (int (- (long budget) (count note))) "UTF-8") #"\uFFFD+$" "") note))))
+
+(defn- share
+  "[a b] cut to fit together: each has half, and what one leaves the other
+  takes."
+  [a b]
+  (let [size #(alength (.getBytes ^String % "UTF-8"))
+        half (quot (long most-prompt-bytes) 2)
+        budget (fn [other] (max half (- (long most-prompt-bytes) (long (size other)))))]
+    [(cut a (budget b)) (cut b (budget a))]))
+
+(defn prompt-needs
+  "Which of :explain and :status the prompt `template` holds."
+  [template]
+  (filterv #(str/includes? template (str "{" (name %) "}")) [:explain :status]))
+
+(defn prompt
+  "`template` filled for the answer's `entry`. `texts` holds what
+  `tik explain` and `tik status` printed. Inserted text is not read for
+  placeholders again."
+  [template role {:keys [ticket title requested] :as entry} {:keys [explain status]}]
+  (let [[explain status] (share (str explain) (str status))
+        fields {"ticket" ticket "title" (str title) "role" role "why" (why-text entry)
+                "request" (if requested (str (:note requested) " (by " (:by requested) ")") "")
+                "explain" explain "status" status}]
+    (str/replace template placeholder (fn [[_ field]] (fields field)))))
+
+(defn last-line
+  "The last line of `text` for a log, nil when there is none: without
+  control characters and at most 600 characters."
+  [text]
+  (some-> (last (remove str/blank? (str/split-lines (str text))))
+          (str/replace #"\p{Cntrl}+" " ") str/trim (shortened 600)))
+
 ;; ------------------------------------------------------------ status
 
 (defn iso
@@ -506,7 +697,28 @@
 (defn valid-state?
   "Is `x` a state file this version wrote?"
   [x]
-  (and (map? x) (= state-version (:tik/dispatch x)) (map? (:tickets x)) (vector? (:sessions x))))
+  (and (map? x) (= state-version (:tik/dispatch x)) (map? (:tickets x)) (vector? (:sessions x))
+       (or (nil? (:marks x)) (and (map? (:marks x)) (every? marks/mark? (vals (:marks x)))))))
+
+(defn retried
+  "`state` after `tik dispatch retry` named the ids: the count, the give-up
+  mark and the mark of the last start are gone, and each is offered for a
+  restart. A start that is not settled keeps its mark, so that no second one
+  runs beside it. `sessions` are those listed now: only a session in another
+  process ends the offer. An id the state does not know is left out."
+  [state ids sessions]
+  (let [listed (by-ticket sessions)
+        row? (into #{} (map :ticket) (:sessions state))]
+    (reduce (fn [state id]
+              (let [mark (get-in state [:marks id])
+                    pid (:pid (listed id))]
+                (if-not (or mark (row? id) (listed id) (get-in state [:tickets id]))
+                  state
+                  (cond-> (update state :tickets
+                                  #(forget (update % id (fn [e] (or e {:stalls 0 :seen #{}}))) [id]))
+                    (and mark (not (marks/open? mark))) (update :marks dissoc id)
+                    pid (assoc-in [:tickets id :pid] pid)))))
+            state ids)))
 
 (defn status
   "What `tik dispatch status` prints for `role` from the state file's
@@ -524,4 +736,10 @@
                       {:ticket id :since (iso (:given-up e)) :stalls (:stalls e)}))
      :last-start (iso (:last-start state))
      :last-end (iso (:last-end state))
+     :marks (vec (for [[id m] (sort-by key (:marks state))]
+                   {:ticket id :outcome (name (:outcome m)) :since (iso (:at m)) :why (:why m)}))
+     :slots (:slots (:answer state))
+     :policy (:policy (:answer state))
+     :next (vec (:next (:answer state)))
+     :last-refused (some-> (:last-refused state) (update :at iso))
      :problems (vec (:problems state))}))

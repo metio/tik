@@ -645,7 +645,9 @@ for one: `tik next --rank` sorts the tickets one role could start by an
 order and readings the caller passes, and it starts nothing and stores
 nothing. `tik dispatch plan` answers a role's dispatcher the same way, out
 of a policy the steering role signs as facts of a ticket (ADR 0069); the
-answer is derived on request, and whoever asked carries it out. Effort appears only as an optional declared annotation
+answer is derived on request, and whoever asked carries it out. A client can
+do that, `tik dispatch run` in the account that holds the sessions
+(ADR 0071); the inbox stays an inbox. Effort appears only as an optional declared annotation
 (`:effort "PT2H"`), never inferred.
 
 **Effects (derived, non-authoritative).** Lenses have an outbound twin:
@@ -923,7 +925,7 @@ still fail as a product. Three market hypotheses, same falsifiable form:
 | Jira/Linear | Their UX polish and ecosystem are decades ahead; tik wins on auditability, merge-without-server, derived truth. |
 | GitHub Issues | Better network effects forever; tik wins on process semantics and offline verification. |
 | ServiceNow | Their enterprise integration breadth is unmatchable; tik wins on "an auditor can re-derive everything." |
-| Temporal | Better at *executing* long-running code; tik is not an executor — it is the accountable record executors report into. |
+| Temporal | Better at *executing* long-running code; tik's kernel and server execute nothing: tik is the accountable record executors report into. One CLI verb, `tik dispatch run`, runs an account's own commands on the server's answer (ADR 0071); durable execution stays with the executors. |
 | Camunda/BPMN | Better modeling tooling; tik refuses the flowchart ontology on purpose (facts unlock stages; arrows don't move tokens). |
 | git-bug | Closest relative; tik adds process semantics, guards, witnessing, and the verify ladder. |
 

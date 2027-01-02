@@ -940,9 +940,10 @@ which admits exactly the actions its actor may take on a ticket right now.
 - `tik dispatch status --role R [--format json]` — what the supervisor of a
   role's agent sessions last saw in this account: a verdict with its reason
   per session, the tickets to start again and those given up after repeated
-  stalls. An agent may read it. `dispatch run`, `check` and `retry` and the
+  stalls, and the mark of each last start with the reason a ticket is held.
+  An agent may read it. `dispatch run`, `check`, `retry` and `adopt` and the
   configuration belong to whoever operates the account: an agent never runs
-  or edits them, since they end sessions, its own among them.
+  or edits them, since they start and end sessions, its own among them.
 - `tik dispatch plan --role R [--readings F]`, `tik dispatch why <ticket>
   --role R` — what the role's dispatcher should continue, start and end now,
   and why a ticket is held back, derived from the store's signed dispatch
