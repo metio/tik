@@ -289,6 +289,19 @@
         (is (= [[:a] [:b]] (map #(get-in % [:event/body :fact/path]) [e1 e2])))
         (is (= #{(:event/id e1)} (set (:event/parents e2))))))))
 
+(deftest a_base_finer_than_a_millisecond_never_ties_with_a_stored_fact
+  ;; An event stores milliseconds. Equal instants fold by event id, which is
+  ;; as good as random, so several values make a lost one all but certain.
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-submilli" "repo=widget")
+        _ (.mkdirs (io/file root "widget"))
+        held #(red/fact-value (red/ticket-state (log-in root id)) [:a])]
+    (doseq [n (range 6)]
+      (is (zero? (:exit (in root "probe" id "--actor" "tik-backend" "--command" (str "echo a=v" n)
+                            "--at" "2099-07-14T10:00:00.000500Z"))))
+      (is (= (keyword (str "v" n)) (held))))
+    (is (= (map #(.plusMillis (Instant/parse "2099-07-14T10:00:00Z") %) (range 6))
+           (map :event/at (probed-events root id))))))
+
 (deftest a_base_that_is_no_instant_is_refused_before_any_probe_runs
   (let [{:keys [root id]} (store-with-ticket! "tik-probe-nobase" "repo=widget")
         _ (.mkdirs (io/file root "widget"))

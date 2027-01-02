@@ -14,6 +14,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.context :as context]
+            [tik.canonical :as canonical]
             [tik.args :refer [actor parse-key read-edn-file typed-value]]
             [tik.cli-core :as cli-core :refer [all-ticket-ctx append!* archive-process! available-processes blob-dir
                                   cache-flush! credited-events
@@ -57,17 +58,20 @@
 (defn- write-at
   "The claimed instant of a write a replica mints on its own (rollout,
   probe) onto a log: the run's base instant, or just after the latest
-  event the write observed when that is later. Deterministic for a given base and log, and never ordered before
-  an event it saw — a backdated re-assert of a link a human retracted later
-  the same day, or a probe's fact over one dated ahead of this host's clock,
-  would fold before that event, lose, and be written again on every run."
+  event the write observed when that is later. Deterministic for a given
+  base and log, and never ordered before an event it saw — a backdated
+  re-assert of a link a human retracted later the same day, or a probe's
+  fact over one dated ahead of this host's clock, would fold before that
+  event, lose, and be written again on every run. The base is compared at
+  the precision an event stores, or one inside a stored millisecond would
+  count as later than the event and then tie with it."
   ^Instant [^Instant base events]
   (reduce (fn [^Instant acc e]
             (let [at (:event/at e)]
               (if (and (instance? Instant at) (not (.isAfter acc ^Instant at)))
                 (.plusMillis ^Instant at 1)
                 acc)))
-          base
+          (canonical/normalize-inst base)
           events))
 
 (declare period-start rollout-population! rollout-mint!)
@@ -614,11 +618,11 @@
           #"(\d{4})-(\d{2})"         :>> (fn [[_ y m]] (utc (LocalDate/of (Integer/parseInt y) (Integer/parseInt m) 1)))
           #"(\d{4})-(\d{2})-(\d{2})" :>> (fn [[_ y m d]] (utc (LocalDate/of (Integer/parseInt y) (Integer/parseInt m) (Integer/parseInt d))))
           #"(\d{4})-W(\d{2})"        :>> (fn [[_ y w]] (utc (iso-week (Integer/parseInt y) (Integer/parseInt w))))
-          (die (str "recur period " label " is not a recognized calendar label"
+          (die (str "period " label " is not a recognized calendar label"
                     " (yyyy, yyyy-Qn, yyyy-MM, yyyy-MM-dd, yyyy-Www);"
                     " pass --at <ISO-8601 instant> to pin a freeform label")))
         (catch java.time.DateTimeException _
-          (die (str "recur period " label " has an out-of-range date component")))))))
+          (die (str "period " label " has an out-of-range date component")))))))
 
 (defn cmd-recur
   "recur <process> --period <label> [--at <inst>] [--title T] [--actor A]
