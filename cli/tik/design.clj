@@ -12,7 +12,7 @@
             [tik.args :refer [actor parse-key parse-value read-edn-file]]
             [tik.cli-core :refer [die exit! load-process-arg load-ticket now
                                   resolve-file resolve-id-soft
-                                  role-register stage-delta the-store]]
+                                  roles-for stage-delta the-store]]
             [tik.event :as event]
             [tik.explain :as explain]
             [tik.lint :as lint]
@@ -233,8 +233,8 @@
         pinned-hash (:process-hash pinned-state)
         hash (process/process-hash proc)
         state (or pinned-state red/empty-state)
-        ;; who is in a role comes from the store's register, as for status
-        roles (process/resolve-roles (:process/roles proc {}) (role-register))
+        ;; who is in a role comes from the store's role source, as for status
+        roles (roles-for proc)
         t (now)
         ;; status seeds the fixpoint with every sticky stage the fold ever
         ;; reached; without that carry this lens shows a different answer

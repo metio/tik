@@ -509,8 +509,8 @@ A ladder, each rung sufficient, each next rung strengthening:
 
 **Role membership is store state, not a rule in the pinned definition.**
 A definition declares which roles a process has and who starts in them;
-the store's role register (`roles.edn`, `tik roles add/remove`)
-decides who is in one today, and `tik.process/resolve-roles` overrides
+the store's role register (ADR 0039, a ticket whose edits an authority
+signs; `roles.edn` in a store without one) decides who is in one today, and `tik.process/resolve-roles` overrides
 the definition role by role at derivation time. Membership inside the
 hashed region would make every hire and departure a definition version
 bump — versions would stop meaning the rules changed — and would leave

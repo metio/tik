@@ -161,12 +161,16 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   **different** value answers it — re-asserting the same one leaves the
   path disputed, also after a retraction in between. The disputer takes their own objection back with
   `tik dispute <id> <k> --withdraw`; nobody can withdraw somebody else's.
-- `tik roles` / `tik roles add <role> <actor>` / `tik roles remove <role>
-  <actor>` — who gates what, and the store's role register behind it. A
+- `tik roles` / `tik roles add <role> <actor> --key K [--touch-key T]` /
+  `tik roles remove …` — where roles come from and who gates what, and a
+  signed edit of the store's role register, which takes an authority's key. A
   definition declares which roles exist and who starts in them; the
   register decides who is in one today, for every ticket at once. Use it
   for a hire or a departure: it takes effect on in-flight tickets
   immediately, with no definition version bump and no `reprocess`.
+- `tik register init --key K [--touch-key T] … [--dry-run]` / `tik register
+  pin` — create the signed role register from `roles.edn`, and pin its roots
+  for this host. Both are the maintainer's: an agent never runs `init`.
 - `tik whatif <id> k=v +PT48H retract:k` — counterfactual stage diff,
   nothing written. Use to check what a fact *would* unlock before setting it.
 - `tik plan [<file.html>]` — the dependency-link roadmap: ready / blocked /
@@ -260,8 +264,8 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   repair of a ticket the store holds and a replica refuses, such as a second
   `:ticket/create`. Moves the events, their descendants and signatures into
   the store's quarantine (kept byte for byte, nothing deleted) after a signed
-  `:quarantine` attestation; needs the actor in the `:maintainer` role of
-  `roles.edn` and a key, and dry-runs until `--apply`. Every write path
+  `:quarantine` attestation; needs the actor in the `:maintainer` role
+  and a key of theirs, and dry-runs until `--apply`. Every write path
   (local writes, `import`, a replica's pull, the git export) refuses what a
   replica would, so a store never gains such events; `verify` names the ones
   an older release left, and a replica isolates such a ticket and keeps

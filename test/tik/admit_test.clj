@@ -61,7 +61,7 @@
           :actor nil
           :write? true
           :load-process (constantly track)
-          :role-register (constantly nil)
+          :roles-for #(:process/roles % {})
           :now (constantly (at "2026-12-02T00:00:00Z"))}
          more))
 

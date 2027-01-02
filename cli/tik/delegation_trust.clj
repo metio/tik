@@ -26,6 +26,7 @@
             [tik.delegation :as delegation]
             [tik.event-signature :as event-signature]
             [tik.identity :as identity]
+            [tik.key-source :as key-source]
             [tik.sign :as sign]
             [briko.sshsig :as sshsig]
             [tik.store.protocol :as store]))
@@ -104,7 +105,7 @@
   (let [pol (policy root)
         actors (io/file root "actors")
         signers (when (.isFile actors) (slurp actors))
-        composite (when signers (event-signature/registry signers))]
+        composite (key-source/composite-keys root nil)]
     (mapv
      (fn [d]
        (let [bytes (when (:ticket d) (store/event-bytes s (:ticket d) (:event d)))

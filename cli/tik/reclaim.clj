@@ -78,7 +78,8 @@
 
 (defn refusal
   "Why `actor` may not reclaim for `role`, as text, or nil when it may.
-  `register` is the store's role register or nil, `ctxs` the contexts of
+  `register` is what the store's role source decides for every ticket
+  (tik.role-source/bindings) or nil, `ctxs` the contexts of
   the tickets that would be probed. A register that names the role decides
   alone, and `ctxs` is then not read. Otherwise the actor must hold the
   role on at least one of the tickets. Without any ticket no definition
@@ -95,5 +96,5 @@
 
       (some #(contains? (:roles %) role) ctxs) no-member
 
-      :else (str "neither roles.edn nor the definition of a selected ticket names the role "
+      :else (str "neither the store's role source nor the definition of a selected ticket names the role "
                  role))))

@@ -18,7 +18,7 @@
             [tik.cli-core :refer [admission-ctx anchor-pin blob-dir call-with-temp-dir credit-context db-path die exit! load-pinned-process load-ticket
                                   cache-flush! now pq-signing-key registry-events
                                   registry-tickets resolve-id
-                                  role-register root root-dir-roots
+                                  role-source roles-for root root-dir-roots
                                   with-registry-events
                                   signing-key sidecar-names-for store-root-doc
                                   the-store]]
@@ -2167,13 +2167,14 @@ echo 'bundle: PASS'
         ;; the verdict cache is never read by an audit (ADR 0013)
         cctx (credit/context s (root) {:pin (expected-anchor opts)
                                        :registry-events #(registry-events s)
+                                       :register #(role-source {:cache? false})
                                        :cache? false})
         ladder (verify/ticket-ladder
                 {:root (root) :store s :db (db-path) :id id
                  :trust @trust
                  :credit cctx
                  :load-process load-pinned-process
-                 :role-register role-register
+                 :roles-for roles-for
                  :now now})
         items (into (vec ladder)
                     (admit/ladder-items {:root (root) :store s :trust trust

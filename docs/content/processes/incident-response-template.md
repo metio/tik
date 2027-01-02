@@ -43,7 +43,7 @@ Every option on. Stages that depend on an answer say so below.
 ## Roles to fill
 
 Every role ships empty, so adopting a process never inherits
-somebody else's org chart. Name yours with `tik roles add <role> <actor>`.
+somebody else's org chart. Name yours in the store's role register.
 
 - `commander` — empty
 - `responder` — empty

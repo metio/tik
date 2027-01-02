@@ -142,7 +142,7 @@
                               :path path :value value})
         proc (definition v)]
     (#'admit/frontier-admits? {:load-process (constantly proc)
-                               :role-register (constantly register)
+                               :roles-for roles-of
                                :now (constantly (at (inc (count events))))}
                               events e)))
 

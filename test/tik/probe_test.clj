@@ -599,7 +599,7 @@
         (refused #"probe --reclaim refused, nothing probed: sup is no member of the role :bridge"
                  (concat where ["--reclaim" "bridge" "--actor" "sup"] command))))
     (testing "for a role nothing names"
-      (refused #"neither roles.edn nor the definition of a selected ticket names the role :gateway"
+      (refused #"neither the store's role source nor the definition of a selected ticket names the role :gateway"
                (into [(:id t) "--reclaim" "gateway" "--actor" "github"] command)))
     (testing "for a missing, blank or malformed name"
       (refused #"--reclaim needs a value" (concat [(:id t)] command ["--reclaim"]))

@@ -64,7 +64,9 @@
             [tik.prepare :as prepare]
             [tik.process :as process]
             [tik.ranking :as ranking]
+            [tik.register :as register]
             [tik.remote :as remote]
+            [tik.role-source :as membership]
             [tik.sync-wire :as wire]
             [tik.review :as review]
             [tik.render :refer [emit-data output-format paint-explain paint-stage sid shash tint]]
@@ -160,7 +162,8 @@
       (fail! 1 "store " (:name e) " signs every request with its actor's key: :key in the registry, --key or TIK_KEY"))
     (let [url (str/replace (:url e) #"/+$" "")]
       {:url url :origin url :store (:name e) :actor actor :key conn :signing-key key :transport transport
-       :anchor (:anchor e)})))
+       :anchor (:anchor e)
+       :register-root (:register-root e)})))
 
 (defn- unavailable!
   [c why]
@@ -710,9 +713,27 @@
     {:files (definitions-of defs) :probes (probe-files c defs)
      :populations (populations-bytes c defs)}))
 
+(defn- register-ticket
+  "The id of the role register's ticket the entry of `c` pins or the trust
+  inputs `inputs` point at, as text, or nil. A pointer that is no uuid
+  names no ticket to fetch; the private store then refuses it."
+  [c inputs]
+  (or (some-> (seq (:register-root c)) register/register-id str)
+      (some (fn [{:strs [name bytes]}]
+              (when (= membership/pointer-name name)
+                (some-> (parse-uuid (str/trim (String. ^bytes bytes "UTF-8"))) str)))
+            inputs)))
+
+(defn- judging-ids
+  "The ids of the tickets every ticket is judged by beside the trust
+  inputs `inputs`: the identity registries and the role register."
+  [c inputs]
+  (concat (registry-ids c) (some-> (register-ticket c inputs) list)))
+
 (defn- fetched
-  "The tickets `ts`, the identity-registry tickets and the trust inputs
-  and definitions they need, as the server serves them now:
+  "The tickets `ts`, the identity-registry tickets, the role register's
+  ticket and the trust inputs and definitions they need, as the server
+  serves them now:
   {:trust [{name bytes}] :tickets [want rows] :definitions [{hash bytes}]
   :files {[dir name] bytes} :probes {name {:bytes :executable}}
   :populations bytes}, :files being the definitions it serves by name and
@@ -722,7 +743,7 @@
   server states for it."
   [c ts]
   (let [inputs (trust-inputs c)
-        tickets (want-tickets c (distinct (concat (map str ts) (registry-ids c))))]
+        tickets (want-tickets c (distinct (concat (map str ts) (judging-ids c inputs))))]
     (merge {:trust inputs} tickets (served-definitions c))))
 
 (defn- stage-probe!
@@ -786,12 +807,14 @@
 
 (defn- with-private-root
   "(f) with the root bound to the private directory `dir` and the
-  migration anchor to the one the acting entry pins, which the private
-  root itself names nowhere. Whatever judges or derives served events in a
-  private store runs inside it, so every such store credits alike."
+  migration anchor and the role register's roots to those the acting entry
+  pins, which the private root itself names nowhere. Whatever judges or
+  derives served events in a private store runs inside it, so every such
+  store credits alike."
   [c dir f]
   (binding [core/*root* (str dir)
-            core/*anchor-pin* (:anchor c)]
+            core/*anchor-pin* (:anchor c)
+            core/*register-pin* (:register-root c)]
     (f)))
 
 (defn- in-private-store
@@ -1074,14 +1097,14 @@
 (defn- views
   "The `inspect` of tik.review/review! over the server of `c`, keeping what
   it fetched in the private directory `dir`. Its first call fetches what
-  every ticket is judged by, the identity registry included; each call
-  fetches the tickets it is asked about in one request. The rows are
-  judged by the checked events alone. Nothing is signed from this store."
+  every ticket is judged by, the identity registry and the role register
+  included; each call fetches the tickets it is asked about in one
+  request. The rows are judged by the checked events alone. Nothing is signed from this store."
   [c dir]
   (let [inputs (delay (let [trust (trust-inputs c)
-                            registry (registry-ids c)]
+                            judging (judging-ids c trust)]
                         (place-inputs! dir (assoc (served-definitions c) :trust trust))
-                        (when (seq registry) (admit-tickets! dir (want-tickets c registry)))))]
+                        (when (seq judging) (admit-tickets! dir (want-tickets c judging)))))]
     (fn [who given rows]
       (with-private-root
         c dir

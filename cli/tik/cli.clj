@@ -33,6 +33,7 @@
             [tik.ranking :as ranking]
             [tik.rederive :as rederive]
             [tik.remote :as remote]
+            [tik.register-cmd :as register-cmd]
             [tik.reporter-cmd :as reporter-cmd]
             [tik.review :as review]
             [tik.store-registry :as registry]
@@ -525,17 +526,28 @@
                                                 that yields an answers.edn;
                                                 `author check <answers.edn>` lints it
                                                 without writing (schema + smells)
-  tik roles [--edn]                             who gates what: every role on the open
-                                                board, its effective members, and the
-                                                stages waiting on its signature
-  tik roles add <role> <actor>                  the store's role register: who is in a
-  tik roles remove <role> <actor>               role, for every ticket at once. A
+  tik roles [--edn]                             who gates what: where roles come from,
+                                                every role on the open board, its
+                                                effective members, and the stages
+                                                waiting on its signature
+  tik roles add <role> <actor> --key K          a signed edit of the store's role
+  tik roles remove <role> <actor> --key K       register: who is in a role, for every
+            [--touch-key T]                     ticket at once. The key is an
+                                                authority's, with a touch where its
+                                                entry names a security key. A
                                                 definition declares which roles exist
                                                 and who starts in them; the register
                                                 decides who is in one today, so a hire
                                                 or departure takes effect on in-flight
                                                 tickets with no version bump and no
                                                 per-ticket migration
+  tik register init --key K [--touch-key T]     create the signed role register rooted in
+            [--key K2 [--touch-key T2]]         these keys, import roles.edn and take it
+            [--threshold N] [--human A=FPR,…]   into use; refuses when a member would
+            [--dry-run]                         never count, and --dry-run says which
+  tik register pin [--root FPR,…]               pin the register's roots for this host
+                                                (:register-root in stores.edn), so a
+                                                store showing another one is refused
   tik lint [<process.edn>]                      lint a process definition; with no
                                                 argument, lint the STORE — open tickets
                                                 missing descriptions/titles/signatures
@@ -567,11 +579,11 @@
   #{"accept" "accept-trust" "actor" "all" "allow-empty" "anchor" "apply" "assets" "at" "audience" "batch" "body" "by" "changed"
     "as" "client-id" "command" "config" "credential" "delivery" "derived-from" "drop" "dry-run" "edn"
     "expect-anchor" "expect-bindings" "expect-definition" "expect-stage" "facts" "for" "force"
-    "format" "from" "github" "help" "hidden" "host" "intro" "issuer" "jwks" "jwks-url"
+    "format" "from" "github" "help" "hidden" "host" "human" "intro" "issuer" "jwks" "jwks-url"
     "key"
     "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "note" "origin" "out" "params" "parent" "parent-title"
     "password" "password-command" "password-file" "period" "pick" "population" "port" "pricing" "public-key" "published-only"
-    "rank" "readings" "reason" "reclaim" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
+    "rank" "readings" "reason" "reclaim" "registry" "repo" "retire" "role" "root" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
     "threshold" "ticket" "title" "touch-key"
     "to" "token-env" "token-file" "ttl" "until" "user" "verbose" "verify" "watch" "webhook" "where"
     "withdraw"
@@ -713,8 +725,9 @@
       ;; `tik roles` alone is the read-only view; a positional makes it
       ;; the register's add/remove, so one noun owns one subject
       "roles"   (if (seq (:pos parsed))
-                  (admin/cmd-role parsed)
+                  (register-cmd/cmd-role parsed)
                   (query/cmd-roles parsed))
+      "register" (register-cmd/cmd-register parsed)
       "attest"  (admin/cmd-attest parsed)
       "passkey" (passkey/cmd-passkey parsed)
       "work"    (workcmd/cmd-work parsed)

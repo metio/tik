@@ -270,6 +270,13 @@
 
 ;; ------------------------------------------------------------ revocation
 
+(deftest an-edit-dated-before-the-authority-change-it-builds-on-counts
+  (let [{:keys [ticket create genesis]} (genesis-log [seb])
+        add (edit ticket "seb" 5 [genesis] reg/path-authorities (auth seb ana))
+        m (edit ticket "ana" 2 [add] (reg/role-path :ops) ["ana"])
+        r (fold ticket [create genesis add m] (signed genesis [seb] add [seb] m [ana]))]
+    (is (= {:ops {:members ["ana"]}} (:roles r)) "two authorities' clocks may differ")))
+
 (deftest an-edit-the-removal-descends-from-keeps-counting
   (let [{:keys [ticket create genesis]} (genesis-log [seb ana])
         m (edit ticket "ana" 2 [genesis] (reg/role-path :ops) ["ana"])

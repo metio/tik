@@ -25,34 +25,78 @@ That guard holds when the fact at `[:category]` was asserted by a member of
 `:triager`. It is a statement about evidence — who put this claim on the
 record — rather than a permission check performed somewhere else.
 
-## Membership lives in the register
+## Whom a role admits
 
-A definition declares which roles exist and who starts in them. The store's
-register decides who is in one now:
+`:admits` says whether the members of a role are people, agents or either:
 
-```sh
-tik roles                          # who gates what, with effective members
-tik roles add approver carol
-tik roles remove approver bob
+```clojure
+:process/roles
+{:maintainer {:members [] :admits :humans}
+ :worker     {:members [] :admits :agents}
+ :supervisor {:members [] :admits :anyone}}
 ```
 
-The register overrides a definition role by role, and takes effect on
-in-flight tickets immediately — no version bump, no `reprocess`. That is
-what makes a departure actually remove authority and a hire actually confer
-it, rather than leaving a departed member able to sign every ticket minted
-before they left.
+Under a role register a role that admits `:humans` counts only members the
+register declares human, each with the fingerprints of their keys. An
+agent in such a role counts for nothing, even when an authority signed it
+in. A role whose definition does not say whom it admits is read as
+`:humans`, so a forgotten declaration keeps agents out. When definitions
+of one store disagree about a role, the strictest declaration decides and
+`tik lint` names them.
 
-Overriding is whole-role: the register's entry replaces the definition's
-members for that role rather than merging with them, because a departure
-has to be expressible. The first `tik roles add` on a role says so.
+Without a role register `:admits` decides nothing.
 
-A store with no register derives exactly as before, so a definition's
-declared members are a working default rather than something to restate.
+## Membership lives in the role register
 
-Resolution takes no `now`. Time-aware validity — "was this actor a member
-last March" — is a separate concern that wants signed bindings rather than
-a mutable file, so a re-derivation at a past instant reads today's
-membership.
+A definition declares which roles exist and who starts in them. The
+store's role register decides who is in one. It is a ticket of the store,
+so every change of membership is a signed event with an author and a date:
+
+```sh
+tik roles                          # where roles come from, and who gates what
+tik roles add approver carol --key K --touch-key T
+tik roles remove approver bob --key K --touch-key T
+```
+
+An edit counts only when an authority of the register signed it, with a
+touch of the security key where the register names one for that authority.
+The authorities are keys written in the register's first event, and the
+ticket's id is derived from them, so a line in `actors` makes nobody an
+authority. `tik roles` refuses an edit that would not count.
+
+A change takes effect on in-flight tickets immediately — no version bump,
+no `reprocess`. That is what makes a departure actually remove authority
+and a hire actually confer it.
+
+The register's entry replaces the definition's members for that role
+rather than merging with them, because a departure has to be expressible.
+The first `tik roles add` on a role says so. A role the register does not
+name keeps the members its definition declares.
+
+A derivation at a past instant (`--at`) reads the register as it stood at
+that instant.
+
+### Where a store's roles come from
+
+| The store holds | Roles come from |
+| --- | --- |
+| a `role-register` file, or the reader pins a register's roots | the role register |
+| only a `roles.edn` | that file, which nobody signed; `tik roles` says so |
+| neither | the definitions |
+
+A store that names a register which is missing, or whose first event is
+not signed by every root, derives nothing. It never falls back to
+`roles.edn`, since that would let whoever can delete a file decide who
+holds a role. A `roles.edn` beside a register is ignored with a note.
+
+A `roles.edn` maps each role to its members, and is edited as a file:
+
+```clojure
+{:approver {:members ["alice" "carol"]}}
+```
+
+[The role register](/cli/administration/#the-role-register) shows how to
+create one from it.
 
 ## Separation of duties
 
@@ -91,7 +135,7 @@ To reach :approved (unreachable):
       — nobody can ever do this
 ```
 
-The fix is `tik roles add`, or a definition that does not demand a
+The fix is a member in the role register, or a definition that does not demand a
 signature nobody can give.
 
 ## Signing

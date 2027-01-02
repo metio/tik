@@ -22,8 +22,10 @@
             [tik.event :as event]
             [tik.harness :as h]
             [tik.process :as process]
+            [tik.register-fixture :as rf]
             [tik.remote :as remote]
             [tik.review :as review]
+            [tik.role-source :as membership]
             [tik.tty :as tty]
             [tik.serve :as serve]
             [tik.sign :as sign]
@@ -1998,3 +2000,30 @@
         (is (= 1 (:exit r)) (str argv (said r)))
         (is (str/includes? (:err r) (str "usage: tik " (first argv))))
         (is (empty? @paths))))))
+
+;; ------------------------------------------------------------ the role register
+
+(deftest the-verbs-that-run-here-read-the-register-the-server-uses
+  (let [{:keys [root keys claude touch ticket] :as fx} (rf/registered!)
+        id (str/trim (:out (rf/as-claude fx "new" "work" "--title" "a task")))
+        srv {:root root :keys {"seb" (first keys) "claude" claude}
+             :router (serve/store-router {:host "127.0.0.1" :port 7777
+                                          :stores {"t" {:ctx {:name "t" :root root :actor "seb"}
+                                                        :origin url :board? false}}})}
+        roots (:roots (membership/fold-ticket (fstore/file-store root) ticket nil))
+        ok (fn [r] (is (zero? (:exit r)) (str (:out r) (:err r))) r)]
+    (testing "unpinned and pinned"
+      (doseq [pin [nil roots]]
+        (let [{:keys [tik]} (apply host srv "claude" (when pin [:register-root pin]))]
+          (ok (tik "verify" id))
+          (ok (tik "verify" ticket))
+          (ok (tik "sign" id "--key" claude)))))
+    (testing "the server derives the role"
+      (ok ((:tik (host srv "claude")) "set" id "done=true"))
+      (is (re-find #"stage: +[^\n]*done" (:out (ok ((:tik (host srv "claude")) "status" id))))))
+    (testing "a pin the served register does not match is refused"
+      (let [r ((:tik (host srv "claude" :register-root [(str/join (repeat 64 "a"))])) "verify" id)]
+        (is (not (zero? (:exit r))) (str (:out r) (:err r)))))
+    (testing "the commands that write the register are refused in direct mode"
+      (doseq [argv [["roles" "add" "worker" "ana" "--touch-key" (first touch)] ["register" "pin"]]]
+        (is (not (zero? (:exit (apply (:tik (host srv "seb")) argv)))) (str argv))))))

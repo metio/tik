@@ -215,30 +215,32 @@
 
 ;; ---------------------------------------------------------------- the DAG
 
-(defn- ancestor-index
-  "event id -> the set of its strict ancestors' ids, within `events`. A
-  parent outside the set contributes nothing."
+(defn- parents-first
+  "`events` ordered so that each follows its parents, and by (at, id)
+  among those ready at once. Claimed times do not order an edit before
+  the authority change it builds on: two authorities' clocks differ. A
+  cycle cannot be hashed into existence, so what has no well-founded
+  ancestry is dropped; a parent outside the set is not waited for."
   [events]
-  (let [by-id (into {} (map (juxt :event/id identity)) events)]
-    (reduce (fn [acc e]
-              (let [ps (filter by-id (:event/parents e))]
-                (assoc acc (:event/id e)
-                       (into (set ps) (mapcat acc) ps))))
-            {}
-            ;; parents first: an event's ancestors are folded before it
-            (loop [order [] seen #{} pending (vec (red/order events))]
-              (if (empty? pending)
-                order
-                (let [ready (filter #(every? (fn [p] (or (seen p) (not (by-id p))))
-                                             (:event/parents %))
-                                    pending)]
-                  (if (empty? ready)
-                    ;; a cycle cannot be hashed into existence; whatever is
-                    ;; left has no well-founded ancestry and is dropped
-                    order
-                    (let [ids (set (map :event/id ready))]
-                      (recur (into order ready) (into seen ids)
-                             (vec (remove #(ids (:event/id %)) pending)))))))))))
+  (let [known (into #{} (map :event/id) events)]
+    (loop [order [] seen #{} pending (vec (red/order events))]
+      (let [ready? (fn [e] (every? #(or (seen %) (not (known %))) (:event/parents e)))
+            ready (filterv ready? pending)]
+        (if (empty? ready)
+          order
+          (let [ids (into #{} (map :event/id) ready)]
+            (recur (into order ready) (into seen ids)
+                   (into [] (remove #(ids (:event/id %))) pending))))))))
+
+(defn- ancestor-index
+  "event id -> the set of its strict ancestors' ids, within `ordered`, the
+  events `parents-first`. A parent outside the set contributes nothing."
+  [ordered]
+  (reduce (fn [acc e]
+            (let [ps (filter acc (:event/parents e))]
+              (assoc acc (:event/id e) (into (set ps) (mapcat acc) ps))))
+          {}
+          ordered))
 
 (defn- at-or-before
   "The events claimed at or before `at` whose every ancestor also is, so a
@@ -459,8 +461,8 @@
   :reason kw}] :problems [{:reason kw ...}]}."
   [{:keys [ticket events verified touched at]}]
   (let [events (at-or-before (red/dedupe-events events) at)
-        ancestry (ancestor-index events)
-        order (filterv #(contains? ancestry (:event/id %)) (red/order events))
+        order (parents-first events)
+        ancestry (ancestor-index order)
         edits (filterv edit? order)
         sigs {:verified (set verified) :touched (set touched)}
         candidates (genesis-candidates ancestry edits)

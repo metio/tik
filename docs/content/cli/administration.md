@@ -136,15 +136,66 @@ w namespaces="tik-anchor,tik-witness" mldsa87-p384 <base64>
 
 ```sh
 tik roles
-tik roles add triager alice
-tik roles remove triager bob
+tik roles add triager alice --key K --touch-key T
+tik roles remove triager bob --key K --touch-key T
 ```
 
 A process definition declares which roles exist and who starts in them; the
-store's register decides who is in one today, for every ticket at once. Use
+store's role register decides who is in one, for every ticket at once. Use
 it for a hire or a departure — it takes effect on in-flight tickets
 immediately, with no definition version bump and no per-ticket migration.
 See [Roles and authority](/authoring/roles-and-authority/).
+
+`add` and `remove` sign an edit of the register with an authority's
+composite key, `--key` or `TIK_KEY`, and with the security key the
+register names beside it, `--touch-key` or `TIK_TOUCH_KEY`. They write
+nothing and exit 1 when the key is no authority's, when the touch is
+missing, when an agent would enter a role reserved for humans, and while
+the store has no register.
+
+### The role register
+
+`tik register init` creates the register, imports `roles.edn` and takes
+the register into use. The keys it names are its roots, all of the actor
+who runs it. Two are advisable, one of them kept offline, so that losing
+one does not lock the store's roles:
+
+```sh
+tik register init --dry-run \
+  --key daily.key  --touch-key daily-touch.pub \
+  --key backup.key --touch-key backup-touch.pub
+```
+
+Before the first run:
+
+- `actors` registers every composite key and every security key for that
+  actor with `tik-event` (`tik actor add`).
+- A definition declares whom each role admits. A member of `roles.edn` who
+  would never count, such as an agent in a role that does not say
+  `:admits :agents` or `:anyone`, makes `init` refuse and name the role.
+  `--human alice=<fingerprint>` declares another person; the actor who
+  runs `init` is declared with the root keys.
+
+`--dry-run` prints the register's ticket, its roots, its members and what
+would be refused, writes nothing, and exits 1 when something would be.
+`--threshold N` asks for N authorities on a change of the authorities
+themselves; role edits always take one. Run `init` again with the same
+keys to complete a run that stopped part way.
+
+In a store on disk `init` then writes the file `role-register`, pins the
+roots for this host and removes `roles.edn`. In a replica it writes the
+register's events, which `tik sync` sends to the server, and prints the
+three steps the server's operator takes; `roles.edn` governs until then.
+
+```sh
+tik register pin
+tik register pin --root <fingerprint>,<fingerprint>
+```
+
+`pin` records the register's roots as `:register-root` of the store in
+`stores.edn`. From then on a store that shows another register, or none,
+is refused. Without `--root` it takes the roots the store shows and prints
+them; compare them with the authorities' keys.
 
 ## Published definitions
 
@@ -584,7 +635,8 @@ With `--apply` it first records the move as a signed attestation on the
 ticket, `{:claim :quarantine :events [...] :reason "..."}` by the actor
 who ran it, so who quarantined which events, when and why reaches every
 replica. It refuses unless that actor is a member of the `:maintainer`
-role of the store's `roles.edn`, a key signs, `--reason` says why in at
+role (see [Roles](#roles)) and signs with a key the role register pins for
+them, where the store has a register, `--reason` says why in at
 least ten characters, and the ticket afterwards keeps a `:ticket/create`
 and holds nothing a replica refuses. It runs on the store itself, never on
 a replica; for a store a server holds, run it with `TIK_ROOT` naming the
@@ -659,7 +711,7 @@ the http-kit babashka ships instead, which reads up to 8 MiB of every
 body before any check and has none of these timeouts (ADR 0056).
 
 `clone` shows the store's trust inputs (`actors`, `pq-signers`,
-`signatures.edn`, `definitions.edn`, `oidc.edn`, `roles.edn` and the
+`signatures.edn`, `definitions.edn`, `oidc.edn`, `role-register`, `roles.edn` and the
 issuer keys under `jwks/`) with the digests of their bytes. It pins them in the
 replica's `remote.edn` once you accept them, or at once with
 `--accept-trust`, and then pulls every ticket. Each pulled event must have

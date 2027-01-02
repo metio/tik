@@ -46,6 +46,11 @@
     (io/make-parents f)
     (spit f proc)))
 
+(defn- approvers!
+  "Write the store's roles.edn with `members` in :approver."
+  [root members]
+  (spit (io/file root "roles.edn") (pr-str {:approver {:members members}})))
+
 (deftest a-hire-gains-authority-over-a-ticket-that-already-exists
   (let [root (h/temp-dir! "tik-roles")
         env {:root (str root) :actor "ana"}
@@ -64,10 +69,10 @@
       (testing "the pinned definition does not have ana in :approver"
         (is (not (reached?))))
       (testing "adding her to the register moves the ticket without a re-pin"
-        (run "roles" "add" "approver" "ana")
+        (approvers! root ["ana"])
         (is (reached?)))
       (testing "and removing her takes the authority back"
-        (run "roles" "remove" "approver" "ana")
+        (approvers! root [])
         (is (not (reached?)))))))
 
 (deftest a-malformed-register-is-refused-rather-than-ignored
@@ -93,9 +98,9 @@
                                                               (:out (run "ls" "--all" "--edn")))))]
       (run "set" id "ok=true" "--actor" "ana")
       (is (not (approved-on-board?)) "the first listing caches the row")
-      (run "roles" "add" "approver" "ana")
+      (approvers! root ["ana"])
       (is (approved-on-board?) "the cached row does not outlive the register it was derived under")
-      (run "roles" "remove" "approver" "ana")
+      (approvers! root [])
       (is (not (approved-on-board?))))))
 
 ;; ---------------------------------------- a register that does not read

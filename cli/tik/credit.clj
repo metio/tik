@@ -55,7 +55,9 @@
             [tik.delegation-trust :as delegation-trust]
             [tik.event-signature :as event-signature]
             [tik.identity-trust :as identity-trust]
+            [tik.key-source :as key-source]
             [tik.migration-anchor :as anchor]
+            [tik.register :as register]
             [tik.sign :as sign]
             [tik.store.protocol :as store])
   (:import (java.io File)
@@ -115,8 +117,8 @@
         (let [c (assoc (read-cache k) :added? false)]
           (get (swap! caches #(if (contains? % k) % (assoc % k c))) k)))))
 
-(defn- cached-signature?
-  "Whether the cache of `root` holds the signature `name`; false without a root."
+(defn cached-signature?
+  "Whether the verdict cache of `root` holds the signature `name`; false without a root."
   [root name]
   (and root (contains? (:signatures (cache-of root)) name)))
 
@@ -125,7 +127,7 @@
   [root digest]
   (and root (contains? (:anchors (cache-of root)) digest)))
 
-(defn- remember!
+(defn remember!
   "Add `x` to the `kind` set of the cache of `root`; nothing without a root."
   [root kind x]
   (when root
@@ -297,13 +299,17 @@
     :registry-events  a thunk returning the events of the store's
                       identity-registry tickets, where delegations live;
                       it runs only when an event's answer needs one
+    :register         a thunk of the store's role source
+                      (tik.role-source/resolve), which alone credits the
+                      events of a role register's ticket; without it they
+                      credit nothing
     :cache?           false keeps the verdict cache unread and unwritten,
                       for a caller that must not write to the store
 
   Built once per process for
   as long as `actors`, `oidc.edn`, the anchors directory and the pin stay
   the same; `forget!` drops it when the registry may have changed."
-  [s root {:keys [pin registry-events cache?] :or {cache? true}}]
+  [s root {:keys [pin registry-events register cache?] :or {cache? true}}]
   @flush-hook
   (let [root (str root)
         k [root (boolean cache?)]
@@ -313,11 +319,9 @@
         cached (get @contexts k)
         cache-root (when cache? root)]
     (if (= stamp (:stamp cached))
-      (:context cached)
+      (assoc (:context cached) :register register)
       (let [actors-bytes (read-bytes actors-file)
-            registry (if actors-bytes
-                       (event-signature/registry (String. ^bytes actors-bytes "UTF-8"))
-                       {})
+            registry (or (key-source/composite-keys root register) {})
             ctx {:root root
                  :cache-root cache-root
                  :registry registry
@@ -335,7 +339,7 @@
                               "\n" (anchors-token root) "\n" (or pin "unpinned")))}
             ctx (assoc ctx :trust (delay ((:assess ctx))))]
         (swap! contexts assoc k {:stamp stamp :context ctx})
-        ctx))))
+        (assoc ctx :register register)))))
 
 (defn with-registry
   "The credit context `ctx` judging against the identity registry that
@@ -514,14 +518,28 @@
      :via :manifest
      :registry? true}))
 
-(defn judge
-  "Split the events `evs` of ticket `ticket-id` by what `ctx` (`context`)
-  credits: {:credited [event …] :uncredited [{:event id :actor :type
-  :reason …} …] :registry? bool :via {id how}}, where :via says of each
-  credited event what credits it: :actors, :binding, :delegation, :anchor
-  or :manifest. Order of `evs` is kept. :registry? is
-  true when some event's answer rests on the identity registry's
-  delegations, which no file of the store root stamps."
+(defn- judge-register
+  "`judge` for the events `evs` of a ticket `ticket-id` that pins the
+  role-register process. Only the register in use credits them, by the
+  keys it names itself: neither `actors` nor a binding, a delegation or an
+  anchor says who governs a store's roles. A register the store does not
+  use credits nothing, and neither does any while the store's role source
+  is refused."
+  [{:keys [register]} ticket-id evs]
+  (let [source (when register (try (register) (catch clojure.lang.ExceptionInfo _ ::refused)))
+        unused (if (= ::refused source) :register/refused :register/not-the-register)
+        {:keys [credited reasons]} (when (= ticket-id (:ticket source)) @(:credits source))]
+    (reduce (fn [acc {id :event/id :as e}]
+              (if (contains? credited id)
+                (-> acc (update :credited conj e) (assoc-in [:via id] :register))
+                (update acc :uncredited conj
+                        {:event id :actor (:event/actor e) :type (:event/type e)
+                         :reason (get reasons id unused)})))
+            {:credited [] :uncredited [] :registry? false :via {}}
+            evs)))
+
+(defn- judge-events
+  "`judge` for the events of a ticket that is no role register."
   [ctx s ticket-id evs]
   (let [names (store/sidecar-names s ticket-id)
         by-event (group-by #(first (str/split % #"\.csig\." 2))
@@ -557,6 +575,19 @@
      {:credited [] :uncredited [] :registry? false :via {}}
      evs)))
 
+(defn judge
+  "Split the events `evs` of ticket `ticket-id` by what `ctx` (`context`)
+  credits: {:credited [event …] :uncredited [{:event id :actor :type
+  :reason …} …] :registry? bool :via {id how}}, where :via says of each
+  credited event what credits it: :actors, :binding, :delegation, :anchor,
+  :manifest or, on a role register's ticket, :register. Order of `evs` is kept. :registry? is
+  true when some event's answer rests on the identity registry's
+  delegations, which no file of the store root stamps."
+  [ctx s ticket-id evs]
+  (if (some register/register-create? evs)
+    (judge-register ctx ticket-id evs)
+    (judge-events ctx s ticket-id evs)))
+
 (def reason-text
   "What each reason an uncredited event carries says, after the event."
   {:credit/unaddressed "does not hash to its id"
@@ -564,7 +595,18 @@
    :credit/signature "carries no composite signature that credits it"
    :credit/anchor-unsigned "is listed unsigned in the migration anchor"
    :credit/anchor-failed "is listed with a failed signature in the migration anchor"
-   :credit/anchor-other-actor "is listed verified in the migration anchor for another actor"})
+   :credit/anchor-other-actor "is listed verified in the migration anchor for another actor"
+   :register/not-the-register "belongs to a role register this store does not use"
+   :register/refused "belongs to a role register, and the store's own cannot be read"
+   :register/no-genesis "belongs to a role register without a genesis every root signed"
+   :register/before-genesis "edits the role register without the genesis among its ancestors"
+   :register/malformed-value "gives the role register a value it does not read"
+   :register/not-an-authority "is by no authority of the role register in force where it was written"
+   :register/revoked "is signed by an authority a later edit removed without having seen it"
+   :register/below-threshold "carries the signatures of fewer authorities than the role register asks for"
+   :register/untouched "lacks the touch of the security key its authority names"
+   :register/bad-signature "carries no signature by a key the role register names for its actor"
+   :register/not-an-edit "is no edit the role register reads"})
 
 (def signature-text
   "What each composite verdict says about a sidecar that does not credit."

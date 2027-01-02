@@ -21,7 +21,7 @@
             [clojure.string :as str]
             [tik.canonical :as canonical]
             [tik.cli-core :refer [die display-title exit! now registry-events replica?
-                                  role-register root signing-key the-store
+                                  role-source root signing-key the-store
                                   ticket-ctx with-registry-events]]
             [tik.composite-key :as ck]
             [tik.delegation-trust :as delegation-trust]
@@ -124,9 +124,9 @@
   "How ticket `id` fares under the anchor: {:ticket :title :events
   :uncredited :before :after :lost :gained :error}. :before is what it
   reaches over every event, :after over the credited ones."
-  [s t register id {:keys [covered verdicts]}]
+  [s t source id {:keys [covered verdicts]}]
   (try
-    (let [{events :log :keys [state process roles]} (ticket-ctx s id {:register register :credit? false})
+    (let [{events :log :keys [state process roles]} (ticket-ctx s id {:role-source source :credit? false})
           kept (credited events covered verdicts)
           before (set (stage/effective-reached process events t roles))
           after (reached-over process kept t roles)]
@@ -146,7 +146,7 @@
   {:events {id verdict} :covered n :tickets [change …]}. Reads only."
   [s t]
   (let [trust (verify/trust (root) s (registry-events s))
-        register (role-register)]
+        source (role-source)]
     (reduce (fn [acc id]
               (let [evs (try (store/events s id)
                              (catch Exception e
@@ -156,7 +156,7 @@
                 (-> acc
                     (update :events into (:verdicts tv))
                     (update :covered + (count (:covered tv)))
-                    (update :tickets conj (ticket-change s t register id tv)))))
+                    (update :tickets conj (ticket-change s t source id tv)))))
             {:events {} :covered 0 :tickets []}
             (sort (map str (store/ticket-ids s))))))
 

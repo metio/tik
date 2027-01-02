@@ -12,7 +12,7 @@
             [tik.cli-core :as core
              :refer [acts-next-or-unknown all-ticket-ctx cache-flush! die display-title
                      link-facts link-lines now open-ticket-rows
-                     resolve-id-soft selector-fields skipping! store-established?
+                     resolve-id-soft role-source selector-fields skipping! store-established?
                      the-store ticket-ctx ticket-row waits-on-roles]]
             [tik.derivation-cache :as dc]
             [tik.inspect :as inspect]
@@ -22,6 +22,7 @@
             [tik.plan :as plan]
             [tik.process :as process]
             [tik.render :refer [emit-data paint-stage sid tint]]
+            [tik.role-source :as membership]
             [tik.select :as select]
             [tik.stage :as stage]
             [tik.stats :as stats]
@@ -549,6 +550,7 @@
                  :members members :stages stages}))
         by-role (group-by :role rows)]
     (when-not (emit-data opts (vec rows))
+      (println (str "roles come from " (membership/describe (role-source))))
       (doseq [[role entries] (sort-by (comp str key) by-role)]
         (println (str (tint "1" (str role)) " — "
                       (let [ms (distinct (mapcat :members entries))]

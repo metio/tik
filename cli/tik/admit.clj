@@ -65,8 +65,8 @@
             [tik.next :as next-lens]
             [tik.pin-policy :as pin]
             [tik.pqsig :as pqsig]
-            [tik.process :as process]
             [tik.reduce :as red]
+            [tik.register :as register]
             [tik.sigpolicy :as sigpolicy]
             [tik.sign :as sign]
             [tik.stage :as stage]
@@ -110,14 +110,17 @@
 (defn pin-refusal
   "Why `actor` may not write an event pinning the definition `hash` in
   the store at `root`, with the store's requirement raised to `floor` (nil
-  or a tik.pin-policy requirement), as {:reason :message}, or nil."
+  or a tik.pin-policy requirement), as {:reason :message}, or nil. The
+  role register's definition is tik's own rules, which nobody in the store
+  authored or could publish, so every actor may pin it."
   [root hash actor floor]
-  (pin/refusal {:policy (pin-policy root)
+  (when-not (= register/definition-hash hash)
+   (pin/refusal {:policy (pin-policy root)
                 :actors? (registers-actors? root)
                 :floor floor
                 :hash hash
                 :actor actor
-                :publishers (if (string? hash) (definition-publishers root hash) #{})}))
+                :publishers (if (string? hash) (definition-publishers root hash) #{})})))
 
 (defn- pin-of
   "The definition hash event `e` pins: its process hash for a create, its
@@ -253,10 +256,10 @@
   "Whether the frontier derived from `events` admits event `e` for its
   actor: the same contributions and `next-lens/admissible?` the inbox and
   `tik agent` read."
-  [{:keys [load-process role-register now]} events e]
+  [{:keys [load-process roles-for now]} events e]
   (when-let [action (gated-action e)]
     (let [proc (load-process (red/ticket-state events))
-          roles (process/resolve-roles (:process/roles proc {}) (role-register))
+          roles (roles-for proc)
           reached (stage/effective-reached proc events (now) roles)
           {:keys [actions]} (next-lens/contributions
                              (:event/ticket e) proc events (now) roles reached
@@ -464,7 +467,7 @@
                    composite signature stands for without verifying it;
                    false by default, for a connection and a local write
     :load-process  state -> the definition a ticket derives under
-    :role-register thunk -> the store's role register, or nil
+    :roles-for     definition -> the roles a derivation under it runs with
     :now           thunk -> the gate's Instant
     :credit        (store ticket-id events) -> the events the store credits
                    (tik.credit), which the frontier of step 5 derives

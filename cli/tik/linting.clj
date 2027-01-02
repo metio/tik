@@ -11,7 +11,7 @@
             [clojure.string :as str]
             [tik.args :refer [actor read-edn-file]]
             [tik.cli-core :refer [all-ticket-ctx create-refusal die exit! load-process-arg load-ticket
-                                  now resolve-file role-register vouched-event-ids
+                                  now resolve-file roles-for root vouched-event-ids
                                   the-store]]
             [tik.definition :as definition]
             [tik.draw :as draw]
@@ -21,6 +21,7 @@
             [tik.process :as process]
             [tik.reduce :as red]
             [tik.render :refer [emit-data output-format print-problems sid tint]]
+            [tik.role-source :as membership]
             [tik.stage :as stage]
             [tik.text :refer [safe-name]]))
 
@@ -81,7 +82,17 @@
                   (when-let [n (seq (remove #(contains? vouched (:event/id %)) events))]
                     (str short " has " (count n) " unsigned event(s) — tik sign " short " (or export TIK_KEY to sign as you write)")))]
                :when problem]
-           problem))]
+           problem))
+        ;; a role's kind is store-wide and the strictest declaration wins,
+        ;; so a weaker one reads as if it applied when it does not
+        definitions (membership/definitions (root))
+        findings (into (vec findings)
+                       (for [[role by-kind] (process/role-kind-disagreements definitions)]
+                         (str "role " (name role) " is declared "
+                              (str/join " and " (for [[k ids] by-kind]
+                                                  (str ":admits " k " by " (str/join ", " (map str ids)))))
+                              " - the store treats it as " (get (process/role-kinds definitions) role)
+                              "; declare the same kind everywhere")))]
     (doseq [f findings] (println (str "[warning] " f)))
     (if (empty? findings)
       (println "store: clean")
@@ -98,9 +109,7 @@
   ;; from the definition being drawn (`tik show ./other.edn <id>`).
   (let [{:keys [events]} (load-ticket s tid)
         reached (stage/effective-reached proc events (now)
-                                         (process/resolve-roles
-                                          (:process/roles proc {})
-                                          (role-register)))]
+                                         (roles-for proc))]
     (into {} (for [st (:process/stages proc)
                    :let [id (:stage/id st)]]
                [id (cond (reached id) :reached
