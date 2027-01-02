@@ -197,6 +197,27 @@ tik register pin --root <fingerprint>,<fingerprint>
 is refused. Without `--root` it takes the roots the store shows and prints
 them; compare them with the authorities' keys.
 
+`tik verify` checks the register with the rest of the store.
+`--expect-register-root <fingerprint>,…` pins the roots for one run.
+
+| It finds | It reports |
+| --- | --- |
+| a genesis some root did not sign | failure |
+| an edit under an authority's name without that authority's signature or touch | failure |
+| an authority's edit that puts an agent into a role reserved for humans | failure |
+| a second register ticket; `tik quarantine` moves one out | failure |
+| a register the `role-register` file does not name, or a file naming none | failure |
+| roots that differ from the pin | failure |
+| a register without a pin, with its roots | note |
+| an edit by somebody who is no authority | note |
+| a `roles.edn` nobody signed, or one beside a register | note |
+
+The admission gate refuses an edit the register would not count, the
+creation of a register without its signed genesis, and a second register
+while the store uses one. A register somebody else created before yours
+changes nothing: only the pin or the `role-register` file takes one into
+use.
+
 ## Published definitions
 
 ```sh

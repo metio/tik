@@ -18,7 +18,7 @@
             [tik.cli-core :refer [admission-ctx anchor-pin blob-dir call-with-temp-dir credit-context db-path die exit! load-pinned-process load-ticket
                                   cache-flush! now pq-signing-key registry-events
                                   registry-tickets resolve-id
-                                  role-source roles-for root root-dir-roots
+                                  register-pin role-source roles-for root root-dir-roots
                                   with-registry-events
                                   signing-key sidecar-names-for store-root-doc
                                   the-store]]
@@ -31,7 +31,11 @@
             [tik.jwks :as jwks]
             [tik.migration-anchor :as anchor]
             [tik.pqsig :as pqsig]
+            [tik.process :as process]
+            [tik.register :as register]
+            [tik.register-audit :as register-audit]
             [tik.render :refer [emit-data shash sid tint]]
+            [tik.role-source :as membership]
             [tik.sign :as sign]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
@@ -1992,6 +1996,33 @@ echo 'bundle: PASS'
           ok? (do (println (str "  ok    " msg)) (check true msg))
           :else (check false msg))))))
 
+(defn expected-register-root
+  "The role register's root fingerprints this reader expects, sorted:
+  --expect-register-root, comma-separated, else the pin of the store's
+  entry in stores.edn; nil when neither names any. A value that is no
+  fingerprint is refused, never ignored."
+  [opts]
+  (if-some [given (:expect-register-root opts)]
+    (let [roots (vec (sort (distinct (str/split (str given) #","))))]
+      (when-not (every? register/fingerprint? roots)
+        (die (str "--expect-register-root takes root fingerprints of 64 lower-case hex characters,"
+                  " separated by commas")))
+      roots)
+    (register-pin)))
+
+(defn verify-register
+  "Audit the role register of store `s` (ADR 0039 point 7) against the
+  roots `pin`. Prints each note; `check` receives every failure."
+  [s pin check]
+  (doseq [{:keys [level msg]}
+          (register-audit/rows (root) s {:tickets (register-audit/register-tickets s)
+                                         :kinds (process/role-kinds (membership/definitions (root)))
+                                         :pin pin
+                                         :at (now)})]
+    (case level
+      :note (println (str "  note  " msg))
+      :fail (check false msg))))
+
 (defn verify-definitions
   "Audit processes/by-hash/: every archived definition's bytes hash to
   its filename (the ADR 0007 property applied to governance), and every
@@ -2048,6 +2079,9 @@ echo 'bundle: PASS'
                   {})
           skipped (atom 0)
           verified (atom {})]
+      ;; before the tickets: a source of roles that is refused ends the
+      ;; audit at the first of them
+      (verify-register s (expected-register-root (:opts parsed)) check)
       (doseq [id ids
               ;; even LISTING a ticket's events can raise on a hostile
               ;; store; the audit reports that ticket and continues

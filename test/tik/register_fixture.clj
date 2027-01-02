@@ -129,3 +129,11 @@
          r (apply tik fx (init-args fx))]
      (when-not (zero? (:exit r)) (throw (ex-info (str "init failed: " (:err r) (:out r)) r)))
      (assoc fx :ticket (membership/pointed-id (:root fx))))))
+
+(defn touch-sidecar
+  "The touch signature over the stored bytes `bytes` of the event
+  `event-id` by the touch key file `f`, as a store names it, with a touch
+  unless `flags` says otherwise."
+  [f event-id ^bytes bytes & {:keys [flags] :or {flags sk/flag-user-present}}]
+  (let [sig (.getBytes ^String (sk/sign (get @signers f) "tik-event" bytes :flags flags) "UTF-8")]
+    {:name (str event-id ".sig." (sign/signature-fingerprint sig)) :signature sig}))

@@ -562,7 +562,8 @@
   (let [t (:event/ticket event)
         r (admit/admit {:root (root) :store s
                         :trust (admission-trust s)
-                        :store-only true :policy-signatures false}
+                        :store-only true :policy-signatures false
+                        :own-write? true}
                        {:events [{:ticket t :id (:event/id event) :bytes bytes}]
                         :sidecars (mapv (fn [{n :name b :signature}] {:ticket t :name n :bytes b})
                                         sidecars)})]
@@ -904,6 +905,7 @@
      :actor (:as opts)
      :load-process load-pinned-process
      :roles-for roles-for
+     :register-used #(:ticket (role-source))
      :credit (fn [st tid evs]
                (:credited (credit/judge (credit/with-registry (credit-context st)
                                                               #(verify/registry-view @trust))

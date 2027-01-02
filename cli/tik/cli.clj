@@ -366,12 +366,15 @@
                                                 only historical --at degrades
   tik verify [<id>] [--changed]                 the verify ladder; no id = whole store
              [--expect-anchor <sha256>]         (--changed: skip unchanged heads —
-                                                drift check, not the full audit;
+             [--expect-register-root <fpr,…>]   drift check, not the full audit;
                                                 --expect-anchor, or :anchor in the
                                                 store's entry of stores.edn, pins the
                                                 migration anchor: it must be in the
                                                 store with a verifying witness
-                                                signature, and no other anchor counts)
+                                                signature, and no other anchor counts;
+                                                --expect-register-root, or
+                                                :register-root there, pins the role
+                                                register's roots)
   tik migrate composite [--dry-run] [--edn]     ADR 0055: judge every event no composite
                                                 signature covers by its SSHSIG signature
                                                 and write anchors/<instant>.edn with each
@@ -578,7 +581,7 @@
   in the store has earned the stricter reading of its arguments."
   #{"accept" "accept-trust" "actor" "all" "allow-empty" "anchor" "apply" "assets" "at" "audience" "batch" "body" "by" "changed"
     "as" "client-id" "command" "config" "credential" "delivery" "derived-from" "drop" "dry-run" "edn"
-    "expect-anchor" "expect-bindings" "expect-definition" "expect-stage" "facts" "for" "force"
+    "expect-anchor" "expect-bindings" "expect-definition" "expect-register-root" "expect-stage" "facts" "for" "force"
     "format" "from" "github" "help" "hidden" "host" "human" "intro" "issuer" "jwks" "jwks-url"
     "key"
     "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "note" "origin" "out" "params" "parent" "parent-title"

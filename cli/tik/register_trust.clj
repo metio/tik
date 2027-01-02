@@ -55,25 +55,29 @@
   that verify under a key the register names, in the shape
   tik.register/fold takes: {:verified #{[event-id key-id]} :touched
   #{[event-id touch-key-id]}}. `cache-root` is the store root whose verdict
-  cache may answer for a composite signature, or nil to verify each."
-  [s id events cache-root]
+  cache may answer for a composite signature, or nil to verify each.
+  `more` adds what is not stored yet, a batch the admission gate judges:
+  {:bytes {event-id bytes} :sidecars {name bytes}}."
+  ([s id events cache-root] (signatures s id events cache-root nil))
+  ([s id events cache-root {more-bytes :bytes more-sidecars :sidecars}]
   (let [entries (named-entries events)
         keys-by-id (into {} (map (juxt (comp register/key-id :key) :key)) entries)
         touch-keys (into #{} (keep :touch-key) entries)
-        names (group-by store/sidecar-target (store/sidecar-names s id))]
+        sidecar #(or (get more-sidecars %) (store/read-sidecar s id %))
+        names (group-by store/sidecar-target (distinct (concat (store/sidecar-names s id) (keys more-sidecars))))]
     (reduce
      (fn [acc {eid :event/id}]
-       (let [bytes (store/event-bytes s id eid)]
+       (let [bytes (or (get more-bytes eid) (store/event-bytes s id eid))]
          (reduce
           (fn [acc name]
             (if-let [key-id (event-signature/sidecar-fingerprint eid name)]
               (if-let [key (get keys-by-id key-id)]
                 (cond-> acc
-                  (composite-verifies? cache-root key name bytes (store/read-sidecar s id name))
+                  (composite-verifies? cache-root key name bytes (sidecar name))
                   (update :verified conj [eid key-id]))
                 acc)
               (if (str/starts-with? name (str eid ".sig."))
-                (let [sig (store/read-sidecar s id name)]
+                (let [sig (sidecar name)]
                   (update acc :touched into
                           (comp (filter #(touched? % bytes sig))
                                 (map #(vector eid (register/touch-key-id %))))
@@ -82,7 +86,7 @@
           acc
           (when bytes (get names eid)))))
      {:verified #{} :touched #{}}
-     events)))
+     events))))
 
 (defn credits
   "What the register ticket's own events count for, given its `events`, its
