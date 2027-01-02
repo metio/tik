@@ -21,6 +21,14 @@
      :pipelines [{:id :github-metio :store :metio :every \"PT10M\"
                   :config \"github.edn\" :run [\"bridge\" \"github\"]}]}
 
+  A pipeline names one way to fire: `:every` on a schedule, `:watch true`
+  all the time, or `:on-change true` when a ticket of its store gained an
+  event or a client asks. The last kind runs a probe and nothing else
+  (tik.probe-runner), once the ticket was quiet for `:quiet` (PT10S):
+
+    {:id :feature-changes :store :metio :on-change true
+     :run [\"probe\" \"--where\" \"process=feature\" \"--reclaim\" \"bridge\"]}
+
   `:stores` may instead be a vector of names, `[:metio :personal]`,
   which `with-registry-stores` replaces by those entries of the host's
   store registry (tik.store-registry), so each store is described once
@@ -63,6 +71,7 @@
             [tik.mcp-auth :refer [origin?]]
             [tik.pimdir :as pimdir]
             [tik.pipeline-run :as run]
+            [tik.reclaim :as reclaim]
             [tik.schedule :as schedule]
             [tik.select :as select]
             [tik.sign :as sign]
@@ -76,7 +85,7 @@
 (def ^:private store-keys #{:root :org :actor :key :mcp-token-file :mcp-origin :board :limits})
 (def ^:private serve-keys #{:host :port :limits :trusted-proxies})
 (def ^:private notify-keys #{:socket :state-dir :poll :window :rate :sinks})
-(def ^:private pipeline-keys #{:id :store :run :every :watch :period :as :key :config :jitter :timeout})
+(def ^:private pipeline-keys #{:id :store :run :every :watch :on-change :quiet :period :as :key :config :jitter :timeout})
 (def ^:private on-failure-keys #{:run :repeat})
 
 (defn- duration-ms
@@ -122,12 +131,17 @@
   "What is wrong with one pipeline's schedule and verb, as strings; empty
   when it may run. Shared by the single-store and the multi-store
   backend."
-  [{:keys [id run watch every period]}]
+  [{:keys [id run watch every period on-change] :as p}]
   (let [selector-problem (probe-selector-problem run)]
     (cond-> []
       (not id) (conj "missing :id")
       (not (and (sequential? run) (seq run))) (conj "needs a non-empty :run vector")
-      (not (or watch every)) (conj "needs :every <ISO-8601 duration> or :watch true")
+      (not (or watch every on-change))
+      (conj "needs :every <ISO-8601 duration> or :watch true, or :on-change true for a probe")
+      (and (contains? p :on-change) (not (true? on-change)))
+      (conj ":on-change must be true")
+      (and on-change (or watch every))
+      (conj "names more than one of :every, :watch and :on-change")
       (and every (not watch)
            (not (try (java.time.Duration/parse every) (catch Exception _ nil))))
       (conj (str ":every " (pr-str every) " is not an ISO-8601 duration (e.g. PT5M, PT1H, P1D)"))
@@ -234,6 +248,27 @@
       (conj (str p " :limits: :address/requests is the listener's, set in :serve :limits,"
                  " so a source cannot multiply its rate by the number of stores")))))
 
+(def ^:private default-quiet-ms 10000)
+
+(defn- on-change-problems
+  "What is wrong with an :on-change pipeline beyond what every pipeline is
+  checked for. It can only run the probe of each ticket its selector
+  picks, so its :run is held to that one form, and the settings of a
+  schedule or a config file would be read by nothing."
+  [{:keys [run quiet] :as pl}]
+  (let [{:keys [pos opts]} (when (and (sequential? run) (every? string? run)) (args/parse-args run))
+        quiet-ms (duration-ms quiet)]
+    (cond-> []
+      (not (and (= ["probe"] pos) (contains? opts :where) (empty? (dissoc opts :where :reclaim))))
+      (conj ":on-change runs [\"probe\" \"--where\" SELECTOR], optionally with \"--reclaim\" ROLE, and nothing else")
+      (and (contains? opts :reclaim) (nil? (reclaim/role-named (:reclaim opts))))
+      (conj (str "runs probe --reclaim " (pr-str (:reclaim opts)) ", which names no role"))
+      (some #(contains? pl %) [:period :jitter :config])
+      (conj (str (str/join ", " (filter #(contains? pl %) [:period :jitter :config]))
+                 " is not for an :on-change pipeline"))
+      (and (contains? pl :quiet) (not (and quiet-ms (<= 1000 (long quiet-ms) 60000))))
+      (conj (str ":quiet " (pr-str quiet) " is not an ISO-8601 duration from PT1S to PT1M")))))
+
 (defn- check-pipeline
   "problems with those of the i-th pipeline pl, whose :store must be one of stores."
   [problems stores i pl]
@@ -243,6 +278,12 @@
       (let [run (:run pl)
             parsed (when (and (sequential? run) (every? string? run)) (args/parse-args run))]
         (cond-> (into problems (map #(str p ": " %) (pipeline-problems pl)))
+          (:on-change pl)
+          (into (map #(str p ": " %) (on-change-problems pl)))
+
+          (and (contains? pl :quiet) (not (:on-change pl)))
+          (conj (str p ": :quiet is for an :on-change pipeline"))
+
           (unknown pipeline-keys pl)
           (conj (str p ": unknown key(s) " (str/join ", " (unknown pipeline-keys pl))))
 
@@ -613,13 +654,17 @@
                           ", but the pipeline's key is not granted to " a " in " (io/file root "actors")))))))))))
 
 (defn schedule-settings
-  "The milliseconds the scheduler works with, from a checked pipeline."
-  [{:keys [every jitter timeout watch]}]
-  (when-not watch
-    (let [every-ms (duration-ms every)]
-      {:every-ms every-ms
-       :jitter-ms (schedule/jitter-ms every-ms (duration-ms jitter))
-       :timeout-ms (duration-ms timeout)})))
+  "The milliseconds a checked pipeline runs by: what the scheduler works
+  with, or an :on-change pipeline's quiet time and timeout."
+  [{:keys [every jitter timeout watch on-change quiet]}]
+  (cond
+    watch nil
+    on-change {:quiet-ms (or (duration-ms quiet) default-quiet-ms)
+               :timeout-ms (duration-ms timeout)}
+    :else (let [every-ms (duration-ms every)]
+            {:every-ms every-ms
+             :jitter-ms (schedule/jitter-ms every-ms (duration-ms jitter))
+             :timeout-ms (duration-ms timeout)})))
 
 (defn pipeline-key-problems
   "Pipelines of stores with different organisations that resolve to one
@@ -638,6 +683,19 @@
        (str "pipelines " (pr-str (:id a)) " (" (orgs (:store a)) ") and " (pr-str (:id b))
             " (" (orgs (:store b)) ") sign with the same key; give each organisation its own"
             " delegate key, or name [" (:store a) " " (:store b) "] in :allow-shared-keys")))))
+
+(defn- reclaim-problem
+  "Why an :on-change pipeline may not reclaim for the role its :run names,
+  when the register of the store at `root` names the role, or nil. A role
+  only definitions name is judged ticket by ticket when a probe runs."
+  [{:keys [on-change run]} root actor]
+  (when-let [role (when on-change (some-> (:reclaim (:opts (args/parse-args run))) reclaim/role-named))]
+    (let [f (io/file root "roles.edn")
+          register (when (.isFile f)
+                     (try (args/read-edn-file f) (catch Exception e {::unreadable (ex-message e)})))]
+      (cond
+        (::unreadable register) (str "cannot read " f ": " (::unreadable register))
+        (and (map? register) (contains? register role)) (reclaim/refusal role actor register [])))))
 
 (defn- open-pipeline
   "A pipeline's context: its store's, with :as as the actor and its own
@@ -658,12 +716,13 @@
       (and cfg-path (not (.isFile (io/file cfg-path))))
       {:problems [(str p ": its :config " cfg-path " does not exist")]}
       :else
-      (let [mail (case (bridge-of pl)
+      (let [role-problem (reclaim-problem pl (:root ctx) actor)
+            mail (case (bridge-of pl)
                    "imap" (mailbox-problems p (:root ctx) cfg-path key-path)
                    "pimdir" (pimdir-problems p (:root ctx) cfg-path key-path)
                    nil)]
-        (if (seq mail)
-          {:problems mail}
+        (if (or role-problem (seq mail))
+          {:problems (if role-problem [(str p ": " role-problem)] mail)}
           {:pipeline (merge (assoc pl :as actor
                                    :tik/store (assoc ctx :actor actor :key (str key-path)))
                             (when cfg-path {:config-path cfg-path})
