@@ -61,6 +61,7 @@
             [clojure.string :as str]
             [tik.actor-proof :as actor-proof]
             [tik.args :as args]
+            [tik.cli-core :as core]
             [tik.composite-key :as ck]
             [tik.context :as context]
             [tik.event-signature :as event-signature]
@@ -72,6 +73,7 @@
             [tik.pimdir :as pimdir]
             [tik.pipeline-run :as run]
             [tik.reclaim :as reclaim]
+            [tik.role-source :as membership]
             [tik.schedule :as schedule]
             [tik.select :as select]
             [tik.sign :as sign]
@@ -686,16 +688,19 @@
 
 (defn- reclaim-problem
   "Why an :on-change pipeline may not reclaim for the role its :run names,
-  when the register of the store at `root` names the role, or nil. A role
-  only definitions name is judged ticket by ticket when a probe runs."
-  [{:keys [on-change run]} root actor]
+  when the role source of the store `ctx` is refused or names the role, or
+  nil. A role only definitions name is judged ticket by ticket when a
+  probe runs."
+  [{:keys [on-change run]} ctx actor]
   (when-let [role (when on-change (some-> (:reclaim (:opts (args/parse-args run))) reclaim/role-named))]
-    (let [f (io/file root "roles.edn")
-          register (when (.isFile f)
-                     (try (args/read-edn-file f) (catch Exception e {::unreadable (ex-message e)})))]
-      (cond
-        (::unreadable register) (str "cannot read " f ": " (::unreadable register))
-        (and (map? register) (contains? register role)) (reclaim/refusal role actor register [])))))
+    (try
+      (let [bindings (context/with-store ctx
+                       (membership/bindings
+                        (membership/resolve (core/the-store)
+                                            {:root (:root ctx) :pin (core/register-pin) :now core/now})))]
+        (when (contains? bindings role) (reclaim/refusal role actor bindings [])))
+      (catch clojure.lang.ExceptionInfo e
+        (if (membership/refusal? e) (ex-message e) (throw e))))))
 
 (defn- open-pipeline
   "A pipeline's context: its store's, with :as as the actor and its own
@@ -716,7 +721,7 @@
       (and cfg-path (not (.isFile (io/file cfg-path))))
       {:problems [(str p ": its :config " cfg-path " does not exist")]}
       :else
-      (let [role-problem (reclaim-problem pl (:root ctx) actor)
+      (let [role-problem (reclaim-problem pl ctx actor)
             mail (case (bridge-of pl)
                    "imap" (mailbox-problems p (:root ctx) cfg-path key-path)
                    "pimdir" (pimdir-problems p (:root ctx) cfg-path key-path)
