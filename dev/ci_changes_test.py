@@ -59,6 +59,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(running(["container/mkfifo/main.go"]), {"image", "lint"})
         self.assertEqual(running(["dev/native-smoke.sh"]), {"native-smoke", "native-builds", "lint"})
         self.assertEqual(running(["dev/native-skill-smoke.sh"]), {"native-builds", "lint"})
+        self.assertEqual(running(["dev/native-tls-smoke.sh"]), {"native-builds", "lint"})
         self.assertEqual(running(["dev/native-smoke-controls.sh"]), {"native-smoke", "lint"})
 
     def test_unknown_path_runs_every_job(self):

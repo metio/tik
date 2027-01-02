@@ -79,6 +79,7 @@ RULES: tuple[tuple[str, frozenset[str]], ...] = (
     ("dev/image-smoke.sh", frozenset({"image"})),
     ("dev/native-smoke.sh", SMOKE),
     ("dev/native-skill-smoke.sh", frozenset({"native-builds"})),
+    ("dev/native-tls-smoke.sh", frozenset({"native-builds"})),
     ("dev/native-smoke-controls.sh", frozenset({"native-smoke"})),
     ("dev/native-smoke/*", SMOKE),
     # The test suite reads these pages: guide_test the getting-started guide,
