@@ -75,3 +75,12 @@
                (outcome #(apply cli/-main argv))))))
     (testing "an embedded run says nothing"
       (is (= "" (:err (cli/run-argv ["version"])))))))
+
+(deftest one-list-in-the-build-the-page-and-the-decision
+  (let [built (second (re-find #"(?m)^tls_groups=(\S+)$" (slurp "dev/build-native.sh")))]
+    (is (str/starts-with? (str built) "SecP384r1MLKEM1024,"))
+    (doseq [file ["docs/content/integrations/local-service.md"
+                  "kb/decisions/0057-a-hosted-tik-server-listens-off-loopback-only-behind-tls.md"
+                  "docs/content/get-started/install.md"
+                  "dev/native-tls-smoke.sh"]]
+      (is (= #{built} (set (re-seq #"SecP384r1MLKEM1024,[A-Za-z0-9,]+" (slurp file)))) file))))

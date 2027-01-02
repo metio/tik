@@ -128,6 +128,26 @@ tik -Djavax.net.ssl.trustStore=/etc/pki/internal.p12 \
     -Djavax.net.ssl.trustStorePassword=changeit bridge odoo
 ```
 
+Every TLS connection of the native `tik` and `tik-server` offers these key
+exchange groups, in this order:
+
+```text
+SecP384r1MLKEM1024,X25519MLKEM768,x25519,secp384r1,secp256r1,secp521r1
+```
+
+The first two are hybrids of ML-KEM, which protect recorded traffic against
+a later quantum computer; a server that knows neither takes one of the
+classical groups. git and ssh run as programs of their own and bring their
+own settings.
+
+The list of a native binary is fixed when it is built, so
+`-Djdk.tls.namedGroups` does not change it. `tik` and `tik-server` compare
+the whole list that property asks for, its order included, with the one in
+effect. When they differ, `tik-server` refuses to start and `tik` prints a
+warning and runs. To offer another list, run `tik.jar` on JDK 25.0.5 or
+later, where the property takes effect; an older JDK has no ML-KEM group
+and is reported the same way.
+
 The detail of each bridge is on its own page:
 [GitHub Actions](/integrations/github-actions/),
 [GitLab pipelines](/integrations/gitlab-pipelines/),
@@ -487,7 +507,11 @@ The backend's own keys:
   warning` shows the pipelines' error output and the failure reports.
 - **`:exec`** names the command that runs this build's `tik`. The native
   `tik-server` finds the `tik` beside it or on `PATH`, and babashka and
-  the JVM find themselves; set it when none applies.
+  the JVM find themselves; set it when none applies. `tik-server` hands its
+  trust store and `jdk.tls.namedGroups` on as `-D` options: behind the
+  program when that is `java`, as in `["java" "-jar" "tik.jar"]`, and as the
+  first arguments of any other program. A wrapper script has to pass them
+  to the `tik` it starts.
 
 Two pipelines of stores with different `:org` may not sign with the same
 key unless `:allow-shared-keys` names the pair of stores: one
