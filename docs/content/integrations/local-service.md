@@ -570,6 +570,28 @@ mailbox a backend watches, must:
 - under a backend, be signed by a key the store grants to every actor a
   mailbox records mail as: `:default-actor` and each `:from->actor` value.
 
+#### The time of a mail's events
+
+Every event of an ingested mail carries the sender's `Date:`, within
+bounds, because the sender chooses the header and a guard such as
+`[:elapsed-since :ticket/create "PT48H"]` measures from it:
+
+- A mail that opens a ticket has a date older than `:max-date-age`
+  replaced by the bridge's clock minus that age, rounded down to the
+  hour, with a warning. The ticket's age then counts from up to
+  `:max-date-age` plus one hour before tik read the mail.
+- A reply keeps its date, however old, since replies take effect in the
+  order they were written.
+- A date more than five minutes ahead, or a missing one, is replaced by
+  the bridge's clock for both.
+
+`:max-date-age` is an ISO-8601 duration string, `"PT1H"` by default, set
+on a mailbox or at the top level as a default for all of them;
+`bridge.edn`, `pop3.edn` and `pimdir.edn` take it at the top level. Keep
+it longer than the poll interval plus the usual delivery delay, and low
+enough that one hour more is still below the shortest `:elapsed-since`
+window of the receiving process.
+
 #### Folders
 
 A mailbox reads INBOX unless its `:imap` names another folder as
@@ -702,7 +724,9 @@ at any time.
   goes on.
 - `:since` is required: mail dated before it is never read, so the
   first sweep does not turn years of mail into tickets. Undated mail is
-  read.
+  read. `:since` can reach mail older than `:max-date-age`, whose
+  tickets then start at up to an hour more than that age rather than at
+  the mail's date.
 - `:max-bytes` (25 MiB by default) bounds a message; a larger one is
   skipped and reported. `:poll-ms` (2000) sets how often `--watch` asks
   the store whether it changed.

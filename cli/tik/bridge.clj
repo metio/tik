@@ -28,7 +28,8 @@
             [tik.jwks :as jwks]
             [tik.link :as link]
             [tik.mailbox :as mailbox]
-            [tik.mail :refer [auto-generated? own-message? parse-date parse-rfc822
+            [tik.mail :refer [auto-generated? default-max-date-age floor-date
+                              own-message? parse-date parse-rfc822
                               require-dkim! ticket-ref-of]]
             [tik.oid4vci :as oid4vci]
             [tik.oidc :as oidc]
@@ -39,7 +40,8 @@
             [briko.secret :as secret]
             [tik.stage :as stage]
             [tik.store.protocol :as store]
-            [tik.text :refer [safe-name]]))
+            [tik.text :refer [safe-name]])
+  (:import (java.time Duration Instant)))
 
 (defn resolve-oidc-password
   "The resource-owner password, from the most secure source available,
@@ -632,9 +634,45 @@
         :let [path (parse-key k)]]
     [path (typed-value proc path (str/trim v))]))
 
+(defn- max-date-age
+  "The Duration a config's `:max-date-age` names, or the default when it
+  has none. Throws ex-info on anything but a positive ISO-8601 duration
+  string that our clock can subtract."
+  ^Duration [cfg]
+  (if-not (contains? cfg :max-date-age)
+    default-max-date-age
+    (let [v (:max-date-age cfg)
+          age (when (string? v)
+                (try (let [d (Duration/parse v)]
+                       (floor-date Instant/EPOCH (now) d)
+                       d)
+                     (catch java.time.DateTimeException _ nil)
+                     (catch ArithmeticException _ nil)))]
+      (if (and age (pos? (compare age Duration/ZERO)))
+        age
+        (throw (ex-info (str "mailbox " (pr-str (or (:id cfg) "default")) ": :max-date-age "
+                             (pr-str v) " must be a positive ISO-8601 duration string such as \"PT1H\"")
+                        {:reason :mail/max-date-age :max-date-age v}))))))
+
+(defn- signed-at
+  "The `:at` of a mail that opens a ticket: the message's Date: header,
+  raised to the floor when it is older than the config's
+  `:max-date-age` (tik.mail/floor-date),
+  clamped to our own clock when it lies ahead (cli-core/claimed-at), and
+  our own clock when it is missing."
+  ^Instant [cfg msg]
+  (let [n (now)
+        date (parse-date (:date msg))
+        floored (floor-date date n (max-date-age cfg))]
+    (when (not= date floored)
+      (binding [*out* *err*]
+        (println (str "warning: Date " date " is older than :max-date-age"
+                      " — signing " floored " instead"))))
+    (claimed-at floored n)))
+
 (defn prepare-reporter
   "A mailbox (or bridge.edn) config ready for `ingest-message!`: its
-  `:reporter` and `:block` checked, the reporter key resolved once and
+  `:max-date-age`, `:reporter` and `:block` checked, the reporter key resolved once and
   kept under ::reporter-key, and the receiving process checked to declare
   the reporter fact with a schema a pseudonym satisfies. `key-cache` is an atom
   of resolved keys by spec, so mailboxes sharing a key resolve it once.
@@ -645,6 +683,7 @@
   ([cfg store-root key-cache runner]
   (let [{:keys [reporter block]} cfg
         p (str "mailbox " (pr-str (or (:id cfg) "default")))]
+    (max-date-age cfg)
     (when-let [problems (seq (reporter/config-problems p cfg))]
       (throw (ex-info (str/join "; " problems) {:reason :reporter/config})))
     (if-not (or (map? reporter) (seq (:pseudonyms block)))
@@ -741,13 +780,14 @@
                                              {:reason :mail/unknown-sender :from from})))
               opts (assoc opts :actor actor-name)
               auto? (auto-generated? msg)
-              ;; the sender's Date: header is attacker-controlled and we
-              ;; are the actor signing these events — a future-dated
-              ;; claim is clamped to our own clock (cli-core/claimed-at)
-              at (claimed-at (parse-date (:date msg)) (now))
               path (str "mail/" msgid)
               ref (ticket-ref-of msg)
               existing (when ref (resolve-or-nil s ref))]
+          ;; The sender chose the Date: header and we sign it. A create is
+          ;; bounded in both directions, because :elapsed-since measures
+          ;; from it; a reply keeps its date, however old, because replies
+          ;; take effect in the order of their dates. Each branch reads its
+          ;; time once and signs the whole ingest at it.
           (cond
             (and existing (already-have? s existing msgid))
             (do (refuse-msgid-collision! s existing msgid
@@ -755,7 +795,7 @@
                 {:outcome :dup :id existing :msgid msgid})
 
             existing
-            (do
+            (let [at (claimed-at (parse-date (:date msg)) (now))]
               (mail-blob! s existing actor-name at path (str subject "\n\n" body) opts)
               (let [facts (when-not auto?
                             (remove (comp (reporter-facts cfg) first)
@@ -793,6 +833,7 @@
                       ;; can resolve is worse than a row with no ticket
                       _ (when reporter-id
                           (reporter/remember! (reporter/table-of (:reporter cfg)) reporter-id from (now)))
+                      at (signed-at cfg msg)
                       e (event/create-ticket {:ticket id :actor actor-name :at at
                                               :title (or (not-empty subject) "(no subject)")
                                               :process (keyword proc-name)

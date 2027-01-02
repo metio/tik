@@ -169,8 +169,13 @@
   guards at, so an event claiming next century sorts last forever — no
   honest later write can supersede it — and satisfies :elapsed-since the
   moment it lands, permanently when the stage it gates is sticky.
-  Backdating needs no clamp: it loses the sort and satisfies fewer time
-  guards, which is why ADR 0012 can leave it detectable-not-prevented.
+  Only the future is bounded here. A past time loses the sort, and ADR
+  0012 leaves it detectable-not-prevented, but on a create event it does
+  unlock guards: :elapsed-since measures from it. The times a forge
+  reports pass because the forge authenticated them and their age is
+  real. A caller that signs a create at a time an unauthenticated party
+  chose must floor it first, as the mail bridge does
+  (tik.mail/floor-date).
 
   We sign this event, so we do not repeat a clock we do not believe.
   This bounds what enters through OUR bridges; it is not a claim about

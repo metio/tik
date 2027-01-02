@@ -145,6 +145,7 @@
 
 (deftest a_complete_config_has_no_problems
   (is (= [] (p/problems config false)))
+  (is (= [] (p/problems (assoc config :max-date-age "PT2H") false)))
   (is (= [] (p/problems (assoc-in config [:pimdir :collections] ["work/INBOX" "suppliers/*" "*"]) false)))
   (is (= [] (p/problems (assoc config :dkim {:require true :authserv-id "mx.example.org"}) true))))
 

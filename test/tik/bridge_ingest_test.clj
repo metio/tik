@@ -24,7 +24,12 @@
             [tik.pop3]
             [tik.replica-store :as replica]
             [tik.mail :as mail]
-            [tik.store.protocol :as store]))
+            [tik.reduce :as reduce]
+            [tik.stage :as stage]
+            [tik.store.protocol :as store])
+  (:import (java.time Duration Instant ZoneOffset)
+           (java.time.format DateTimeFormatter)
+           (java.time.temporal ChronoUnit)))
 
 (defn- fuzz-n []
   (or (some-> (System/getenv "TIK_MAIL_FUZZ_N") parse-long) 200))
@@ -114,13 +119,18 @@
     (is (= :dup (:outcome r2)) "the very same message re-fetched is a no-op")
     (is (= n1 (event-count store)) "no second event written on redelivery")))
 
+(defn- rfc1123
+  "The Date: header value of the instant `t`."
+  [^Instant t]
+  (.format DateTimeFormatter/RFC_1123_DATE_TIME (.atOffset t ZoneOffset/UTC)))
+
 (deftest two_independent_stores_mint_identical_events
   ;; leaderless ingest: two backends polling the same mailbox mint
   ;; byte-identical events for the same message (deterministic id + a
   ;; Date-derived :at), so a union merge keeps ONE ticket.
   (let [msg (email {:from "alice@customer.example" :subject "cannot log in"
                     :msgid "<xyz-9@customer.example>"
-                    :date "Tue, 14 Jul 2026 09:00:00 +0000"
+                    :date (rfc1123 (.minus ^Instant (core/now) (Duration/ofMinutes 5)))
                     :body "help please"})
         fp (fn []
              (let [{:keys [root store]} (h/temp-store!)]
@@ -354,12 +364,189 @@
     (testing "a minute of drift is drift, not an attack"
       (let [near (.plus n (java.time.Duration/ofMinutes 1))]
         (is (= near (core/claimed-at near n)))))
-    (testing "backdating loses the sort and unlocks nothing — ADR 0012 keeps it"
+    (testing "an old authenticated time passes; the mail bridge floors before it calls this"
       (let [old (.minus n (java.time.Duration/ofDays 30))]
         (is (= old (core/claimed-at old n)))))
     (testing "a missing or unparseable date falls back"
       (is (= n (core/claimed-at nil n)))
       (is (= n (core/claimed-at "not-an-instant" n))))))
+
+;; ------------------------------------------------- backdated Date: headers
+
+(def ^:private stale-date "Mon, 01 Jan 2001 00:00:00 +0000")
+
+(def ^:private ^Instant noon-ish (Instant/parse "2026-12-21T12:34:56Z"))
+
+(defn- with-now
+  "Run f with the bridge's clock standing at the instant `t`."
+  [t f]
+  (with-redefs [core/now (constantly t)] (f)))
+
+(defn- ats
+  "The :event/at of every event of ticket `id`, as a set."
+  [store id]
+  (set (map :event/at (store/events store id))))
+
+(def ^:private support-cfg {:process :support-request :default-actor "inbound"})
+
+(defn- support-store!
+  "A temp store that holds the shipped support-request process."
+  []
+  (let [{:keys [root] :as st} (h/temp-store!)
+        f (io/file root "processes" "support-request.edn")]
+    (io/make-parents f)
+    (io/copy (io/file "processes/support-request.edn") f)
+    st))
+
+(defn- derived
+  "What ticket `id` derives at the instant `t`: its stages and the value of fact `path`."
+  [{:keys [root store]} id t path]
+  (h/with-cli-root root
+    #(let [{:keys [process events roles state]} (core/ticket-ctx store id)]
+       {:reached (stage/effective-reached process events t roles)
+        :value (reduce/fact-value state path)})))
+
+(defn- minutes-ago
+  "The Date: header of a mail written `m` minutes before noon-ish."
+  [m]
+  (rfc1123 (.minus noon-ish (Duration/ofMinutes m))))
+
+(defn- mail-in
+  "Ingest the mail `m` under a fresh Message-ID with the clock at `t`; answers its ticket's id."
+  [{:keys [root store]} t m]
+  (let [raw (email (merge {:from "stranger@evil.example" :subject "help" :body "now"
+                           :msgid (str "<" (random-uuid) "@evil.example>")} m))]
+    (:id (with-now t #(ingest root store support-cfg raw)))))
+
+(deftest a_backdated_mail_does_not_reach_a_timed_stage_at_ingest
+  (let [{:keys [store] :as st} (support-store!)
+        now ^Instant (core/now)
+        reached #(:reached (derived st % now [:category]))
+        id (mail-in st now {:date stale-date})
+        create (first (filter #(= :ticket/create (:event/type %)) (store/events store id)))]
+    (is (= #{:received} (reached id)))
+    (is (not (.isBefore ^Instant (:event/at create)
+                        (.minus now (.plusHours mail/default-max-date-age 1))))
+        "the create is backdated by at most the age plus the truncated hour")
+    (is (= #{:received} (reached (mail-in st now {:date (rfc1123 now)}))) "a fresh mail is no different")))
+
+(deftest stale_replies_take_effect_in_the_order_they_were_written
+  ;; one ticket would pass by luck half the time if the event id decided
+  (let [st (support-store!)
+        standing (fn [_]
+                   (let [id (mail-in st noon-ish {:date (minutes-ago 300)})]
+                     (doseq [[m v] [[290 "billing"] [280 "abuse"]]]
+                       (mail-in st noon-ish {:xtik (str id) :date (minutes-ago m) :body (str "tik> category=" v)}))
+                     (:value (derived st id noon-ish [:category]))))]
+    (is (= {:abuse 24} (frequencies (map standing (range 24)))))))
+
+(deftest a_reply_dated_before_a_floored_create_counts_like_a_later_one
+  (let [st (support-store!)
+        outcome (fn [reply-date]
+                  (let [id (mail-in st noon-ish {:date (minutes-ago 300)})]
+                    (when reply-date
+                      (mail-in st noon-ish {:xtik (str id) :date reply-date :body "tik> category=technical"}))
+                    (for [hours [0 49]]
+                      (derived st id (.plus noon-ish (Duration/ofHours hours)) [:category]))))
+        categorized {:reached #{:received} :value :technical}]
+    (is (= [categorized categorized] (outcome (minutes-ago 290)) (outcome (minutes-ago 0))))
+    (is (= [#{:received} #{:received :escalated}] (map :reached (outcome nil)))
+        "without the fact the ticket escalates 48 hours on, and not at ingest")))
+
+(deftest the_floor_warns_only_when_it_signs
+  (let [{:keys [root store]} (h/temp-store!)
+        msg (email {:from "a@b.example" :subject "s" :msgid "<w@b.example>" :date stale-date :body "b"})
+        poll (fn []
+               (let [err (java.io.StringWriter.)
+                     r (binding [*err* err] (ingest root store cfg msg))]
+                 [(:outcome r) (str/includes? (str err) "older than :max-date-age") (str/blank? (str err))]))]
+    (is (= [:ticket true false] (poll)))
+    (is (= [:dup false true] (poll)))))
+
+(deftest the_floor_replaces_only_a_date_older_than_the_age
+  (let [floor #(mail/floor-date % noon-ish mail/default-max-date-age)
+        at-floor (Instant/parse "2026-12-21T11:00:00Z")]
+    (is (nil? (floor nil)) "a missing date keeps its own fallback")
+    (is (= (.minusSeconds noon-ish 300) (floor (.minusSeconds noon-ish 300))))
+    (is (= at-floor (floor at-floor)) "a date at the floor is not older than it")
+    (is (= at-floor (floor (.minusMillis at-floor 1))))
+    (is (= at-floor (floor (Instant/parse "2001-01-01T00:00:00Z"))))
+    (is (= (.plusSeconds noon-ish 86400) (floor (.plusSeconds noon-ish 86400)))
+        "the future is claimed-at's to clamp")
+    (is (= (Instant/parse "2026-12-21T06:00:00Z")
+           (mail/floor-date Instant/EPOCH noon-ish (Duration/ofHours 6))))))
+
+(deftest the_configured_age_and_the_clock_bound_what_is_signed
+  (doseq [[why config date expected]
+          [["the default age" cfg stale-date "2026-12-21T11:00:00Z"]
+           ["a configured age" (assoc cfg :max-date-age "PT6H") stale-date "2026-12-21T06:00:00Z"]
+           ["a date within a configured age" (assoc cfg :max-date-age "PT6H")
+            "Mon, 21 Dec 2026 07:00:00 +0000" "2026-12-21T07:00:00Z"]
+           ["a future date" cfg "Tue, 21 Dec 2027 12:00:00 +0000" (str noon-ish)]]]
+    (let [{:keys [root store]} (h/temp-store!)
+          {:keys [id]} (with-now noon-ish
+                         #(ingest root store config (email {:from "a@b.example" :subject "s"
+                                                            :date date :body "b"})))]
+      (is (= #{(Instant/parse expected)} (ats store id)) why))))
+
+(deftest every_event_of_an_ingest_carries_one_time
+  (let [{:keys [root store]} (h/temp-store!)
+        outside (h/temp-dir! "tik-floor")
+        key-file (io/file outside "reporter.key")
+        _ (spit key-file (str (str/join (repeat 4 "0123456789abcdef")) "\n"))
+        _ (io/make-parents (io/file root "processes" "x"))
+        _ (spit (io/file root "processes" "reported.edn")
+                (pr-str {:process/id :reported
+                         :process/version 1
+                         :process/guard-vocab 2
+                         :process/purpose "a report mailed to a desk"
+                         :process/facts {[:reporter :id] [:re "^hmac-sha256:[0-9a-f]{64}$"]
+                                         [:sev] :string}
+                         :process/stages [{:stage/id :reported :guards [[:fact [:reporter :id]]]}]}))
+        config (h/with-cli-root root
+                 #(bridge/prepare-reporter
+                   (assoc dkim-cfg :process :reported
+                          :reporter {:key {:file (str key-file)}
+                                     :table (str (io/file outside "reporters"))})
+                   (str root) (atom {})))
+        send! (fn [now m]
+                (with-now now
+                  #(ingest root store config
+                           (email (merge {:from "alice@customer.example" :date stale-date
+                                          :ar "mx.example; dkim=pass header.d=customer.example"}
+                                         m)))))
+        opened (send! noon-ish {:subject "help" :body "first"})
+        id (:id opened)
+        floor (Instant/parse "2026-12-21T11:00:00Z")]
+    (is (= :ticket (:outcome opened)))
+    (is (= 3 (count (store/events store id))) "create, reporter fact and artifact")
+    (is (= #{floor} (ats store id)))
+    (let [reply (send! (.plus noon-ish 3 ChronoUnit/HOURS)
+                       {:subject "more" :xtik (str id) :body "update\ntik> sev=high"})]
+      (is (= [:comment 1] ((juxt :outcome :facts) reply)))
+      (is (= 5 (count (store/events store id))) "the reply adds an artifact and a fact")
+      (is (= #{floor (Instant/parse "2001-01-01T00:00:00Z")} (ats store id))
+          "both events of the reply carry its own Date"))))
+
+(deftest stores_ingesting_a_stale_mail_within_one_hour_mint_identical_events
+  (let [msg (email {:from "alice@customer.example" :subject "old" :msgid "<old-1@customer.example>"
+                    :date stale-date :body "sent long ago"})
+        fp (fn [t]
+             (let [{:keys [root store]} (h/temp-store!)]
+               (with-now t #(ingest root store cfg msg))
+               (h/sole-ticket-fingerprint root)))]
+    (is (= (fp noon-ish) (fp (.plus noon-ish 20 ChronoUnit/MINUTES))))
+    (is (not= (fp noon-ish) (fp (.plus noon-ish 1 ChronoUnit/HOURS)))
+        "the floor moves with the hour")))
+
+(deftest an_unsound_max_date_age_is_refused_before_any_mail_is_read
+  (let [prepare #(bridge/prepare-reporter (assoc cfg :max-date-age %) "." (atom {}))]
+    (doseq [bad ["1h" "PT0S" "-PT1H" "PT9000000000000H" "" 3600 nil]]
+      (is (= :mail/max-date-age
+             (try (prepare bad) :accepted
+                  (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))
+          (pr-str bad)))
+    (is (= "PT2H" (:max-date-age (prepare "PT2H"))))))
 
 (deftest a_reused_message_id_with_other_content_is_refused_not_swallowed
   ;; A Message-ID is chosen by the sender. Treating a second, DIFFERENT

@@ -46,6 +46,13 @@
   (let [cfg (assoc-in good [:mailboxes 1 :default-actor] "app-mail")]
     (is (= ["mail" "app-mail"] (mapv :default-actor (mailbox/mailboxes cfg))))))
 
+(deftest max_date_age_is_a_default_and_a_mailbox_key
+  (let [cfg (-> good
+                (assoc :max-date-age "PT2H")
+                (assoc-in [:mailboxes 1 :max-date-age] "PT6H"))]
+    (is (empty? (problems cfg)))
+    (is (= ["PT2H" "PT6H"] (mapv :max-date-age (mailbox/mailboxes cfg))))))
+
 (deftest adding_a_mailbox_is_a_config_entry
   (let [cfg (update good :mailboxes conj (-> one (assoc :id "support-klimpi-app" :process :klimpi-support)
                                              (assoc-in [:imap :user] "support@klimpi.app")))]

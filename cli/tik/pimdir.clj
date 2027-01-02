@@ -269,7 +269,7 @@
 ;; ---------------------------------------------------------------- config
 
 (def ^:private pimdir-keys #{:root :account :collections :since :max-bytes :poll-ms :state-dir})
-(def ^:private top-keys #{:pimdir :process :default-actor :from->actor :dkim :reporter :block})
+(def ^:private top-keys #{:pimdir :process :default-actor :from->actor :dkim :reporter :block :max-date-age})
 
 (def default-max-bytes
   "The largest body a sweep reads, 25 MiB: larger mail is skipped and

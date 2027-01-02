@@ -11,8 +11,9 @@
   (:require [clojure.string :as str]
             [tik.authserv :as authserv]
             [tik.mime :as mime])
-  (:import (java.time Instant)
-           (java.time.format DateTimeFormatter)))
+  (:import (java.time Duration Instant)
+           (java.time.format DateTimeFormatter)
+           (java.time.temporal ChronoUnit)))
 
 (defn strip-phrases
   "A header value with its RFC 5322 quoted-strings and (nesting) comments
@@ -135,6 +136,33 @@
     (try
       (Instant/from (.parse DateTimeFormatter/RFC_1123_DATE_TIME (str/trim date-header)))
       (catch Exception _ nil))))
+
+(def ^Duration default-max-date-age
+  "How old a Date: header may be before the bridge declines to repeat it,
+  unless a config's `:max-date-age` says otherwise. One hour is above a
+  poll interval plus ordinary queueing and greylisting delay, and below
+  every `:elapsed-since` window of the shipped processes."
+  (Duration/ofHours 1))
+
+(defn floor-date
+  "The Instant `date` of a Date: header, or the floor when it is older:
+  `now` minus `max-age`, truncated to the hour. nil stays nil, so the
+  caller's fallback for a missing date applies.
+
+  The sender chooses the header, and `:elapsed-since` measures from a
+  create event's `:at`, so an unbounded past date would reach a timed
+  stage the moment the mail lands. With the floor a sender backdates by
+  at most `max-age` plus one hour.
+
+  A date at or after the floor passes unchanged, so the event minted from
+  it is a pure function of the message. The floor itself depends on the
+  clock: replicas that ingest the same stale mail within one clock hour
+  mint identical events, and replicas on two sides of an hour boundary
+  mint two creates under one ticket id, as they do for undated mail."
+  [date ^Instant now ^Duration max-age]
+  (when date
+    (let [floor (.truncatedTo (.minus now max-age) ChronoUnit/HOURS)]
+      (if (.isBefore ^Instant date floor) floor date))))
 
 (def ^:private our-message-id
   ;; our outbound sink stamps Message-ID `<tik.<ticket>.<stage>@…>`; an
