@@ -529,6 +529,35 @@
     (let [out (:out (run root "seb" "verify" (first ids)))]
       (is (= 2 (count (re-seq #"by seb, named by delegation sha256-\S+ by digest" out))) out))))
 
+(deftest a_local_review_prints_each_result_as_it_is_recorded
+  (let [[root key publisher] (store-with-key!)
+        registry (with-registry! root key)
+        review (fn [& args] (apply run root "seb" "review" (concat args ["--yes" "--key" key])))
+        lines (fn [r] (remove #(re-find #"^ *\d+ |^       " %) (str/split-lines (:out r))))
+        approved (fn [ids] (map #(str "approved change " (subs % 0 8) " → reviewed") (sort ids)))
+        ids (two-merged-changes! root)]
+    (testing "definitions first, then the tickets"
+      (let [r (review "review.verdict=approved")]
+        (is (zero? (:exit r)) (:err r))
+        (is (= (concat ["published change" "published identity-registry"] (approved ids)) (lines r)))))
+    (testing "a batch names its delegation before the tickets"
+      (let [ids (two-merged-changes! root)
+            r (review "review.verdict=approved" "--batch" "--registry" registry)
+            [delegation & results] (lines r)]
+        (is (zero? (:exit r)) (:err r))
+        (is (re-matches #"approved 4 fact\(s\) on 2 ticket\(s\) under delegation sha256-[0-9a-f]+… \(one signature over their SHA-512 digests\)"
+                        delegation))
+        (is (= (approved ids) results))))
+    (testing "what was published before a signing fails is still named"
+      (doseq [n ["change" "identity-registry"]
+              :let [f (io/file root "processes" (str n ".edn"))]]
+        (spit f (pr-str (assoc (canonical/parse (slurp f)) :process/purpose "another purpose"))))
+      (let [sign! review/sign-definition!
+            r (with-redefs [review/sign-definition! (fn [k nm] (if (= "change" nm) (sign! k nm) (core/die "stopped here")))]
+                (run root "seb" "review" "--yes" "--key" publisher))]
+        (is (= 1 (:exit r)))
+        (is (= ["published change"] (lines r)))))))
+
 (deftest a_batch_that_stops_after_its_delegation_leaves_the_tickets_waiting
   (let [[root key publisher] (store-with-key!)
         registry (with-registry! root key)

@@ -129,6 +129,8 @@
         (binding [core/*root* nil]
           (cli/run-argv (mapv str argv) {:transport (network srv (atom true))}))))))
 
+(defn- said [r] (str (:out r) (:err r)))
+
 (defn- files-under [dir]
   (filterv #(.isFile ^java.io.File %) (file-seq (io/file (str dir)))))
 
@@ -835,8 +837,9 @@
   {:path :query :body} in :hops and lets `answer` replace the server's
   answer: (answer path) is a hop answer, or nil to ask the server, which
   sees the request as `rewrite` leaves it, and whose hop answer reaches
-  the client as (altered path answer) leaves it."
-  [srv answer & [rewrite altered]]
+  the client as (altered path answer) leaves it. `entry` holds more keys
+  of the registry entry."
+  [srv answer & [rewrite altered entry]]
   (let [hops (atom [])
         transport (fake/transport
                    [[(constantly true)
@@ -848,7 +851,7 @@
                              (cond->> (hop-answer ((:router srv) ((or rewrite identity) r)))
                                altered (altered (str/replace uri #"^/s/t/v1/" ""))))))]])
         run cli/run-argv
-        {:keys [tik]} (host srv "alice")]
+        {:keys [tik]} (apply host srv "alice" (mapcat identity entry))]
     {:hops hops
      :tik (fn [& argv]
             (reset! hops [])
@@ -1292,7 +1295,7 @@
       (is (empty? (wanted @hops)) (pr-str x)))))
 
 (defn- retire-classical!
-  "Leave the create event of the server's ticket with alice's classical
+  "Leave every event of the server's ticket with alice's classical
   signature alone, credited by a migration anchor, and no ssh-ed25519
   line in `actors`; the anchor's digest."
   [{:keys [root ticket keys]}]
@@ -1301,10 +1304,10 @@
         ssh-key (str (io/file (h/temp-dir! "tik-direct-ssh") "alice"))
         fpr (sign/fingerprint (h/keygen! ssh-key))
         dir (h/events-dir root ticket)
-        eid (:event/id (first (store/events (fstore/file-store root) ticket)))
         composite-only (str before (h/composite-actors-line "w" "direct-anchor" ["tik-anchor" "tik-witness"]) "\n")]
-    (io/copy (sign/sign-bytes ssh-key (Files/readAllBytes (.toPath (io/file dir (str eid ".edn")))))
-             (io/file dir (str eid ".sig." fpr)))
+    (doseq [{eid :event/id} (store/events (fstore/file-store root) ticket)]
+      (io/copy (sign/sign-bytes ssh-key (Files/readAllBytes (.toPath (io/file dir (str eid ".edn")))))
+               (io/file dir (str eid ".sig." fpr))))
     (doseq [^java.io.File f (.listFiles dir)
             :when (str/includes? (.getName f) ".csig.")]
       (io/delete-file f))
@@ -1365,8 +1368,8 @@
             paths (mapv :path @hops)]
         (is (zero? (:exit r)) (:err r))
         (is (str/includes? (:out r) (str "approved depends " (subs ready 0 8))))
-        (is (= ["want" "submit"] (take-last 2 paths)))
-        (is (= #{ready} (wanted (take-last 2 @hops))))
+        (is (= ["want" "submit" "want"] (take-last 3 paths)))
+        (is (= #{ready} (wanted (take 1 (take-last 3 @hops)))))
         (is (not (str/includes? (:out r) (str "approved depends " (subs recorded 0 8)))))))
     (testing "what every ticket is judged by is fetched once for all views"
       (let [r (pick "1\n2\n3\nq\n")
@@ -1401,7 +1404,7 @@
         (is (zero? (:exit r)) (:err r))
         (is (str/includes? (:out r) (str "approved depends " (subs id 0 8))) (:err r))
         (is (not (str/includes? (:out r) "planted")))
-        (is (= ["want" "submit"] (take-last 2 (map :path @hops))))
+        (is (= ["want" "submit" "want"] (take-last 3 (map :path @hops))))
         (is (str/includes? (on-server! srv "status" id) "(by alice)"))))))
 
 (deftest a-ticket-that-moves-before-the-submit-stops-the-whole-review
@@ -1448,7 +1451,7 @@
     (is (zero? (:exit r)) (:err r))
     (is (str/includes? (:out r) "Your signature sets"))
     (is (str/includes? (:out r) (str "approved depends " (subs ready 0 8))))
-    (is (= ["want" "submit"] (take-last 2 (map :path @hops))))))
+    (is (= ["want" "submit" "want"] (take-last 3 (map :path @hops))))))
 
 (deftest a-view-pins-the-anchor-of-its-entry
   (let [srv (server)
@@ -1471,6 +1474,298 @@
                  @answer))]
     (is (= "seeded" (get-in (seen digest) [:view :title])) t)
     (is (str/includes? (str (:changed (seen (str/join (repeat 64 "b"))))) "do not check"))))
+
+;; ------------------------------------------------------------ review: results
+
+(defn- pair!
+  "Mint two tickets of `process` on `srv`, both waiting for alice's
+  ok=true; their ids."
+  [srv process]
+  (vec (for [title ["one" "two"]]
+         (first (str/split-lines (on-server! srv "new" process "--no-repo" "--title" title))))))
+
+(defn- as-bob!
+  "Run `argv` as bob against the store of `srv` where it lies."
+  [srv & argv]
+  (let [r (binding [core/*root* (:root srv)]
+            (cli/run-argv (into (mapv str argv) ["--actor" "bob" "--key" (get-in srv [:keys "bob"])])))]
+    (is (zero? (:exit r)) (str argv (:out r) (:err r)))))
+
+(defn- unsigned-submit
+  "A `:rewrite` under which the events `drop?` picks, by ticket id and
+  fact path, reach the server without their signature."
+  [drop?]
+  (fn [{:keys [uri body] :as r}]
+    (if-not (str/ends-with? uri "/v1/submit")
+      r
+      (let [msg (wire/decode (.readAllBytes ^InputStream body))
+            bare (set (for [{:strs [id ticket bytes]} (get msg "events")
+                            :when (drop? ticket (get-in (canonical/parse (String. ^bytes bytes "UTF-8"))
+                                                        [:event/body :fact/path]))]
+                        id))]
+        (assoc r :body (ByteArrayInputStream.
+                        (wire/encode (update msg "sidecars"
+                                             (partial filterv #(not (bare (store/sidecar-target (get % "name")))))))))))))
+
+(defn- settle
+  "What `tik review` with `argv` does as alice against `srv`, {:exit :out
+  :err :hops}, :hops being the requests from the first submit on, and that
+  it leaves nothing behind. The network around the submit is disturbed:
+
+    :before    a thunk run once, right before the first submit arrives
+    :rewrite   as `recording-host` takes it
+    :submit    :never, or :lost when it arrives and its answer does not
+    :want      a function of each want answer after the submit, or an
+               answer in place of it
+    :route     what answers before the server does, such as `without-review`
+    :entry     more keys of the registry entry"
+  [srv {:keys [before rewrite submit want route entry]} & argv]
+  (let [sent? (atom false)
+        private-dir @#'direct/private-dir
+        made (atom [])
+        {:keys [tik hops]}
+        (recording-host
+         srv
+         (fn [path]
+           (when (and (= "submit" path) (compare-and-set! sent? false true) before) (before))
+           (cond (and (= "submit" path) (= :never submit)) (fake/connect-failed)
+                 (and (= "want" path) @sent? (map? want)) want
+                 (and (= "want" path) @sent? (= :never want)) (fake/connect-failed)
+                 route (route path)))
+         rewrite
+         (fn [path answer]
+           (cond (and (= "submit" path) (= :lost submit)) (fake/connect-failed)
+                 (and (= "want" path) @sent? (fn? want)) (update answer :body (comp wire/encode want wire/decode))
+                 :else answer))
+         entry)
+        r (with-redefs [direct/private-dir (fn [] (let [d (private-dir)] (swap! made conj d) d))]
+            (apply tik "review" argv))]
+    (is (seq @made))
+    (is (not-any? #(.exists ^java.io.File %) @made) "no private directory is left")
+    (assoc r :hops (vec (drop-while #(not= "submit" (:path %)) @hops)))))
+
+(defn- id8 [id] (subs id 0 8))
+
+(defn- line-of
+  "The result line of the ticket `id` in the output of `r`."
+  [r id]
+  (first (filter #(re-find (re-pattern (str "^\\D*" (id8 id) " →")) %)
+                 (remove #(re-find #"^ *\d+ " %) (str/split-lines (:out r))))))
+
+(defn- begins?
+  "Does the result line of `id` in `r` begin with `start` and its process?"
+  [r id start process]
+  (str/starts-with? (str (line-of r id)) (str start " " process " " (id8 id) " → ")))
+
+(defn- approved? [r id] (boolean (re-find (re-pattern (str "(?m)^approved \\S+ " (id8 id))) (:out r))))
+
+(deftest a-competing-write-is-reported-as-a-conflict
+  (let [srv (review-server)]
+    (spit (io/file (:root srv) "processes" "approve.edn") (pr-str approve-process))
+    (doseq [[path route] [["the server draws the list" nil] ["a server without the route" without-review]]
+            ;; the stage of depends is sticky, the one of approve is not
+            process ["depends" "approve"]
+            :let [[a b] (pair! srv process)
+                  r (settle srv {:route route :before #(as-bob! srv "set" a "ok=false")} "ok=true" a b "--yes")
+                  line (str (line-of r a))]]
+      (testing (str path ", " process)
+        (is (= 1 (:exit r)) (said r))
+        (is (begins? r a "conflicted" process) (said r))
+        (is (str/includes? line "true (alice)"))
+        (is (str/includes? line "false (bob)"))
+        (is (not (approved? r a)) (said r))
+        (is (begins? r b "approved" process) (said r))
+        (testing "the command the line names settles it"
+          (let [command (second (re-find #"with tik (set .*)" line))
+                s ((:tik (host srv "alice")) "status" a)]
+            (is (str/includes? (:out s) "[CONFLICTED]") (said s))
+            (is (= (str "set " (id8 a) " ok=<value>") command))
+            (is (zero? (:exit (apply (:tik (host srv "alice"))
+                                     (str/split (str/replace (str command) "<value>" "true") #" ")))))
+            (let [s (:out ((:tik (host srv "alice")) "status" a))]
+              (is (str/includes? s "[:ok] = true (by alice)") s)
+              (is (re-find #"stage: +approved" s) s))))))))
+
+(deftest an-undisturbed-review-reads-once-and-approves
+  (let [srv (review-server)]
+    (doseq [route [nil without-review]
+            :let [[a b] (pair! srv "depends")
+                  r (settle srv {:route route} "ok=true" a b "--yes")]]
+      (is (zero? (:exit r)) (said r))
+      (is (every? #(begins? r % "approved" "depends") [a b]) (said r))
+      (is (= ["submit" "want"] (map :path (:hops r))))
+      (is (= #{a b (:registry srv)} (wanted (:hops r)))))))
+
+(deftest a-write-that-contests-nothing-changes-no-result
+  (let [srv (review-server)]
+    (doseq [fact ["other=harmless" "ok=true"]
+            :let [[a b] (pair! srv "depends")
+                  r (settle srv {:before #(as-bob! srv "set" a fact)} "ok=true" a b "--yes")]]
+      (is (zero? (:exit r)) (said r))
+      (is (every? #(begins? r % "approved" "depends") [a b]) (said r)))))
+
+(deftest a-refused-event-is-named-as-not-signed
+  (let [srv (review-server)
+        [a b] (pair! srv "depends")
+        r (settle srv {:rewrite (unsigned-submit (fn [t _] (= a t)))} "ok=true" a b "--yes")]
+    (testing "one ticket of two"
+      (is (= 3 (:exit r)) (said r))
+      (is (begins? r a "not signed" "depends") (said r))
+      (is (not (approved? r a)))
+      (is (begins? r b "approved" "depends") (said r))
+      (is (str/includes? (:err r) "refused the write")))
+    (testing "one fact of two"
+      (let [t (get-in srv [:ids :typed])
+            r (settle srv {:rewrite (unsigned-submit (fn [_ path] (= [:since] path)))}
+                      "shape={:a 1}" "since=#inst \"2026-01-01T00:00:00Z\"" t "--yes")]
+        (is (= 3 (:exit r)) (said r))
+        (is (begins? r t "signed in part" "typed") (said r))
+        (is (str/includes? (str (line-of r t)) "shape is stored, since is not: ") (said r))))
+    (testing "beside a conflict"
+      (let [[a b] (pair! srv "depends")
+            r (settle srv {:rewrite (unsigned-submit (fn [t _] (= a t))) :before #(as-bob! srv "set" b "ok=false")}
+                      "ok=true" a b "--yes")]
+        (is (= 3 (:exit r)) (said r))
+        (is (begins? r a "not signed" "depends") (said r))
+        (is (begins? r b "conflicted" "depends") (said r))))))
+
+(deftest a-submit-without-an-answer-says-what-is-stored
+  (let [srv (review-server)
+        run (fn [disturbance start]
+              (let [[a b] (pair! srv "depends")
+                    r (settle srv disturbance "ok=true" a b "--yes")]
+                (is (= 69 (:exit r)) (said r))
+                (is (every? #(begins? r % start "depends") [a b]) (said r))
+                (is (str/includes? (:err r) "is unavailable") (said r))
+                (assoc r :held (mapv #(count (events-of srv (parse-uuid %))) [a b]))))]
+    (testing "it never arrived"
+      (doseq [route [nil without-review]
+              :let [r (run {:submit :never :route route} "not signed")]]
+        (is (= [1 1] (:held r)))
+        (is (not (str/includes? (:out r) "approved depends")))))
+    (testing "it was stored and the answer got lost"
+      (let [r (run {:submit :lost} "approved")]
+        (is (= [2 2] (:held r)))
+        (is (str/includes? (:err r) "the lines above show what the server holds"))))
+    (testing "and the state cannot be read either"
+      (is (str/includes? (:err (run {:submit :never :want :never} "unknown")) "landed is unknown")))))
+
+(deftest an-answer-after-the-submit-that-does-not-hold-up-approves-nothing
+  (let [srv (review-server)
+        forged (partial mapv #(assoc % "bytes" (.getBytes "{}" "UTF-8")))
+        each (fn [f] (fn [msg] (update msg "tickets" (partial mapv f))))
+        own-unknown (each (fn [t] (assoc t "unknown" (vec (sort (map :event/id (filter #(= :fact/assert (:event/type %))
+                                                                                       (events-of srv (parse-uuid (get t "ticket"))))))))))]
+    (doseq [[why want start] [["no answer" :never "signed, result unknown"]
+                              ["a malformed one" (wire-answer 200 {"tickets" "x"}) "signed, result unknown"]
+                              ["rows that are none" (each #(dissoc % "heads")) "signed, result unknown"]
+                              ["other heads" (each #(assoc % "heads" [(str "sha256-" (str/join (repeat 64 "a")))]))
+                               "signed, result unknown"]
+                              ["bytes that are not the event's" (each #(update % "events" forged)) "signed, result unknown"]
+                              ["the events answered as stored are unknown" own-unknown "not signed"]]
+            :let [[a b] (pair! srv "depends")
+                  ;; both tickets gain an event, so the answer carries one
+                  r (settle srv {:want want :before #(run! (fn [t] (as-bob! srv "set" t "other=x")) [a b])}
+                            "ok=true" a b "--yes")]]
+      (testing why
+        (is (= 69 (:exit r)) (said r))
+        (is (every? #(begins? r % start "depends") [a b]) (said r))
+        (is (not (str/includes? (:out r) "approved depends")) (said r))))))
+
+(deftest a-definition-is-published-once-the-server-stored-it
+  (doseq [[answer code text] [[(wire-answer 403 {"error" "definition/refused"}) 3 "it did not publish "]
+                              [(fake/connect-failed) 69 "whether it published "]]]
+    (let [srv (review-server)
+          puts (atom 0)
+          {:keys [tik hops]} (recording-host srv #(when (and (str/starts-with? % "definitions/") (= 2 (swap! puts inc)))
+                                                    answer))
+          r (tik "review" "support-request" "stuck" "depends" "--yes")
+          named #(set (re-seq #"support-request|stuck|depends" (str %)))
+          published (named (str/join "\n" (re-seq #"(?m)^published .*" (:out r))))
+          [_ failed] (re-find (re-pattern (str text "(\\S+?)(;| is unknown)")) (:err r))]
+      (is (= code (:exit r)) (said r))
+      (is (= 1 (count published)) (said r))
+      (is (= published (named (second (re-find #"published before: ([^;]+)" (:err r))))) (said r))
+      (is (= #{"support-request" "stuck" "depends"}
+             (into published (conj (named (second (re-find #"not tried: ([^;]+)" (:err r)))) failed)))
+          (said r))
+      (is (str/includes? (:err r) "no ticket was signed"))
+      (is (not (str/includes? (:out r) "approved depends")))
+      (is (not-any? #(= "submit" (:path %)) @hops)))))
+
+(deftest a-competing-write-under-a-delegation-is-a-conflict-too
+  (let [srv (review-server)
+        s (fstore/file-store (:root srv))
+        registry (:registry srv)
+        delegate! (fn [t] (binding [core/*root* (:root srv)]
+                            (review/approve-batch! s [{:id (parse-uuid t) :heads (set (dag/heads (store/events s (parse-uuid t))))
+                                                       :steps [[[:ok] false]]}]
+                                                   {:actor "bob" :key (get-in srv [:keys "bob"]) :registry registry})))
+        run (fn [want]
+              (let [[a b] (pair! srv "depends")
+                    delegation (atom nil)
+                    r (settle srv {:before #(reset! delegation (:event/id (delegate! a)))
+                                   :want (when want #(want % @delegation))}
+                              "ok=true" a b "--yes")]
+                [r a b]))
+        registry-row? #(= registry (get % "ticket"))]
+    (let [[r a b] (run nil)]
+      (is (= 1 (:exit r)) (said r))
+      (is (begins? r a "conflicted" "depends") (said r))
+      (is (begins? r b "approved" "depends") (said r)))
+    (doseq [[why want] [["the registry is not answered"
+                         (fn [msg _] (update msg "tickets" (partial filterv (complement registry-row?))))]
+                        ["the delegation is left out"
+                         (fn [msg id]
+                           (update msg "tickets"
+                                   (partial mapv (fn [t] (cond-> t
+                                                           (registry-row? t)
+                                                           (update "events" (partial filterv #(not= id (get % "id")))))))))]]
+            :let [[r a b] (run want)]]
+      (testing why
+        (is (= 69 (:exit r)) (said r))
+        (is (every? #(begins? r % "signed, result unknown" "depends") [a b]) (said r))))))
+
+(deftest the-result-is-derived-under-the-anchor-of-the-entry
+  (let [srv (server)
+        _ (spit (io/file (:root srv) "processes" "depends.edn") (pr-str depends-process))
+        id (first (str/split-lines (on-server! srv "new" "depends" "--no-repo" "--title" "old")))
+        _ (on-server! srv "set" id "other=old")
+        digest (retire-classical! (assoc srv :ticket (parse-uuid id)))
+        dir (h/events-dir (:root srv) (parse-uuid id))
+        late (:event/id (first (filter #(= :fact/assert (:event/type %)) (events-of srv (parse-uuid id)))))
+        aside (h/temp-dir! "tik-direct-late")
+        move! (fn [from to] (doseq [^java.io.File f (.listFiles (io/file from)) :when (str/starts-with? (.getName f) late)]
+                              (Files/move (.toPath f) (.toPath (io/file to (.getName f))) (make-array java.nio.file.CopyOption 0))))]
+    (move! dir aside)
+    (let [r (settle srv {:entry {:anchor digest} :before #(move! aside dir)} "ok=true" id "--yes")]
+      (is (zero? (:exit r)) (said r))
+      (is (begins? r id "approved" "depends") (said r))
+      (is (= 3 (count (events-of srv (parse-uuid id))))))))
+
+(deftest a-review-that-signs-nothing-sends-nothing
+  (let [srv (review-server)
+        {:keys [tik hops]} (recording-host srv without-review)
+        ready (get-in srv [:ids :ready])]
+    (doseq [[argv answer] [[["ok=true" ready "--list"] ""] [["ok=true" ready] "n\n"] [["ffffffff" "--yes"] ""]]
+            :let [r (with-in-str answer (apply tik "review" argv))]]
+      (is (zero? (:exit r)) (said r))
+      (is (not (wrote? @hops)) (str argv))
+      (is (>= 1 (count (filter #(= "want" (:path %)) @hops))) (str argv)))))
+
+(deftest only-a-review-reads-after-its-submit
+  (let [srv (server)
+        t (:ticket srv)
+        {:keys [tik hops]} (recording-host srv (constantly nil))]
+    (is (zero? (:exit (tik "set" t "repo=dev"))))
+    (spit (io/file (:root srv) "actors")
+          (str (h/composite-actors-line "alice" "direct-alice-3" ["tik-event"]) "\n") :append true)
+    (doseq [argv [["probe" t "--command" "echo severity=low"]
+                  ["sign" t "--key" (str (:file (h/composite-key! "direct-alice-3")))]
+                  ["reprocess" t (archive-v2! srv) "--apply"]]
+            :let [r (apply tik argv)]]
+      (is (zero? (:exit r)) (str argv (said r)))
+      (is (= "submit" (:path (last @hops))) (str argv)))))
 
 ;; ------------------------------------------------------------ show
 
@@ -1728,8 +2023,6 @@
   "Run `f` as if the command's working directory were `dir`."
   [dir f]
   (with-redefs-fn {#'direct/working-directory (fn [] (.getCanonicalFile (io/file dir)))} f))
-
-(defn- said [r] (str (:out r) (:err r)))
 
 (deftest a-rollout-over-a-list-needs-no-git-and-mints-what-a-local-run-mints
   (let [srv (rollout-server)

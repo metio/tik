@@ -276,19 +276,27 @@
   (flush)
   (contains? #{"y" "Y" "yes"} (some-> (read-line) str/trim)))
 
-(defn- sign-rows!
-  "Sign the listed `definitions` and `tickets` in the store `s`, and print
-  what each became."
-  [s {:keys [definitions tickets]} opts]
+(defn sign-rows!
+  "Sign the listed `definitions` and `tickets` of `rows` in the store `s`,
+  and answer `rows`. `tell` is called with a line once a definition is
+  published and once a batch's delegation is stored: a caller whose store
+  is the one that counts prints it, and one that still has to send what
+  was signed does not."
+  [s {:keys [definitions tickets] :as rows} opts tell]
   (doseq [{nm :process} definitions]
     (sign-definition! (signing-key opts) nm)
-    (println "published" nm))
+    (tell (str "published " nm)))
   (if (and (:batch opts) (seq tickets))
     (let [d (approve-batch! s tickets opts)]
-      (println (str "approved " (count (get-in d [:event/body :delegation/events]))
+      (tell (str "approved " (count (get-in d [:event/body :delegation/events]))
                     " fact(s) on " (count tickets) " ticket(s) under delegation "
                     (shash (:event/id d)) "… (one signature over their SHA-512 digests)")))
     (doseq [p tickets] (approve! s p opts)))
+  rows)
+
+(defn- print-results!
+  "Print what each signed ticket of `tickets` became in the store `s`."
+  [s tickets]
   (doseq [{:keys [id stage] :as p} tickets]
     (let [{:keys [events process roles]} (ticket-ctx s id)
           reached (stage/effective-reached process events (now) roles)]
@@ -334,8 +342,9 @@
   nothing else. Every definition and every ticket is planned again here
   from verified events, with the passed values `:given`; unless each
   comes out exactly as it was shown, the command dies before the key is
-  used. What is signed are the rows derived here, never the served ones."
-  [s t {:keys [definitions tickets given]} opts]
+  used. What is signed are the rows derived here, never the served ones,
+  and they are the answer. `tell` is the one of `sign-rows!`."
+  [s t {:keys [definitions tickets given]} opts tell]
   (let [who (actor opts)
         items (set (map #(select-keys % [:process :hash]) definitions))
         ids (set (map (comp str :id) tickets))
@@ -353,7 +362,7 @@
                     (str (subs (str id) 0 8) " is not what the list showed (" (str/join "; " why) ")")))]
     (when (seq problems)
       (die (str "signed nothing: " (str/join ", " problems) "; review again")))
-    (sign-rows! s checked opts)))
+    (sign-rows! s checked opts tell)))
 
 (defn- published-before
   "The published definition that the definition `hash` with the id `id`
@@ -442,7 +451,8 @@
   :unlinted :tickets} as tik.waiting/listing does; `sign!` signs the rows
   it is given, {:definitions :tickets :given}. With --pick the reviewer
   chooses the rows in tik.pick, which shows each as `inspect`, a function
-  of the actor, the passed pairs and rows, answers it (`inspect-rows`)."
+  of the actor, the passed pairs and rows, answers it (`inspect-rows`).
+  Answers what `sign!` does, or nil when nothing was to be signed."
   [{:keys [pos opts]} listing sign! inspect]
   (let [who (actor opts)
         given (given-pairs pos)
@@ -474,6 +484,14 @@
             (sign! (assoc chosen :given given))
             (println "signed nothing")))))))
 
+(defn local-listing
+  "The `listing` of `review!` over the store `s` itself."
+  [s]
+  (fn [who given filters]
+    (let [wanted? (waiting/wanted-fn filters)]
+      (assoc (waiting/definitions who wanted? (dc/definition-standing wanted?))
+             :tickets (waiting-tickets s (now) who given wanted?)))))
+
 (defn cmd-review
   "review [k=v …] [PROCESS|TICKET …] [--list] [--yes] [--pick]: list what
   waits on this actor alone, then sign it in one batch. With --pick the
@@ -483,9 +501,9 @@
   (refuse-pick-with! opts)
   (let [s (the-store)]
     (review! parsed
-             (fn [who given filters]
-               (let [wanted? (waiting/wanted-fn filters)]
-                 (assoc (waiting/definitions who wanted? (dc/definition-standing wanted?))
-                        :tickets (waiting-tickets s (now) who given wanted?))))
-             (fn [shown] (if (:pick opts) (sign-shown! s (now) shown opts) (sign-rows! s shown opts)))
+             (local-listing s)
+             (fn [shown]
+               (print-results! s (:tickets (if (:pick opts)
+                                             (sign-shown! s (now) shown opts println)
+                                             (sign-rows! s shown opts println)))))
              (fn [who given rows] (inspect-rows s who given rows)))))
