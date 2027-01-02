@@ -224,6 +224,98 @@
         (is (re-find #"1 probe\(s\) ran" (:out again))
             "the probe ran — which is what separates this from the skip case")))))
 
+(defn- probed-copy!
+  "Probe the one ticket `id` in a copy of the store at `root`, with the
+  wall clock set to `clock` and the probe printing `lines`; `more` are
+  further arguments. The copy's root."
+  [root id clock lines & more]
+  (let [copy (h/temp-dir! "tik-probe-replica")]
+    (h/copy-tree! root copy)
+    (with-redefs [core/now (constantly (Instant/parse clock))]
+      (let [r (apply in copy "probe" id "--actor" "tik-backend"
+                     "--command" (str "printf '" (str/join "\\n" lines) "\\n'") more)]
+        (is (zero? (:exit r)) (str (:out r) (:err r)))))
+    copy))
+
+(defn- log-in
+  "The events of ticket `id` in the store at `root`, in reduction order."
+  [root id]
+  (h/with-cli-root root
+    #(sort-by (juxt :event/at (comp str :event/id))
+              (store/events (core/the-store) (parse-uuid id)))))
+
+(defn- probed-events
+  "The events the probe actor of `probed-copy!` wrote."
+  [root id]
+  (filter #(= "tik-backend" (:event/actor %)) (log-in root id)))
+
+(deftest probe_mints_byte_identical_events_on_independent_stores
+  ;; Two replicas that hold the same log and cannot see each other probe it
+  ;; on clocks a minute apart. The shared --at, not either clock, decides
+  ;; the instants, so the union of both logs holds each fact once (ADR 0021).
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-shared" "repo=widget")
+        _ (.mkdirs (io/file root "widget"))]
+    (doseq [at ["2026-07-14T10:00:00Z" "2099-07-14T10:00:00Z"]]
+      (let [a (probed-copy! root id "2099-07-14T10:20:00Z" ["b=2" "a=1"] "--at" at)
+            b (probed-copy! root id "2099-07-14T10:21:00Z" ["b=2" "a=1"] "--at" at)
+            c (probed-copy! root id "2099-07-14T10:22:00Z" ["a=1" "b=2"] "--at" at)]
+        (is (= 2 (count (probed-events a id))))
+        (is (= (h/sole-ticket-fingerprint a) (h/sole-ticket-fingerprint b)) at)
+        (is (= (h/sole-ticket-fingerprint a) (h/sole-ticket-fingerprint c))
+            "the order a probe prints its keys in reaches no event")))))
+
+(deftest a_probe_fact_claims_the_base_or_the_instant_after_the_log
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-base" "repo=widget")
+        _ (.mkdirs (io/file root "widget"))
+        latest ^Instant (:event/at (last (log-in root id)))
+        ats (fn [& more]
+              (mapv :event/at
+                    (probed-events (apply probed-copy! root id "2099-07-14T10:20:00Z" ["a=1" "b=2"] more)
+                                   id)))]
+    (testing "a base before the latest event gives way to the log"
+      (is (= [(.plusMillis latest 1) (.plusMillis latest 2)] (ats "--at" "2026-07-14T10:00:00Z"))))
+    (testing "a base after it is claimed as it is"
+      (is (= [(Instant/parse "2099-07-14T10:00:00Z") (Instant/parse "2099-07-14T10:00:00.001Z")]
+             (ats "--at" "2099-07-14T10:00:00Z"))))
+    (testing "a period is its first instant"
+      (is (= (Instant/parse "2099-07-14T00:00:00Z") (first (ats "--period" "2099-07-14")))))
+    (testing "without either the base is the clock of the run"
+      (is (= (Instant/parse "2099-07-14T10:20:00Z") (first (ats)))))
+    (testing "each fact follows the one before it"
+      (let [log (log-in (probed-copy! root id "2099-07-14T10:20:00Z" ["b=2" "a=1"]
+                                      "--at" "2026-07-14T10:00:00Z")
+                        id)
+            [e1 e2] (take-last 2 log)]
+        (is (= [[:a] [:b]] (map #(get-in % [:event/body :fact/path]) [e1 e2])))
+        (is (= #{(:event/id e1)} (set (:event/parents e2))))))))
+
+(deftest a_base_finer_than_a_millisecond_never_ties_with_a_stored_fact
+  ;; An event stores milliseconds. Equal instants fold by event id, which is
+  ;; as good as random, so several values make a lost one all but certain.
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-submilli" "repo=widget")
+        _ (.mkdirs (io/file root "widget"))
+        held #(red/fact-value (red/ticket-state (log-in root id)) [:a])]
+    (doseq [n (range 6)]
+      (is (zero? (:exit (in root "probe" id "--actor" "tik-backend" "--command" (str "echo a=v" n)
+                            "--at" "2099-07-14T10:00:00.000500Z"))))
+      (is (= (keyword (str "v" n)) (held))))
+    (is (= (map #(.plusMillis (Instant/parse "2099-07-14T10:00:00Z") %) (range 6))
+           (map :event/at (probed-events root id))))))
+
+(deftest a_base_that_is_no_instant_is_refused_before_any_probe_runs
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-nobase" "repo=widget")
+        _ (.mkdirs (io/file root "widget"))
+        before (h/sole-ticket-fingerprint root)]
+    (doseq [[args message] [[["--at"] #"--at"]
+                            [["--period"] #"--period"]
+                            [["--at" "yesterday"] #"yesterday"]
+                            [["--period" "someday"] #"someday"]]]
+      (let [r (apply in root "probe" id "--command" "touch ran; echo a=1" args)]
+        (is (= 1 (:exit r)) (pr-str args))
+        (is (re-find message (str (:out r) (:err r))) (pr-str args))))
+    (is (= before (h/sole-ticket-fingerprint root)))
+    (is (not (.exists (io/file root "widget" "ran"))))))
+
 (deftest a_probe_file_relative_to_the_working_directory_runs_from_the_repository
   (let [{:keys [root id]} (store-with-ticket! "tik-probe-relative" "repo=widget")
         _ (.mkdirs (io/file root "widget"))

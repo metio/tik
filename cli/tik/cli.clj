@@ -301,7 +301,7 @@
                                                 \"does this period exist yet?\" (§19)
   tik probe [<id> | --where SEL] [--command C]  auto-derive facts from the world: run
             [--reclaim ROLE]                    each repo ticket's probe (the :probe
-                                                script of its process; any executable
+            [--at I | --period L]               script of its process; any executable
                                                 printing key=value) with cwd in that
                                                 repo, or in a scratch directory when
                                                 the process says :probe-cwd :scratch;

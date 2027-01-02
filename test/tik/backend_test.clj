@@ -14,7 +14,7 @@
             [tik.harness :as h]
             [tik.notifier]
             [tik.store.protocol :as store])
-  (:import (java.time LocalDate)))
+  (:import (java.time Instant LocalDate)))
 
 (deftest period_label_matches_the_forms_recur_parses
   (let [d (LocalDate/of 2026 7 14)]                        ; a Tuesday in ISO week 29
@@ -25,12 +25,31 @@
     (is (= "2026-W29" (backend/period-label d :iso-week)))))
 
 (deftest tick_argv_attributes_to_the_delegate_and_injects_the_period
-  (let [d (LocalDate/of 2026 7 14)]
+  (let [d (Instant/parse "2026-07-14T10:37:12Z")]
     (is (= ["recur" "track" "--actor" "tik-backend" "--period" "2026-W29"]
            (backend/tick-argv d {:id :release :run ["recur" "track"]
                                  :as "tik-backend" :period :iso-week})))
     (is (= ["probe"] (backend/tick-argv d {:id :dash :run ["probe"]}))
-        "no :as / :period → the bare verb")))
+        "no :as, :period or :every → the bare verb")
+    (is (= ["recur" "track" "--period" "2026-07-14"]
+           (backend/tick-argv (Instant/parse "2026-07-14T23:59:59Z")
+                              {:id :daily :every "PT1H" :run ["recur" "track"] :period :day}))
+        "the label is the UTC day of the fire")))
+
+(deftest tick_argv_gives_a_scheduled_probe_the_start_of_its_slot
+  (let [fire (fn [p] (backend/tick-argv (Instant/parse "2026-07-14T10:37:12Z")
+                                        (merge {:id :dash :every "PT1H" :run ["probe"]} p)))]
+    (is (= ["probe" "--actor" "tik-backend" "--at" "2026-07-14T10:00:00Z"]
+           (fire {:as "tik-backend"})))
+    (is (= ["probe" "--where" "process=track" "--at" "2026-07-14T10:30:00Z"]
+           (fire {:run ["probe" "--where" "process=track"] :every "PT10M"})))
+    (is (= ["probe" "--period" "2026-07-14"] (fire {:period :day})))
+    (doseq [run [["probe" "--at" "2026-07-01T00:00:00Z"]
+                 ["probe" "--at=2026-07-01T00:00:00Z"]
+                 ["probe" "--period" "2026-07"]
+                 ["effects"]]]
+      (is (= run (fire {:run run}))))
+    (is (= ["probe"] (fire {:every "PT0S"})) "an interval of nothing has no slots")))
 
 (defn- in-process
   "A backend/*run-verb* that runs each verb in this JVM, where the

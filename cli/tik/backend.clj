@@ -26,17 +26,21 @@
       {:id :mail        :watch true  :run [\"bridge\" \"imap\" \"--watch\"] :as \"tik-backend\"}
       {:id :release     :every \"PT1H\" :run [\"recur\" \"release-train\"] :period :iso-week :as \"tik-backend\"}
       {:id :dashboard   :every \"PT1H\" :run [\"probe\"] :as \"tik-backend\"}
-      {:id :notify      :every \"PT5M\" :run [\"effects\"] :as \"tik-backend\"}]}"
+      {:id :notify      :every \"PT5M\" :run [\"effects\"] :as \"tik-backend\"}]}
+
+  A scheduled probe is given `--at`, the start of the `:every` slot it
+  fires in, so replicas that fire in one slot write the same events."
   (:require [briko.backoff :as backoff]
             [briko.process :as process]
             [clojure.string :as str]
-            [tik.args :refer [read-edn-file]]
+            [tik.args :as args :refer [read-edn-file]]
             [tik.backend-stores :as stores]
             [tik.cli-core :refer [*exit-fn* die now root]]
             [tik.context :as context]
             [tik.pipeline-run :as run]
             [tik.quarantine :as quarantine]
             [tik.self :as self]
+            [tik.slot :as slot]
             [tik.store-export :as export]
             [tik.store-registry :as registry])
   (:import (java.io File)
@@ -63,14 +67,29 @@
                       (.get d IsoFields/WEEK_BASED_YEAR)
                       (.get d IsoFields/WEEK_OF_WEEK_BASED_YEAR))))
 
+(defn- probe-slot
+  "The instant a pipeline firing at `at` passes to its probe as --at: the
+  start of its `:every` slot. nil for every other verb, for a probe whose
+  `:period`, or whose `:run`, names the instant already, and without a
+  positive `:every`."
+  ^Instant [^Instant at {:keys [run every period]}]
+  (let [{:keys [pos opts]} (args/parse-args (mapv str run))
+        every-ms (when every (.toMillis (Duration/parse every)))]
+    (when (and (= "probe" (first pos)) every-ms (pos? (long every-ms))
+               (not period) (not (contains? opts :at)) (not (contains? opts :period)))
+      (Instant/ofEpochMilli (slot/slot-start (.toEpochMilli at) every-ms)))))
+
 (defn tick-argv
   "The CLI argv a pipeline fires: its `:run` verb, attributed to the
   delegate (`:as` → --actor), with `--period <current-label>` appended for
-  a recur pipeline. `today` is passed in so this is pure."
-  [^LocalDate today {:keys [run as period]}]
-  (cond-> (mapv str run)
-    as (into ["--actor" (str as)])
-    period (into ["--period" (period-label today period)])))
+  a pipeline with a `:period`, and `--at <slot start>` for a scheduled
+  probe without one. The fire instant `at` is passed in so this is pure."
+  [^Instant at {:keys [run as period] :as p}]
+  (let [start (probe-slot at p)]
+    (cond-> (mapv str run)
+      as (into ["--actor" (str as)])
+      period (into ["--period" (period-label (LocalDate/ofInstant at ZoneOffset/UTC) period)])
+      start (into ["--at" (str start)]))))
 
 (def ^:dynamic *run-verb*
   "nil in production, where every verb runs as a child process (see
@@ -132,7 +151,7 @@
   "Run one pipeline verb in ISOLATION — a failure logs and the scheduler
   moves on, never aborting the loop (atom-bomb proof, like mail ingest)."
   [p]
-  (let [argv (tick-argv (LocalDate/now ZoneOffset/UTC) p)
+  (let [argv (tick-argv (Instant/now) p)
         o (java.io.StringWriter.)
         e (java.io.StringWriter.)
         exit (try (in-store p #(run-verb argv o e))
@@ -153,7 +172,7 @@
   captured run would hold a bad config's message until the verb ends and
   then drop it."
   [p out err]
-  (let [code (try (in-store p #(run-verb (tick-argv (LocalDate/now ZoneOffset/UTC) p) out err))
+  (let [code (try (in-store p #(run-verb (tick-argv (Instant/now) p) out err))
                   (catch Throwable e
                     (binding [*out* err] (println (label p) "watcher threw:" (ex-message e)))
                     1))]

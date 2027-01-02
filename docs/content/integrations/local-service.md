@@ -228,6 +228,10 @@ process's probe:
  :run ["probe" "--where" "process=tls-chain"]}
 ```
 
+The backend adds `--at` with the start of the six-hour interval, so several
+backends on one schedule write the same events (see
+[Recording work](/cli/recording-work/)).
+
 The backend refuses to start when such a selector does not parse or is
 blank.
 

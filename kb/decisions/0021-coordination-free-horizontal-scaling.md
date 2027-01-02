@@ -47,6 +47,19 @@ consequences are load-bearing and must stay true:
    would let two replicas that differ in one of them write two create
    events under one ticket id. `rollout` follows the same rule.
 
+   A fact that `probe` asserts claims a base instant, or 1 ms after the
+   latest event of the log the write read when that is later, and its
+   parents are the heads of that same log. The log is read again before
+   each fact, and the facts are written in the order of their paths. The
+   base is an input the replicas share: `--at` or `--period` on the command
+   line, the start of the epoch-aligned `:every` slot that the backend
+   passes to a scheduled probe as `--at`, or the start of the epoch-aligned
+   `:min-interval` window for the pulls source of `bridge github`. A
+   `tik probe` started without any of them is one actor's own intent at one
+   moment and claims its own clock. Replicas that fire in different slots
+   form different intents and may each write a fact with the same value;
+   derivation absorbs the second one.
+
 ## Context
 
 The first law (derived-beats-declared, ADR 0013) is what makes the second

@@ -14,7 +14,7 @@
   The decisions are pure (tik.github-pulls); this namespace reads the
   store, posts the queries, runs the probes and keeps the cursor. GitHub
   enters as `post-for` (owner -> post-json), the probe as `probe!` (ticket
-  context -> result) and time as `now`, so the sweep is testable without
+  context, base instant -> result) and time as `now`, so the sweep is testable without
   a network, a process or a clock."
   (:require [clojure.string :as str]
             [tik.bridge-cursor :as cursor]
@@ -22,6 +22,7 @@
             [tik.next :as next-lens]
             [tik.reduce :as red]
             [tik.render :refer [sid]]
+            [tik.slot :as slot]
             [tik.storeops :as storeops])
   (:import (java.io File)
            (java.time Duration Instant)))
@@ -217,6 +218,10 @@
   due probes until :max-probes or the :budget, and writes the cursor with
   `t0`, the sweep's start, as :swept-at.
 
+  Every probe gets one base instant for its facts, the start of the
+  epoch-aligned :min-interval window that holds `t0`: replicas that read
+  GitHub in the same window then claim the same instants (ADR 0021).
+
   A probed ticket's cursor entry covers the log the sweep read plus the
   events the probe appended. The probe's own facts therefore do not make
   the ticket due again, while an event that somebody else stored in the
@@ -224,6 +229,8 @@
   [{:keys [post-for probe! stranded now cursor-file bump report] :as env} pcfg
    {:keys [batches watch cursor attempted by-id ^Instant t0]}]
   (let [deadline (.plus t0 ^Duration (:budget pcfg))
+        base (Instant/ofEpochMilli
+              (slot/slot-start (.toEpochMilli t0) (.toMillis ^Duration (:min-interval pcfg))))
         replies (vec (keep (fn [b] (when-let [a (read-repo! post-for b report)] [b a]))
                            batches))
         _ (report-unreadable! env watch batches replies)
@@ -255,7 +262,7 @@
         (let [ctx (by-id id)
               _ (swap! tried conj id)
               {:keys [outcome reason need problem facts reclaimed appended gained label] :as result}
-              (probe! ctx)]
+              (probe! ctx base)]
           (when-let [line (storeops/left-behind-line result)]
             (binding [*out* *err*] (println line)))
           (case outcome
@@ -295,7 +302,8 @@
   "One sweep of the pulls source over the store contexts `ctxs`: a ticket
   is probed when its pull request, GitHub's settled answer on whether it
   conflicts, or its own events changed, or when :reclaim names another role
-  than its last probe ran with. `env` holds :post-for (owner -> post-json), :probe! (ticket context -> a tik.storeops/probe-ticket!
+  than its last probe ran with. `env` holds :post-for (owner -> post-json),
+  :probe! (ticket context and base instant -> a tik.storeops/probe-ticket!
   result), :stranded (the needs that blocked a ticket -> a message per
   need this host meets for no open ticket, tik.storeops/stranded), :now
   (-> Instant), :cursor-file and
