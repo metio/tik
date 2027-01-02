@@ -9,6 +9,7 @@
             [briko.fs :as bfs]
             [briko.paths :as paths]
             [briko.process.fake :as fake]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -986,3 +987,30 @@
     (is (re-find (re-pattern (str "cannot probe 1 ticket\\(s\\): no scratch directory: .*: " (subs id 0 8))) (:out r))
         (:out r))
     (is (str/includes? (:err r) "a scratch directory for none of the 1 open ticket(s)") (:err r))))
+
+;; ------------------------------------------------- the answer as data
+
+(deftest one_ticket_is_answered_as_one_map
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-edn" "repo=widget")
+        ask (fn [& argv]
+              (let [r (apply in root "probe" id "--edn" argv)]
+                (is (= 1 (count (str/split-lines (:out r)))) (:out r))
+                (assoc (edn/read-string (:out r)) :exit (:exit r))))]
+    (testing "blocked: the host has no checkout"
+      (is (= {:ticket (parse-uuid id) :outcome :blocked :need :checkout :exit 1}
+             (dissoc (ask "--command" "true") :reason))))
+    (.mkdirs (io/file root "widget"))
+    (is (= {:ticket (parse-uuid id) :outcome :ran :facts [["seen" :yes]] :reclaimed [] :gained [] :exit 0}
+           (ask "--command" "echo seen=yes")))
+    (let [failed (ask "--command" "exit 3")]
+      (is (= [:failed 1] ((juxt :outcome :exit) failed)))
+      (is (string? (:problem failed))))
+    (is (= [:unprobeable 1] ((juxt :outcome :exit) (ask))) "track declares no :probe")
+    (testing "json carries the same"
+      (is (str/includes? (:out (in root "probe" id "--format" "json" "--command" "true")) "\"outcome\":\"ran\"")))
+    (testing "a sweep has no such answer, and runs nothing"
+      (doseq [argv [["--edn"] ["--format" "json"] ["--where" "process=track" "--edn"]]]
+        (let [r (apply in root "probe" "--command" "echo swept=yes" argv)]
+          (is (= 1 (:exit r)))
+          (is (str/includes? (str (:out r) (:err r)) "name its id"))))
+      (is (not (str/includes? (:out (in root "status" id)) "swept"))))))

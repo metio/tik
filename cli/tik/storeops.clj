@@ -31,7 +31,7 @@
             [tik.query :as query]
             [tik.reclaim :as reclaim]
             [tik.reduce :as red]
-            [tik.render :refer [shash sid tint]]
+            [tik.render :refer [emit-data output-format shash sid tint]]
             [tik.verify :as verify]
             [tik.role-source :as membership]
             [tik.stage :as stage]
@@ -1173,6 +1173,21 @@
           {:matched [] :unreadable []}
           ctxs))
 
+(defn probe-answer
+  "The probe-ticket! result `result` as `tik probe <id> --edn` prints it:
+  one map, every key present only when it says something."
+  [{:keys [id] :as result}]
+  (into {:ticket id}
+        (filter (comp some? val))
+        (select-keys result [:outcome :need :reason :problem :facts :reclaimed :gained :busy?])))
+
+(defn one-ticket-format!
+  "Die when `opts` ask for a machine format of a sweep: a sweep's lines
+  cover many tickets and the host, and no single answer stands for them."
+  [named opts]
+  (when (and (not named) (not= :human (output-format opts)))
+    (die "probe --edn and --format print the answer of one ticket; name its id")))
+
 (defn probe!
   "probe [<id> | --where SELECTOR] [--command C] [--reclaim ROLE] [--at I | --period L]
   Auto-derive facts from the world: for every open ticket carrying a
@@ -1250,12 +1265,18 @@
   probe reads the same one, and the variables a bridge falls back to for
   its token are removed.
 
+  With --edn or --format edn|json a named ticket is answered by one map
+  on stdout (`probe-answer`) in place of the lines, whatever the outcome,
+  and the exit code says the same as without it. A sweep refuses both.
+
   Returns the exit code of a sweep, so that a caller with work left after
   the last probe ends the command itself. Naming an id whose probe did not
   run or failed ends the command here."
   [{:keys [pos opts runner]}]
   (let [named (first pos)
         where (:where opts)
+        _ (one-ticket-format! named opts)
+        data? (not= :human (output-format opts))
         _ (when (and named where)
             (die (str "probe takes either a ticket id or --where, not both"
                       " — the id already chooses the ticket")))
@@ -1318,7 +1339,11 @@
                         " is ambiguous between "
                         (str/join " and " (map pr-str paths))
                         " — exported for neither"))))
-      (case outcome
+      (when data?
+        (emit-data opts (probe-answer result))
+        (when-not (= :ran outcome) (exit! 1)))
+      (case (if data? :answered outcome)
+        :answered nil
         ;; Naming an id asks for THIS ticket's probe; when it cannot run,
         ;; the answer is why, not a summary line that reads like success.
         (:unprobeable :blocked)
@@ -1347,8 +1372,11 @@
     ;; the count of facts alone cannot separate "every probe ran and the
     ;; world had not moved" from "no probe ran"; both are 0, and only one
     ;; of them measured anything
-    (if (and pred (empty? ctxs))
+    (cond
+      data? nil
+      (and pred (empty? ctxs))
       (println (str "no ticket matches --where " where " — nothing probed"))
+      :else
       (println (str @changed " fact(s) derived from the world — signed like"
                     " any other claim"
                     " (" @ran " probe(s) ran"

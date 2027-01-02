@@ -333,7 +333,9 @@
                                                 for: an unchanged value the process wants
                                                 signed by ROLE is signed again when an
                                                 actor outside the roles it trusts for it
-                                                signed it; refused unless you hold ROLE
+                                                signed it; refused unless you hold ROLE.
+                                                With an id, --edn or --format edn|json
+                                                prints the outcome as one map
   tik next [--actor A] [--role :r] [--all]      the inbox: tickets waiting on your
                                                 role first, then what unlocks the most
                                                 work, escape hatches last; --actor =
