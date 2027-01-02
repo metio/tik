@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en"><generator uri="https://gohugo.io/" version="0.170.0">Hugo</generator><title type="html">Policy on tik</title><link href="https://tik.projects.metio.wtf/tags/policy/" rel="alternate" type="text/html" title="html"/><link href="https://tik.projects.metio.wtf/tags/policy/index.xml" rel="alternate" type="application/rss+xml" title="rss"/><link href="https://tik.projects.metio.wtf/tags/policy/atom.xml" rel="self" type="application/atom+xml" title="atom"/><updated>2027-01-02T11:03:48+00:00</updated><author><name>metio.wtf</name></author><id>https://tik.projects.metio.wtf/tags/policy/</id><entry><title type="html">Dispatch policy</title><link href="https://tik.projects.metio.wtf/integrations/dispatch-policy/?utm_source=atom_feed" rel="alternate" type="text/html"/><link href="https://tik.projects.metio.wtf/integrations/agent-sessions/?utm_source=atom_feed" rel="related" type="text/html" title="Agent sessions"/><link href="https://tik.projects.metio.wtf/integrations/claude-code/?utm_source=atom_feed" rel="related" type="text/html" title="Claude Code skill"/><link href="https://tik.projects.metio.wtf/integrations/mcp-server/?utm_source=atom_feed" rel="related" type="text/html" title="MCP server"/><id>https://tik.projects.metio.wtf/integrations/dispatch-policy/</id><published>0001-01-01T00:00:00+00:00</published><updated>2027-01-02T07:18:54+01:00</updated><content type="html"><![CDATA[<blockquote>Decide from anywhere what each role&rsquo;s dispatcher starts, with signed records a server answers from.</blockquote><p>A dispatcher that starts agent sessions for a role needs to know which
+tickets to take, in which order and how many at once. <code>tik dispatch plan</code>
+answers that from a policy the store holds as signed facts, so one write
+changes what every dispatcher does next, and none of them keeps settings of
+its own.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik dispatch plan --role worker --readings readings.edn
+</span></span><span class="line"><span class="cl">tik dispatch why &lt;ticket&gt; --role worker
+</span></span><span class="line"><span class="cl">tik dispatch policy --role worker
+</span></span></code></pre></div><p><code>plan</code> starts, wakes and ends nothing. It says what to do, and the caller does
+it, for example <a href="/integrations/agent-sessions/"><code>tik dispatch run</code></a>
+. In direct mode the server answers; on a replica the command pulls first,
+since an old copy could start what is already done.</p>
+<h2 id="putting-a-policy-in-force">Putting a policy in force</h2>
+<p>Import the definition <code>dispatch-policy</code> into the store and name the members of
+its role <code>:supervisor</code>, who sign every record. Then put the policy for every
+role in force. Without it nothing starts for any role.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik new dispatch-policy --title <span class="s2">&#34;dispatch policy: every role&#34;</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy <span class="nb">set</span> standing --role every-role --ticket &lt;id&gt; <span class="se">\
+</span></span></span><span class="line"><span class="cl">  <span class="s1">&#39;{:limit 5 :holds-new [:worker]}&#39;</span>
+</span></span></code></pre></div><p>A role that needs values of its own gets a ticket of its own. List it in
+<code>:own-policies</code> as well, so that it stops when its ticket is damaged instead of
+falling back to the common values.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik new dispatch-policy --title <span class="s2">&#34;dispatch policy: worker&#34;</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy <span class="nb">set</span> standing --role worker --ticket &lt;id&gt; <span class="s1">&#39;{:slots 3}&#39;</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy <span class="nb">set</span> standing --role every-role <span class="s1">&#39;{:own-policies [:worker]}&#39;</span>
+</span></span></code></pre></div><p>A policy in force is a settled ticket: it stands in no inbox and in no default
+listing, and its records stay writable.</p>
+<h2 id="changing-it">Changing it</h2>
+<p><code>set</code> merges the fields it is given into the record and shows what changes.
+<code>nil</code> removes a field.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl"><span class="c1"># only one repository until this evening</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy <span class="nb">set</span> override --role worker <span class="s1">&#39;{:where [&#34;fact:repo=tik&#34;]}&#39;</span> --for PT6H
+</span></span><span class="line"><span class="cl"><span class="c1"># back to the standing values before that</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy end --role worker
+</span></span><span class="line"><span class="cl"><span class="c1"># one ticket before every other new start</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy first &lt;ticket&gt; --role worker --for PT8H --note <span class="s2">&#34;the release waits for it&#34;</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy first &lt;ticket&gt; --role worker --drop
+</span></span></code></pre></div><p>Before anything is signed, the store checks the selectors against the stages,
+processes and roles its definitions name, the order, and every bound, and counts
+the tickets the policy selects once the record is signed, and for a standing
+record under an override also once that ends. A count of none needs
+<code>--allow-empty</code>. An actor outside the steering role is refused. If somebody else changed the ticket in between, nothing is
+signed.</p>
+<h2 id="fields">Fields</h2>
+<table>
+	<thead>
+			<tr>
+					<th>Field</th>
+					<th>Value</th>
+					<th>Without it</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>:where</code></td>
+					<td><code>:all</code>, or 1 to 10 <a href="/cli/reading-a-store/">selectors</a>
+; one match is enough</td>
+					<td><code>:all</code></td>
+			</tr>
+			<tr>
+					<td><code>:last</code></td>
+					<td><code>:none</code>, or selectors of tickets to take only when nothing else can start</td>
+					<td><code>:none</code></td>
+			</tr>
+			<tr>
+					<td><code>:order</code></td>
+					<td>an order of <code>tik next --rank</code>: a name, or a map of its fields</td>
+					<td><code>:finish-first</code></td>
+			</tr>
+			<tr>
+					<td><code>:limit</code></td>
+					<td><code>:none</code>, or how many open pull requests a repository may hold</td>
+					<td><code>:none</code></td>
+			</tr>
+			<tr>
+					<td><code>:holds-new</code></td>
+					<td><code>:none</code>, or the roles whose new tickets the limit holds back</td>
+					<td><code>:none</code></td>
+			</tr>
+			<tr>
+					<td><code>:slots</code></td>
+					<td>0 to 50 sessions; the cap of the account still applies</td>
+					<td>the cap</td>
+			</tr>
+	</tbody>
+</table>
+<p>These belong to the policy for every role, because they say whose turn a ticket
+is, whichever role asks:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Field</th>
+					<th>Value</th>
+					<th>Without it</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>:stage-roles</code></td>
+					<td><code>:none</code>, or pairs <code>[stage role]</code> for stages that declare no role</td>
+					<td><code>:none</code></td>
+			</tr>
+			<tr>
+					<td><code>:begun</code></td>
+					<td>the fact that marks begun work</td>
+					<td><code>[:pr :url]</code></td>
+			</tr>
+			<tr>
+					<td><code>:group</code></td>
+					<td>the fact that names the repository</td>
+					<td><code>[:repo]</code></td>
+			</tr>
+			<tr>
+					<td><code>:own-policies</code></td>
+					<td><code>:none</code>, or the roles with a policy ticket of their own</td>
+					<td><code>:none</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>Four layers decide field by field, the last that names a field wins: standing of
+every role, standing of the role, override of every role, override of the role.
+An override lasts at most 31 days. When it ends, the standing values show again,
+one signed meanwhile included.</p>
+<p>A selector bounds new starts and resumed sessions. A narrower policy or fewer
+slots ends no session. A stopped session is resumed before any new ticket
+starts, also when its ticket matches <code>:last</code>.</p>
+<h2 id="readings">Readings</h2>
+<p>What only the caller knows is an argument:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:cap</span> <span class="mi">3</span>                                   <span class="c1">; sessions the account may run</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:sessions</span> <span class="p">[{</span><span class="ss">:ticket</span> <span class="s">&#34;&lt;full id&gt;&#34;</span> <span class="ss">:id</span> <span class="s">&#34;1a2b3c4d&#34;</span> <span class="ss">:state</span> <span class="s">&#34;working&#34;</span> <span class="ss">:status</span> <span class="s">&#34;idle&#34;</span>
+</span></span><span class="line"><span class="cl">             <span class="ss">:process</span> <span class="nv">true</span>
+</span></span><span class="line"><span class="cl">             <span class="ss">:started</span> <span class="p">{</span><span class="ss">:heads</span> <span class="p">[</span><span class="s">&#34;sha256-…&#34;</span><span class="p">]</span> <span class="ss">:request</span> <span class="o">#</span><span class="nv">inst</span> <span class="s">&#34;2027-01-01T10:00:00Z&#34;</span><span class="p">}}]</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:open</span> <span class="p">{</span><span class="s">&#34;tik&#34;</span> <span class="mi">4</span><span class="p">}</span>                          <span class="c1">; open pull requests per repository</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:unstartable</span> <span class="p">{</span><span class="s">&#34;&lt;full id&gt;&#34;</span> <span class="s">&#34;its repository is archived&#34;</span><span class="p">}</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:restart</span> <span class="p">[</span><span class="s">&#34;&lt;full id&gt;&#34;</span><span class="p">]}</span>                  <span class="c1">; start again although nothing moved</span>
+</span></span></code></pre></div><p><code>:state</code> is <code>working</code>, <code>blocked</code>, <code>done</code>, <code>stopped</code> or <code>failed</code>. <code>:started</code>
+holds what the caller wrote down when it last started or woke the session: the
+heads of the ticket and the <code>:at</code> of the request the answer carried. An idle
+session is woken only when the heads differ, or once per new request.</p>
+<p>Only a member of the role may send readings to a server. The server keeps the
+last ones of each member in memory for a day. A reader without readings is
+answered over the freshest of them, with the name and the time. An answer to a
+dispatcher never uses them.</p>
+<h2 id="the-answer">The answer</h2>
+<table>
+	<thead>
+			<tr>
+					<th>List</th>
+					<th>Meaning</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>:continue</code></td>
+					<td>sessions to wake or resume, in order</td>
+			</tr>
+			<tr>
+					<td><code>:start</code></td>
+					<td>tickets to start, in order</td>
+			</tr>
+			<tr>
+					<td><code>:next</code></td>
+					<td>what more slots would start</td>
+			</tr>
+			<tr>
+					<td><code>:end</code></td>
+					<td>sessions whose ticket settled or waits on another role</td>
+			</tr>
+			<tr>
+					<td><code>:keep</code></td>
+					<td>every other session, with the reason</td>
+			</tr>
+			<tr>
+					<td><code>:held</code></td>
+					<td>every other ticket that waits on the role, with the first rule that holds it</td>
+			</tr>
+	</tbody>
+</table>
+<p>Each entry names the heads of its ticket. Ask again directly before acting, and
+leave a ticket whose heads moved. <code>:format</code> is the number of this shape. A tik
+that does not know it ends with exit code 69.</p>
+<p>Under a <code>:limit</code>, readings without <code>:open</code> start no new ticket: a missing count
+may hide a full repository.</p>
+<h2 id="a-policy-that-stops">A policy that stops</h2>
+<p>A record somebody outside the steering role wrote, a disputed, retracted or
+contested one, one that cannot be read, and a second ticket for the same role
+take the policy out of force. Nothing starts or wakes then, running sessions go
+on, and the answer names the cause, its author and the command that repairs it:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik dispatch policy repair --role worker        <span class="c1"># sign the last readable values again</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy retire --ticket &lt;id&gt;        <span class="c1"># take a second or broken ticket out of use</span>
+</span></span></code></pre></div><p><code>repair</code> prints every value it signed. Read them: a restored value may allow more
+than one a former member signed after it.</p>
+<p>Any registered actor can stop a role this way by writing on its ticket, unless a
+<a href="/cli/administration/">write policy</a>
+ gates them. Nobody outside the steering role
+can make a role start more than its policy allows.</p>
+]]></content><category scheme="https://tik.projects.metio.wtf/tags/dispatch" term="dispatch" label="dispatch"/><category scheme="https://tik.projects.metio.wtf/tags/agents" term="agents" label="agents"/><category scheme="https://tik.projects.metio.wtf/tags/policy" term="policy" label="policy"/></entry></feed>

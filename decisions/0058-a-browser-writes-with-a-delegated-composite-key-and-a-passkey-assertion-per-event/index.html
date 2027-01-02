@@ -1,0 +1,214 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta content="metio.wtf" name=author><meta content="tik" name=subject><meta content="a process system, not a ticket system: stage is derived, never stored" name=description><meta name=viewport content="width=device-width,initial-scale=1"><meta property="og:site_name" content="tik"><meta property="og:title" content="A browser writes with a short-lived composite key its actor delegated to it, and every write also carries a user-verified passkey assertion over the event · tik"><meta property="og:description" content="a process system, not a ticket system: stage is derived, never stored"><meta property="og:type" content="article"><meta property="og:url" content="https://tik.projects.metio.wtf/decisions/0058-a-browser-writes-with-a-delegated-composite-key-and-a-passkey-assertion-per-event/"><meta property="og:locale" content="en"><meta property="og:image" content="https://tik.projects.metio.wtf/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="A browser writes with a short-lived composite key its actor delegated to it, and every write also carries a user-verified passkey assertion over the event · tik"><meta name=twitter:description content="a process system, not a ticket system: stage is derived, never stored"><meta name=twitter:image content="https://tik.projects.metio.wtf/og-image.png"><meta name=fediverse:creator content="@sebhoss@mastodon.online"><script type=application/ld+json>{"@context":"https://schema.org","@type":"TechArticle","author":{"@type":"Organization","name":"metio.wtf"},"dateModified":"2026-12-15T00:57:16+01:00","datePublished":"2026-12-15T00:00:00Z","headline":"A browser writes with a short-lived composite key its actor delegated to it, and every write also carries a user-verified passkey assertion over the event","isPartOf":{"@type":"WebSite","name":"tik","url":"https://tik.projects.metio.wtf/"},"mainEntityOfPage":"https://tik.projects.metio.wtf/decisions/0058-a-browser-writes-with-a-delegated-composite-key-and-a-passkey-assertion-per-event/","url":"https://tik.projects.metio.wtf/decisions/0058-a-browser-writes-with-a-delegated-composite-key-and-a-passkey-assertion-per-event/"}</script><script type=application/ld+json>{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://tik.projects.metio.wtf/","name":"Home","position":1},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/","name":"Decisions","position":2},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/0058-a-browser-writes-with-a-delegated-composite-key-and-a-passkey-assertion-per-event/","name":"A browser writes with a short-lived composite key its actor delegated to it, and every write also carries a user-verified passkey assertion over the event","position":3}]}</script><link href=https://tik.projects.metio.wtf/decisions/0058-a-browser-writes-with-a-delegated-composite-key-and-a-passkey-assertion-per-event/ rel=canonical><link href=https://tik.projects.metio.wtf/atom.xml rel=alternate title="tik Atom" type=application/atom+xml><link href=https://tik.projects.metio.wtf/index.xml rel=alternate title="tik RSS" type=application/rss+xml><link href=https://tik.projects.metio.wtf/sitemap.xml rel=sitemap title="tik Sitemap" type=application/xml><link rel=author href=https://tik.projects.metio.wtf/humans.txt><link rel=alternate type=application/rdf+xml title=FOAF href=https://tik.projects.metio.wtf/foaf.rdf><link rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><link rel=icon href=https://tik.projects.metio.wtf/favicon.svg type=image/svg+xml><link rel=icon href=https://tik.projects.metio.wtf/favicon.ico sizes="48x48 32x32 16x16"><link rel=apple-touch-icon href=https://tik.projects.metio.wtf/apple-touch-icon.png><link href=https://tik.projects.metio.wtf/css/mobile.min.3e90c3f57209c53d17ddb88c757fb53a631191dbb9604fc0c1df0e92830dd82f7b53d24c250e74277ac903bff84f10ebe3340ea268a742d22916b54bbaeee5c4.css integrity="sha512-PpDD9XIJxT0X3biMdX+1OmMRkdu5YE/Awd8OkoMN2C97U9JMJQ50J3rJA7/4TxDr4zQOominQtIpFrVLuu7lxA==" media="screen and (max-width: 800px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/tablet.min.c9f3bed58b081cc4a4235c7fd12d5984ece257a9d4984e90926e4fbdd5039e31ba30113f8f63ab11d824e9ed7b11a2da6c3d79c4d88d9f26aec63fb53a36d7ab.css integrity="sha512-yfO+1YsIHMSkI1x/0S1ZhOziV6nUmE6Qkm5PvdUDnjG6MBE/j2OrEdgk6e17EaLabD15xNiNnyauxj+1OjbXqw==" media="screen and (min-width: 801px) and (max-width: 1199px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/desktop.min.9ddce84fa850d6b633e1d96f2cc406b2d606b20676ac02aa8e3d2cf920c0f705591f860b1e2d012784611d71687cb406a6ef6d11ae134e65f0cf8111418e2457.css integrity="sha512-ndzoT6hQ1rYz4dlvLMQGstYGsgZ2rAKqjj0s+SDA9wVZH4YLHi0BJ4RhHXFofLQGpu9tEa4TTmXwz4ERQY4kVw==" media="screen and (min-width: 1200px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/darkmode.min.c280ed569698d79b60e8054c444654532d79b5d4805c6744203be028828d1d90dfc58bcc909f6e503630f25c8fa642174433f2357ef2930c896f4911570143eb.css integrity="sha512-woDtVpaY15tg6AVMREZUUy15tdSAXGdEIDvgKIKNHZDfxYvMkJ9uUDYw8lyPpkIXRDPyNX7ykwyJb0kRVwFD6w==" media="screen and (prefers-color-scheme: dark)" rel=stylesheet><title>tik &ndash; A browser writes with a short-lived composite key its actor delegated to it, and every write also carries a user-verified passkey assertion over the event</title></head><body id=site><header id=header><a id=logolink href=https://tik.projects.metio.wtf/ title=tik><img id=logo src=https://tik.projects.metio.wtf/images/logo.svg alt="tik logo" width=40 height=40></a><h1 id=projectname><a id=rootlink href=https://tik.projects.metio.wtf/>tik</a>
+<a href=https://tik.projects.metio.wtf/sitemap/ title="show me all pages" id=sitemaplink><img class=svgimg src=https://tik.projects.metio.wtf/images/sitemap.svg alt=sitemap width=30 height=30></a></h1><span id=actions><a href=https://github.com/metio/tik id=github title="want some code?"><img class=svgimg src=https://tik.projects.metio.wtf/images/github.svg alt=github width=32 height=32>
+</a><a href=https://tik.projects.metio.wtf/atom.xml id=newsfeed title="get notified about updates"><img class=svgimg src=https://tik.projects.metio.wtf/images/rss.svg alt=newsfeed width=32 height=32></a></span></header><nav id=navigation><ul><h3 class="mobileonly menutitle">Links</h3><li class=mobileonly><a href=https://tik.projects.metio.wtf/>Home</a></li><li class=mobileonly><a href=https://github.com/metio/tik>See some code at GitHub</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/atom.xml>Subscribe to the Atom feed</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/sitemap/>See all pages at the sitemap</a></li><hr class="mobileonly menudivider"><h3 class="mobile-and-tablet menutitle">Navigation</h3><li><a href=/get-started/>Get started</a><ul><li><a href=/get-started/install/>Install</a></li><li><a href=/get-started/guide/>Five-minute guide</a></li></ul></li><li><a href=/concepts/>Concepts</a><ul><li><a href=/concepts/derived-beats-declared/>Derived beats declared</a></li><li><a href=/concepts/events-and-facts/>Events and facts</a></li><li><a href=/concepts/stages/>Stages</a></li><li><a href=/concepts/guards/>Guards</a></li><li><a href=/concepts/explain/>Explain</a></li><li><a href=/concepts/replication/>Replication</a></li><li><a href=/concepts/event-log/>The event log</a></li><li><a href=/concepts/witness/>Witnessing</a></li></ul></li><li><a href=/cli/>CLI</a><ul><li><a href=/cli/recording-work/>Recording work</a></li><li><a href=/cli/reading-a-store/>Reading a store</a></li><li><a href=/cli/administration/>Store administration</a></li></ul></li><li><a href=/authoring/>Authoring processes</a><ul><li><a href=/authoring/writing-a-definition/>Writing a definition</a></li><li><a href=/authoring/lint-simulate-test/>Lint, simulate, test</a></li><li><a href=/authoring/roles-and-authority/>Roles and authority</a></li></ul></li><li><a href=/processes/>Processes</a></li><li><a href=/evidence/>Evidence</a><ul><li><a href=/evidence/bundle-format/>Bundle format</a></li><li><a href=/evidence/re-deriving/>Re-deriving a bundle</a></li><li><a href=/evidence/slsa/>SLSA, said honestly</a></li></ul></li><li><a href=/integrations/>Integrations</a><ul><li><a href=/integrations/claude-code/>Claude Code skill</a></li><li><a href=/integrations/mcp-server/>MCP server</a></li></ul></li><li><a href=/runbooks/>Runbooks</a></li><li><a href=/decisions/>Decisions</a></li><li><a href=/contributing/>Contributing</a></li></ul></nav><main id=content><div id=post-content><h1 id=adr-0058-a-browser-writes-with-a-delegated-composite-key-and-a-passkey-assertion-per-event>ADR 0058: A browser writes with a delegated composite key and a passkey assertion per event</h1><h2 id=decision>Decision</h2><p>Proposed on 2026-12-15 under ticket 1cb1d13e of the metio store. Not
+accepted and not implemented. It decides the browser write path that
+ADR 0047 left as a proposal (&ldquo;Writes from the browser&rdquo;) and that
+ADR 0050 part 5 assigns to the browser, and it replaces that proposal.
+It was written against tik origin/main 5c037a9a, the composite branch
+<code>feat/composite-event-signatures</code> (32dcab74, not merged) and the
+register branch stack of ticket 75ae4dbe-ce1e-4646-9ed0-69637395b53b (not merged). It builds on
+ADR 0059, proposed the same day, for the shape of a delegation to a
+short-lived key. Each choice names the alternatives, ranked by security
+first, then extensibility and re-use, then performance; what this
+record could not check is listed under &ldquo;Unverified&rdquo;.</p><p><strong>A person writes from the board with a composite key the browser
+generates for one session and the person&rsquo;s own long-lived key
+delegates to it. Every event the browser signs carries two signatures:
+the composite one by the session key, which is what makes the event
+count under ADR 0055, and a user-verified WebAuthn assertion over the
+event by a passkey the person bound, which proves that a person
+approved this event at the authenticator. An event counts only when
+both verify. The server composes events and stores them, and holds no
+key at any point; the delegation is signed on the person&rsquo;s own machine,
+after the person compared a code the browser shows with the one the
+CLI prints.</strong></p><h3 id=1-the-session-key>1. The session key</h3><p><strong>On sign-in, <code>board.js</code> generates a composite key pair of the RFC 10073
+row ADR 0055 fixes (<code>id-MLDSA87-ECDSA-P384-SHA512</code>) in the page. The
+P-384 half is a non-extractable WebCrypto key. The ML-DSA-87 half comes
+from a JavaScript implementation that the board serves from its own
+origin, because the board&rsquo;s policy loads no script from anywhere else
+(<code>script-src 'self'</code>, <code>csp</code> in <code>cli/tik/board_http.clj</code>). The private
+halves live in the origin&rsquo;s IndexedDB; the ML-DSA-87 seed is stored
+encrypted under an AES-GCM key derived from the passkey&rsquo;s WebAuthn PRF
+output, so the key at rest opens only after a user-verified ceremony.
+Where the browser or the authenticator offers no PRF, the seed stays in
+the tab&rsquo;s memory, and a reload needs a new delegation.</strong></p><ul><li>The key signs only events (context <code>tik-event</code>) and the connection
+assertions of ADR 0038 (context <code>tik-actor-proof</code>), each through the
+composite construction of ADR 0055 point 1. WebCrypto returns ECDSA
+signatures as <code>r ‖ s</code>; the board converts them to the DER
+<code>Ecdsa-Sig-Value</code> RFC 10073 requires.</li><li>The key is never sent anywhere except its public half. Logging out
+deletes it from IndexedDB, and so does an expired delegation.</li><li>The ML-DSA-87 half is extractable by script running in the origin
+while the tab holds it, which WebCrypto&rsquo;s non-extractable keys would
+prevent if WebCrypto offered ML-DSA (see &ldquo;Unverified&rdquo;). Point 3 is
+what keeps such script from writing silently.</li></ul><h3 id=2-the-delegation-and-its-enrolment>2. The delegation and its enrolment</h3><p><strong>The session key speaks for the actor through a session delegation of
+ADR 0059 whose body adds <code>:session/passkey</code>, the credential id of the
+passkey that must approve each event, and <code>:session/origin</code>, the board&rsquo;s
+origin. It is signed by a key <code>actors</code> grants the actor (or, once
+ADR 0060 lands, a key the register grants), never by a key that is
+itself delegated or bound through rung 2. Its window is at most eight
+hours, the life of a board session (ADR 0047 point 5).</strong></p><p>The enrolment runs between the browser and the person&rsquo;s own CLI, with
+the server only carrying the public key:</p><ol><li>Signed in with a passkey, the browser posts its session public key
+to <code>/s/&lt;store>/session/enrol</code>. The server keeps it in memory for ten
+minutes, at most four per actor, and answers with an enrolment id.
+Nothing is stored in the log.</li><li>The browser shows a comparison code: the first 80 bits of the SHA-256
+fingerprint of the composite public key, in five groups of four
+base32 characters.</li><li>On a machine holding the actor&rsquo;s key, <code>tik session grant --browser</code>
+lists the pending enrolments of its own actor, authenticated by its
+connection assertion, and prints each code. The person confirms the
+one the browser shows, and the CLI signs the delegation, under the
+touch rule of ADR 0055 point 10 where the store sets one, and submits
+it.</li><li>The browser learns from its next request that the delegation is
+stored, and the write controls appear.</li></ol><p>A server that substituted a key of its own into step 1 would receive a
+delegation to that key. Comparing the code on both screens is what
+exposes the substitution; without it the server could write as anyone
+who enrols through it.</p><h3 id=3-a-write>3. A write</h3><p><strong>Each write is composed by the server, checked and signed twice in the
+browser, and checked again on admission.</strong></p><ol><li>The browser sends the intent to <code>prepare</code> (ADR 0038 point 3, the
+<code>tik_prepare</code> tool of <code>cli/tik/mcp.clj</code> today), which refuses it
+unless the frontier admits it for the session&rsquo;s actor, and returns
+the event&rsquo;s canonical bytes.</li><li><code>board.js</code> parses the bytes with a reader for event maps and signs
+nothing unless the ticket, the event type, the fact path and the
+value equal the intent it sent and the actor is the session&rsquo;s actor.
+A server that answered other bytes would otherwise have the person
+sign a fact they never saw. The parents are the server&rsquo;s choice and
+cannot be checked by the browser; a wrong parent set changes what the
+event claims to have seen and nothing it asserts.</li><li>The session key signs the bytes; the sidecar is <code>&lt;id>.csig.&lt;fpr></code>
+with the session key&rsquo;s fingerprint, as ADR 0055 point 2 names it.</li><li>The browser runs a WebAuthn <code>get</code> ceremony with user verification
+required, for the credential the delegation names, whose challenge is
+the 32-byte SHA-256 of the event&rsquo;s stored bytes, that is the digest
+the event id names. The assertion is stored as the sidecar
+<code>&lt;id>.wauthn.&lt;fpr></code>, where <code>&lt;fpr></code> is the hex SHA-256 of the
+credential id; it holds the credential id, <code>authenticatorData</code>,
+<code>clientDataJSON</code> and the signature as canonical EDN with byte
+strings.</li><li><code>submit</code> receives the event and both sidecars. Admission (ADR 0050
+part 3, <code>tik.admit</code>) checks the composite against the session key
+the delegation names, the delegation as ADR 0059 point 4 does, and
+the assertion as below, and refuses on the first failure. It also
+refuses an assertion whose signature counter does not exceed the last
+one this server saw for the credential, as ADR 0047 point 5 does for
+sign-in; the counter is server state and enters no derivation.</li></ol><p><strong>An event signed by a browser session key counts only when its
+assertion sidecar verifies.</strong> The check runs wherever the composite is
+checked, in admission, in the derivation filter of ADR 0055 point 6 and
+in <code>tik verify</code>: the signature verifies over <code>authenticatorData ‖ SHA-256(clientDataJSON)</code> for the COSE key the actor&rsquo;s passkey binding
+(ADR 0047, <code>tik.passkey</code>) holds at the event&rsquo;s claimed instant;
+<code>clientDataJSON</code> has type <code>webauthn.get</code>, the event digest as its
+challenge and the delegation&rsquo;s <code>:session/origin</code> as its origin; the
+relying-party hash in <code>authenticatorData</code> is that origin&rsquo;s host; and the
+UP and UV flags are set. The assertion never makes an event count on
+its own: it is classical (ES256 or EdDSA, ADR 0047 point 4), and
+ADR 0055 point 3 admits no classical-only path.</p><p>A batch from the browser costs one ceremony per event. ADR 0037&rsquo;s batch
+delegation stays the batch path, through <code>tik-review</code> on the
+maintainer&rsquo;s machine.</p><h3 id=4-facts-reserved-for-humans>4. Facts reserved for humans</h3><p><strong>A browser write discharges a guard on a role a definition reserves for
+humans (ADR 0039 point 6) when the session delegation is signed by a key
+<code>[:register :humans]</code> pins for the actor and the event&rsquo;s assertion
+verifies for a passkey the same actor bound.</strong> The pinned key authorised
+the session, and the user-verified assertion shows that a person
+approved this event at that moment, which is the property ADR 0039
+reserves those facts for. An agent session of ADR 0059 carries no
+assertion and never discharges such a guard.</p><h3 id=5-where-the-write-path-runs>5. Where the write path runs</h3><p>On loopback the board keeps the relying party <code>localhost</code>; on a hosted
+TLS listener the relying party is the host of the store&rsquo;s
+<code>:mcp-origin</code> (ADR 0057 part 2). Every route of the write path passes
+the CSRF and header rules of ADR 0047 and, off loopback, the
+authentication of ADR 0057 part 2. The enrolment route, <code>prepare</code> and
+<code>submit</code> count against the limits of <code>tik.limits</code> like any other
+request of the actor.</p><h3 id=ranked-alternatives>Ranked alternatives</h3><ol><li><strong>Chosen: a delegated composite session key, with a passkey
+assertion per event.</strong> It keeps every credited event under the
+composite signature ADR 0055 requires, roots the browser&rsquo;s authority
+in a key the actor holds, and needs a person at the authenticator for
+every event, so script injected into the board can at most ask for a
+ceremony the person sees. It reuses ADR 0059&rsquo;s delegation, ADR 0047&rsquo;s
+passkey bindings and WebAuthn verifier, and ADR 0038&rsquo;s <code>prepare</code> and
+<code>submit</code>.</li><li><strong>WebAuthn alone, as ADR 0047 proposed.</strong> Each event carries only the
+assertion. The signature is ES256 or EdDSA, the only algorithms the
+authenticators tik accepts offer, so every browser write would be a
+classical-only signature, which ADR 0055 point 3 removes. Declined as
+the credit; kept as the presence half of option 1. If an authenticator
+later signs the ML-DSA-87 half (ADR 0055 &ldquo;Open items&rdquo;, YubiKey 6), the
+assertion could carry both halves and the session key could go.</li><li><strong>A browser-held key bound through <code>tik bridge oidc</code>.</strong> The browser
+generates a key, logs in to the store&rsquo;s issuer with the key&rsquo;s
+commitment as nonce (ADR 0035), and appends a rung-2 binding
+(ADR 0023). The browser&rsquo;s authority then rests on the issuer: whoever
+controls the person&rsquo;s account at the issuer, or the issuer itself,
+binds keys for the actor without the actor&rsquo;s key, within the policy
+of <code>oidc.edn</code> (ADR 0026). The id-token is signed classically, which
+ADR 0055 point 2 accepts for bindings and which here would be the
+root of every browser write. The key counts only inside the token&rsquo;s
+window (ADR 0026), which the issuer chooses, so a session ends when
+the token does. Every store would need an issuer and a binding policy
+per person, and the bridge&rsquo;s device and password grants
+(<code>cli/tik/oidc.clj</code>) have no browser flow. Declined for people who
+hold a key of their own; rung-2 bindings stay the path for workloads
+(ADR 0028).</li><li><strong>A delegated session key without a per-event assertion.</strong> One
+ceremony per session instead of per event. Script running in the
+board&rsquo;s origin, through a flaw in the board or a browser extension
+with access to the page, could sign every event the delegation allows
+for the whole window, and nothing in the record would tell those
+events from the person&rsquo;s. Declined as the rule; open choice 2 asks
+whether an authority may waive the assertion for listed fact paths.</li><li><strong>The server signs after a passkey sign-in.</strong> Ruled out by
+ADR 0038 point 2.</li></ol><h2 id=context>Context</h2><h3 id=what-exists-on-originmain>What exists on origin/main</h3><ul><li>The board signs a person in with a user-verified passkey bound by the
+actor&rsquo;s own signed attestation (<code>tik.passkey</code>, <code>tik.webauthn</code>,
+<code>cli/tik/board_http.clj</code>); <code>tik.webauthn</code> refuses an assertion without
+the UV flag. Sessions select whose work the board shows and nothing
+else. The relying party is fixed to <code>localhost</code> (<code>rp-id</code>,
+<code>cli/tik/passkey.clj</code>).</li><li><code>/board.js</code>, served from <code>cli/tik/board.clj</code>, is the only script and
+runs the ceremonies.</li><li><code>tik_prepare</code> and <code>tik_submit</code> let an agent write without the server
+holding its key (<code>cli/tik/mcp.clj</code>, <code>tik.submit</code>), and <code>tik.admit</code>
+judges every event before it is stored.</li><li>Delegations follow ADR 0037 only: <code>tik.delegation</code> caps the window at
+five minutes (<code>max-window</code>), scopes to ticket heads and credits fact
+assertions; <code>tik.delegation-trust</code> trusts one only through a rung-1
+key in <code>actors</code>.</li><li>Events are still signed with SSHSIG on origin/main; the composite of
+ADR 0055 is on <code>feat/composite-event-signatures</code>, where connection
+assertions are actor proofs in the context <code>tik-actor-proof</code>
+(<code>cli/tik/mcp_auth.clj</code> on that branch).</li></ul><h3 id=what-constrains-the-choice>What constrains the choice</h3><p>ADR 0038 keeps every key out of the server. ADR 0055 requires one
+composite signature on every credited event and offers no classical
+path. ADR 0039 reserves some facts for humans and asks for a signature
+by a pinned key. The authenticators a person holds today sign ES256 or
+EdDSA only, and the composite&rsquo;s ML-DSA-87 half has to live somewhere a
+browser can reach.</p><h2 id=resolved-choices>Resolved choices</h2><p>These follow from accepted records and are not reopened here:</p><ol><li><strong>No server key</strong> (ADR 0038).</li><li><strong>One composite signature on every credited event</strong> (ADR 0055).</li><li><strong>The passkey binding is the actor&rsquo;s signed attestation</strong>, never
+server state (ADR 0047 point 3).</li></ol><h2 id=open-choices>Open choices</h2><p>Each carries a recommendation for the maintainer.</p><ol><li><strong>The fallback without PRF.</strong> Recommended: allow the memory-only key,
+which costs a new delegation per tab, and never store an unwrapped
+seed.</li><li><strong>A waiver of the per-event assertion.</strong> Recommended: none in the
+first version. If one is wanted, it is a register fact an authority
+signs, listing fact paths of roles that do not admit <code>:humans</code> only.</li><li><strong>The delegation window.</strong> Recommended: eight hours, as proposed; a
+shorter window costs another <code>tik session grant</code> per working day.</li><li><strong>People without a CLI.</strong> A hosted tenant may have members who never
+run <code>tik</code>. Recommended: their long-lived key is a composite key the
+browser generates once, granted by a register authority under
+ADR 0060 and stored under the passkey&rsquo;s PRF like a session key; the
+rest of this record applies unchanged, with that key signing the
+session delegations.</li><li><strong>The ML-DSA-87 implementation in the board.</strong> Recommended: a
+dependency-free JavaScript implementation, vendored with its licence
+and checked against the RFC 10073 vectors in the test suite, chosen
+by the implementation ticket.</li></ol><h2 id=unverified>Unverified</h2><ul><li>Whether any browser offers ML-DSA in WebCrypto; this record assumes
+none does and generates the half in script.</li><li>Which browsers and authenticators support the WebAuthn PRF extension,
+the YubiKey 5 the maintainer uses included; neither was checked for
+this record.</li><li>How long a JavaScript ML-DSA-87 signature takes in a browser; no
+measurement was made.</li><li>Whether a WebAssembly build would need <code>'wasm-unsafe-eval'</code> in the
+board&rsquo;s policy; a pure JavaScript implementation avoids the question.</li><li>Whether the bundle&rsquo;s <code>verify.sh</code> can check an assertion with OpenSSL
+and coreutils; reading the challenge and origin out of
+<code>clientDataJSON</code> needs a JSON field extraction that the script does
+not do today.</li></ul><h2 id=consequences>Consequences</h2><ul><li>The board gains a write path, an enrolment route and a JavaScript
+composite signer; its policy stays <code>script-src 'self'</code>.</li><li>A new sidecar kind, <code>.wauthn.</code>, joins the store, the wire (ADR 0050
+part 2), admission, the derivation filter, <code>tik verify</code>, the bundle
+format (ADR 0025, a version step) and its <code>verify.sh</code>.</li><li><code>tik session grant --browser</code> joins the CLI, on top of ADR 0059&rsquo;s
+<code>tik session</code>.</li><li>A person writes from the browser after one grant per session and one
+ceremony per event; batch reviews stay on <code>tik-review</code>.</li></ul><h2 id=tests-an-implementation-needs>Tests an implementation needs</h2><ul><li>A browser write with a valid composite and assertion is admitted and
+counts; each of these makes it count for nothing and be refused on
+admission: the assertion missing, signed by another credential,
+without UV, without UP, with another challenge, with another origin,
+with another relying-party hash; the composite by a key no delegation
+names; the delegation expired at the event&rsquo;s claimed instant.</li><li>A replayed assertion with the same counter is refused by the server
+and still verifies in <code>tik verify</code>, which keeps no counter.</li><li>The enrolment: a pending key expires after ten minutes; a fifth
+enrolment for one actor is refused; <code>tik session grant</code> lists only its
+own actor&rsquo;s enrolments; a substituted key shows another code.</li><li><code>board.js</code> refuses to sign bytes whose ticket, type, path, value or
+actor differ from the intent (a test with a server double).</li><li>A <code>:humans</code> guard is discharged by a browser write whose delegation a
+pinned key signed, and not by one whose delegation an unpinned
+<code>actors</code> key signed, nor by an agent session&rsquo;s event.</li><li>The JavaScript composite verifies the RFC 10073 vectors, and the
+server verifies a signature the browser made (one end-to-end test in a
+headless browser).</li><li>A bundle holding a browser-written event fails <code>verify.sh</code> and
+<code>tik rederive</code> when its assertion sidecar is removed or altered.</li></ul><p class=subtitle><a href=https://github.com/metio/tik/commits/main/kb/decisions/0058-a-browser-writes-with-a-delegated-composite-key-and-a-passkey-assertion-per-event.md>see history</a>
+&#183;
+<a href=https://github.com/metio/tik/edit/main/kb/decisions/0058-a-browser-writes-with-a-delegated-composite-key-and-a-passkey-assertion-per-event.md>edit this page</a></p></div></main><footer id=footer><p xmlns:dct=http://purl.org/dc/terms/ xmlns:vcard=http://www.w3.org/2001/vcard-rdf/3.0#><a rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><img src=https://tik.projects.metio.wtf/images/cc0.png style=border-style:none alt=CC0-1.0 width=88px height=31px></a><br>To the extent possible under law,
+<a rel=dct:publisher href=https://tik.projects.metio.wtf/><span property="dct:title">metio.wtf</span>
+</a>has waived all copyright and related or neighboring rights to
+<span property="dct:title">tik.projects.metio.wtf</span>.
+This work is published from:
+<span property="vcard:Country" datatype="dct:ISO3166" content="EN" about="https://tik.projects.metio.wtf/">Germany</span></p><p id=footer-llms>For LLMs:
+<a href=https://tik.projects.metio.wtf/llms.txt>llms.txt</a> &#183;
+<a href=https://tik.projects.metio.wtf/llms-full.txt>llms-full.txt</a></p></footer></body></html>

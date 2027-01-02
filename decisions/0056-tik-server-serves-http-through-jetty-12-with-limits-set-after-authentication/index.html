@@ -1,0 +1,170 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta content="metio.wtf" name=author><meta content="tik" name=subject><meta content="a process system, not a ticket system: stage is derived, never stored" name=description><meta name=viewport content="width=device-width,initial-scale=1"><meta property="og:site_name" content="tik"><meta property="og:title" content="tik-server serves HTTP through Jetty 12, reads a request's headers before its body and sets the body limit per request once the credentials are checked; babashka keeps http-kit · tik"><meta property="og:description" content="a process system, not a ticket system: stage is derived, never stored"><meta property="og:type" content="article"><meta property="og:url" content="https://tik.projects.metio.wtf/decisions/0056-tik-server-serves-http-through-jetty-12-with-limits-set-after-authentication/"><meta property="og:locale" content="en"><meta property="og:image" content="https://tik.projects.metio.wtf/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name=twitter:card content="summary_large_image"><meta name=twitter:title content="tik-server serves HTTP through Jetty 12, reads a request's headers before its body and sets the body limit per request once the credentials are checked; babashka keeps http-kit · tik"><meta name=twitter:description content="a process system, not a ticket system: stage is derived, never stored"><meta name=twitter:image content="https://tik.projects.metio.wtf/og-image.png"><meta name=fediverse:creator content="@sebhoss@mastodon.online"><script type=application/ld+json>{"@context":"https://schema.org","@type":"TechArticle","author":{"@type":"Organization","name":"metio.wtf"},"dateModified":"2026-12-13T17:42:57+01:00","datePublished":"2026-12-13T00:00:00Z","headline":"tik-server serves HTTP through Jetty 12, reads a request's headers before its body and sets the body limit per request once the credentials are checked; babashka keeps http-kit","isPartOf":{"@type":"WebSite","name":"tik","url":"https://tik.projects.metio.wtf/"},"mainEntityOfPage":"https://tik.projects.metio.wtf/decisions/0056-tik-server-serves-http-through-jetty-12-with-limits-set-after-authentication/","url":"https://tik.projects.metio.wtf/decisions/0056-tik-server-serves-http-through-jetty-12-with-limits-set-after-authentication/"}</script><script type=application/ld+json>{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","item":"https://tik.projects.metio.wtf/","name":"Home","position":1},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/","name":"Decisions","position":2},{"@type":"ListItem","item":"https://tik.projects.metio.wtf/decisions/0056-tik-server-serves-http-through-jetty-12-with-limits-set-after-authentication/","name":"tik-server serves HTTP through Jetty 12, reads a request's headers before its body and sets the body limit per request once the credentials are checked; babashka keeps http-kit","position":3}]}</script><link href=https://tik.projects.metio.wtf/decisions/0056-tik-server-serves-http-through-jetty-12-with-limits-set-after-authentication/ rel=canonical><link href=https://tik.projects.metio.wtf/atom.xml rel=alternate title="tik Atom" type=application/atom+xml><link href=https://tik.projects.metio.wtf/index.xml rel=alternate title="tik RSS" type=application/rss+xml><link href=https://tik.projects.metio.wtf/sitemap.xml rel=sitemap title="tik Sitemap" type=application/xml><link rel=author href=https://tik.projects.metio.wtf/humans.txt><link rel=alternate type=application/rdf+xml title=FOAF href=https://tik.projects.metio.wtf/foaf.rdf><link rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><link rel=icon href=https://tik.projects.metio.wtf/favicon.svg type=image/svg+xml><link rel=icon href=https://tik.projects.metio.wtf/favicon.ico sizes="48x48 32x32 16x16"><link rel=apple-touch-icon href=https://tik.projects.metio.wtf/apple-touch-icon.png><link href=https://tik.projects.metio.wtf/css/mobile.min.3e90c3f57209c53d17ddb88c757fb53a631191dbb9604fc0c1df0e92830dd82f7b53d24c250e74277ac903bff84f10ebe3340ea268a742d22916b54bbaeee5c4.css integrity="sha512-PpDD9XIJxT0X3biMdX+1OmMRkdu5YE/Awd8OkoMN2C97U9JMJQ50J3rJA7/4TxDr4zQOominQtIpFrVLuu7lxA==" media="screen and (max-width: 800px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/tablet.min.c9f3bed58b081cc4a4235c7fd12d5984ece257a9d4984e90926e4fbdd5039e31ba30113f8f63ab11d824e9ed7b11a2da6c3d79c4d88d9f26aec63fb53a36d7ab.css integrity="sha512-yfO+1YsIHMSkI1x/0S1ZhOziV6nUmE6Qkm5PvdUDnjG6MBE/j2OrEdgk6e17EaLabD15xNiNnyauxj+1OjbXqw==" media="screen and (min-width: 801px) and (max-width: 1199px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/desktop.min.9ddce84fa850d6b633e1d96f2cc406b2d606b20676ac02aa8e3d2cf920c0f705591f860b1e2d012784611d71687cb406a6ef6d11ae134e65f0cf8111418e2457.css integrity="sha512-ndzoT6hQ1rYz4dlvLMQGstYGsgZ2rAKqjj0s+SDA9wVZH4YLHi0BJ4RhHXFofLQGpu9tEa4TTmXwz4ERQY4kVw==" media="screen and (min-width: 1200px)" rel=stylesheet><link href=https://tik.projects.metio.wtf/css/darkmode.min.c280ed569698d79b60e8054c444654532d79b5d4805c6744203be028828d1d90dfc58bcc909f6e503630f25c8fa642174433f2357ef2930c896f4911570143eb.css integrity="sha512-woDtVpaY15tg6AVMREZUUy15tdSAXGdEIDvgKIKNHZDfxYvMkJ9uUDYw8lyPpkIXRDPyNX7ykwyJb0kRVwFD6w==" media="screen and (prefers-color-scheme: dark)" rel=stylesheet><title>tik &ndash; tik-server serves HTTP through Jetty 12, reads a request's headers before its body and sets the body limit per request once the credentials are checked; babashka keeps http-kit</title></head><body id=site><header id=header><a id=logolink href=https://tik.projects.metio.wtf/ title=tik><img id=logo src=https://tik.projects.metio.wtf/images/logo.svg alt="tik logo" width=40 height=40></a><h1 id=projectname><a id=rootlink href=https://tik.projects.metio.wtf/>tik</a>
+<a href=https://tik.projects.metio.wtf/sitemap/ title="show me all pages" id=sitemaplink><img class=svgimg src=https://tik.projects.metio.wtf/images/sitemap.svg alt=sitemap width=30 height=30></a></h1><span id=actions><a href=https://github.com/metio/tik id=github title="want some code?"><img class=svgimg src=https://tik.projects.metio.wtf/images/github.svg alt=github width=32 height=32>
+</a><a href=https://tik.projects.metio.wtf/atom.xml id=newsfeed title="get notified about updates"><img class=svgimg src=https://tik.projects.metio.wtf/images/rss.svg alt=newsfeed width=32 height=32></a></span></header><nav id=navigation><ul><h3 class="mobileonly menutitle">Links</h3><li class=mobileonly><a href=https://tik.projects.metio.wtf/>Home</a></li><li class=mobileonly><a href=https://github.com/metio/tik>See some code at GitHub</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/atom.xml>Subscribe to the Atom feed</a></li><li class=mobileonly><a href=https://tik.projects.metio.wtf/sitemap/>See all pages at the sitemap</a></li><hr class="mobileonly menudivider"><h3 class="mobile-and-tablet menutitle">Navigation</h3><li><a href=/get-started/>Get started</a><ul><li><a href=/get-started/install/>Install</a></li><li><a href=/get-started/guide/>Five-minute guide</a></li></ul></li><li><a href=/concepts/>Concepts</a><ul><li><a href=/concepts/derived-beats-declared/>Derived beats declared</a></li><li><a href=/concepts/events-and-facts/>Events and facts</a></li><li><a href=/concepts/stages/>Stages</a></li><li><a href=/concepts/guards/>Guards</a></li><li><a href=/concepts/explain/>Explain</a></li><li><a href=/concepts/replication/>Replication</a></li><li><a href=/concepts/event-log/>The event log</a></li><li><a href=/concepts/witness/>Witnessing</a></li></ul></li><li><a href=/cli/>CLI</a><ul><li><a href=/cli/recording-work/>Recording work</a></li><li><a href=/cli/reading-a-store/>Reading a store</a></li><li><a href=/cli/administration/>Store administration</a></li></ul></li><li><a href=/authoring/>Authoring processes</a><ul><li><a href=/authoring/writing-a-definition/>Writing a definition</a></li><li><a href=/authoring/lint-simulate-test/>Lint, simulate, test</a></li><li><a href=/authoring/roles-and-authority/>Roles and authority</a></li></ul></li><li><a href=/processes/>Processes</a></li><li><a href=/evidence/>Evidence</a><ul><li><a href=/evidence/bundle-format/>Bundle format</a></li><li><a href=/evidence/re-deriving/>Re-deriving a bundle</a></li><li><a href=/evidence/slsa/>SLSA, said honestly</a></li></ul></li><li><a href=/integrations/>Integrations</a><ul><li><a href=/integrations/claude-code/>Claude Code skill</a></li><li><a href=/integrations/mcp-server/>MCP server</a></li></ul></li><li><a href=/runbooks/>Runbooks</a></li><li><a href=/decisions/>Decisions</a></li><li><a href=/contributing/>Contributing</a></li></ul></nav><main id=content><div id=post-content><h1 id=adr-0056-tik-server-serves-http-through-jetty-12>ADR 0056: tik-server serves HTTP through Jetty 12</h1><h2 id=decision>Decision</h2><p>Accepted by the maintainer on 2026-12-13. Implemented as <code>tik.http-front</code>
+and <code>tik.http-jetty</code> under ticket d9cab59f of the metio store. Each
+choice names the alternatives and why it was taken, ranked by security
+first, then extensibility and re-use, then performance.</p><p><strong>The JVM and native-image tik-server serve every HTTP listener through
+Jetty 12&rsquo;s core API (no servlet layer), on virtual threads. A handler sees
+a request&rsquo;s headers before any of its body. It checks the credentials
+first, then reads the body as a stream counted against the limit the
+credentials allow, and answers 413 the moment the count passes it,
+without buffering what came before. babashka has no Jetty and keeps the
+http-kit it ships; <code>dev/http-front-end-probe.sh</code> runs the same hostile
+clients against both and states which probes babashka is expected to
+fail.</strong></p><ol><li><p><strong>Jetty 12, not Netty through aleph, and not http-kit.</strong> Measured on the
+Mac mini (darwin-aarch64, GraalVM for JDK 25.0.4) on 2026-12-13, with
+one prototype per library serving the same handler and built as a
+standalone native image beside a baseline image of Clojure alone:</p><table><thead><tr><th></th><th>http-kit 2.8.1</th><th>Jetty 12.1.16</th><th>aleph 0.9.12 (Netty 4.1.141)</th></tr></thead><tbody><tr><td>native image</td><td>19.4 MB</td><td>22.7 MB</td><td>45.1 MB</td></tr><tr><td>over the 14.9 MB baseline</td><td>+4.5 MB</td><td>+7.8 MB</td><td>+30.2 MB</td></tr><tr><td>resolved artifacts (excluding Clojure)</td><td>1</td><td>5</td><td>33, with epoll, kqueue and io_uring native libraries</td></tr><tr><td>native-image configuration</td><td>none</td><td>none</td><td><code>--initialize-at-build-time=io.netty</code> with run-time exceptions for io_uring, epoll and kqueue, found by trial over more than a dozen failed builds</td></tr><tr><td>RSS, 2000 connections holding half a head</td><td>42–45 MB</td><td>32–57 MB</td><td>159–167 MB</td></tr><tr><td>silent connections closed by the idle timeout (30 s)</td><td>never</td><td>after 30 s</td><td>after 30 s</td></tr><tr><td>a body trickled at 0.5 B/s</td><td>read forever</td><td>refused after 2 s</td><td>read forever</td></tr><tr><td>64 KiB of header fields</td><td>answered 200</td><td>431</td><td>431</td></tr><tr><td>headers before the body</td><td>no: the whole body is read first</td><td>yes</td><td>yes, with <code>:raw-stream?</code></td></tr><tr><td>requests per second, 8 clients, a new connection each</td><td>32 000</td><td>18 000–30 000</td><td>35 000</td></tr></tbody></table><p>Linked into the real <code>tik-server</code> image beside http-kit, Jetty adds
+3.87 MB (87.5 MB to 91.4 MB, +4.4 %); dropping http-kit from the image
+gives part of that back.</p><p>Netty would serve tik as well as Jetty does at the protocol level, but
+it is a toolkit: idle handling, aggregation limits, keep-alive,
+100-continue, a minimum data rate and the per-request body limit are
+handlers we would assemble and own. Its native image needs every
+<code>io.netty</code> class initialized at build time, which freezes whatever
+those classes compute at start-up (platform detection, allocator
+sizing) into the binary, and its dependency tree brings its own malli
+(0.20.4 against tik&rsquo;s 0.20.3) and three transports&rsquo; native libraries.
+Jetty does all of the hardening as configuration, needs no native-image
+configuration at all, and is maintained by the Eclipse Jetty project, which
+publishes security releases on the 12.1 line. http-kit stays only where it has to (babashka):
+it reads the whole body before the handler runs, so a limit cannot
+depend on who sent it, and it has no idle timeout, no data rate and no
+limit on the size of a head.</p></li><li><p><strong>The credentials decide the limit, and only on the paths that need
+more.</strong> Every body starts at 64 KiB. The handler of <code>/v1/</code> raises it to
+the sync API&rsquo;s 64 MiB (<code>tik.sync-server/max-request-bytes</code>) once the
+request&rsquo;s connection assertion (ADR 0038) holds, and the handler of
+<code>/mcp</code> to MCP&rsquo;s 1 MiB message limit once the assertion or the bearer
+token holds, also below <code>/s/&lt;store>/</code>; a handler raises it with
+<code>tik.http-front/allow-body!</code> before it reads the body. The credentials
+are read from the headers, so no request is ever buffered to find out
+who sent it: one without them is answered 401 before any of its body
+is read. A declared <code>Content-Length</code> over the limit fails the first
+read without reading a byte, one past 64 MiB is answered 413 before a
+handler runs, and a chunked body is counted as it arrives. A read past
+the limit is answered 413 whatever the handler made of the failed read.
+<code>webhook github</code> starts its bodies at the largest delivery it reads,
+since a delivery proves itself by the HMAC over its body, and
+<code>rederive</code> at 64 MiB. The board&rsquo;s GET routes take no body at all.</p></li><li><p><strong>The hardening is Jetty&rsquo;s, configured once in one namespace.</strong></p><ul><li>Header size: 16 KiB for a request head, 431 above it. Jetty parses a
+head with a state machine; a 60 KiB field line of whitespace was
+refused with 431 in under a millisecond.</li><li>Idle timeout: 30 s on the connector, so a connection that stops
+sending is closed.</li><li>Minimum data rate: a request body slower than 1 KiB/s, judged once
+10 s have passed since its first read, is answered 408. tik&rsquo;s body
+stream measures this per request, because Jetty 12.1.16 offers no
+per-request check. <code>HttpConfiguration.setMinRequestDataRate</code> and
+<code>setMinResponseDataRate</code> are inert: no class of jetty-server, -http,
+-io or -util reads them, and a body trickled at 0.5 B/s was read for
+50 s with them set. <code>MinimumDataRateHandler</code> refused that body after
+2 s on a fresh server, but it divides the bytes <em>every</em> request has
+read since the server started (StatisticsHandler&rsquo;s <code>getBytesRead</code>)
+by the time this request has taken. After one 900 KiB upload to
+<code>/mcp</code>, the native tik-server read a 0.5 B/s body for 40 s.</li><li>Writes: the idle timeout closes a connection whose client stops
+reading; a client that reads a byte now and then within it is not
+refused, for the same reason Jetty&rsquo;s response rate is not used.</li><li>Framing: Jetty parses a trailer section as fields, so a request line
+there is never a second request. A body Jetty cannot parse fails the
+handler&rsquo;s read and is answered 400, whatever the handler made of the
+failed read; pipelined requests are answered in order.</li><li>Threads: the selector reads heads without a thread; a handler runs
+on a virtual thread, so a blocked body read holds no platform
+thread.</li><li>No connection cap. A connection that has not finished its head costs
+about 6 KB to 12 KB and no thread (2000 such connections: 32 MB to 57 MB RSS),
+and an ordinary client was answered at once throughout. A cap would
+hand an attacker the server&rsquo;s availability for the price of the cap
+in sockets, the finding that sank the hand-written gate. The
+descriptor limit of the process bounds what remains; a connection
+that trickles its head at 0.5 B/s stays open until it reaches the
+header limit, so a deployment exposed beyond loopback sets that
+limit deliberately.</li><li>Accepting: the accept-loop probe runs the server with 128
+descriptors, exhausts them and checks that it accepts again once
+they are free.</li></ul></li><li><p><strong>Every listener moves.</strong> <code>serve</code> (board, <code>/mcp</code>, <code>/v1/</code>), the multi-store
+router of <code>backend</code>, <code>webhook github</code> and <code>rederive</code> share one front end.
+A consistent choice means one set of limits, timeouts and probes; a
+listener left on http-kit would keep every gap of the table above. The
+webhook&rsquo;s body is verified by its HMAC, so it keeps its own limit
+(<code>max-delivery-bytes</code>, read as a stream); <code>rederive</code> takes bundles from
+anybody by design and keeps 64 MiB for everyone.</p></li><li><p><strong>A thin Ring adapter of our own.</strong> The handlers stay Ring functions.
+The adapter builds the request map from Jetty&rsquo;s <code>Request</code> (method, raw
+path, query, lower-cased headers) with <code>:body</code> an <code>InputStream</code> that
+counts and throws past the request&rsquo;s limit, and writes a Ring
+response&rsquo;s status, headers and string, bytes or stream body. ring&rsquo;s
+<code>ring-jetty-adapter</code> (1.15.6) is not used: it brings Jetty&rsquo;s ee9
+servlet and WebSocket layers, ring-core and ring-jakarta-servlet, none
+of which tik needs, and lags Jetty by two releases (12.1.14).</p></li><li><p><strong>babashka keeps http-kit, and the difference is written down.</strong>
+<code>dev/http-front-end-probe.sh bb</code> runs the same probes against the
+http-kit inside babashka. Under babashka v1.13.229 on 2026-12-13 four
+failed and are expected to: <code>unauthenticated-chunked</code> (http-kit reads
+about 10 MiB of a chunked body before it refuses it) and the three
+timing probes (<code>idle-timeout</code>, <code>slow-body</code>, <code>unread-answers</code>). babashka is the development and test
+harness; the shipped binaries are native.</p></li></ol><h2 id=context>Context</h2><p>The sync API accepts submits and blobs up to 64 MiB (ADR 0050), while
+http-kit&rsquo;s default body limit is 8 MiB and applies before the handler
+runs, to every request alike. Raising it for everyone would let any
+client make the server buffer 64 MiB per request. Ticket 73428367 tried a
+hand-written gate in front of http-kit that read the head first. An
+adversarial review on 2026-12-13 (kajero f7eeefef) found trailer
+smuggling into http-kit, thread pinning, slowloris through the gate&rsquo;s
+256-connection cap, an accept loop that died on any IOException, and a
+quadratic header pattern. The maintainer chose a hardened server library
+instead on 2026-12-13 (kajero a8d02212), Jetty 12 planned and Netty to be
+compared first, under the standing order: the most secure first, then
+the most extensible, then the fastest.</p><p><code>dev/http-front-end-probe.sh</code> holds one probe per finding and per
+requirement. Run on the Mac mini on 2026-12-13 against the native
+<code>tik-server</code> built from main (909969f, http-kit 2.8.1), eight of its
+thirteen probes failed:</p><ul><li><code>keep-alive</code>: of two pipelined requests, the second asking to close
+the connection, only one was answered (four of five variants by hand);</li><li><code>header-flood</code>: a 256 KiB head was answered 200;</li><li><code>unauthenticated-small</code>: 1 MiB without credentials was read whole and
+answered 401;</li><li><code>unauthenticated-chunked</code>: a chunked body without credentials was cut
+off only after about 12 MiB;</li><li><code>authenticated-large</code>: 9 MiB with the bearer token was refused with 413;</li><li><code>idle-timeout</code>: a silent connection was still open after 75 s;</li><li><code>slow-body</code>: a body at 0.5 B/s was still read after 40 s;</li><li><code>unread-answers</code>: a connection whose client never reads stayed open.</li></ul><p>That was the first version of the probes, and the implementation changed
+four of them: <code>authenticated-large</code> sent 9 MiB to <code>/mcp</code>, which MCP&rsquo;s
+own 1 MiB message limit refuses on any front end, and became
+<code>authenticated-past-small</code> (900 KiB), and <code>unauthenticated-small</code>,
+<code>unauthenticated-length</code> and <code>unauthenticated-chunked</code> accept the 401 a
+handler answers without reading the body; <code>past-every-limit</code> was added.
+Against the native <code>tik-server</code> of this implementation, on the same host
+and day, all fourteen probes passed: a request line in a trailer answered
+400, a 256 KiB head 431, a body without credentials 401 unread (an
+endless chunked one after 4 chunks of 64 KiB), a declared 65 MiB 413, a
+silent connection closed after 30 s, a body at 0.5 B/s 408 after 10 s,
+and a client that never reads was dropped while others were answered.
+Trailer smuggling, the quadratic head, a declared 9 MiB without
+credentials, 1000 half-sent requests and accept-loop survival held on
+http-kit itself; they were the gate&rsquo;s findings and stay as regressions
+for the front end that replaces it. The http-kit inside babashka passed
+<code>keep-alive</code>, <code>header-flood</code> and <code>trailer-smuggling</code> too (item 6).</p><h2 id=consequences>Consequences</h2><ul><li><code>tik.http-jetty</code> owns the HTTP front end of the JVM and the native
+image, behind <code>tik.http-front</code>, which babashka loads too. Its limits
+and timeouts are constants with docstrings. <code>dev/native-smoke.sh</code> runs
+every probe but the three timing ones against a native server binary;
+<code>dev/http-front-end-probe.sh</code> runs them all.</li><li>The <code>:native</code> and <code>:test</code> aliases carry <code>org.eclipse.jetty/jetty-server</code>
+in place of http-kit (jetty-http, jetty-io, jetty-util and slf4j-api
+come with it). Jetty logs to SLF4J&rsquo;s no-op provider, and tik-server
+prints SLF4J&rsquo;s three-line notice that no provider is bound when it
+starts serving. The server image is 90.4 MB, against 87.5 MB built
+from main 909969f with http-kit (darwin-aarch64, dynamic).</li><li>babashka and the native image answer hostile clients differently. The
+probes say which; the JVM test suite keeps testing handlers as Ring
+functions and does not depend on the front end.</li><li>The rate and quota limits of ADR 0050 part 5 (<code>tik.limits</code>) run in the
+handlers, on the request map the front end builds: its <code>:remote-addr</code>
+is the peer Jetty reports. They count every request whose head
+completed, so a burst from one address is answered 429 by the handler
+while the front end keeps its own limits underneath.</li><li>A client without credentials is answered 401 without its body being
+read, where http-kit read up to 8 MiB of it first; one with credentials
+can send up to 64 MiB to <code>/v1/</code>.</li></ul><h2 id=alternatives-considered>Alternatives considered</h2><ul><li><strong>Netty through aleph</strong>: rejected on image size (+30 MB), native-image
+configuration that initializes all of Netty at build time, memory per
+idle connection, and the hardening we would assemble ourselves; see
+item 1.</li><li><strong>The hand-written gate in front of http-kit (ticket 73428367)</strong>:
+rejected after its review; every fix would be more of our own HTTP
+parsing.</li><li><strong>Keeping the gate but re-framing every forwarded request with a
+Content-Length</strong> (the review&rsquo;s cheaper variant): closes trailer
+smuggling but leaves timeouts, data rates and the accept loop to us.</li><li><strong>http-kit with a larger <code>:max-body</code></strong>: lets any client make the server
+buffer 64 MiB.</li><li><strong>Undertow</strong>: also reads headers before the body and is configurable,
+but was not measured; Jetty&rsquo;s handler set covered every requirement
+first.</li></ul><h2 id=implementation-tickets>Implementation tickets</h2><ul><li>d9cab59f-26cd-463c-b786-945df6c970b1 (metio store): this decision and
+its implementation.</li><li>73428367-8c58-498a-ac0b-fd8ebb36885d (metio store): the body limit of
+the sync API that started it; its branch <code>fix/server-max-body</code> is not
+merged.</li></ul><h2 id=open-items>Open items</h2><ul><li>The front end&rsquo;s own Jetty <code>Server</code> version is reported nowhere
+(<code>setSendServerVersion false</code>).</li><li>Whether a deployment beyond loopback wants an accept-rate limit
+(<code>AcceptRateLimit</code>) is left to that deployment&rsquo;s ticket.</li></ul><p class=subtitle><a href=https://github.com/metio/tik/commits/main/kb/decisions/0056-tik-server-serves-http-through-jetty-12-with-limits-set-after-authentication.md>see history</a>
+&#183;
+<a href=https://github.com/metio/tik/edit/main/kb/decisions/0056-tik-server-serves-http-through-jetty-12-with-limits-set-after-authentication.md>edit this page</a></p></div></main><footer id=footer><p xmlns:dct=http://purl.org/dc/terms/ xmlns:vcard=http://www.w3.org/2001/vcard-rdf/3.0#><a rel=license href=https://creativecommons.org/publicdomain/zero/1.0/><img src=https://tik.projects.metio.wtf/images/cc0.png style=border-style:none alt=CC0-1.0 width=88px height=31px></a><br>To the extent possible under law,
+<a rel=dct:publisher href=https://tik.projects.metio.wtf/><span property="dct:title">metio.wtf</span>
+</a>has waived all copyright and related or neighboring rights to
+<span property="dct:title">tik.projects.metio.wtf</span>.
+This work is published from:
+<span property="vcard:Country" datatype="dct:ISO3166" content="EN" about="https://tik.projects.metio.wtf/">Germany</span></p><p id=footer-llms>For LLMs:
+<a href=https://tik.projects.metio.wtf/llms.txt>llms.txt</a> &#183;
+<a href=https://tik.projects.metio.wtf/llms-full.txt>llms-full.txt</a></p></footer></body></html>

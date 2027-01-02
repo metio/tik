@@ -1,0 +1,621 @@
+<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en"><generator uri="https://gohugo.io/" version="0.170.0">Hugo</generator><title type="html">Dispatch on tik</title><link href="https://tik.projects.metio.wtf/tags/dispatch/" rel="alternate" type="text/html" title="html"/><link href="https://tik.projects.metio.wtf/tags/dispatch/index.xml" rel="alternate" type="application/rss+xml" title="rss"/><link href="https://tik.projects.metio.wtf/tags/dispatch/atom.xml" rel="self" type="application/atom+xml" title="atom"/><updated>2027-01-02T11:03:48+00:00</updated><author><name>metio.wtf</name></author><id>https://tik.projects.metio.wtf/tags/dispatch/</id><entry><title type="html">Agent sessions</title><link href="https://tik.projects.metio.wtf/integrations/agent-sessions/?utm_source=atom_feed" rel="alternate" type="text/html"/><link href="https://tik.projects.metio.wtf/integrations/dispatch-policy/?utm_source=atom_feed" rel="related" type="text/html" title="Dispatch policy"/><link href="https://tik.projects.metio.wtf/integrations/claude-code/?utm_source=atom_feed" rel="related" type="text/html" title="Claude Code skill"/><link href="https://tik.projects.metio.wtf/integrations/local-service/?utm_source=atom_feed" rel="related" type="text/html" title="Local service"/><link href="https://tik.projects.metio.wtf/integrations/mcp-server/?utm_source=atom_feed" rel="related" type="text/html" title="MCP server"/><id>https://tik.projects.metio.wtf/integrations/agent-sessions/</id><published>0001-01-01T00:00:00+00:00</published><updated>2027-01-02T08:14:01+01:00</updated><content type="html"><![CDATA[<blockquote>Watch the agent sessions of a role, end the stalled ones, start and wake what its policy names, and see what each of them is doing.</blockquote><p>An agent session can stop working without ending. It stays listed as busy,
+holds its place among the sessions an account may run, and its ticket only
+shows that nothing happens. <code>tik dispatch</code> watches the sessions of one role
+in the account that runs them, names the stalled ones and, when told to,
+ends them. It can also start, wake and end sessions as the store&rsquo;s
+<a href="/integrations/dispatch-policy/">dispatch policy</a>
+ says.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik dispatch check  --role worker --config dispatch.edn   <span class="c1"># try each command once, print the verdicts</span>
+</span></span><span class="line"><span class="cl">tik dispatch run    --role worker --config dispatch.edn   <span class="c1"># watch until stopped</span>
+</span></span><span class="line"><span class="cl">tik dispatch status --role worker                         <span class="c1"># what it last saw</span>
+</span></span><span class="line"><span class="cl">tik dispatch retry &lt;ticket&gt; --role worker                 <span class="c1"># forget its stalled ends and last start</span>
+</span></span><span class="line"><span class="cl">tik dispatch adopt  --role worker --config dispatch.edn   <span class="c1"># take over from another starter</span>
+</span></span></code></pre></div><p>None of them signs an event, and only <code>run</code> starts, wakes or ends a session.
+<code>status</code>, <code>retry</code> and <code>adopt</code> need no server and no running dispatcher. They find its state by the store
+and the role; when the configuration names a <code>:state-dir</code>, pass them
+<code>--config</code> too.</p>
+<h2 id="configuration">Configuration</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="c1">;; ~/.config/tik/dispatch-worker.edn</span>
+</span></span><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:mode</span> <span class="ss">:report</span>                          <span class="c1">; or :end, or :run</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:list</span>  <span class="p">[</span><span class="s">&#34;agent-sessions&#34;</span> <span class="s">&#34;list&#34;</span> <span class="s">&#34;--json&#34;</span><span class="p">]</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:end</span>   <span class="p">[</span><span class="s">&#34;agent-sessions&#34;</span> <span class="s">&#34;end&#34;</span> <span class="s">&#34;{ticket}&#34;</span><span class="p">]</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:queue</span> <span class="p">[</span><span class="s">&#34;build-queue&#34;</span> <span class="s">&#34;--status&#34;</span> <span class="s">&#34;--json&#34;</span><span class="p">]}</span>
+</span></span></code></pre></div><table>
+	<thead>
+			<tr>
+					<th>Key</th>
+					<th>Default</th>
+					<th>Meaning</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>:list</code></td>
+					<td>required</td>
+					<td>The command that lists the sessions.</td>
+			</tr>
+			<tr>
+					<td><code>:end</code></td>
+					<td>required</td>
+					<td>The command that ends the session of <code>{ticket}</code>.</td>
+			</tr>
+			<tr>
+					<td><code>:queue</code></td>
+					<td>none</td>
+					<td>The command that names the processes waiting in a queue. Without it, a session with a running tool call is never ended.</td>
+			</tr>
+			<tr>
+					<td><code>:mode</code></td>
+					<td><code>:report</code></td>
+					<td><code>:end</code> ends stalled sessions, <code>:run</code> also carries out the store&rsquo;s answer, and <code>:report</code> only names what the others would do.</td>
+			</tr>
+			<tr>
+					<td><code>:start</code></td>
+					<td>none</td>
+					<td>The command that starts, resumes or wakes the session of <code>{ticket}</code>.</td>
+			</tr>
+			<tr>
+					<td><code>:readings</code></td>
+					<td>none</td>
+					<td>The command that prints what only the account knows.</td>
+			</tr>
+			<tr>
+					<td><code>:prompt</code></td>
+					<td>none</td>
+					<td>The texts a session reads, <code>{:start … :wake …}</code>.</td>
+			</tr>
+			<tr>
+					<td><code>:interval</code></td>
+					<td><code>&quot;PT1M&quot;</code></td>
+					<td>The time between two looks.</td>
+			</tr>
+			<tr>
+					<td><code>:quiet</code></td>
+					<td><code>&quot;PT1H&quot;</code></td>
+					<td>How long a session is silent before it can be stalled.</td>
+			</tr>
+			<tr>
+					<td><code>:hang</code></td>
+					<td><code>&quot;PT3H&quot;</code></td>
+					<td>How long a tool call is measured before it can count as hanging.</td>
+			</tr>
+			<tr>
+					<td><code>:busy-cpu</code></td>
+					<td><code>60</code></td>
+					<td>The CPU seconds an hour that show a tool call at work.</td>
+			</tr>
+			<tr>
+					<td><code>:together</code></td>
+					<td><code>&quot;PT10M&quot;</code></td>
+					<td>Sessions that fell silent within this time of each other form a group.</td>
+			</tr>
+			<tr>
+					<td><code>:give-up-after</code></td>
+					<td><code>2</code></td>
+					<td>Stalled ends without progress after which a ticket is given up.</td>
+			</tr>
+			<tr>
+					<td><code>:read-timeout</code></td>
+					<td><code>&quot;PT30S&quot;</code></td>
+					<td>The deadline of each command that reads.</td>
+			</tr>
+			<tr>
+					<td><code>:end-timeout</code></td>
+					<td><code>&quot;PT5M&quot;</code></td>
+					<td>The deadline of <code>:end</code>.</td>
+			</tr>
+			<tr>
+					<td><code>:start-timeout</code></td>
+					<td><code>&quot;PT5M&quot;</code></td>
+					<td>The deadline of <code>:start</code>.</td>
+			</tr>
+			<tr>
+					<td><code>:echo</code></td>
+					<td><code>[[:session]]</code></td>
+					<td>The fact paths a start or an end of a session causes itself.</td>
+			</tr>
+			<tr>
+					<td><code>:observed</code></td>
+					<td>see below</td>
+					<td>The fact paths bridges and probes record.</td>
+			</tr>
+			<tr>
+					<td><code>:state-dir</code></td>
+					<td><code>$XDG_STATE_HOME/tik/dispatch/&lt;store&gt;-&lt;role&gt;</code></td>
+					<td>Where the lock and the state file live.</td>
+			</tr>
+	</tbody>
+</table>
+<p>An unknown key or a bad value refuses the start and names the key. <code>run</code>
+also tries the list, the queue and <code>ps</code> once and refuses to start when one
+of them fails.</p>
+<p>A path in <code>:observed</code> covers the facts below it. Unless set, it is:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">[[</span><span class="ss">:pr</span><span class="p">]</span> <span class="p">[</span><span class="ss">:merge</span><span class="p">]</span> <span class="p">[</span><span class="ss">:gate</span><span class="p">]</span> <span class="p">[</span><span class="ss">:session</span><span class="p">]</span> <span class="p">[</span><span class="ss">:ci</span> <span class="ss">:standing</span><span class="p">]</span>
+</span></span><span class="line"><span class="cl"> <span class="p">[</span><span class="ss">:plan</span> <span class="ss">:standing</span><span class="p">]</span> <span class="p">[</span><span class="ss">:result</span> <span class="ss">:standing</span><span class="p">]</span> <span class="p">[</span><span class="ss">:repo</span> <span class="ss">:class</span><span class="p">]]</span>
+</span></span></code></pre></div><h3 id="what-the-commands-print">What the commands print</h3>
+<p>The list is a JSON array with one object per session:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Key</th>
+					<th>Value</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>ticket</code></td>
+					<td>the full ticket id</td>
+			</tr>
+			<tr>
+					<td><code>id</code></td>
+					<td>the session&rsquo;s own id</td>
+			</tr>
+			<tr>
+					<td><code>state</code></td>
+					<td><code>working</code>, <code>blocked</code>, <code>done</code>, <code>stopped</code> or <code>failed</code></td>
+			</tr>
+			<tr>
+					<td><code>status</code></td>
+					<td><code>busy</code> or <code>idle</code>, for a working session</td>
+			</tr>
+			<tr>
+					<td><code>pid</code></td>
+					<td>the process of the session</td>
+			</tr>
+			<tr>
+					<td><code>startedAt</code>, <code>lastOutputAt</code></td>
+					<td>epoch milliseconds</td>
+			</tr>
+			<tr>
+					<td><code>toolPids</code></td>
+					<td>the processes of its running tool calls, possibly empty</td>
+			</tr>
+			<tr>
+					<td><code>waitingFor</code></td>
+					<td>what a blocked session waits for</td>
+			</tr>
+	</tbody>
+</table>
+<p>Only a busy session needs <code>pid</code>, <code>startedAt</code>, <code>lastOutputAt</code> and
+<code>toolPids</code>. Other keys are ignored. A session that lacks a key it is judged
+by is <code>not-judged</code> and never ended. <code>lastOutputAt</code> has to include the output
+of subagents, or a session that waits for one looks silent.</p>
+<p>The queue is a JSON object whose <code>waiters</code> is an array of objects with a
+<code>pid</code>.</p>
+<h2 id="verdicts">Verdicts</h2>
+<p>The first line that applies decides, and only <code>stalled</code> sessions are ended.</p>
+<table>
+	<thead>
+			<tr>
+					<th>Verdict</th>
+					<th>When</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>not-judged</code></td>
+					<td>something the judgement needs is missing or could not be read</td>
+			</tr>
+			<tr>
+					<td><code>permission</code>, <code>question</code></td>
+					<td>the session is blocked on a permission or an answer</td>
+			</tr>
+			<tr>
+					<td><code>ended-turn</code></td>
+					<td>it is done, stopped, failed or idle</td>
+			</tr>
+			<tr>
+					<td><code>active</code></td>
+					<td>it wrote output within <code>:quiet</code></td>
+			</tr>
+			<tr>
+					<td><code>tool-waits</code></td>
+					<td>a tool call waits in the queue</td>
+			</tr>
+			<tr>
+					<td><code>tool-works</code></td>
+					<td>a tool call uses CPU, or was not yet watched for <code>:hang</code></td>
+			</tr>
+			<tr>
+					<td><code>tool-unknown</code></td>
+					<td>a tool call runs and there is no <code>:queue</code></td>
+			</tr>
+			<tr>
+					<td><code>own-event</code></td>
+					<td>the account&rsquo;s actor signed an event on the ticket within <code>:quiet</code></td>
+			</tr>
+			<tr>
+					<td><code>held-group</code></td>
+					<td>it is stalled, together with others</td>
+			</tr>
+			<tr>
+					<td><code>stalled</code></td>
+					<td>nothing above applies</td>
+			</tr>
+	</tbody>
+</table>
+<p>The CPU readings of a tool call live in memory, so a restarted dispatcher
+watches it for a full <code>:hang</code> again. A tool call that only waits for
+something remote for longer than that counts as hanging; raise <code>:hang</code> where
+such calls are normal.</p>
+<p>Sessions that fell silent together are held back, because a usage limit or
+an outage looks like this. They are ended one by one once each was silent
+for <code>:hang</code>, and these ends do not count towards giving up.</p>
+<h2 id="ending-and-giving-up">Ending and giving up</h2>
+<p>A session is ended after two looks in a row called it stalled, at most one
+per look. The dispatcher reads everything again first, and any change
+cancels the end. After the end command it stops the processes of the
+session&rsquo;s tool calls that still run, with TERM and ten seconds later KILL.</p>
+<p>When the end command fails or runs into <code>:end-timeout</code>, the dispatcher reads
+the list for up to half a minute. A session that still runs after that was
+not ended, and nothing is counted. A session that no longer runs was ended, and the ticket is offered
+for a restart. <code>problems</code> names the failure for 30 minutes in both cases.</p>
+<p><code>status --format json</code> carries two lists for whatever starts the sessions. In
+<code>:mode :run</code> the dispatcher follows both itself.</p>
+<ul>
+<li><code>restart</code>: tickets whose stalled session was ended. Start them again
+although no event moved them. A ticket leaves the list once a session
+works on it again.</li>
+<li><code>given-up</code>: tickets whose sessions stalled <code>:give-up-after</code> times with no
+event of the account&rsquo;s own actor in between. Do not start them. The mark
+goes when somebody signs a fact outside <code>:observed</code> or migrates the
+ticket, after <code>tik dispatch retry</code>, and in <code>:mode :run</code> with a new request.</li>
+</ul>
+<p>Use <code>:mode :end</code> only once the starter reads both lists. Otherwise it starts
+a given-up ticket again and again.</p>
+<h2 id="starting-and-waking-sessions">Starting and waking sessions</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:mode</span>     <span class="ss">:run</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:list</span>     <span class="p">[</span><span class="s">&#34;agent-sessions&#34;</span> <span class="s">&#34;list&#34;</span> <span class="s">&#34;--json&#34;</span><span class="p">]</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:end</span>      <span class="p">[</span><span class="s">&#34;agent-sessions&#34;</span> <span class="s">&#34;end&#34;</span> <span class="s">&#34;{ticket}&#34;</span><span class="p">]</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:start</span>    <span class="p">[</span><span class="s">&#34;agent-sessions&#34;</span> <span class="s">&#34;start&#34;</span> <span class="s">&#34;{ticket}&#34;</span><span class="p">]</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:readings</span> <span class="p">[</span><span class="s">&#34;agent-sessions&#34;</span> <span class="s">&#34;readings&#34;</span><span class="p">]</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:prompt</span>   <span class="p">{</span><span class="ss">:start</span> <span class="s">&#34;You work on {ticket}, {title}, as {role}: {why}.\n{request}\n{explain}\n{status}&#34;</span>
+</span></span><span class="line"><span class="cl">            <span class="ss">:wake</span>  <span class="s">&#34;{ticket} moved and waits on {role} again: {why}.\n{request}\n{explain}&#34;</span><span class="p">}}</span>
+</span></span></code></pre></div><p><code>:mode :run</code> needs <code>:start</code>, <code>:readings</code> and <code>:prompt</code>. In every look the
+dispatcher asks <code>tik dispatch plan</code> for its role, carries out the first
+action of the answer, reads the session list and asks again. Ends come first,
+then sessions that go on, then new starts. Order, limits and slots are the
+policy&rsquo;s; the configuration holds none.</p>
+<p>With <code>:start</code> in another mode, the dispatcher asks as well, and the log and
+<code>status</code> name what it would do. Without <code>:start</code> it never asks.</p>
+<h3 id="the-commands">The commands</h3>
+<ul>
+<li>
+<p><strong><code>:start</code></strong> gets the prompt on standard input. Exit 0 says that the
+session works, 75 that no slot is free, which ends the look. Any other exit
+is a failure, and the last line the command printed is its reason. The
+command has to return once the session runs, and the session must not keep
+the command&rsquo;s output open: a command that runs into <code>:start-timeout</code> is
+stopped with every process it started.</p>
+</li>
+<li>
+<p><strong><code>:readings</code></strong> prints one JSON object:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-json" data-lang="json"><span class="line"><span class="cl"><span class="p">{</span><span class="nt">&#34;cap&#34;</span><span class="p">:</span> <span class="mi">3</span><span class="p">,</span> <span class="nt">&#34;open&#34;</span><span class="p">:</span> <span class="p">{</span><span class="nt">&#34;site&#34;</span><span class="p">:</span> <span class="mi">4</span><span class="p">},</span> <span class="nt">&#34;unstartable&#34;</span><span class="p">:</span> <span class="p">{</span><span class="nt">&#34;&lt;ticket id&gt;&#34;</span><span class="p">:</span> <span class="s2">&#34;why&#34;</span><span class="p">}}</span>
+</span></span></code></pre></div><p><code>cap</code>, how many sessions the account may run, is required. <code>open</code> counts
+the open pull requests per repository; without it, a policy with a limit
+holds new work back. <code>unstartable</code> names tickets the account will not
+start. When the command fails, nothing starts or wakes, and ends go on.</p>
+</li>
+</ul>
+<h3 id="the-prompt">The prompt</h3>
+<p>A text can hold <code>{ticket}</code>, <code>{title}</code>, <code>{role}</code>, <code>{why}</code>, <code>{request}</code>, which is
+the note of a request with its signer, and <code>{explain}</code> and <code>{status}</code>, which
+are what <code>tik explain</code> and <code>tik status</code> print. The last two are cut when
+they exceed 200 KiB together. The prompt appears in no log.</p>
+<h3 id="when-a-session-starts-again">When a session starts again</h3>
+<p>The dispatcher keeps a mark per ticket for the last start, and <code>status</code>
+lists them. A ticket with a mark is held back until one of these happens:</p>
+<ul>
+<li>an event arrives on the ticket, other than a fact below <code>:echo</code></li>
+<li>a member of the steering role signs a new request for it</li>
+<li>its session was ended because it stalled</li>
+<li>the start failed and <code>:start</code> changed, in its words or in a file it names</li>
+<li>somebody runs <code>tik dispatch retry &lt;ticket&gt;</code></li>
+</ul>
+<table>
+	<thead>
+			<tr>
+					<th>Mark</th>
+					<th>Meaning</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>starting</code></td>
+					<td>The command was about to run.</td>
+			</tr>
+			<tr>
+					<td><code>overdue</code></td>
+					<td>The command ran into <code>:start-timeout</code>.</td>
+			</tr>
+			<tr>
+					<td><code>started</code></td>
+					<td>The command exited 0.</td>
+			</tr>
+			<tr>
+					<td><code>failed</code></td>
+					<td>The start failed; <code>why</code> holds the reason.</td>
+			</tr>
+			<tr>
+					<td><code>asked</code></td>
+					<td>The session was ended because it waited for an answer its ticket does not record.</td>
+			</tr>
+			<tr>
+					<td><code>ended</code></td>
+					<td>The session was ended for another role and is still listed. It goes on once the turn is back.</td>
+			</tr>
+	</tbody>
+</table>
+<p>A dispatcher that dies during a start finds the mark <code>starting</code> and settles
+it from the session list: a session in a new process shows that the start
+took place, and without one the start is tried again after <code>:start-timeout</code>.</p>
+<p>A session that is already listed without a mark is left alone. <code>tik dispatch retry</code> continues it.</p>
+<p>A blocked session is ended after two looks when it waits for an answer, and
+never when it waits for a permission. Record a question on the ticket, or the
+answer finds no session. A session that stays on the list after its end is
+ended again for the same reason only after a day, or after half an hour when
+the end command failed or the dispatcher died while it ran. <code>tik dispatch retry</code> lifts that wait.</p>
+<h3 id="what-stops-a-look">What stops a look</h3>
+<p>When the session list or the server&rsquo;s answer cannot be read, the answer has an
+unknown format or is for another role, nothing is started, woken or ended,
+and <code>problems</code> names the input.</p>
+<p>Each decision is one line in the log: the time, <code>START</code>, <code>WAKE</code>, <code>END</code>, <code>HELD</code>,
+<code>REFUSED</code>, <code>FAILED</code> or <code>PROBLEM</code>, the ticket and the reason. In the other modes
+the lines read <code>WOULD-START</code>, <code>WOULD-WAKE</code> and <code>WOULD-END</code>. A decision that
+stands is not repeated.</p>
+<h3 id="taking-over-from-another-starter">Taking over from another starter</h3>
+<p>Only one program may start the sessions of a role. Run the dispatcher in
+<code>:mode :report</code> beside the old starter and compare what it would do. Hand it
+the other&rsquo;s starts first, as a JSON array on standard input:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-json" data-lang="json"><span class="line"><span class="cl"><span class="p">[{</span><span class="nt">&#34;ticket&#34;</span><span class="p">:</span> <span class="s2">&#34;&lt;ticket id&gt;&#34;</span><span class="p">,</span> <span class="nt">&#34;heads&#34;</span><span class="p">:</span> <span class="p">[</span><span class="s2">&#34;sha256-…&#34;</span><span class="p">],</span> <span class="nt">&#34;outcome&#34;</span><span class="p">:</span> <span class="s2">&#34;started&#34;</span><span class="p">}]</span>
+</span></span></code></pre></div><p><code>outcome</code> is <code>started</code>, <code>asked</code>, or <code>parked</code> for a stopped session that is still
+listed. Each list replaces the marks, so it can be handed over before every
+comparison.</p>
+<p>To switch:</p>
+<ol>
+<li>Stop the old starter.</li>
+<li>Hand over the last list while the dispatcher still runs in <code>:mode :report</code>.</li>
+<li>Wait until <code>tik dispatch status</code> shows the marks of that list.</li>
+<li>Set <code>:mode :run</code> and restart the dispatcher.</li>
+</ol>
+<p>The third step matters: a dispatcher in <code>:mode :run</code> that has marks takes none
+over, so it drops a list that no look in <code>:report</code> took, and starts again what
+the old starter had started since the list before.</p>
+<h2 id="running-it">Running it</h2>
+<p>Run one dispatcher per role. A second one for the same state directory
+refuses to start and names the first. Begin with <code>:mode :report</code> and compare
+<code>stalled</code> with what the sessions did before you switch to <code>:end</code>.</p>
+<p>On macOS, a LaunchDaemon that runs as the role&rsquo;s account:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-xml" data-lang="xml"><span class="line"><span class="cl"><span class="cp">&lt;?xml version=&#34;1.0&#34; encoding=&#34;UTF-8&#34;?&gt;</span>
+</span></span><span class="line"><span class="cl"><span class="cp">&lt;!DOCTYPE plist PUBLIC &#34;-//Apple//DTD PLIST 1.0//EN&#34; &#34;http://www.apple.com/DTDs/PropertyList-1.0.dtd&#34;&gt;</span>
+</span></span><span class="line"><span class="cl"><span class="nt">&lt;plist</span> <span class="na">version=</span><span class="s">&#34;1.0&#34;</span><span class="nt">&gt;</span>
+</span></span><span class="line"><span class="cl"><span class="nt">&lt;dict&gt;</span>
+</span></span><span class="line"><span class="cl">  <span class="nt">&lt;key&gt;</span>Label<span class="nt">&lt;/key&gt;&lt;string&gt;</span>com.example.tik-dispatch-worker<span class="nt">&lt;/string&gt;</span>
+</span></span><span class="line"><span class="cl">  <span class="nt">&lt;key&gt;</span>UserName<span class="nt">&lt;/key&gt;&lt;string&gt;</span>worker<span class="nt">&lt;/string&gt;</span>
+</span></span><span class="line"><span class="cl">  <span class="nt">&lt;key&gt;</span>EnvironmentVariables<span class="nt">&lt;/key&gt;</span>
+</span></span><span class="line"><span class="cl">  <span class="nt">&lt;dict&gt;</span>
+</span></span><span class="line"><span class="cl">    <span class="nt">&lt;key&gt;</span>HOME<span class="nt">&lt;/key&gt;&lt;string&gt;</span>/Users/worker<span class="nt">&lt;/string&gt;</span>
+</span></span><span class="line"><span class="cl">    <span class="nt">&lt;key&gt;</span>PATH<span class="nt">&lt;/key&gt;&lt;string&gt;</span>/Users/worker/.local/bin:/usr/bin:/bin<span class="nt">&lt;/string&gt;</span>
+</span></span><span class="line"><span class="cl">    <span class="nt">&lt;key&gt;</span>TIK_STORE<span class="nt">&lt;/key&gt;&lt;string&gt;</span>work<span class="nt">&lt;/string&gt;</span>
+</span></span><span class="line"><span class="cl">  <span class="nt">&lt;/dict&gt;</span>
+</span></span><span class="line"><span class="cl">  <span class="nt">&lt;key&gt;</span>ProgramArguments<span class="nt">&lt;/key&gt;</span>
+</span></span><span class="line"><span class="cl">  <span class="nt">&lt;array&gt;</span>
+</span></span><span class="line"><span class="cl">    <span class="nt">&lt;string&gt;</span>/Users/worker/.local/bin/tik<span class="nt">&lt;/string&gt;</span>
+</span></span><span class="line"><span class="cl">    <span class="nt">&lt;string&gt;</span>dispatch<span class="nt">&lt;/string&gt;&lt;string&gt;</span>run<span class="nt">&lt;/string&gt;</span>
+</span></span><span class="line"><span class="cl">    <span class="nt">&lt;string&gt;</span>--role<span class="nt">&lt;/string&gt;&lt;string&gt;</span>worker<span class="nt">&lt;/string&gt;</span>
+</span></span><span class="line"><span class="cl">    <span class="nt">&lt;string&gt;</span>--config<span class="nt">&lt;/string&gt;&lt;string&gt;</span>/Users/worker/.config/tik/dispatch-worker.edn<span class="nt">&lt;/string&gt;</span>
+</span></span><span class="line"><span class="cl">  <span class="nt">&lt;/array&gt;</span>
+</span></span><span class="line"><span class="cl">  <span class="nt">&lt;key&gt;</span>KeepAlive<span class="nt">&lt;/key&gt;&lt;true/&gt;</span>
+</span></span><span class="line"><span class="cl">  <span class="nt">&lt;key&gt;</span>StandardErrorPath<span class="nt">&lt;/key&gt;&lt;string&gt;</span>/Users/worker/Library/Logs/tik-dispatch.log<span class="nt">&lt;/string&gt;</span>
+</span></span><span class="line"><span class="cl"><span class="nt">&lt;/dict&gt;</span>
+</span></span><span class="line"><span class="cl"><span class="nt">&lt;/plist&gt;</span>
+</span></span></code></pre></div><p>On Linux, a systemd user unit:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-ini" data-lang="ini"><span class="line"><span class="cl"><span class="c1"># ~/.config/systemd/user/tik-dispatch@.service</span>
+</span></span><span class="line"><span class="cl"><span class="k">[Unit]</span>
+</span></span><span class="line"><span class="cl"><span class="na">Description</span><span class="o">=</span><span class="s">Watch the agent sessions of the role %i</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="k">[Service]</span>
+</span></span><span class="line"><span class="cl"><span class="na">Environment</span><span class="o">=</span><span class="s">TIK_STORE=work</span>
+</span></span><span class="line"><span class="cl"><span class="na">ExecStart</span><span class="o">=</span><span class="s">%h/.local/bin/tik dispatch run --role %i --config %h/.config/tik/dispatch-%i.edn</span>
+</span></span><span class="line"><span class="cl"><span class="na">Restart</span><span class="o">=</span><span class="s">always</span>
+</span></span><span class="line"><span class="cl"><span class="na">RestartSec</span><span class="o">=</span><span class="s">30</span>
+</span></span><span class="line"><span class="cl">
+</span></span><span class="line"><span class="cl"><span class="k">[Install]</span>
+</span></span><span class="line"><span class="cl"><span class="na">WantedBy</span><span class="o">=</span><span class="s">default.target</span>
+</span></span></code></pre></div>]]></content><category scheme="https://tik.projects.metio.wtf/tags/dispatch" term="dispatch" label="dispatch"/><category scheme="https://tik.projects.metio.wtf/tags/agents" term="agents" label="agents"/><category scheme="https://tik.projects.metio.wtf/tags/sessions" term="sessions" label="sessions"/><category scheme="https://tik.projects.metio.wtf/tags/launchd" term="launchd" label="launchd"/><category scheme="https://tik.projects.metio.wtf/tags/systemd" term="systemd" label="systemd"/></entry><entry><title type="html">Dispatch policy</title><link href="https://tik.projects.metio.wtf/integrations/dispatch-policy/?utm_source=atom_feed" rel="alternate" type="text/html"/><link href="https://tik.projects.metio.wtf/integrations/agent-sessions/?utm_source=atom_feed" rel="related" type="text/html" title="Agent sessions"/><link href="https://tik.projects.metio.wtf/integrations/claude-code/?utm_source=atom_feed" rel="related" type="text/html" title="Claude Code skill"/><link href="https://tik.projects.metio.wtf/integrations/mcp-server/?utm_source=atom_feed" rel="related" type="text/html" title="MCP server"/><id>https://tik.projects.metio.wtf/integrations/dispatch-policy/</id><published>0001-01-01T00:00:00+00:00</published><updated>2027-01-02T07:18:54+01:00</updated><content type="html"><![CDATA[<blockquote>Decide from anywhere what each role&rsquo;s dispatcher starts, with signed records a server answers from.</blockquote><p>A dispatcher that starts agent sessions for a role needs to know which
+tickets to take, in which order and how many at once. <code>tik dispatch plan</code>
+answers that from a policy the store holds as signed facts, so one write
+changes what every dispatcher does next, and none of them keeps settings of
+its own.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik dispatch plan --role worker --readings readings.edn
+</span></span><span class="line"><span class="cl">tik dispatch why &lt;ticket&gt; --role worker
+</span></span><span class="line"><span class="cl">tik dispatch policy --role worker
+</span></span></code></pre></div><p><code>plan</code> starts, wakes and ends nothing. It says what to do, and the caller does
+it, for example <a href="/integrations/agent-sessions/"><code>tik dispatch run</code></a>
+. In direct mode the server answers; on a replica the command pulls first,
+since an old copy could start what is already done.</p>
+<h2 id="putting-a-policy-in-force">Putting a policy in force</h2>
+<p>Import the definition <code>dispatch-policy</code> into the store and name the members of
+its role <code>:supervisor</code>, who sign every record. Then put the policy for every
+role in force. Without it nothing starts for any role.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik new dispatch-policy --title <span class="s2">&#34;dispatch policy: every role&#34;</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy <span class="nb">set</span> standing --role every-role --ticket &lt;id&gt; <span class="se">\
+</span></span></span><span class="line"><span class="cl">  <span class="s1">&#39;{:limit 5 :holds-new [:worker]}&#39;</span>
+</span></span></code></pre></div><p>A role that needs values of its own gets a ticket of its own. List it in
+<code>:own-policies</code> as well, so that it stops when its ticket is damaged instead of
+falling back to the common values.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik new dispatch-policy --title <span class="s2">&#34;dispatch policy: worker&#34;</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy <span class="nb">set</span> standing --role worker --ticket &lt;id&gt; <span class="s1">&#39;{:slots 3}&#39;</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy <span class="nb">set</span> standing --role every-role <span class="s1">&#39;{:own-policies [:worker]}&#39;</span>
+</span></span></code></pre></div><p>A policy in force is a settled ticket: it stands in no inbox and in no default
+listing, and its records stay writable.</p>
+<h2 id="changing-it">Changing it</h2>
+<p><code>set</code> merges the fields it is given into the record and shows what changes.
+<code>nil</code> removes a field.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl"><span class="c1"># only one repository until this evening</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy <span class="nb">set</span> override --role worker <span class="s1">&#39;{:where [&#34;fact:repo=tik&#34;]}&#39;</span> --for PT6H
+</span></span><span class="line"><span class="cl"><span class="c1"># back to the standing values before that</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy end --role worker
+</span></span><span class="line"><span class="cl"><span class="c1"># one ticket before every other new start</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy first &lt;ticket&gt; --role worker --for PT8H --note <span class="s2">&#34;the release waits for it&#34;</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy first &lt;ticket&gt; --role worker --drop
+</span></span></code></pre></div><p>Before anything is signed, the store checks the selectors against the stages,
+processes and roles its definitions name, the order, and every bound, and counts
+the tickets the policy selects once the record is signed, and for a standing
+record under an override also once that ends. A count of none needs
+<code>--allow-empty</code>. An actor outside the steering role is refused. If somebody else changed the ticket in between, nothing is
+signed.</p>
+<h2 id="fields">Fields</h2>
+<table>
+	<thead>
+			<tr>
+					<th>Field</th>
+					<th>Value</th>
+					<th>Without it</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>:where</code></td>
+					<td><code>:all</code>, or 1 to 10 <a href="/cli/reading-a-store/">selectors</a>
+; one match is enough</td>
+					<td><code>:all</code></td>
+			</tr>
+			<tr>
+					<td><code>:last</code></td>
+					<td><code>:none</code>, or selectors of tickets to take only when nothing else can start</td>
+					<td><code>:none</code></td>
+			</tr>
+			<tr>
+					<td><code>:order</code></td>
+					<td>an order of <code>tik next --rank</code>: a name, or a map of its fields</td>
+					<td><code>:finish-first</code></td>
+			</tr>
+			<tr>
+					<td><code>:limit</code></td>
+					<td><code>:none</code>, or how many open pull requests a repository may hold</td>
+					<td><code>:none</code></td>
+			</tr>
+			<tr>
+					<td><code>:holds-new</code></td>
+					<td><code>:none</code>, or the roles whose new tickets the limit holds back</td>
+					<td><code>:none</code></td>
+			</tr>
+			<tr>
+					<td><code>:slots</code></td>
+					<td>0 to 50 sessions; the cap of the account still applies</td>
+					<td>the cap</td>
+			</tr>
+	</tbody>
+</table>
+<p>These belong to the policy for every role, because they say whose turn a ticket
+is, whichever role asks:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Field</th>
+					<th>Value</th>
+					<th>Without it</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>:stage-roles</code></td>
+					<td><code>:none</code>, or pairs <code>[stage role]</code> for stages that declare no role</td>
+					<td><code>:none</code></td>
+			</tr>
+			<tr>
+					<td><code>:begun</code></td>
+					<td>the fact that marks begun work</td>
+					<td><code>[:pr :url]</code></td>
+			</tr>
+			<tr>
+					<td><code>:group</code></td>
+					<td>the fact that names the repository</td>
+					<td><code>[:repo]</code></td>
+			</tr>
+			<tr>
+					<td><code>:own-policies</code></td>
+					<td><code>:none</code>, or the roles with a policy ticket of their own</td>
+					<td><code>:none</code></td>
+			</tr>
+	</tbody>
+</table>
+<p>Four layers decide field by field, the last that names a field wins: standing of
+every role, standing of the role, override of every role, override of the role.
+An override lasts at most 31 days. When it ends, the standing values show again,
+one signed meanwhile included.</p>
+<p>A selector bounds new starts and resumed sessions. A narrower policy or fewer
+slots ends no session. A stopped session is resumed before any new ticket
+starts, also when its ticket matches <code>:last</code>.</p>
+<h2 id="readings">Readings</h2>
+<p>What only the caller knows is an argument:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:cap</span> <span class="mi">3</span>                                   <span class="c1">; sessions the account may run</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:sessions</span> <span class="p">[{</span><span class="ss">:ticket</span> <span class="s">&#34;&lt;full id&gt;&#34;</span> <span class="ss">:id</span> <span class="s">&#34;1a2b3c4d&#34;</span> <span class="ss">:state</span> <span class="s">&#34;working&#34;</span> <span class="ss">:status</span> <span class="s">&#34;idle&#34;</span>
+</span></span><span class="line"><span class="cl">             <span class="ss">:process</span> <span class="nv">true</span>
+</span></span><span class="line"><span class="cl">             <span class="ss">:started</span> <span class="p">{</span><span class="ss">:heads</span> <span class="p">[</span><span class="s">&#34;sha256-…&#34;</span><span class="p">]</span> <span class="ss">:request</span> <span class="o">#</span><span class="nv">inst</span> <span class="s">&#34;2027-01-01T10:00:00Z&#34;</span><span class="p">}}]</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:open</span> <span class="p">{</span><span class="s">&#34;tik&#34;</span> <span class="mi">4</span><span class="p">}</span>                          <span class="c1">; open pull requests per repository</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:unstartable</span> <span class="p">{</span><span class="s">&#34;&lt;full id&gt;&#34;</span> <span class="s">&#34;its repository is archived&#34;</span><span class="p">}</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:restart</span> <span class="p">[</span><span class="s">&#34;&lt;full id&gt;&#34;</span><span class="p">]}</span>                  <span class="c1">; start again although nothing moved</span>
+</span></span></code></pre></div><p><code>:state</code> is <code>working</code>, <code>blocked</code>, <code>done</code>, <code>stopped</code> or <code>failed</code>. <code>:started</code>
+holds what the caller wrote down when it last started or woke the session: the
+heads of the ticket and the <code>:at</code> of the request the answer carried. An idle
+session is woken only when the heads differ, or once per new request.</p>
+<p>Only a member of the role may send readings to a server. The server keeps the
+last ones of each member in memory for a day. A reader without readings is
+answered over the freshest of them, with the name and the time. An answer to a
+dispatcher never uses them.</p>
+<h2 id="the-answer">The answer</h2>
+<table>
+	<thead>
+			<tr>
+					<th>List</th>
+					<th>Meaning</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>:continue</code></td>
+					<td>sessions to wake or resume, in order</td>
+			</tr>
+			<tr>
+					<td><code>:start</code></td>
+					<td>tickets to start, in order</td>
+			</tr>
+			<tr>
+					<td><code>:next</code></td>
+					<td>what more slots would start</td>
+			</tr>
+			<tr>
+					<td><code>:end</code></td>
+					<td>sessions whose ticket settled or waits on another role</td>
+			</tr>
+			<tr>
+					<td><code>:keep</code></td>
+					<td>every other session, with the reason</td>
+			</tr>
+			<tr>
+					<td><code>:held</code></td>
+					<td>every other ticket that waits on the role, with the first rule that holds it</td>
+			</tr>
+	</tbody>
+</table>
+<p>Each entry names the heads of its ticket. Ask again directly before acting, and
+leave a ticket whose heads moved. <code>:format</code> is the number of this shape. A tik
+that does not know it ends with exit code 69.</p>
+<p>Under a <code>:limit</code>, readings without <code>:open</code> start no new ticket: a missing count
+may hide a full repository.</p>
+<h2 id="a-policy-that-stops">A policy that stops</h2>
+<p>A record somebody outside the steering role wrote, a disputed, retracted or
+contested one, one that cannot be read, and a second ticket for the same role
+take the policy out of force. Nothing starts or wakes then, running sessions go
+on, and the answer names the cause, its author and the command that repairs it:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik dispatch policy repair --role worker        <span class="c1"># sign the last readable values again</span>
+</span></span><span class="line"><span class="cl">tik dispatch policy retire --ticket &lt;id&gt;        <span class="c1"># take a second or broken ticket out of use</span>
+</span></span></code></pre></div><p><code>repair</code> prints every value it signed. Read them: a restored value may allow more
+than one a former member signed after it.</p>
+<p>Any registered actor can stop a role this way by writing on its ticket, unless a
+<a href="/cli/administration/">write policy</a>
+ gates them. Nobody outside the steering role
+can make a role start more than its policy allows.</p>
+]]></content><category scheme="https://tik.projects.metio.wtf/tags/dispatch" term="dispatch" label="dispatch"/><category scheme="https://tik.projects.metio.wtf/tags/agents" term="agents" label="agents"/><category scheme="https://tik.projects.metio.wtf/tags/policy" term="policy" label="policy"/></entry></feed>

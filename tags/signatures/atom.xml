@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en"><generator uri="https://gohugo.io/" version="0.170.0">Hugo</generator><title type="html">Signatures on tik</title><link href="https://tik.projects.metio.wtf/tags/signatures/" rel="alternate" type="text/html" title="html"/><link href="https://tik.projects.metio.wtf/tags/signatures/index.xml" rel="alternate" type="application/rss+xml" title="rss"/><link href="https://tik.projects.metio.wtf/tags/signatures/atom.xml" rel="self" type="application/atom+xml" title="atom"/><updated>2027-01-02T11:03:48+00:00</updated><author><name>metio.wtf</name></author><id>https://tik.projects.metio.wtf/tags/signatures/</id><entry><title type="html">Roles and authority</title><link href="https://tik.projects.metio.wtf/authoring/roles-and-authority/?utm_source=atom_feed" rel="alternate" type="text/html"/><link href="https://tik.projects.metio.wtf/cli/administration/?utm_source=atom_feed" rel="related" type="text/html" title="Store administration"/><id>https://tik.projects.metio.wtf/authoring/roles-and-authority/</id><published>0001-01-01T00:00:00+00:00</published><updated>2027-01-02T03:57:49+01:00</updated><content type="html"><![CDATA[<blockquote>Who may sign what, and keeping membership current without re-pinning every ticket.</blockquote><p>A role is a name a definition uses in its guards. Membership is store
+state that decides who is in that role today.</p>
+<h2 id="declaring-a-role">Declaring a role</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="ss">:process/roles</span>
+</span></span><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:triager</span> <span class="p">{</span><span class="ss">:members</span> <span class="p">[</span><span class="s">&#34;seb&#34;</span><span class="p">]}</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:approver</span> <span class="p">{</span><span class="ss">:members</span> <span class="p">[</span><span class="s">&#34;alice&#34;</span> <span class="s">&#34;bob&#34;</span><span class="p">]}}</span>
+</span></span></code></pre></div><p>Guards refer to the name:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="ss">:guards</span> <span class="p">[[</span><span class="ss">:signed-by</span> <span class="ss">:triager</span> <span class="p">[</span><span class="ss">:category</span><span class="p">]]]</span>
+</span></span></code></pre></div><p>That guard holds when the fact at <code>[:category]</code> was asserted by a member of
+<code>:triager</code>. It is a statement about evidence — who put this claim on the
+record — rather than a permission check performed somewhere else.</p>
+<h2 id="whom-a-role-admits">Whom a role admits</h2>
+<p><code>:admits</code> says whether the members of a role are people, agents or either:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="ss">:process/roles</span>
+</span></span><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:maintainer</span> <span class="p">{</span><span class="ss">:members</span> <span class="p">[]</span> <span class="ss">:admits</span> <span class="ss">:humans</span><span class="p">}</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:worker</span>     <span class="p">{</span><span class="ss">:members</span> <span class="p">[]</span> <span class="ss">:admits</span> <span class="ss">:agents</span><span class="p">}</span>
+</span></span><span class="line"><span class="cl"> <span class="ss">:supervisor</span> <span class="p">{</span><span class="ss">:members</span> <span class="p">[]</span> <span class="ss">:admits</span> <span class="ss">:anyone</span><span class="p">}}</span>
+</span></span></code></pre></div><p>Under a role register a role that admits <code>:humans</code> counts only members the
+register declares human, each with the fingerprints of their keys. An
+agent in such a role counts for nothing, even when an authority signed it
+in. A role whose definition does not say whom it admits is read as
+<code>:humans</code>, so a forgotten declaration keeps agents out. When definitions
+of one store disagree about a role, the strictest declaration decides and
+<code>tik lint</code> names them.</p>
+<p>On the tickets of a definition that reserves a role for <code>:humans</code>, a fact
+counts for that role only when a key the register pins for its author
+stands behind it: the key that signed the fact, or the key that signed a
+delegation covering it, as <code>tik review --batch</code> writes one. A fact signed
+by another key stays on the ticket, and <code>tik explain</code> asks its author to
+assert it again:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-console" data-lang="console"><span class="line"><span class="cl"><span class="go">fact [:sign-off] counts for role :maintainer only when &#34;alice&#34; signs it with a key the role register pins for them
+</span></span></span></code></pre></div><p>What a migration anchor vouches for never counts in such a role, so a
+ticket that moves to a definition with <code>:admits :humans</code> needs those facts
+asserted again.</p>
+<p>Without a role register <code>:admits</code> decides nothing.</p>
+<h2 id="membership-lives-in-the-role-register">Membership lives in the role register</h2>
+<p>A definition declares which roles exist and who starts in them. The
+store&rsquo;s role register decides who is in one. It is a ticket of the store,
+so every change of membership is a signed event with an author and a date:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik roles                          <span class="c1"># where roles come from, and who gates what</span>
+</span></span><span class="line"><span class="cl">tik roles add approver carol --key K --touch-key T
+</span></span><span class="line"><span class="cl">tik roles remove approver bob --key K --touch-key T
+</span></span></code></pre></div><p>An edit counts only when an authority of the register signed it, with a
+touch of the security key where the register names one for that authority.
+The authorities are keys written in the register&rsquo;s first event, and the
+ticket&rsquo;s id is derived from them, so a line in <code>actors</code> makes nobody an
+authority. <code>tik roles</code> refuses an edit that would not count.</p>
+<p>A change takes effect on in-flight tickets immediately — no version bump,
+no <code>reprocess</code>. That is what makes a departure actually remove authority
+and a hire actually confer it.</p>
+<p>The register&rsquo;s entry replaces the definition&rsquo;s members for that role
+rather than merging with them, because a departure has to be expressible.
+The first <code>tik roles add</code> on a role says so. A role the register does not
+name keeps the members its definition declares.</p>
+<p>A derivation at a past instant (<code>--at</code>) reads the register as it stood at
+that instant.</p>
+<h3 id="where-a-stores-roles-come-from">Where a store&rsquo;s roles come from</h3>
+<table>
+	<thead>
+			<tr>
+					<th>The store holds</th>
+					<th>Roles come from</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>a <code>role-register</code> file, or the reader pins a register&rsquo;s roots</td>
+					<td>the role register</td>
+			</tr>
+			<tr>
+					<td>only a <code>roles.edn</code></td>
+					<td>that file, which nobody signed; <code>tik roles</code> says so</td>
+			</tr>
+			<tr>
+					<td>neither</td>
+					<td>the definitions</td>
+			</tr>
+	</tbody>
+</table>
+<p>A store that names a register which is missing, or whose first event is
+not signed by every root, derives nothing. It never falls back to
+<code>roles.edn</code>, since that would let whoever can delete a file decide who
+holds a role. A <code>roles.edn</code> beside a register is ignored with a note.</p>
+<p>A <code>roles.edn</code> maps each role to its members, and is edited as a file:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">{</span><span class="ss">:approver</span> <span class="p">{</span><span class="ss">:members</span> <span class="p">[</span><span class="s">&#34;alice&#34;</span> <span class="s">&#34;carol&#34;</span><span class="p">]}}</span>
+</span></span></code></pre></div><p><a href="/cli/administration/#the-role-register">The role register</a>
+ shows how to
+create one from it.</p>
+<h2 id="separation-of-duties">Separation of duties</h2>
+<p>Two guards express the common controls without a policy engine.</p>
+<p><strong>Four eyes.</strong> <code>:different-person</code> holds when two facts are present and
+were asserted by distinct actors:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">[</span><span class="ss">:different-person</span> <span class="p">[</span><span class="ss">:proposal</span><span class="p">]</span> <span class="p">[</span><span class="ss">:approval</span><span class="p">]]</span>
+</span></span></code></pre></div><p>Nobody approves their own proposal, and <code>explain</code> says so by name when
+they try — the reason carries the actor whose signature already counted,
+so anyone else re-asserting one path breaks the tie.</p>
+<p><strong>Fresh evidence.</strong> <code>:attested-within</code> holds when an attestation of a claim
+exists and is recent enough:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-clojure" data-lang="clojure"><span class="line"><span class="cl"><span class="p">[</span><span class="ss">:attested-within</span> <span class="p">{</span><span class="ss">:claim</span> <span class="ss">:ci-green</span><span class="p">}</span> <span class="s">&#34;P7D&#34;</span><span class="p">]</span>
+</span></span></code></pre></div><p>A replayed attestation from last month is cryptographically valid and
+fails this guard honestly, which is exactly the distinction a stale-evidence
+control needs.</p>
+<h2 id="an-empty-role-is-a-dead-end">An empty role is a dead end</h2>
+<p>A role with no members can never sign, so every stage behind it is
+unreachable. <code>explain</code> says that rather than leaving somebody waiting:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-console" data-lang="console"><span class="line"><span class="cl"><span class="go">To reach :approved (unreachable):
+</span></span></span><span class="line"><span class="cl"><span class="go">  ⊘ fact [:sign-off] must be asserted by a member of role :auditor
+</span></span></span><span class="line"><span class="cl"><span class="go">      — nobody can ever do this
+</span></span></span></code></pre></div><p>The fix is a member in the role register, or a definition that does not demand a
+signature nobody can give.</p>
+<h2 id="signing">Signing</h2>
+<p>Authority only means something once writes are signed. Register a signer
+once, then let every write carry authorship:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">tik actor add alice ~/.config/tik/id_ed25519.pub
+</span></span><span class="line"><span class="cl"><span class="nb">export</span> <span class="nv">TIK_KEY</span><span class="o">=</span>~/.config/tik/id_ed25519
+</span></span></code></pre></div><p>Signatures are detached sidecars from <code>ssh-keygen -Y</code>, checked by
+<code>tik verify</code> with stock OpenSSH. A signature is an authorship claim, which
+is why <code>tik sign</code> refuses to sign somebody else&rsquo;s events.</p>
+]]></content><category scheme="https://tik.projects.metio.wtf/tags/roles" term="roles" label="roles"/><category scheme="https://tik.projects.metio.wtf/tags/authority" term="authority" label="authority"/><category scheme="https://tik.projects.metio.wtf/tags/signatures" term="signatures" label="signatures"/><category scheme="https://tik.projects.metio.wtf/tags/separation-of-duties" term="separation-of-duties" label="separation-of-duties"/></entry></feed>
