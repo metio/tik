@@ -15,8 +15,8 @@
             [tik.args :refer [actor parse-key parse-value read-edn-file
                               slurp-existing typed-value]]
             [tik.canonical :as canonical]
-            [tik.cli-core :refer [append!* archive-process! cache-flush! claimed-at
-                                  die exit! load-process now
+            [tik.cli-core :refer [append!* archive-process! cache-flush!
+                                  die exit! future-skew-tolerance load-process now
                                   registry-ticket-ids
                                   resolve-id root the-store ticket-ctx]]
             [tik.composite-key :as ck]
@@ -29,7 +29,7 @@
             [tik.link :as link]
             [tik.mailbox :as mailbox]
             [tik.mail :refer [auto-generated? default-max-date-age floor-date
-                              own-message? parse-date parse-rfc822
+                              message-date own-message? parse-date parse-rfc822
                               require-dkim! ticket-ref-of]]
             [tik.oid4vci :as oid4vci]
             [tik.oidc :as oidc]
@@ -654,21 +654,37 @@
                              (pr-str v) " must be a positive ISO-8601 duration string such as \"PT1H\"")
                         {:reason :mail/max-date-age :max-date-age v}))))))
 
-(defn- signed-at
-  "The `:at` of a mail that opens a ticket: the message's Date: header,
-  raised to the floor when it is older than the config's
-  `:max-date-age` (tik.mail/floor-date),
-  clamped to our own clock when it lies ahead (cli-core/claimed-at), and
-  our own clock when it is missing."
-  ^Instant [cfg msg]
-  (let [n (now)
-        date (parse-date (:date msg))
-        floored (floor-date date n (max-date-age cfg))]
-    (when (not= date floored)
-      (binding [*out* *err*]
-        (println (str "warning: Date " date " is older than :max-date-age"
-                      " — signing " floored " instead"))))
-    (claimed-at floored n)))
+(defn- mail-at
+  "The `:at` of every event the message `msg` mints: the time it states
+  (tik.mail/message-date), raised to the floor when it is older than the
+  Duration `max-age` (tik.mail/floor-date). A nil `max-age` sets no floor.
+
+  Never our own clock: a replica that signed its `now` would mint a second
+  create under the id another replica derived from the same Message-ID
+  (ADR 0021). So a message that states no time is refused (:mail/no-date),
+  and one that states a time ahead of our clock waits until the clock
+  reaches it (:mail/deferred). Throws ex-info for both; warns on stderr
+  when it signs another time than the Date header's."
+  ^Instant [msg msgid ^Duration max-age]
+  (let [^Instant n (now)
+        {:keys [^Instant at source]}
+        (or (message-date msg future-skew-tolerance)
+            (throw (ex-info (str "mail " msgid " carries no usable Date: or Received: header;"
+                                 " refusing to sign a time it does not state")
+                            {:reason :mail/no-date :msgid msgid})))
+        floored (if max-age (floor-date at n max-age) at)]
+    (when (.isAfter at (.plus n future-skew-tolerance))
+      (throw (ex-info (str "mail " msgid " claims " at ", ahead of this clock: deferred, nothing written")
+                      {:reason :mail/deferred :msgid msgid :claimed at})))
+    (when-let [warning (cond
+                         (not= at floored)
+                         (str (if (= :date source) "Date " "Received ") at
+                              " is older than :max-date-age — signing " floored " instead")
+                         (= :received-clamp source)
+                         (str "Date " (parse-date (:date msg)) " is more than " (.toMinutes ^Duration future-skew-tolerance)
+                              " minutes after the oldest Received " at ": signing " at))]
+      (binding [*out* *err*] (println (str "warning: " warning))))
+    floored))
 
 (defn prepare-reporter
   "A mailbox (or bridge.edn) config ready for `ingest-message!`: its
@@ -743,9 +759,11 @@
 (defn ingest-message!
   "Ingest ONE raw RFC822 message as signed events, with the loop guards
   that keep an email desk from melting down. Returns {:outcome … :id …
-  :msgid … :facts …}; a DKIM refusal or unknown sender throws ex-info —
-  the caller decides whether that aborts (the stdin bridge) or just skips
-  this one message (the IMAP poll). Outcomes, in guard order:
+  :msgid … :facts …}; a DKIM refusal, an unknown sender, a message that
+  states no time (:mail/no-date) or one ahead of our clock
+  (:mail/deferred) throws ex-info — the caller decides whether that
+  aborts (the stdin bridge) or just skips this one message (the IMAP
+  poll). Outcomes, in guard order:
 
   - :own   — OUR OWN mail returned to us (matching the outbound Message-ID
              shape): dropped, nothing written. The hardest loop stop.
@@ -760,7 +778,10 @@
 
   A sender `:block` names is refused after the DKIM gate and before any
   of these. With `:reporter`, a new ticket from a sender the DKIM gate
-  authenticated carries the sender's pseudonym as a fact (ADR 0043)."
+  authenticated carries the sender's pseudonym as a fact (ADR 0043).
+
+  Every event of one ingest carries one time, which the message states
+  (`mail-at`): its Date header, else its oldest Received header."
   [s cfg raw opts]
   (let [{:keys [from subject body message-id] :as msg} (parse-rfc822 raw)
         msgid (or (not-empty message-id)
@@ -783,11 +804,13 @@
               path (str "mail/" msgid)
               ref (ticket-ref-of msg)
               existing (when ref (resolve-or-nil s ref))]
-          ;; The sender chose the Date: header and we sign it. A create is
-          ;; bounded in both directions, because :elapsed-since measures
-          ;; from it; a reply keeps its date, however old, because replies
-          ;; take effect in the order of their dates. Each branch reads its
-          ;; time once and signs the whole ingest at it.
+          ;; The sender chose the headers the time comes from and we sign
+          ;; it. A create is bounded in both directions, because
+          ;; :elapsed-since measures from it; a reply keeps its time,
+          ;; however old, because replies take effect in the order they
+          ;; were written. Only a branch that writes reads the time, before
+          ;; its first write, so mail already on record answers :dup
+          ;; whatever its headers say.
           (cond
             (and existing (already-have? s existing msgid))
             (do (refuse-msgid-collision! s existing msgid
@@ -795,7 +818,7 @@
                 {:outcome :dup :id existing :msgid msgid})
 
             existing
-            (let [at (claimed-at (parse-date (:date msg)) (now))]
+            (let [at (mail-at msg msgid nil)]
               (mail-blob! s existing actor-name at path (str subject "\n\n" body) opts)
               (let [facts (when-not auto?
                             (remove (comp (reporter-facts cfg) first)
@@ -829,11 +852,11 @@
                       proc (load-process proc-name)
                       reporter-id (when (and authenticated? rkey (map? (:reporter cfg)) from)
                                     (reporter/pseudonym rkey from))
+                      at (mail-at msg msgid (max-date-age cfg))
                       ;; the row first: a ticket whose pseudonym nobody
                       ;; can resolve is worse than a row with no ticket
                       _ (when reporter-id
                           (reporter/remember! (reporter/table-of (:reporter cfg)) reporter-id from (now)))
-                      at (signed-at cfg msg)
                       e (event/create-ticket {:ticket id :actor actor-name :at at
                                               :title (or (not-empty subject) "(no subject)")
                                               :process (keyword proc-name)
@@ -857,7 +880,8 @@
   "Ingest one FETCHED message in isolation through `ingest-message!`:
   record its outcome in `tally`, print a line, and return the outcome —
   one of `ingest-message!`'s, :skip for a refusal (an ex-info: DKIM,
-  a blocked or unknown sender, a reused Message-ID) or :error for any
+  a blocked or unknown sender, a reused Message-ID, a message without a
+  time or ahead of our clock) or :error for any
   other failure. NEVER throws — a refusal or crash is logged and
   swallowed so a batch poll continues past one bad message. This is the
   atom-bomb-proof heart shared by every mail bridge, and `uid` is only
@@ -1061,6 +1085,22 @@
                           (fn [uidl raw] (ingest-one! s cfg opts uidl raw tally)))
     (report! tally)))
 
+(def ^:private ex-tempfail
+  "EX_TEMPFAIL of sysexits.h: an MTA that pipes mail to us queues the
+  message and delivers it again later."
+  75)
+
+(defn- ingest-stdin!
+  "`ingest-message!` of the message on stdin. A deferred message ends the
+  command with `ex-tempfail`; every other refusal is thrown."
+  [s cfg opts]
+  (try
+    (ingest-message! s cfg (slurp *in*) opts)
+    (catch clojure.lang.ExceptionInfo e
+      (when-not (= :mail/deferred (:reason (ex-data e))) (throw e))
+      (binding [*out* *err*] (println (str "tik: " (ex-message e))))
+      (exit! ex-tempfail))))
+
 (defn cmd-bridge
   "bridge email [--config bridge.edn] < message
   One RFC822 message on stdin — MTA-agnostic: procmail, fetchmail,
@@ -1070,8 +1110,9 @@
   containing [tik <id-prefix>] comments that ticket, anything else
   opens a new ticket under :process with the body as first comment.
   Loop-safe and idempotent — our own mail and auto-replies never cascade,
-  and re-feeding a message is a no-op (see ingest-message!). Set TIK_KEY
-  so the bridge's claims are signed like anyone else's.
+  and re-feeding a message is a no-op (see ingest-message!). A message
+  dated ahead of our clock exits 75, so the MTA tries it again later. Set
+  TIK_KEY so the bridge's claims are signed like anyone else's.
 
   Every program a subcommand starts for a {:command} secret runs through
   the briko.process Runner `runner` (the local one when nil)."
@@ -1120,7 +1161,7 @@
                                 (read-edn-file (io/file cfg-file))
                                 {})
                               (root) (atom {}) runner)
-        {:keys [outcome id msgid facts actor]} (ingest-message! (the-store) cfg (slurp *in*) opts)]
+        {:keys [outcome id msgid facts actor]} (ingest-stdin! (the-store) cfg opts)]
     (cache-flush!)
     (println (case outcome
                :own "dropped: our own message (loop guard)"

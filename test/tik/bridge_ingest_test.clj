@@ -53,10 +53,15 @@
 (def ^:private our-mid "<tik.12af5062-fe68-44e2-9727-da6e33cbee52.received@tik.local>")
 
 (defn- email
-  "Assemble a raw RFC822 message from named parts (nil parts are omitted)."
-  [{:keys [from subject msgid date irt xtik ar body loop-hdrs ctype cte]}]
+  "Assemble a raw RFC822 message from named parts (nil parts are omitted).
+  `:received` is a vector of Received values. A message that names neither
+  it nor `:date` gets a fresh Received; `[]` leaves it without any time."
+  [{:keys [from subject msgid date received irt xtik ar body loop-hdrs ctype cte]}]
   (str/join "\r\n"
             (concat
+             (if (or date received)
+               (map #(str "Received: " %) received)
+               [(h/received-header)])
              (when from [(str "From: " from)])
              (when subject [(str "Subject: " subject)])
              (when msgid [(str "Message-ID: " msgid)])
@@ -281,7 +286,11 @@
              :from g-from
              :subject (gen/one-of [(gen/return nil) gen/string-alphanumeric])
              :msgid g-msgid
-             :date (gen/elements [nil "Tue, 14 Jul 2026 09:00:00 +0000" "not-a-date"])
+             :date (gen/elements [nil "Tue, 14 Jul 2026 09:00:00 +0000" "not-a-date"
+                                  "Tue, 14 Jul 2026 09:00:00 +0000 (UTC)" "14 Jul 2026 09:00 EST"
+                                  "14 Jul 26 09:00:00 GMT"])
+             :received (gen/elements [nil [] ["from a by b; Tue, 14 Jul 2026 09:00:09 +0000 (UTC)"]
+                                      ["from a by b; garbage" "no date"]])
              :irt (gen/elements [nil "<x@y>" "<tik.deadbeef@tik.local>"])
              :ar (gen/elements [nil "mx.example; dkim=pass header.d=customer.example"])
              :loop-hdrs g-loop
@@ -364,7 +373,7 @@
     (testing "a minute of drift is drift, not an attack"
       (let [near (.plus n (java.time.Duration/ofMinutes 1))]
         (is (= near (core/claimed-at near n)))))
-    (testing "an old authenticated time passes; the mail bridge floors before it calls this"
+    (testing "an old authenticated time passes"
       (let [old (.minus n (java.time.Duration/ofDays 30))]
         (is (= old (core/claimed-at old n)))))
     (testing "a missing or unparseable date falls back"
@@ -466,13 +475,13 @@
 (deftest the_floor_replaces_only_a_date_older_than_the_age
   (let [floor #(mail/floor-date % noon-ish mail/default-max-date-age)
         at-floor (Instant/parse "2026-12-21T11:00:00Z")]
-    (is (nil? (floor nil)) "a missing date keeps its own fallback")
+    (is (nil? (floor nil)))
     (is (= (.minusSeconds noon-ish 300) (floor (.minusSeconds noon-ish 300))))
     (is (= at-floor (floor at-floor)) "a date at the floor is not older than it")
     (is (= at-floor (floor (.minusMillis at-floor 1))))
     (is (= at-floor (floor (Instant/parse "2001-01-01T00:00:00Z"))))
     (is (= (.plusSeconds noon-ish 86400) (floor (.plusSeconds noon-ish 86400)))
-        "the future is claimed-at's to clamp")
+        "the future is not the floor's to bound")
     (is (= (Instant/parse "2026-12-21T06:00:00Z")
            (mail/floor-date Instant/EPOCH noon-ish (Duration/ofHours 6))))))
 
@@ -482,7 +491,7 @@
            ["a configured age" (assoc cfg :max-date-age "PT6H") stale-date "2026-12-21T06:00:00Z"]
            ["a date within a configured age" (assoc cfg :max-date-age "PT6H")
             "Mon, 21 Dec 2026 07:00:00 +0000" "2026-12-21T07:00:00Z"]
-           ["a future date" cfg "Tue, 21 Dec 2027 12:00:00 +0000" (str noon-ish)]]]
+           ["a date within the clock skew" cfg "Mon, 21 Dec 2026 12:38:00 +0000" "2026-12-21T12:38:00Z"]]]
     (let [{:keys [root store]} (h/temp-store!)
           {:keys [id]} (with-now noon-ish
                          #(ingest root store config (email {:from "a@b.example" :subject "s"
@@ -538,6 +547,128 @@
     (is (= (fp noon-ish) (fp (.plus noon-ish 20 ChronoUnit/MINUTES))))
     (is (not= (fp noon-ish) (fp (.plus noon-ish 1 ChronoUnit/HOURS)))
         "the floor moves with the hour")))
+
+;; ------------------------------------------------- the time a mail states
+
+(defn- ago
+  "The Date: header of a mail written `m` minutes before now, or ahead of it for a negative `m`."
+  [m]
+  (rfc1123 (.minus ^Instant (core/now) (Duration/ofMinutes m))))
+
+(defn- relayed
+  "The Received value a relay stamps `m` minutes before now."
+  [m]
+  (str "from relay.example by mx.example; " (ago m) " (UTC)"))
+
+(defn- stated
+  "The instant a Date: header made by `rfc1123` names."
+  [header]
+  (Instant/from (.parse DateTimeFormatter/RFC_1123_DATE_TIME header)))
+
+(defn- fingerprint-and-times
+  "Ingest `raw` into a fresh store; answers its ticket's fingerprint and the times of its events."
+  [raw]
+  (let [{:keys [root store]} (h/temp-store!)
+        {:keys [id]} (ingest root store cfg raw)]
+    [(h/sole-ticket-fingerprint root) (ats store id)]))
+
+(defn- refusal
+  "The :reason the ingest `f` is refused with, or what it answered."
+  [f]
+  (try (f) (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))
+
+(deftest replicas_sign_the_time_a_mail_states_however_it_is_written
+  (let [date (ago 10)
+        two-digit-year (.format (DateTimeFormatter/ofPattern "dd MMM yy HH:mm:ss Z" java.util.Locale/ENGLISH)
+                                (.atOffset ^Instant (stated date) ZoneOffset/UTC))]
+    (doseq [[why parts] [["no Date, one Received" {:received [(str "from a by b; " date)]}]
+                         ["a commented Date" {:date (str date " (UTC)")}]
+                         ["a two-digit year" {:date two-digit-year}]
+                         ["an unreadable Date" {:date "yesterday" :received [(str "from a by b; " date)]}]
+                         ["the oldest of two stamps" {:received [(relayed 1) (str "from a by b; " date)]}]
+                         ["a Date two hours after the oldest stamp"
+                          {:date (ago -110) :received [(str "from a by b; " date)]}]]]
+      (let [raw (email (merge {:from "alice@customer.example" :subject "help"
+                               :msgid "<stated-1@customer.example>" :body "b"} parts))
+            [one two] (binding [*err* (java.io.StringWriter.)]
+                        [(fingerprint-and-times raw) (fingerprint-and-times raw)])]
+        (is (= one two) why)
+        (is (= #{(stated date)} (second one)) why)))))
+
+(deftest a_date_past_its_oldest_stamp_is_warned_about
+  (let [{:keys [root store]} (h/temp-store!)
+        err (java.io.StringWriter.)]
+    (binding [*err* err]
+      (ingest root store cfg (email {:from "a@b.example" :date (ago -110) :received [(relayed 10)] :body "b"})))
+    (is (str/includes? (str err) "more than 5 minutes after the oldest Received"))))
+
+(deftest a_mail_ahead_of_the_clock_waits_until_the_clock_reaches_it
+  (let [now ^Instant (core/now)
+        date (rfc1123 (.plus now (Duration/ofHours 1)))
+        raw (email {:from "alice@customer.example" :subject "early" :date date
+                    :msgid "<early@customer.example>" :body "b"})
+        attempt (fn [{:keys [root store]} t] (with-now t #(refusal (fn [] (ingest root store cfg raw)))))
+        stores [(h/temp-store!) (h/temp-store!)]]
+    (doseq [{:keys [store] :as st} stores]
+      (is (= :mail/deferred (attempt st now)))
+      (is (zero? (event-count store)))
+      (let [{:keys [outcome id]} (attempt st (.plus now (Duration/ofHours 1)))]
+        (is (= :ticket outcome))
+        (is (= #{(stated date)} (ats store id)))))
+    (is (apply = (map (comp h/sole-ticket-fingerprint :root) stores)))))
+
+(deftest a_mail_that_states_no_time_is_refused_and_skipped
+  (let [{:keys [root store]} (h/temp-store!)
+        raw (email {:from "alice@customer.example" :subject "when" :received [] :body "b"})
+        tally (atom {})
+        err (java.io.StringWriter.)]
+    (is (= :mail/no-date (refusal #(ingest root store cfg raw))))
+    (is (= :skip (binding [*err* err]
+                   (h/with-cli-root root #(bridge/ingest-isolated! store cfg {} 7 raw tally)))))
+    (is (= {:skip 1} @tally))
+    (is (str/includes? (str err) "no usable Date: or Received:"))
+    (is (zero? (event-count store)))))
+
+(deftest a_refused_reply_writes_nothing
+  (let [{:keys [root store]} (h/temp-store!)
+        {:keys [id]} (ingest root store cfg (email {:from "a@b.example" :subject "s" :body "b"}))
+        before (event-count store)
+        reply #(refusal (fn [] (ingest root store cfg (email (merge {:from "a@b.example" :xtik (str id)
+                                                                     :body "tik> sev=high"} %)))))]
+    (is (= [:mail/no-date :mail/deferred] (map reply [{:received []} {:date (ago -60)}])))
+    (is (= before (event-count store)))))
+
+(deftest mail_on_record_answers_dup_whatever_its_headers_say
+  (let [{:keys [root store]} (h/temp-store!)
+        parts {:from "alice@customer.example" :subject "help" :msgid "<seen@customer.example>" :body "b"}
+        {:keys [id]} (ingest root store cfg (email parts))
+        reply (assoc parts :msgid "<seen-2@customer.example>" :xtik (str id))
+        _ (ingest root store cfg (email reply))
+        before (event-count store)]
+    (is (= [:dup :dup] (map #(:outcome (ingest root store cfg (email (assoc % :received [])))) [parts reply])))
+    (is (= before (event-count store)))))
+
+(deftest a_fact_from_an_undated_reply_supersedes_an_earlier_one
+  (let [{:keys [root store]} (h/temp-store!)
+        send! #(ingest root store (assoc cfg :from->actor {"bob@corp.example" "bob"})
+                       (email (merge {:subject "s"} %)))
+        {:keys [id]} (send! {:from "a@b.example" :date (ago 20) :body "b"})
+        received (ago 2)]
+    (send! {:from "bob@corp.example" :xtik (str id) :date (ago 10) :body "tik> sev=low"})
+    (send! {:from "a@b.example" :xtik (str id) :received [(str "from a by b; " received)] :body "tik> sev=high"})
+    (is (= :high (:value (derived {:root root :store store} id (core/now) [:sev]))))
+    (is (contains? (ats store id) (stated received)))))
+
+(deftest the_stdin_bridge_asks_the_mta_to_retry_only_a_deferred_mail
+  (doseq [[why parts status words] [["ahead of the clock" {:date (ago (* -60 24 3650))} 75 #"tik: mail .* deferred"]
+                                    ["without a time" {:received []} 1 #"no usable Date"]]]
+    (let [{:keys [root store]} (h/temp-store!)
+          _ (spit (io/file root "bridge.edn") (pr-str cfg))
+          r (h/run-tik! {:root root :in (email (merge {:from "a@b.example" :subject "s" :body "b"} parts))}
+                        "bridge" "email")]
+      (is (= status (:exit r)) why)
+      (is (re-find words (:err r)) why)
+      (is (zero? (event-count store)) why))))
 
 (deftest an_unsound_max_date_age_is_refused_before_any_mail_is_read
   (let [prepare #(bridge/prepare-reporter (assoc cfg :max-date-age %) "." (atom {}))]

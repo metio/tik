@@ -20,7 +20,9 @@
   (:import (clojure.lang LineNumberingPushbackReader)
            (java.io File StringReader)
            (java.nio.file Files LinkOption)
-           (java.nio.file.attribute FileAttribute)))
+           (java.nio.file.attribute FileAttribute)
+           (java.time Instant ZoneOffset)
+           (java.time.format DateTimeFormatter)))
 
 (def sample-register
   "Who is in a role, for tests that drive the sample processes.
@@ -786,6 +788,15 @@
   "No forbidden token anywhere in the string (typically (str out err))."
   [s]
   (not (re-find forbidden-output (str s))))
+
+(defn received-header
+  "A Received: header stamped one minute ago, without a line end, for a
+  mail whose Date a test leaves out: the bridge refuses a mail that states
+  no time."
+  []
+  (str "Received: from relay.example by mx.example; "
+       (.format DateTimeFormatter/RFC_1123_DATE_TIME
+                (.atOffset (.minusSeconds (Instant/now) 60) ZoneOffset/UTC))))
 
 (defn with-cli-root
   "Run f with tik.cli's store root pinned to `root` — the in-process

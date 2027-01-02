@@ -43,7 +43,8 @@
       ;; key it signs with to customer: derivation credits a fact only
       ;; under a key its own actor holds
       (h/tik! {:root root :actor "customer"
-               :in (str "From: customer@example.test\n"
+               :in (str (h/received-header) "\n"
+                        "From: customer@example.test\n"
                         "Subject: Re: [tik " id "] need the invoice id — open\n"
                         "\n"
                         "Hi! Sure, here you go:\n"

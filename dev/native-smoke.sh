@@ -525,11 +525,11 @@ fi
 # no SQLite driver, so a tik run through bb says so and the check is
 # skipped; the binary must read the store.
 pimdir="${work}/pimdir"
-pimdir_name=7cosbtbn6b777fo2xcevxmthanpomb32sqxasgkaoqofmppxjj7q
-mkdir -p "${pimdir}/objects/7c"
-chmod 700 "${pimdir}" "${pimdir}/objects" "${pimdir}/objects/7c"
-printf 'From: smoke@example.org\r\nSubject: pimdir smoke\r\nMessage-ID: <pimdir-smoke@example.org>\r\n\r\nPlease help.\r\n' \
-  > "${pimdir}/objects/7c/${pimdir_name}"
+pimdir_name=eyyk6djo3lxstnhn5dfw3rj2k6gpja6zdu2rjwb7ym3xdrljkp4a
+mkdir -p "${pimdir}/objects/ey"
+chmod 700 "${pimdir}" "${pimdir}/objects" "${pimdir}/objects/ey"
+printf 'From: smoke@example.org\r\nSubject: pimdir smoke\r\nDate: Wed, 02 Dec 2026 10:00:00 +0000\r\nMessage-ID: <pimdir-smoke@example.org>\r\n\r\nPlease help.\r\n' \
+  > "${pimdir}/objects/ey/${pimdir_name}"
 if python3 - "${pimdir}" "${pimdir_name}" test/pimdir/0001_init.sql > "${work}/pimdir-fixture.out" 2>&1 <<'EOF'
 import os, sqlite3, sys
 root, name, schema = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -542,7 +542,7 @@ c.execute("INSERT INTO store_meta (id, format_version, version, read_version, pr
           " VALUES (1, 'storage-v1', 1, 1, 1, '0123456789abcdef0123456789abcdef', 1, 'blake3',"
           " strftime('%Y-%m-%dT%H:%M:%fZ','now'), 3)")
 c.execute("INSERT INTO collections (id, account, kind, name) VALUES ('smoke/INBOX', 'smoke', 'message/rfc822', 'INBOX')")
-c.execute("INSERT INTO objects (hash, size, refcount) VALUES (?, 104, 1)", (name,))
+c.execute("INSERT INTO objects (hash, size, refcount) VALUES (?, 143, 1)", (name,))
 c.execute("INSERT INTO items (collection, link_id, seq, object, level)"
           " VALUES ('smoke/INBOX', 'pimdir-smoke@example.org', 1, (SELECT id FROM objects WHERE hash = ?), 2)", (name,))
 c.commit()

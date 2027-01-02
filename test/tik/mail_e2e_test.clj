@@ -58,7 +58,7 @@
             poll #(run root "bridge" "imap" "--config" (str (io/file root "imap.edn")))]
         (testing "a fresh email fetched off the real server opens a ticket"
           (deliver! gm "desk@example.com"
-                    (str "From: alice@customer.example\r\nSubject: cannot log in\r\n"
+                    (str (h/received-header) "\r\nFrom: alice@customer.example\r\nSubject: cannot log in\r\n"
                          "Message-ID: <e2e-open@customer.example>\r\n\r\nplease help\r\n"))
           (let [r (poll)]
             (is (zero? (:exit r)) (:err r))
@@ -71,7 +71,7 @@
             (is (= 1 (count (store/ticket-ids store)))))
           (testing "a reply carrying a tik> line becomes a signed fact"
             (deliver! gm "desk@example.com"
-                      (str "From: alice@customer.example\r\nSubject: Re: [tik " short "] cannot log in\r\n"
+                      (str (h/received-header) "\r\nFrom: alice@customer.example\r\nSubject: Re: [tik " short "] cannot log in\r\n"
                            "Message-ID: <e2e-reply@customer.example>\r\n\r\nmore\r\ntik> sev=high\r\n"))
             (is (zero? (:exit (poll))))
             (is (= 1 (count (store/ticket-ids store))) "the reply comments the existing ticket")
@@ -84,7 +84,7 @@
     (.start gm)
     (try
       (deliver! gm "desk@example.com"
-                (str "From: bob@vendor.example\r\nSubject: pop3 works\r\n"
+                (str (h/received-header) "\r\nFrom: bob@vendor.example\r\nSubject: pop3 works\r\n"
                      "Message-ID: <e2e-pop@vendor.example>\r\n\r\nbody over pop3\r\n"))
       (let [{:keys [root store]} (h/temp-store!)
             port (.getPort (.getPop3 gm))
@@ -106,7 +106,7 @@
     (.start gm)
     (try
       (deliver! gm "desk@example.com"
-                (str "From: alice@customer.example\r\nSubject: watched\r\n"
+                (str (h/received-header) "\r\nFrom: alice@customer.example\r\nSubject: watched\r\n"
                      "Message-ID: <e2e-watch@customer.example>\r\n\r\nhello over IDLE\r\n"))
       (let [{:keys [root store]} (h/temp-store!)
             port (.getPort (.getImap gm))
