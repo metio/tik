@@ -22,6 +22,7 @@
             [tik.event :as event]
             [tik.harness :as h]
             [tik.process :as process]
+            [tik.probe-runner :as probes]
             [tik.register-fixture :as rf]
             [tik.remote :as remote]
             [tik.review :as review]
@@ -2054,3 +2055,103 @@
       (let [r (seen [(str/join (repeat 64 "a"))])]
         (is (nil? (:members r)))
         (is (not (zero? (:exit r))) (str (:out r) (:err r)))))))
+
+;; ------------------------------------------------------------ probe --server
+
+(defn- probing
+  "`srv` with one ticket of `probed-process` and a backend's probes for it.
+  Before each GET of a request the queue runs dry, each run answering
+  @answer, or stays as it is while @answer is nil: {:srv :id :answer :ran
+  :restart!}."
+  []
+  (let [srv (server)
+        id (probed-ticket! srv)
+        ctx {:name "t" :root (:root srv) :actor "alice" :key (get-in srv [:keys "alice"])}
+        fresh #(probes/open ctx [{:id :p :on-change true :as "alice" :quiet-ms 10000
+                                  :run ["probe" "--where" "process=probed"] :tik/store ctx}])
+        answer (atom {:ticket id :outcome :ran :facts [["severity" :low]] :reclaimed [["pr.head" "abc"]] :gained [:rated]})
+        ran (atom [])
+        router-of (fn [ps] (serve/store-router {:host "127.0.0.1" :port 7777
+                                                :stores {"t" {:ctx ctx :origin url :board? false :probes ps}}}))
+        now (atom (let [ps (fresh)] {:probes ps :router (router-of ps)}))
+        env {:self [["tik"] []] :props {} :tick-argv (fn [_ p] (:run p))
+             :run-child (fn [_ argv & _] (swap! ran conj argv) {:exit 0 :ms 1 :out (pr-str @answer)})}]
+    {:id id :answer answer :ran ran
+     :restart! #(let [ps (fresh)] (reset! now {:probes ps :router (router-of ps)}))
+     :srv (assoc srv :router
+                 (fn [request]
+                   (when (and @answer (= :get (:request-method request)) (str/includes? (:uri request) "/v1/probe/"))
+                     (binding [*out* (java.io.StringWriter.) *err* (java.io.StringWriter.)]
+                       (context/with-store ctx
+                         (probes/pass! env (:probes @now) (probes/begin! env (:probes @now))))))
+                   ((:router @now) request)))}))
+
+(deftest probe-server-asks-for-the-ticket-and-runs-nothing-here
+  (let [{:keys [srv id ran answer restart!]} (probing)
+        {:keys [tik paths]} (counting-host srv "bob")
+        before (count (events-of srv id))]
+    (doseq [argv [["probe" id "--server"] ["probe" "--server" id] ["probe" "--server" (subs (str id) 0 8)]]]
+      (restart!)
+      (reset! ran [])
+      (let [r (apply tik argv)]
+        (is (zero? (:exit r)) (str argv (:out r) (:err r)))
+        (is (str/includes? (:out r) "severity = :low"))
+        (is (str/includes? (:out r) "pr.head = \"abc\" (reclaimed)"))
+        (is (str/includes? (:out r) "-> rated"))
+        (is (= 1 (count @ran)))
+        (is (some #{(str id)} (first @ran)))
+        (is (every? #(str/includes? % "/v1/probe/") @paths) "no log is fetched and no fact submitted")))
+    (is (= before (count (events-of srv id))))
+    (restart!)
+    (is (= @answer (edn/read-string (:out (tik "probe" id "--server" "--edn")))))
+    (testing "a probe that did not run exits 1 with the server's words"
+      (doseq [[a shown] [[{:outcome :failed :problem "sesame"} "probe failed for"]
+                         [{:outcome :blocked :need :checkout :reason "sesame"} "cannot probe"]
+                         [{:outcome :unprobeable :reason "sesame"} "cannot probe"]]]
+        (restart!)
+        (reset! answer a)
+        (let [r (tik "probe" id "--server")]
+          (is (= 1 (:exit r)))
+          (is (str/includes? (:out r) shown))
+          (is (not (str/includes? (str (:out r) (:err r)) "sesame"))))))))
+
+(deftest probe-server-says-when-the-outcome-is-unknown
+  (let [{:keys [srv id answer restart!]} (probing)
+        {:keys [tik]} (host srv "alice")]
+    (reset! answer nil)
+    (binding [direct/*probe-wait-ms* 0]
+      (let [r (tik "probe" id "--server")]
+        (is (= 75 (:exit r)))
+        (is (str/includes? (:err r) "is still waiting on"))))
+    (testing "a server that restarted knows no such request"
+      (let [router (:router srv)
+            srv (assoc srv :router (fn [request]
+                                     (when (= :get (:request-method request)) (restart!))
+                                     (router request)))
+            r ((:tik (host srv "alice")) "probe" id "--server")]
+        (is (= 75 (:exit r)))
+        (is (str/includes? (:err r) "no longer knows the request"))))))
+
+(deftest probe-server-refuses-what-it-cannot-pass-on-before-it-asks
+  (let [{:keys [srv id]} (probing)
+        {:keys [tik paths]} (counting-host srv "alice")]
+    (doseq [argv [["--server"] ["--server" "--where" "process=probed"] [id "--server" "--command" "true"]
+                  [id "--server" "--reclaim" "bridge"] [id "--server" "--at" "2026-01-01T00:00:00Z"]
+                  [id "--server" "--format" "yaml"]]]
+      (let [r (apply tik "probe" argv)]
+        (is (= 1 (:exit r)) (str argv (:out r) (:err r)))
+        (is (empty? @paths) (str argv)))))
+  (testing "the server's refusals"
+    (let [{:keys [srv]} (probing)
+          {:keys [tik up]} (host srv "alice")
+          r (tik "probe" (:ticket srv) "--server")]
+      (is (= 3 (:exit r)))
+      (is (str/includes? (:err r) "probe/not-selected"))
+      (reset! up false)
+      (is (= 69 (:exit (tik "probe" (:ticket srv) "--server")))))
+    (let [{:keys [tik]} (counting-host (server) "alice"
+                                       (constantly {:status 404 :headers {"content-type" wire/content-type}
+                                                    :body (wire/encode {"error" "sync/not-found"})}))
+          r (tik "probe" (random-uuid) "--server")]
+      (is (= 3 (:exit r)))
+      (is (str/includes? (:err r) "too old for probe --server")))))

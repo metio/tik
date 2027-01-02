@@ -1055,4 +1055,8 @@
         (let [r (apply in root "probe" "--command" "echo swept=yes" argv)]
           (is (= 1 (:exit r)))
           (is (str/includes? (str (:out r) (:err r)) "name its id"))))
-      (is (not (str/includes? (:out (in root "status" id)) "swept"))))))
+      (is (not (str/includes? (:out (in root "status" id)) "swept"))))
+    (testing "--server needs a store in direct mode"
+      (let [r (in root "probe" id "--server")]
+        (is (= 1 (:exit r)))
+        (is (str/includes? (str (:out r) (:err r)) "direct mode"))))))

@@ -1332,6 +1332,9 @@
   [{:keys [pos opts runner]}]
   (let [named (first pos)
         where (:where opts)
+        _ (when (:server opts)
+            (die (str "probe --server asks the server of a store in direct mode, and this"
+                      " store is not one; leave it out to run the probe here")))
         _ (one-ticket-format! named opts)
         data? (not= :human (output-format opts))
         _ (when (and named where)

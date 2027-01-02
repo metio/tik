@@ -26,7 +26,7 @@
   the id, drop the id from the filter, and widen the batch to everything
   else that waits. A switch still takes the --flag=value form."
   #{"accept" "accept-trust" "all" "allow-empty" "anchor" "apply" "batch" "changed" "drop" "dry-run" "edn" "force" "github" "help"
-    "hidden" "list" "long" "no-repo" "pick" "published-only" "retire" "serve" "sign" "sqlite" "verbose" "verify" "watch" "webhook"
+    "hidden" "list" "long" "no-repo" "pick" "published-only" "retire" "serve" "server" "sign" "sqlite" "verbose" "verify" "watch" "webhook"
     "withdraw" "witness" "yes"})
 
 (defn- parsed

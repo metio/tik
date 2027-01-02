@@ -1007,6 +1007,87 @@
   ^java.io.File []
   (.getCanonicalFile (io/file ".")))
 
+(def ^:dynamic *probe-poll-ms*
+  "How long `probe --server` waits between two looks at its request."
+  2000)
+
+(def ^:dynamic *probe-wait-ms*
+  "How long `probe --server` waits for the probe to end."
+  120000)
+
+(def outcome-unknown
+  "The exit code of `probe --server` when the probe may still run or the
+  server lost the request: EX_TEMPFAIL of sysexits.h. It says nothing
+  about whether the probe ran."
+  75)
+
+(defn- refused-probe!
+  "End the command on the refusal `answer` of `path`, a probe request."
+  [c path [status msg :as answer]]
+  (let [error (when (map? msg) (get msg "error"))]
+    (cond
+      (and (= 404 status) (= "sync/not-found" error))
+      (fail! refused (:url c) " is too old for probe --server; nothing was asked")
+      (= "probe/unknown-request" error)
+      (fail! outcome-unknown (:url c) " no longer knows the request, as after a restart;"
+             " whether the probe ran is unknown")
+      :else (answer! c path answer))))
+
+(defn- await-probe!
+  "The message of the ended request `token` for a probe of ticket `id`."
+  [c id token]
+  (let [path (str "probe/" id)
+        asked (str path (query {"request" token}))
+        until (+ (System/currentTimeMillis) (long *probe-wait-ms*))]
+    (loop []
+      (let [[status msg :as answer] (request c :get asked)]
+        (cond
+          (not= 200 status) (refused-probe! c path answer)
+          (= "ended" (get (answer! c path answer) "state")) msg
+          (<= until (System/currentTimeMillis))
+          (fail! outcome-unknown "the probe of " (sid id) " is still " (get msg "state") " on " (:url c)
+                 " after " (quot (long *probe-wait-ms*) 1000) " s; its outcome is unknown")
+          :else (do (Thread/sleep (long *probe-poll-ms*)) (recur)))))))
+
+(defn- probe-data
+  "What `tik probe <id> --edn` prints, from the ended request `msg`."
+  [id {:strs [outcome facts reclaimed gained reason]}]
+  (let [pairs (fn [xs] (mapv (fn [{:strs [key value]}] [key (read-edn value)]) xs))]
+    (cond-> {:ticket (parse-uuid id) :outcome (keyword outcome)}
+      (= "ran" outcome) (assoc :facts (pairs facts) :reclaimed (pairs reclaimed) :gained (mapv keyword gained))
+      reason (assoc :reason reason))))
+
+(defn- probe-on-server
+  "`probe <id> --server`: ask the server to probe one ticket, wait for the
+  probe to end and print what it found. Nothing runs and nothing is
+  signed here."
+  [c {:keys [pos opts]}]
+  (when-let [flag (first (filter opts [:where :command :reclaim :at :period]))]
+    (fail! 1 "probe --server takes a ticket id and no --" (name flag)
+           "; the server's own pipeline decides what runs and for whom"))
+  (when-not (first pos)
+    (fail! 1 "probe --server needs the id of the ticket to probe"))
+  (output-format opts)
+  (let [path (str "probe/" (ticket-ref (first pos)))
+        [status msg :as answer] (request c :post path)
+        _ (when-not (= 202 status) (refused-probe! c path answer))
+        {:strs [ticket request]} (when (map? msg) msg)
+        _ (when-not (and (string? ticket) (parse-uuid ticket) (string? request))
+            (unavailable! c (str "it answered " path " with a malformed message")))
+        {:keys [outcome facts reclaimed gained reason] :as data}
+        (try (probe-data ticket (await-probe! c ticket request))
+             (catch RuntimeException e
+               (if (ex-data e) (throw e) (unavailable! c (str "it answered " path " with a malformed message")))))]
+    (when-not (emit-data opts data)
+      (if (= :ran outcome)
+        (do (doseq [[fs note] [[facts nil] [reclaimed " (reclaimed)"]] [k v] fs]
+              (println (str (sid ticket) " " k " = " (pr-str v) note)))
+            (when (seq gained)
+              (println (str (sid ticket) " -> " (tint "32" (str/join ", " (map name gained))))))
+            (println (str (+ (count facts) (count reclaimed)) " fact(s) derived from the world by " (:url c))))
+        (println (str (if (= :failed outcome) "probe failed for " "cannot probe ") (sid ticket) ": " reason))))
+    (when-not (= :ran outcome) (core/exit! 1))))
+
 (defn- probe-verb [c {:keys [pos opts] :as parsed}]
   (let [ts (if-let [ref (first pos)] [(ticket-id c ref)] (open-ids c (:where opts)))
         here (working-directory)
@@ -1271,7 +1352,7 @@
       (= "process" cmd) (process-verb c parsed)
       (= "verify" cmd) (verify-verb c parsed)
       (= "witness" cmd) (witness-verb c parsed)
-      (= "probe" cmd) (probe-verb c parsed)
+      (= "probe" cmd) ((if (:server (:opts parsed)) probe-on-server probe-verb) c parsed)
       (= "review" cmd) (review-verb c parsed)
       (= "reprocess" cmd) (reprocess-verb c parsed)
       (= "dispatch" cmd) (dispatch-verb c parsed)
