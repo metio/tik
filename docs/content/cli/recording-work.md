@@ -145,7 +145,7 @@ ticket again:
 | `not signed …` | The server does not hold your signature. The line gives its reason, and the ticket waits in the next review when nothing else changed. |
 | `signed in part …` | It holds some of the facts you signed on the ticket. |
 | `signed, result unknown …` | It holds your signature, and what follows from it could not be read or checked. |
-| `unknown …` | Neither the sending nor the reading got an answer. |
+| `unknown …` | The state could not be read after the sending, and the server did not confirm that it stored every signature on the ticket. |
 
 `tik review` does not offer a conflicted fact again, because it cannot
 know which value you mean. Record it yourself, as the line says, and the

@@ -564,12 +564,15 @@
 
 (defn- submitted
   "Submit `batch` with retries: {:rows [verdict row]}, or the {:code :why}
-  of an `attempt` that got none."
+  of an `attempt` that got none. An answer whose verdicts are no lists of
+  rows says nothing either, and the batch may be stored."
   [c batch]
   (loop [n 1]
-    (let [{:keys [msg unread?] :as r} (attempt c :post "submit" batch)]
+    (let [{:keys [msg unread?] :as r} (attempt c :post "submit" batch)
+          lists (map #(get msg %) ["events" "sidecars"])]
       (cond
-        msg {:rows (into (vec (get msg "events")) (get msg "sidecars"))}
+        (and msg (every? #(and (sequential? %) (every? map? %)) lists)) {:rows (into [] cat lists)}
+        msg {:code unavailable :lost? true :why "it answered submit with a malformed message"}
         (and unread? (< n submit-tries)) (recur (inc n))
         :else r))))
 
@@ -582,8 +585,8 @@
   "Submit `batch` with retries; the verdict rows. When no answer arrives
   the command exits 69 saying the outcome is unknown."
   [c batch what]
-  (let [{:keys [rows unread?] :as r} (submitted c batch)]
-    (or rows (stop! c (cond-> r unread? (update :why landed-unknown what))))))
+  (let [{:keys [rows lost?] :as r} (submitted c batch)]
+    (or rows (stop! c (cond-> r lost? (update :why landed-unknown what))))))
 
 (defn- refusals-in
   "The refusals among the verdict rows `rows`, one submit's answer, or nil.
@@ -1360,11 +1363,17 @@
                                        {"tickets" (vec (for [[id have] chunk]
                                                          {"ticket" id "have" (vec (sort have)) "sidecars" []}))})
             {:strs [tickets definitions]} msg]
-        (if (and (sequential? tickets) (every? map? tickets) (every? map? definitions))
+        (if (and (sequential? tickets) (every? map? tickets)
+                 (sequential? definitions) (every? map? definitions))
           (recur more (-> so-far
                           (update :rows into (comp (filter usable-row?) (map (juxt #(get % "ticket") identity))) tickets)
                           (update :definitions into definitions)))
           (assoc so-far :why (or why "it answered want with a malformed message")))))))
+
+(defn- addressed?
+  "Does the definition of a want's answer hash to the name it has there?"
+  [{:strs [hash bytes]}]
+  (and (bytes? bytes) (= hash (canonical/address-of-bytes bytes))))
 
 (defn- checked-row?
   "Admit what the want row `row` of ticket `id` returned into the private
@@ -1407,13 +1416,15 @@
 
   The judging tickets are admitted first, and delegations, bindings and
   roles are then read afresh. When one of them cannot be checked, no
-  ticket derives, because credit rests on them."
+  ticket derives, because credit rests on them, and none does when a
+  definition is not the one its name promises."
   [c tickets own]
   (let [judging (judging-here c)
         shown (into {} (map (juxt (comp str :id) :heads)) tickets)
         have (fn [id] (into (set (or (shown id) (heads-of (parse-uuid id)))) (map :id) (own id)))
         {:keys [rows definitions why]} (read-back c (for [id (distinct (concat judging (keys shown)))] [id (have id)]))
-        sound? (every? true? (mapv #(checked-row? % (rows %) definitions) judging))]
+        sound? (and (every? addressed? definitions)
+                    (every? true? (mapv #(checked-row? % (rows %) definitions) judging)))]
     (credit/refresh-delegations!)
     (run! (comp membership/forget! parse-uuid) judging)
     {:why why

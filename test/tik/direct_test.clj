@@ -1514,7 +1514,8 @@
 
     :before    a thunk run once, right before the first submit arrives
     :rewrite   as `recording-host` takes it
-    :submit    :never, or :lost when it arrives and its answer does not
+    :submit    :never, :lost when it arrives and its answer does not, or a
+               function of the answer
     :want      a function of each want answer after the submit, or an
                answer in place of it
     :route     what answers before the server does, such as `without-review`
@@ -1535,6 +1536,7 @@
          rewrite
          (fn [path answer]
            (cond (and (= "submit" path) (= :lost submit)) (fake/connect-failed)
+                 (and (= "submit" path) (fn? submit)) (update answer :body (comp wire/encode submit wire/decode))
                  (and (= "want" path) @sent? (fn? want)) (update answer :body (comp wire/encode want wire/decode))
                  :else answer))
          entry)
@@ -1647,6 +1649,11 @@
       (let [r (run {:submit :lost} "approved")]
         (is (= [2 2] (:held r)))
         (is (str/includes? (:err r) "the lines above show what the server holds"))))
+    (testing "it was stored and the answer says nothing"
+      (doseq [garbage [{"events" "x"} {"sidecars" 7} {"events" ["x"]}]
+              :let [r (run {:submit #(merge % garbage)} "approved")]]
+        (is (= [2 2] (:held r)) (pr-str garbage))
+        (is (str/includes? (:err r) "it answered submit with a malformed message"))))
     (testing "and the state cannot be read either"
       (is (str/includes? (:err (run {:submit :never :want :never} "unknown")) "landed is unknown")))))
 
@@ -1662,7 +1669,14 @@
                               ["other heads" (each #(assoc % "heads" [(str "sha256-" (str/join (repeat 64 "a")))]))
                                "signed, result unknown"]
                               ["bytes that are not the event's" (each #(update % "events" forged)) "signed, result unknown"]
-                              ["the events answered as stored are unknown" own-unknown "not signed"]]
+                              ["definitions that are no list" #(assoc % "definitions" 7) "signed, result unknown"]
+                              ["a definition under a hash it does not have"
+                               #(assoc % "definitions" [{"hash" (str "sha256-" (str/join (repeat 64 "a")))
+                                                         "bytes" (.getBytes "{}" "UTF-8")}])
+                               "signed, result unknown"]
+                              ["the events answered as stored are unknown" own-unknown "not signed"]
+                              ["the events are held without their signatures" (each #(assoc % "sidecar-names" []))
+                               "not signed"]]
             :let [[a b] (pair! srv "depends")
                   ;; both tickets gain an event, so the answer carries one
                   r (settle srv {:want want :before #(run! (fn [t] (as-bob! srv "set" t "other=x")) [a b])}
@@ -1725,6 +1739,40 @@
       (testing why
         (is (= 69 (:exit r)) (said r))
         (is (every? #(begins? r % "signed, result unknown" "depends") [a b]) (said r))))))
+
+(deftest a-competing-write-this-client-cannot-credit-leaves-the-result-unknown
+  (let [srv (review-server)
+        s (fstore/file-store (:root srv))
+        [a b] (pair! srv "depends")
+        t (parse-uuid a)
+        ;; the registry is newer than what the review fetched, so the
+        ;; delegation on it is not among what the client reads again
+        delegate! #(let [registry (registry-ticket! srv)]
+                     (binding [core/*root* (:root srv)]
+                       (review/approve-batch! s [{:id t :heads (set (dag/heads (store/events s t))) :steps [[[:ok] false]]}]
+                                              {:actor "bob" :key (get-in srv [:keys "bob"]) :registry registry})))
+        r (settle srv {:before delegate!} "ok=true" a b "--yes")]
+    (is (= 69 (:exit r)) (said r))
+    (is (begins? r a "signed, result unknown" "depends") (said r))
+    (is (begins? r b "approved" "depends") (said r))))
+
+(deftest a-role-taken-away-before-the-submit-approves-nothing
+  (doseq [[answered? code start] [[true 1 "signed, but not yet"] [false 69 "signed, result unknown"]]]
+    (let [{:keys [root claude touch ticket] :as fx} (rf/registered!)
+          id (str/trim (:out (rf/as-claude fx "new" "work" "--title" "a task")))
+          srv {:root root :keys {"claude" claude}
+               :router (serve/store-router {:host "127.0.0.1" :port 7777
+                                            :stores {"t" {:ctx {:name "t" :root root :actor "seb"}
+                                                          :origin url :board? false}}})}
+          remove! #(let [r (rf/tik fx "roles" "remove" "worker" "claude" "--touch-key" (first touch))]
+                     (is (zero? (:exit r)) (said r)))
+          without-register (fn [msg] (update msg "tickets" (partial filterv #(not= (str ticket) (get % "ticket")))))
+          r (settle srv (cond-> {:before remove! :entry {:actor "claude" :key claude}}
+                          (not answered?) (assoc :want without-register))
+                    "done=true" id "--yes")]
+      (is (= code (:exit r)) (said r))
+      (is (begins? r id start "work") (said r))
+      (is (not (approved? r id)) (said r)))))
 
 (deftest the-result-is-derived-under-the-anchor-of-the-entry
   (let [srv (server)
