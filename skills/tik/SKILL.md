@@ -167,7 +167,10 @@ Run these; do not hand-edit `tickets/` — events are content-addressed and
   definition declares which roles exist and who starts in them; the
   register decides who is in one today, for every ticket at once. Use it
   for a hire or a departure: it takes effect on in-flight tickets
-  immediately, with no definition version bump and no `reprocess`.
+  immediately, with no definition version bump and no `reprocess`. Under a
+  role register, a role a definition declares `:admits :humans` counts only
+  facts a pinned key of that human stands behind; anything else fails with
+  `:role/unauthenticated`.
 - `tik register init --key K [--touch-key T] … [--dry-run]` / `tik register
   pin` — create the signed role register from `roles.edn`, and pin its roots
   for this host. Both are the maintainer's: an agent never runs `init`.

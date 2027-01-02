@@ -431,12 +431,11 @@
         log (store/events s id)
         ;; a read-only handle writes no verdict cache
         role-from (delay (role-source h t))
-        {evs :credited :keys [uncredited]}
-        (credit/judge (credit/context s (::root h) {:pin (::anchor h)
-                                                    :register #(deref role-from)
-                                                    :registry-events #(verify/registry-events s)
-                                                    :cache? false})
-                      s id log)
+        cctx (credit/context s (::root h) {:pin (::anchor h)
+                                           :register #(deref role-from)
+                                           :registry-events #(verify/registry-events s)
+                                           :cache? false})
+        {evs :credited :keys [uncredited]} (credit/judge cctx s id log)
         _ (when (and (seq log) (not-any? #(= :ticket/create (:event/type %)) evs))
             (when (some #(= :register/refused (:reason %)) uncredited) @role-from)
             (refuse ::underivable
@@ -451,7 +450,8 @@
                     (str "the definition found for ticket " id " hashes to " actual
                          ", not to the pinned " (pr-str pin))
                     {:ticket id :pinned pin :actual actual :source source}))
-        roles (membership/roles-for @role-from (:process/roles proc {}))
+        roles (membership/roles-for @role-from (:process/roles proc {})
+                                    #(:events (credit/authenticated cctx s id evs %)))
         reached (stage/effective-reached proc evs t roles)
         current (stage/current-stages proc reached)
         absent (dag/missing-parents log)]
@@ -605,7 +605,9 @@
                 :trust trust
                 :credit cctx
                 :load-process #(:process (load-definition h %))
-                :roles-for #(membership/roles-for @role-from (:process/roles % {}))
+                :roles-for (fn [proc {:keys [events]}]
+                             (membership/roles-for @role-from (:process/roles proc {})
+                                                   #(:events (credit/authenticated cctx s id events %))))
                 :now (constantly t)})
         items (into (vec items) (admit/ladder-items {:root (::root h) :store s :trust trust
                                                      :anchors (delay (credit/anchors cctx))}

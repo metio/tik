@@ -76,6 +76,7 @@
             [tik.reduce :as red]
             [tik.register :as register]
             [tik.register-trust :as register-trust]
+            [tik.role-source :as membership]
             [tik.sigpolicy :as sigpolicy]
             [tik.sign :as sign]
             [tik.stage :as stage]
@@ -264,11 +265,13 @@
 (defn- frontier-admits?
   "Whether the frontier derived from `events` admits event `e` for its
   actor: the same contributions and `next-lens/admissible?` the inbox and
-  `tik agent` read."
-  [{:keys [load-process roles-for now]} events e]
+  `tik agent` read. `batch` are those of `events` this batch admitted: no
+  signature of theirs is stored yet, so a role reserved for humans takes
+  them as its members'."
+  [{:keys [load-process roles-for now]} events batch e]
   (when-let [action (gated-action e)]
     (let [proc (load-process (red/ticket-state events))
-          roles (roles-for proc)
+          roles (membership/assume-authenticated (roles-for proc {:id (:event/ticket e) :events events}) batch [])
           reached (stage/effective-reached proc events (now) roles)
           {:keys [actions]} (next-lens/contributions
                              (:event/ticket e) proc events (now) roles reached
@@ -512,7 +515,8 @@
                    composite signature stands for without verifying it;
                    false by default, for a connection and a local write
     :load-process  state -> the definition a ticket derives under
-    :roles-for     definition -> the roles a derivation under it runs with
+    :roles-for     definition, {:id :events} of the ticket -> the roles a
+                   derivation under it runs with
     :now           thunk -> the gate's Instant
     :credit        (store ticket-id events) -> the events the store credits
                    (tik.credit), which the frontier of step 5 derives
@@ -674,7 +678,7 @@
                 (refusal 5 reason message))
               (or (= :open class)
                   (and (map? class) (some #(writes? % e) (:writes class)))
-                  (frontier-admits? ctx (into (force (:credited k)) (:admitted k)) e))
+                  (frontier-admits? ctx (into (force (:credited k)) (:admitted k)) (:admitted k) e))
               {:verdict :admitted}
               :else
               (refusal 5 :policy/not-admitted

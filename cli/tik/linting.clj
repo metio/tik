@@ -11,7 +11,7 @@
             [clojure.string :as str]
             [tik.args :refer [actor read-edn-file]]
             [tik.cli-core :refer [all-ticket-ctx create-refusal die exit! load-process-arg load-ticket
-                                  now resolve-file roles-for root vouched-event-ids
+                                  now resolve-file role-source roles-for root vouched-event-ids
                                   the-store]]
             [tik.definition :as definition]
             [tik.draw :as draw]
@@ -109,7 +109,7 @@
   ;; from the definition being drawn (`tik show ./other.edn <id>`).
   (let [{:keys [events]} (load-ticket s tid)
         reached (stage/effective-reached proc events (now)
-                                         (roles-for proc))]
+                                         (roles-for proc (role-source) {:store s :id tid :events events}))]
     (into {} (for [st (:process/stages proc)
                    :let [id (:stage/id st)]]
                [id (cond (reached id) :reached

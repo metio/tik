@@ -378,7 +378,9 @@
   "How the composite sidecar `name` over event `e`, whose canonical bytes
   are `bytes`, stands: {:credited? true :via :actors|:binding|:delegation} or
   {:credited? false :verdict v}, plus :registry? when the answer rests on
-  the identity registry rather than `actors` alone."
+  the identity registry rather than `actors` alone, and :keys, the
+  fingerprints of the composite keys the credit rests on: the key that
+  signed the event, or the keys that signed the delegations covering it."
   [{:keys [cache-root registry trust]} s ticket-id e ^bytes bytes name]
   (let [fpr (event-signature/sidecar-fingerprint (:event/id e) name)
         reg (when fpr (get registry fpr))
@@ -398,21 +400,21 @@
     (cond
       (nil? fpr) {:credited? false :verdict :bad-name}
       granted? (if (verifies? (:public-key reg))
-                 {:credited? true :via :actors}
+                 {:credited? true :via :actors :keys #{fpr}}
                  {:credited? false :verdict :bad-signature})
       (and @bound (= (:event/actor e) (:actor @bound)))
       (if (verifies? (:public-key @bound))
-        {:credited? true :via :binding :registry? true}
+        {:credited? true :via :binding :registry? true :keys #{fpr}}
         {:credited? false :verdict :bad-signature :registry? true})
 
       :else
-      (if (some (fn [d]
-                  (when (and (:trusted? d) (delegation/covers? d e))
-                    (when-let [pk (ck/parse-public-key-line (:public-key d))]
-                      (when (and (= fpr (ck/fingerprint pk)) (verifies? pk))
-                        d))))
-                (:delegations @trust))
-        {:credited? true :via :delegation :registry? true}
+      (if-let [covering (seq (filter (fn [d]
+                                       (when (and (:trusted? d) (delegation/covers? d e))
+                                         (when-let [pk (ck/parse-public-key-line (:public-key d))]
+                                           (and (= fpr (ck/fingerprint pk)) (verifies? pk)))))
+                                     (:delegations @trust)))]
+        {:credited? true :via :delegation :registry? true
+         :keys (into #{} (mapcat :fingerprints) covering)}
         {:credited? false :registry? true
          :verdict (cond (nil? reg) :unknown-key
                         (not= (:event/actor e) (:actor reg)) :other-actor
@@ -587,6 +589,36 @@
   (if (some register/register-create? evs)
     (judge-register ctx ticket-id evs)
     (judge-events ctx s ticket-id evs)))
+
+(defn authenticated
+  "Which of the credited events `evs` of ticket `ticket-id` a human's own
+  key vouches for (ADR 0039 point 6): {:events #{id} :registry? bool}.
+  `humans` maps an actor to the composite key fingerprints the role
+  register pins for them. A fact counts when any credit it has rests on a
+  key pinned for its actor: the key that signed it, or the key that signed
+  a delegation covering it, by key or by digest. A migration anchor vouches
+  for no key. :registry? as in `judge`."
+  [ctx s ticket-id evs humans]
+  (let [names (delay (filterv event-signature/sidecar? (store/sidecar-names s ticket-id)))]
+    (reduce
+     (fn [acc {id :event/id :as e}]
+       (let [pins (set (get humans (:event/actor e)))
+             pinned? (fn [fprs] (some pins fprs))
+             bytes (when (and (= :fact/assert (:event/type e)) (seq pins))
+                     (addressed-bytes s ticket-id e))]
+         (if-not bytes
+           acc
+           (let [signed (map #(composite-credit ctx s ticket-id e bytes %)
+                             (filter #(event-signature/sidecar-fingerprint id %) @names))]
+             (if-let [by (first (filter #(and (:credited? %) (pinned? (:keys %))) signed))]
+               (cond-> (update acc :events conj id)
+                 (:registry? by) (assoc :registry? true))
+               (cond-> (assoc acc :registry? true)
+                 (some #(pinned? (:fingerprints %))
+                       (delegation-trust/naming (manifests ctx) e bytes))
+                 (update :events conj id)))))))
+     {:events #{} :registry? false}
+     evs)))
 
 (def reason-text
   "What each reason an uncredited event carries says, after the event."

@@ -337,7 +337,8 @@
 (defn fact-status
   "THE choke point. Returns
   {:status :present|:absent|:retracted|:disputed|:conflicted, ...}
-  with :by/:at/:note/:value as applicable. Guards consult only this."
+  with :by/:at/:note/:value as applicable, and for a present fact the
+  :event that asserted its value. Guards consult only this."
   [state path]
   (let [{:keys [disputes retracted] :as entry} (fact-entry state path)
         ;; the earliest live dispute is the one reported: it is the one
@@ -364,7 +365,8 @@
 
           (contains? entry :value)
           {:status :present :path path
-           :value (:value entry) :by (:asserted-by entry) :at (:at entry)}
+           :value (:value entry) :by (:asserted-by entry) :at (:at entry)
+           :event (:event entry)}
 
           :else {:status :absent :path path})))))
 

@@ -23,6 +23,7 @@
             [tik.explain :as explain]
             [tik.inspect :as inspect]
             [tik.reduce :as red]
+            [tik.role-source :as membership]
             [tik.stage :as stage]
             [tik.step :as step])
   (:import (java.util.concurrent ExecutionException)))
@@ -30,7 +31,13 @@
 (def settable
   "Reasons a fact the reviewer passes discharges. A disputed or conflicted
   path needs a judgment about the other claim, so it never qualifies."
-  #{:fact/missing :fact/mismatch :fact/invalid :role/unsatisfied})
+  #{:fact/missing :fact/mismatch :fact/invalid :role/unsatisfied :role/unauthenticated})
+
+(def ^:private role-bound
+  "Reasons only a member of the reason's role discharges, by asserting the
+  fact anew: no member asserted it, or not with a key the role register
+  pins for them."
+  #{:role/unsatisfied :role/unauthenticated})
 
 ;; ------------------------------------------------------------------ plan
 
@@ -52,10 +59,10 @@
 
       (and path (contains? given path) (contains? settable reason)
            (or (not (contains? r :expected)) (= (:expected r) (get given path)))
-           (or (not= :role/unsatisfied reason) member?))
+           (or (not (role-bound reason)) member?))
       [[path (get given path)]]
 
-      (and (= :role/unsatisfied reason) member?)
+      (and (role-bound reason) member?)
       (let [{:keys [status value]} (red/fact-status state path)]
         (when (= :present status) [[path value]])))))
 
@@ -87,14 +94,13 @@
      (for [block (explain/explain process events t roles before)
            :let [steps (block-steps block state roles who given)]
            :when steps
-           :let [after (stage/effective-reached
-                        process
-                        (:events (reduce step/apply-step
-                                         {:events (vec (red/ordered events))
-                                          :now t :actor who}
-                                         (for [[path value] steps]
-                                           [:set path value])))
-                        t roles)
+           :let [replayed (:events (reduce step/apply-step
+                                           {:events (vec (red/ordered events))
+                                            :now t :actor who}
+                                           (for [[path value] steps]
+                                             [:set path value])))
+                 after (stage/effective-reached process replayed t
+                                                (membership/assume-authenticated roles replayed events))
                  {:keys [lost]} (core/stage-delta before after)]
            :when (and (contains? after (:stage block)) (empty? lost))]
        {:stage (:stage block) :steps steps}))))
@@ -114,7 +120,7 @@
     (boolean
      (case reason
        :alternatives (some #(all-dischargeable? % facts roles who paths) options)
-       :role/unsatisfied (and member? (or (contains? paths path) (contains? facts path)))
+       (:role/unsatisfied :role/unauthenticated) (and member? (or (contains? paths path) (contains? facts path)))
        (and path (contains? settable reason) (contains? paths path))))))
 
 (defn- all-dischargeable?

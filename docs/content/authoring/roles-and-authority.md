@@ -44,6 +44,21 @@ in. A role whose definition does not say whom it admits is read as
 of one store disagree about a role, the strictest declaration decides and
 `tik lint` names them.
 
+On the tickets of a definition that reserves a role for `:humans`, a fact
+counts for that role only when a key the register pins for its author
+stands behind it: the key that signed the fact, or the key that signed a
+delegation covering it, as `tik review --batch` writes one. A fact signed
+by another key stays on the ticket, and `tik explain` asks its author to
+assert it again:
+
+```console
+fact [:sign-off] counts for role :maintainer only when "alice" signs it with a key the role register pins for them
+```
+
+What a migration anchor vouches for never counts in such a role, so a
+ticket that moves to a definition with `:admits :humans` needs those facts
+asserted again.
+
 Without a role register `:admits` decides nothing.
 
 ## Membership lives in the role register

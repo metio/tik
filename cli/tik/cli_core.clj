@@ -737,11 +737,33 @@
   []
   (membership/token (the-store) (source-opts)))
 
+(defn- ticket-roles
+  "`roles-for` as {:roles :registry?}, where :registry? says that the
+  answer rests on the identity registry."
+  [proc source {s :store :keys [id events credit]}]
+  (let [registry? (volatile! false)
+        vouched (fn [humans]
+                  ;; a fact no guard asks about would only tie the answer
+                  ;; to the identity registry, and with it out of the cache
+                  (let [asked (membership/human-paths proc)
+                        facts (filterv #(contains? asked (get-in % [:event/body :fact/path])) events)
+                        a (credit/authenticated (or credit (credit-context s)) s id facts humans)]
+                    (when (:registry? a) (vreset! registry? true))
+                    (:events a)))
+        roles (membership/roles-for source (:process/roles proc {}) (if s vouched (constantly #{})))]
+    {:roles roles :registry? @registry?}))
+
 (defn roles-for
   "The roles a derivation of the definition `proc` runs with under the role
-  source `source`, this store's now by default."
+  source `source`, this store's now by default. `ticket` is the ticket
+  being derived, {:store :id :events} with its credited events and, under
+  :credit, the credit context to judge with when it is not the store's:
+  under a role register only what a pinned key of a human vouches for
+  counts in a role the definition reserves for humans, so a derivation
+  that names no ticket counts nothing there."
   ([proc] (roles-for proc (role-source)))
-  ([proc source] (membership/roles-for source (:process/roles proc {}))))
+  ([proc source] (roles-for proc source nil))
+  ([proc source ticket] (:roles (ticket-roles proc source ticket))))
 
 (declare registry-events)
 
@@ -820,6 +842,14 @@
         evs credited
         state (red/ticket-state evs)
         proc ((:load-process shared load-pinned-process) state)
+        ;; who is in a role is store state, not a rule of the pinned
+        ;; definition (tik.role-source)
+        {roles :roles vouched-by-registry? :registry?}
+        (ticket-roles proc
+                      (if (contains? shared :role-source)
+                        (:role-source shared)
+                        (role-source (select-keys shared [:at])))
+                      {:store s :id id :events evs})
         absent (dag/missing-parents log)]
     (when (seq absent)
       (binding [*out* *err*]
@@ -828,15 +858,11 @@
                       " Facts may read :conflicted that a complete log"
                       " resolves; sync before trusting this view."))))
     (cond-> {:events evs :state state :process proc
-             ;; who is in a role is store state, not a rule of the
-             ;; pinned definition (tik.role-source)
-             :roles (roles-for proc (if (contains? shared :role-source)
-                                      (:role-source shared)
-                                      (role-source (select-keys shared [:at]))))
+             :roles roles
              :heads (dag/heads log)
              :log log}
       (seq uncredited) (assoc :uncredited uncredited)
-      registry? (assoc :credit-registry? true)
+      (or registry? vouched-by-registry?) (assoc :credit-registry? true)
       (seq absent) (assoc :missing-parents (vec (sort absent)))))))
 
 (def ^:dynamic *registry-events*
@@ -904,7 +930,7 @@
      :anchors (delay (credit/anchors (credit-context s)))
      :actor (:as opts)
      :load-process load-pinned-process
-     :roles-for roles-for
+     :roles-for #(roles-for %1 (role-source) (assoc %2 :store s))
      :register-used #(:ticket (role-source))
      :credit (fn [st tid evs]
                (:credited (credit/judge (credit/with-registry (credit-context st)

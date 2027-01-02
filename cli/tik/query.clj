@@ -228,7 +228,7 @@
             :describe (some facts [[:description] [:summary] [:statement]])
             :links (vec (link-facts state))
             :state state
-            :roles roles
+            :roles (membership/without-authenticated roles)
             :acts-next (acts-next-or-unknown process events t roles reached state)
             :settled? (next-lens/settled-reached? process reached)})))
 

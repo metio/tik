@@ -1,0 +1,6 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+;;
+;; A role reserved for humans (ADR 0039 point 6): :approved needs [:ok]
+;; asserted by an :approver, from an event the caller authenticated.
+#:process{:id :human-approval, :version 1, :guard-vocab 2, :roles {:approver {:members ["seb"], :admits :humans}}, :facts {[:ok] :boolean}, :stages [#:stage{:id :open} {:stage/id :approved, :after [:open], :guards [[:signed-by :approver [:ok]]]}]}

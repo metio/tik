@@ -20,7 +20,7 @@
                                   cache-flush! credited-events
                                   db-path die display-title exit! git-tracked? link-lines
                                   load-process load-ticket now parse-instant process-file
-                                  process-name repo-key resolve-file resolve-id role-source
+                                  process-name repo-key resolve-file resolve-id role-source roles-for
                                   root store-holder the-store ticket-ctx]]
             [tik.dag :as dag]
             [tik.event :as event]
@@ -1127,7 +1127,9 @@
                                      :when (contains? (:trusted rule) path)
                                      :when (reclaim/reclaims? rule (current) path value)]
                                  (write! line)))
-                after (stage/effective-reached process (credited-events s id) (now) roles)]
+                after (let [events (credited-events s id)]
+                        (stage/effective-reached process events (now)
+                                                 (roles-for process (role-source) {:store s :id id :events events})))]
             (assoc answer :outcome :ran :facts (mapv :fact asserted)
                    :reclaimed (mapv :fact reclaimed)
                    :appended (mapv :event (into asserted reclaimed))

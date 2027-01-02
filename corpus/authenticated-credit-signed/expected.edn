@@ -1,0 +1,1 @@
+{:current #{:approved} :facts {[:ok] true} :now #inst "2026-12-10T11:00:00Z" :process :human-approval :reached #{:open :approved} :roles {:approver {:members ["seb"] :authenticated #{"sha256-5ce7041f1c95372200185ffbb37fbc22969a20fe658a70ecf411e638a15f9eb4"}}}}

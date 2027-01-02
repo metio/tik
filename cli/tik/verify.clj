@@ -25,6 +25,7 @@
             [tik.pqsig :as pqsig]
             [tik.process :as process]
             [tik.reduce :as red]
+            [tik.register-audit :as register-audit]
             [tik.render :refer [shash]]
             [tik.sigpolicy :as sigpolicy]
             [tik.sign :as sign]
@@ -620,7 +621,7 @@
                     (select-keys u [:reason :signatures]))))
     credited))
 
-(defn- l2-reproducibility [{:keys [load-process roles-for now]} evs check]
+(defn- l2-reproducibility [{:keys [id load-process roles-for now]} evs check]
   (let [state (red/ticket-state evs)
         proc (load-process state)]
     (check (or (nil? (:process-hash state))
@@ -630,8 +631,10 @@
     ;; an audit reports and continues — a derivation that raises is a
     ;; FAIL line for THIS ticket, never an aborted audit
     (try
-      (let [reached (stage/effective-reached proc evs (now)
-                                             (roles-for proc))]
+      (let [roles (roles-for proc {:id id :events evs})
+            reached (stage/effective-reached proc evs (now) roles)]
+        (doseq [{:keys [event] :as fact} (register-audit/unpinned-facts proc roles evs)]
+          (check false :pinned-key event (register-audit/unpinned-text fact)))
         (check true :derivation nil
                (str "derived: " (str/join ", " (map str (sort-by str reached))))
                {:reached (vec (sort-by str reached))}))
@@ -655,7 +658,8 @@
     :trust           the result of `trust` for this store, used instead of
                      :registry-events when given
     :load-process    state -> the definition the ticket derives under
-    :roles-for       definition -> the roles a derivation under it runs with
+    :roles-for       definition, {:id :events} of the ticket -> the roles a
+                     derivation under it runs with
     :now             thunk -> the verifier's Instant
     :credit          the credit context (tik.credit/context, built with
                      :cache? false so no verdict cache is read), or nil;

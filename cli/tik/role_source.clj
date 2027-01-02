@@ -20,6 +20,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [tik.canonical :as canonical]
+            [tik.lint :as lint]
             [tik.process :as process]
             [tik.register :as register]
             [tik.register-trust :as register-trust]
@@ -267,13 +268,51 @@
 
 (defn roles-for
   "The roles a derivation runs with under the source `res` (`resolve`; nil
-  reads as :none), for a definition declaring `pinned-roles`."
-  [res pinned-roles]
-  (let [pinned (or pinned-roles {})]
-    (case (:source res :none)
-      :register (register/effective-roles pinned (:register res) (:kinds res))
-      :file (process/resolve-roles pinned (:file res))
-      :none (process/resolve-roles pinned nil))))
+  reads as :none), for a definition declaring `pinned-roles`.
+
+  Under a register, each role the definition itself declares `:admits
+  :humans` carries :authenticated, the ids of the ticket's events that
+  `vouched` answers for the register's humans ({actor [fingerprint]}): the
+  facts a key pinned for their actor stands behind. Without `vouched` the
+  set is empty, so such a role counts no fact."
+  ([res pinned-roles] (roles-for res pinned-roles (constantly #{})))
+  ([res pinned-roles vouched]
+   (let [pinned (or pinned-roles {})]
+     (case (:source res :none)
+       :register (let [roles (register/effective-roles pinned (:register res) (:kinds res))
+                       reserved (for [[role declared] pinned
+                                      :when (and (map? declared) (= :humans (:admits declared)))]
+                                  role)
+                       ids (delay (vouched (:humans res)))]
+                   (reduce #(assoc-in %1 [%2 :authenticated] @ids) roles reserved))
+       :file (process/resolve-roles pinned (:file res))
+       :none (process/resolve-roles pinned nil)))))
+
+(defn human-paths
+  "The fact paths a role the definition `proc` declares `:admits :humans`
+  must sign somewhere in its guards: the only facts whose authentication a
+  derivation under it asks for."
+  [proc]
+  (into #{}
+        (keep (fn [[op role path]]
+                (when (and (= :signed-by op)
+                           (= :humans (get-in proc [:process/roles role :admits])))
+                  path)))
+        (mapcat lint/guard-nodes (mapcat :guards (:process/stages proc)))))
+
+(defn assume-authenticated
+  "`roles` with every event of `events` that is not among `known` counted
+  as vouched for: for a derivation over events nobody has signed yet, such
+  as a review's dry run, whose member signs them afterwards."
+  [roles events known]
+  (let [assumed (delay (into #{} (comp (map :event/id) (remove (into #{} (map :event/id) known))) events))]
+    (update-vals roles #(cond-> % (:authenticated %) (update :authenticated into @assumed)))))
+
+(defn without-authenticated
+  "`roles` without the event ids a derivation ran with: who is in each
+  role, for a row that says so."
+  [roles]
+  (update-vals roles #(dissoc % :authenticated)))
 
 (defn bindings
   "The roles the source `res` decides for every ticket of the store,

@@ -59,6 +59,7 @@
             [tik.next :as next-lens]
             [tik.process :as process]
             [tik.reduce :as red]
+            [tik.role-source :as membership]
             [tik.stage :as stage]
             [tik.store.protocol :as store]
             [tik.verify :as verify])
@@ -404,7 +405,7 @@
                         :repo (red/fact-value state [:repo])
                         :describe (some facts [[:description] [:summary] [:statement]])
                         :blocks blocks
-                        :roles roles
+                        :roles (membership/without-authenticated roles)
                         :acts-next (if (:blocks-error explained)
                                      (core/acts-next-or-unknown process events t roles reached state)
                                      (core/acts-next-or-unknown process events t roles reached state blocks))

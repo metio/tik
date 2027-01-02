@@ -53,8 +53,9 @@
         {:keys [events process heads]} (ticket-ctx s id)
         t (now)
         source (role-source)
-        old-roles (roles-for process source)
-        new-roles (roles-for new-proc source)
+        ticket {:store s :id id :events events}
+        old-roles (roles-for process source ticket)
+        new-roles (roles-for new-proc source ticket)
         before (stage/effective-reached process events t old-roles)
         after (stage/effective-reached new-proc events t new-roles)
         old-hash (process/process-hash process)

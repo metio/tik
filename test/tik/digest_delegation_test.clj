@@ -130,7 +130,7 @@
                       #(verify/ticket-ladder
                         {:root root :store s :id ticket :registry-events (core/registry-events s)
                          :load-process core/load-pinned-process
-                         :roles-for core/roles-for :now core/now}))]
+                         :roles-for (fn [proc _] (core/roles-for proc)) :now core/now}))]
           (is (= [[:delegated (:event/id d)] [:delegated (:event/id d)]]
                  (for [i items :when (= :manifest (:scheme i))] [(:verdict i) (:delegation i)])))))
       (testing "no lens calls them unsigned"

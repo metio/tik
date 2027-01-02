@@ -142,9 +142,9 @@
                               :path path :value value})
         proc (definition v)]
     (#'admit/frontier-admits? {:load-process (constantly proc)
-                               :roles-for roles-of
+                               :roles-for (fn [p _] (roles-of p))
                                :now (constantly (at (inc (count events))))}
-                              events e)))
+                              events [] e)))
 
 (defn- offered?
   "Whether compose/admissible, the check prepare and tik agent make,

@@ -11,6 +11,8 @@
   somebody who is no authority."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [tik.lint :as lint]
+            [tik.reduce :as red]
             [tik.register :as register]
             [tik.role-source :as membership]
             [tik.store.protocol :as store]))
@@ -82,6 +84,33 @@
              ", whom the register does not declare human, into " (name role) ", which "
              (if (get kinds role) "a definition reserves for humans"
                  "no definition opens to agents"))))))
+
+(defn unpinned-facts
+  "The facts a human's name stands on without the human's key (ADR 0039
+  point 7): [{:role :path :actor :event}]. For each `[:signed-by role path]`
+  in the definition `proc` whose role counts only authenticated events in
+  `roles` (tik.role-source/roles-for), the last of the ticket's `events` on
+  the path, when it is an assertion by a member of the role that no key
+  pinned for them stands behind. It counts for nothing, and whoever wrote
+  it holds another key that passes for the member's."
+  [proc roles events]
+  (let [latest (into {} (keep (fn [e] (when-let [path (get-in e [:event/body :fact/path])] [path e])))
+                     (red/ordered events))]
+    (vec (for [[op role path] (distinct (mapcat lint/guard-nodes (mapcat :guards (:process/stages proc))))
+               :when (= :signed-by op)
+               :let [{:keys [members authenticated]} (get roles role)
+                     {:event/keys [id actor type]} (get latest path)]
+               :when (and authenticated
+                          (= :fact/assert type)
+                          (some #{actor} members)
+                          (not (contains? authenticated id)))]
+           {:role role :path path :actor actor :event id}))))
+
+(defn unpinned-text
+  "The message for one of `unpinned-facts`."
+  [{:keys [role path actor event]}]
+  (str event " asserts " (pr-str path) " as " actor " in the role " (name role)
+       ", which counts humans only, and no key the role register pins for " actor " stands behind it"))
 
 (defn rows
   "The register rows for the store at `root` with EventStore `s`. `opts`:

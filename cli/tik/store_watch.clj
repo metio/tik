@@ -54,15 +54,16 @@
   "The verify ladder of ticket `id` in the store `s` (tik.verify), as
   `tik verify <id>` runs it."
   [s id]
-  (verify/ticket-ladder {:root (core/root) :store s :db (core/db-path) :id id
-                         :registry-events (core/registry-events s)
-                         :credit (credit/context s (core/root) {:pin (core/anchor-pin)
-                                                                :registry-events #(core/registry-events s)
-                                                                :register #(core/role-source {:cache? false})
-                                                                :cache? false})
-                         :load-process core/load-pinned-process
-                         :roles-for core/roles-for
-                         :now core/now}))
+  (let [cctx (credit/context s (core/root) {:pin (core/anchor-pin)
+                                            :registry-events #(core/registry-events s)
+                                            :register #(core/role-source {:cache? false})
+                                            :cache? false})]
+    (verify/ticket-ladder {:root (core/root) :store s :db (core/db-path) :id id
+                           :registry-events (core/registry-events s)
+                           :credit cctx
+                           :load-process core/load-pinned-process
+                           :roles-for #(core/roles-for %1 (core/role-source) (assoc %2 :store s :credit cctx))
+                           :now core/now})))
 
 (defn verify
   "{:ok? true} when ticket `id` of store `s` may yield a hint, else

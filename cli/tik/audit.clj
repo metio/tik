@@ -2208,7 +2208,7 @@ echo 'bundle: PASS'
                  :trust @trust
                  :credit cctx
                  :load-process load-pinned-process
-                 :roles-for roles-for
+                 :roles-for #(roles-for %1 (role-source) (assoc %2 :store s :credit cctx))
                  :now now})
         items (into (vec ladder)
                     (admit/ladder-items {:root (root) :store s :trust trust
