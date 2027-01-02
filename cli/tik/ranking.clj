@@ -61,23 +61,36 @@
               (when (seq known) (str "; they name " (str/join ", " (map rank/abridged (take 20 (sort-by str known))))
                                      (when (< 20 (count known)) " and others")))))))
 
+(defn open-tickets
+  "The open tickets of store `s` at `t` as tik.rank reads them, each
+  joined with its unsettled upstreams: {:tickets :records :settled
+  :unread}. :records holds their cache records in the same order,
+  :settled the ids of the settled tickets, and :unread the tickets that do
+  not derive, each with its error."
+  [s t]
+  (let [{:keys [open settled]} (dc/open-records s t)
+        blocked-by (inspect/warm-blocked-by (into open (map #(hash-map :id % :settled? true)) settled))
+        {unread true records false} (group-by (comp some? dc/unexplained) open)]
+    {:tickets (mapv #(assoc (select-keys % [:title :current :acts-next :trail :facts])
+                            :ticket (:id %) :blocked-by (blocked-by %))
+                    records)
+     :records (vec records)
+     :settled settled
+     :unread (mapv #(hash-map :ticket (:id %) :error (dc/unexplained %)) unread)}))
+
 (defn answer
   "tik.rank/rank over the open tickets of store `s` at `t`, with :unread,
   the tickets that do not derive, each with its error."
   [s t {:keys [role order readings]}]
-  (let [{:keys [open settled]} (dc/open-records s t)
-        blocked-by (inspect/warm-blocked-by (into open (map #(hash-map :id % :settled? true)) settled))
-        {unread true records false} (group-by (comp some? dc/unexplained) open)]
+  (let [{:keys [tickets records unread]} (open-tickets s t)]
     (known-role! role records order)
-    (assoc (rank/rank (for [r records]
-                        (assoc (select-keys r [:title :current :acts-next :trail :facts])
-                               :ticket (:id r) :blocked-by (blocked-by r)))
-                      role order readings t)
-           :unread (vec (for [r unread] {:ticket (:id r) :error (dc/unexplained r)})))))
+    (assoc (rank/rank tickets role order readings t) :unread unread)))
 
 ;; ------------------------------------------------------------ the text
 
-(defn- why-text [{:keys [why since]}]
+(defn why-text
+  "Why a ranked ticket stands before the next one."
+  [{:keys [why since]}]
   (let [{:keys [key this next]} why]
     (case key
       :oldest (str "oldest: waits since " since)
@@ -90,7 +103,9 @@
       ;; a newer server may know more keys
       (str "by " (pr-str key)))))
 
-(defn- because-text [{:keys [reason group open running limit]}]
+(defn because-text
+  "Why a ticket is held back."
+  [{:keys [reason group open running limit]}]
   (case reason
     :running "already running"
     :depends-on "waiting on an unsettled ticket (:depends-on)"

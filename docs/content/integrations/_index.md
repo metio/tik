@@ -15,6 +15,8 @@ agent's authorization boundary.
   bridges, backend and notify from the native binary, under systemd.
 - [Agent sessions](/integrations/agent-sessions/) — watch the agent sessions
   of a role in the account that runs them, and end the stalled ones.
+- [Dispatch policy](/integrations/dispatch-policy/) — decide with signed
+  records what each role's dispatcher starts, and ask the server for it.
 - [MCP server](/integrations/mcp-server/) — the frontier as a gated tool
   surface over stdio.
 - [Clojure library](/integrations/library/) — read, verify and derive one

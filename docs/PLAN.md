@@ -643,7 +643,9 @@ insufficient — the boundary to respect: next is an *inbox*, and must
 not accidentally become a scheduler. A dispatcher that needs an order asks
 for one: `tik next --rank` sorts the tickets one role could start by an
 order and readings the caller passes, and it starts nothing and stores
-nothing. Effort appears only as an optional declared annotation
+nothing. `tik dispatch plan` answers a role's dispatcher the same way, out
+of a policy the steering role signs as facts of a ticket (ADR 0069); the
+answer is derived on request, and whoever asked carries it out. Effort appears only as an optional declared annotation
 (`:effort "PT2H"`), never inferred.
 
 **Effects (derived, non-authoritative).** Lenses have an outbound twin:

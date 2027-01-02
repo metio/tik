@@ -1,0 +1,83 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+{:test/process "dispatch-policy.edn"
+ :test/roles {:supervisor {:members ["steers" "steers-too"]}}
+ :test/cases
+ [{:case/name "a role alone is no policy yet"
+   :case/steps [[:actor "steers"]
+                [:set [:dispatch :role] :worker]]
+   :case/expect {:reached #{}}}
+
+  {:case/name "a role and a standing record by the steering role settle the ticket"
+   :case/steps [[:actor "steers"]
+                [:set [:dispatch :standing] {:slots 3}]
+                [:set [:dispatch :role] :worker]]
+   :case/expect {:reached #{:adopted}}}
+
+  {:case/name "an empty standing record is one"
+   :case/steps [[:actor "steers"]
+                [:set [:dispatch :standing] {}]
+                [:set [:dispatch :role] :every-role]]
+   :case/expect {:reached #{:adopted}}}
+
+  {:case/name "an outsider's records put nothing in force"
+   :case/steps [[:actor "outsider"]
+                [:set [:dispatch :standing] {:slots 50}]
+                [:set [:dispatch :role] :worker]]
+   :case/expect {:reached #{}}}
+
+  {:case/name "a standing record by an outsider is not in force under a role the steering role signed"
+   :case/steps [[:actor "steers"]
+                [:set [:dispatch :role] :worker]
+                [:actor "outsider"]
+                [:set [:dispatch :standing] {:slots 50}]]
+   :case/expect {:reached #{}}}
+
+  {:case/name "a standing record that is no record does not count"
+   :case/steps [[:actor "steers"]
+                [:set [:dispatch :standing] "three slots"]
+                [:set [:dispatch :role] :worker]]
+   :case/expect {:reached #{}}}
+
+  {:case/name "every record is written again and the ticket stays settled"
+   :case/steps [[:actor "steers"]
+                [:set [:dispatch :standing] {:slots 3}]
+                [:set [:dispatch :role] :worker]
+                [:set [:dispatch :override] {:slots 1 :until "2026-01-01T00:00:00Z"}]
+                [:set [:dispatch :first] []]
+                [:actor "steers-too"]
+                [:set [:dispatch :standing] {:slots 2}]
+                [:set [:dispatch :override] {:slots 0 :until "2026-01-02T00:00:00Z"}]
+                [:set [:dispatch :first] [{:note "the release waits for it"}]]
+                [:set [:dispatch :role] :worker]]
+   :case/expect {:reached #{:adopted}}}
+
+  {:case/name "three of four retired records do not retire the ticket"
+   :case/steps [[:actor "steers"]
+                [:set [:dispatch :standing] {:slots 3}]
+                [:set [:dispatch :role] :worker]
+                [:set [:dispatch :standing] :retired]
+                [:set [:dispatch :override] :retired]
+                [:set [:dispatch :first] :retired]]
+   :case/expect {:includes #{:adopted} :excludes #{:retired}}}
+
+  {:case/name "all four retired records do"
+   :case/steps [[:actor "steers"]
+                [:set [:dispatch :standing] {:slots 3}]
+                [:set [:dispatch :role] :worker]
+                [:set [:dispatch :standing] :retired]
+                [:set [:dispatch :override] :retired]
+                [:set [:dispatch :first] :retired]
+                [:set [:dispatch :role] :retired]]
+   :case/expect {:includes #{:adopted :retired}}}
+
+  {:case/name "an outsider retires nothing"
+   :case/steps [[:actor "steers"]
+                [:set [:dispatch :standing] {:slots 3}]
+                [:set [:dispatch :role] :worker]
+                [:actor "outsider"]
+                [:set [:dispatch :standing] :retired]
+                [:set [:dispatch :override] :retired]
+                [:set [:dispatch :first] :retired]
+                [:set [:dispatch :role] :retired]]
+   :case/expect {:excludes #{:retired}}}]}

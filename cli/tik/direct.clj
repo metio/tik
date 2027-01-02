@@ -56,6 +56,7 @@
             [tik.context :as context]
             [tik.dag :as dag]
             [tik.definition :as definition]
+            [tik.dispatching :as dispatching]
             [tik.draw :as draw]
             [tik.event-signature :as event-signature]
             [tik.explain :as explain]
@@ -95,12 +96,19 @@
 (def served-verbs
   "Every verb direct mode serves through the server."
   (into (into read-verbs write-verbs) #{"agent" "verify" "witness" "process" "probe" "review" "sign" "reprocess"
-                                                "rollout" "recur"}))
+                                                "dispatch" "rollout" "recur"}))
 
 (def store-free-verbs
   "The verbs that read no store themselves and run as they do anywhere.
-  `dispatch` starts this CLI for the logs it needs."
+  `dispatch` is one only for the subcommands that ask no store
+  (`store-free?`); they start this CLI for the logs they need."
   #{"help" "version" "lint" "test" "sim" "keys" "key" "author" "skill" "mcp-auth" "dispatch"})
+
+(defn store-free?
+  "Does `cmd` with the positionals `pos` read no store itself?"
+  [cmd pos]
+  (and (contains? store-free-verbs cmd)
+       (not (and (= "dispatch" cmd) (remote/asks-store? pos)))))
 
 ;; ------------------------------------------------------------ the entry
 
@@ -193,7 +201,7 @@
     (if (seq ps) (str "?" (str/join "&" ps)) "")))
 
 (defn- read-edn [text]
-  (edn/read-string {:default (fn [_ v] v)} text))
+  (edn/read-string {:readers canonical/edn-readers :default (fn [_ v] v)} text))
 
 (defn- derivation
   "The parsed EDN and the receipts in `msg`, the answer to the derived
@@ -550,11 +558,14 @@
 
 (defn- write!
   "Prepare `intent` on the server, check and sign the prepared bytes
-  here, and submit them; the event's id."
-  [c intent]
+  here, and submit them; the event's id. Given `heads`, sign only an event
+  whose parents are exactly those: it then follows what was read."
+  [c intent & [heads]]
   (let [msg (post! c "prepare" {"intent" (canonical/emit intent)})
         bs (get msg "event")
         _ (when-not (bytes? bs) (unavailable! c "it answered prepare with no event"))
+        _ (when (and heads (not= (set (map str heads)) (set (map str (:event/parents (canonical/parse (String. ^bytes bs "UTF-8")))))))
+            (fail! 1 "ticket " (:ticket intent) " changed since it was read; nothing was signed, run the command again"))
         {:keys [id sidecar]} (try (prepare/sign intent (:actor c) bs (:signing-key c) (Instant/now))
                                   (catch clojure.lang.ExceptionInfo e
                                     (if (= :prepared/refused (:reason (ex-data e)))
@@ -1196,6 +1207,31 @@
 
 ;; ------------------------------------------------------------ dispatch
 
+(defn- dispatch-verb
+  "`tik dispatch plan|why|policy` over the answers of the server."
+  [c parsed]
+  (let [edn-of (fn [path msg]
+                 (let [[status _ :as r] (request c :post path msg)]
+                   (when (= 404 status)
+                     (fail! refused (:url c) " is too old to answer a dispatcher: it has no route " path))
+                   (let [text (str (get (answer! c path r) "edn"))
+                         data (try (canonical/parse text)
+                                   (catch clojure.lang.ExceptionInfo _ nil))]
+                     (if (map? data) data (unavailable! c (str "it answered " path " with a malformed message"))))))]
+    (dispatching/run
+     {:plan (fn [{:keys [role readings ticket]}]
+              (edn-of "dispatch" (cond-> {"role" (pr-str role)}
+                                   readings (assoc "readings" readings)
+                                   ticket (assoc "ticket" (str ticket)))))
+      :check (fn [{:keys [role record value]}]
+               (edn-of "dispatch/check" (cond-> {"role" (pr-str role)}
+                                          record (assoc "record" (pr-str record) "value" (canonical/emit value)))))
+      :actor (:actor c)
+      :ticket #(ticket-id c %)
+      :write! (fn [ticket path value heads]
+                (write! c {:verb :set :ticket ticket :path path :raw (canonical/emit value)} heads))}
+     parsed)))
+
 (defn run
   "Run `cmd` against the direct-mode store entry `e`: the verb's result,
   or the end of the command with an exit code. A verb direct mode does
@@ -1215,6 +1251,7 @@
       (= "probe" cmd) (probe-verb c parsed)
       (= "review" cmd) (review-verb c parsed)
       (= "reprocess" cmd) (reprocess-verb c parsed)
+      (= "dispatch" cmd) (dispatch-verb c parsed)
       (= "sign" cmd) (sign-verb c parsed)
       (= "rollout" cmd) (rollout-verb c parsed)
       (= "recur" cmd) (recur-verb c parsed))))

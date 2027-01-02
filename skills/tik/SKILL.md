@@ -943,6 +943,13 @@ which admits exactly the actions its actor may take on a ticket right now.
   stalls. An agent may read it. `dispatch run`, `check` and `retry` and the
   configuration belong to whoever operates the account: an agent never runs
   or edits them, since they end sessions, its own among them.
+- `tik dispatch plan --role R [--readings F]`, `tik dispatch why <ticket>
+  --role R` — what the role's dispatcher should continue, start and end now,
+  and why a ticket is held back, derived from the store's signed dispatch
+  policy. Both start nothing. `tik dispatch policy --role R` shows the policy
+  and who signed each value. Changing it (`set`, `first`, `end`, `repair`,
+  `retire`) belongs to the steering role: do it only when you act as a member
+  and were asked to.
 
 Facts take EDN values but you rarely need to know EDN: a bare word becomes a
 keyword (`sev=high` → `:high`), a number stays a number, and anything the

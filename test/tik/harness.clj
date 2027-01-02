@@ -308,6 +308,7 @@
     tik.credit/caches {}
     tik.credit/contexts {}
     tik.derivation-cache/state {}
+    tik.dispatching/named-in {}
     tik.remote/assertions {}
     tik.store-registry/cache nil
     tik.store-registry/remote-keys {}

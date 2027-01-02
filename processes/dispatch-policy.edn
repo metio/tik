@@ -1,0 +1,44 @@
+;; SPDX-FileCopyrightText: The tik Authors
+;; SPDX-License-Identifier: 0BSD
+;;
+;; What the dispatcher of a role does next, as signed records: one ticket
+;; for every role's common values (role :every-role) and one per role with
+;; values of its own. `tik dispatch policy` writes them; tik.dispatch-policy
+;; reads them by the names used here.
+;;
+;; :adopted is the last stage, so a policy in force is settled and stands
+;; in no inbox. :retired reads every record through the steering role's
+;; signature and stays unreached while one of them holds a policy, which
+;; keeps all four writable for a gated member of that role.
+{:process/id :dispatch-policy
+ :process/version 1
+ :process/guard-vocab 2
+
+ :process/facts
+ {[:dispatch :role] :keyword
+  [:dispatch :standing] [:or :map [:enum :retired :repairing]]
+  [:dispatch :override] [:or :map [:enum :retired :repairing]]
+  [:dispatch :first] [:or [:vector {:max 20} :map] [:enum :retired :repairing]]}
+
+ :process/roles
+ {:supervisor {:members []}}
+
+ :process/stages
+ [{:stage/id :adopted
+   :stage/sticky? true
+   :hint "kb/runbooks/dispatch-policy-adopted.md"
+   :guards [[:signed-by :supervisor [:dispatch :standing]]
+            [:signed-by :supervisor [:dispatch :role]]]}
+
+  {:stage/id :retired
+   :stage/sticky? true
+   :stage/escape? true
+   :hint "kb/runbooks/dispatch-policy-retired.md"
+   :guards [[:fact= [:dispatch :standing] :retired]
+            [:signed-by :supervisor [:dispatch :standing]]
+            [:fact= [:dispatch :override] :retired]
+            [:signed-by :supervisor [:dispatch :override]]
+            [:fact= [:dispatch :first] :retired]
+            [:signed-by :supervisor [:dispatch :first]]
+            [:fact= [:dispatch :role] :retired]
+            [:signed-by :supervisor [:dispatch :role]]]}]}

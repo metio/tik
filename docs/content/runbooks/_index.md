@@ -165,3 +165,13 @@ with the cause on record.
 | [`:triaged`](/runbooks/ci-failure-triaged/) | A cause is on record. |
 | [`:recovered`](/runbooks/ci-failure-recovered/) | The bridge signed the first green run after the streak. |
 | [`:resolved`](/runbooks/ci-failure-resolved/) | Sticky — green again, with the cause on record. |
+
+## dispatch-policy
+
+The signed record of what a role's dispatcher starts. A policy in force is a
+settled ticket, and its records stay writable for the role that signs them.
+
+| Stage | What it means |
+| --- | --- |
+| [`:adopted`](/runbooks/dispatch-policy-adopted/) | The steering role signed the standing record and the role it is for. |
+| [`:retired`](/runbooks/dispatch-policy-retired/) | Every record is signed as `:retired`; the ticket holds no policy any more. |

@@ -159,6 +159,20 @@
              [--edn | --format json]            again and those given up
   tik dispatch retry <ticket> --role R          forget the stalled ends of a ticket and that it
              [--config F]                       was given up
+  tik dispatch plan --role R [--readings F]     what the role's dispatcher does now: sessions to
+                                                continue, end and keep, tickets to start, and why
+                                                each other one waits. Starts nothing
+  tik dispatch why <ticket> --role R            where one ticket stands in that answer
+             [--readings F]
+  tik dispatch policy --role R|every-role       the signed policy and who decided each field
+  tik dispatch policy set standing|override     change fields of a record; nil removes one. An
+             '{:slots 2}' --role R [--for PT4H] override ends after --for. --ticket puts a new
+             [--ticket ID] [--allow-empty]      dispatch-policy ticket in force
+             [--yes]
+  tik dispatch policy first <ticket> --role R   take one ticket before every other new start,
+             --for PT8H --note T | --drop       with a note for its session
+  tik dispatch policy end|repair|retire         end the override, sign damaged records again,
+             --role R [--ticket ID] [--yes]     or take a policy ticket out of use
   tik bridge email [--config F] < msg           mail in: sender->actor per config;
                                                 [tik <id>] comments that ticket and
                                                 tik> key=value lines become facts;
@@ -550,15 +564,15 @@
   `tik probe --help` therefore read as \"probe every ticket\" and wrote
   signed facts nobody asked for. A verb that can write to every ticket
   in the store has earned the stricter reading of its arguments."
-  #{"accept" "accept-trust" "actor" "all" "anchor" "apply" "assets" "at" "audience" "batch" "body" "by" "changed"
-    "as" "client-id" "command" "config" "credential" "delivery" "derived-from" "dry-run" "edn"
-    "expect-anchor" "expect-bindings" "expect-definition" "expect-stage" "facts" "force"
+  #{"accept" "accept-trust" "actor" "all" "allow-empty" "anchor" "apply" "assets" "at" "audience" "batch" "body" "by" "changed"
+    "as" "client-id" "command" "config" "credential" "delivery" "derived-from" "drop" "dry-run" "edn"
+    "expect-anchor" "expect-bindings" "expect-definition" "expect-stage" "facts" "for" "force"
     "format" "from" "github" "help" "hidden" "host" "intro" "issuer" "jwks" "jwks-url"
     "key"
-    "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "origin" "out" "params" "parent" "parent-title"
+    "links" "list" "long" "mailbox" "mcp-origin" "mcp-token-file" "model" "name" "namespaces" "no-repo" "note" "origin" "out" "params" "parent" "parent-title"
     "password" "password-command" "password-file" "period" "pick" "population" "port" "pricing" "public-key" "published-only"
     "rank" "readings" "reason" "reclaim" "registry" "repo" "retire" "role" "scope" "serve" "sign" "signers" "socket" "split" "sqlite" "stage" "store" "surfaces" "table" "template"
-    "threshold" "title" "touch-key"
+    "threshold" "ticket" "title" "touch-key"
     "to" "token-env" "token-file" "ttl" "until" "user" "verbose" "verify" "watch" "webhook" "where"
     "withdraw"
     "witness" "yes"})
@@ -598,7 +612,7 @@
     (println usage)
     (exit! 0))
   (check-flags! cmd parsed)
-  (if-let [e (when-not (direct/store-free-verbs cmd) (direct/entry))]
+  (if-let [e (when-not (direct/store-free? cmd (:pos parsed)) (direct/entry))]
     (direct/run e cmd parsed)
     (dispatch-local cmd parsed)))
 

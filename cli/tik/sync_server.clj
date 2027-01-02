@@ -87,6 +87,8 @@
             [tik.credit :as credit]
             [tik.dag :as dag]
             [tik.derivation-cache :as dc]
+            [tik.dispatch-reports :as dispatch-reports]
+            [tik.dispatching :as dispatching]
             [tik.http-front :as front]
             [tik.inspect :as inspect]
             [tik.limits :as limits]
@@ -563,7 +565,7 @@
     (if (= ::exited text)
       (refusal 400 "read/refused" (str/trim (str err)))
       (answer 200 (cond-> {"edn" text
-                           "receipts" (receipts-of (edn/read-string {:default (fn [_ v] v)} text))
+                           "receipts" (receipts-of (edn/read-string {:readers canonical/edn-readers :default (fn [_ v] v)} text))
                            "trust" (:digest (trust-memory/current s))}
                     skipped
                     (assoc "skipped" (vec (for [{:keys [id message]} (sort-by (comp str :id) @skipped)]
@@ -670,6 +672,64 @@
             (refusal 400 "read/refused" (ex-message e))
             (throw e)))))))
 
+(defn- dispatch-request
+  "The answer to a dispatcher's question: `f` of the store's answer,
+  printed as EDN with a receipt per ticket it rests on."
+  [s f]
+  (try
+    (let [given (atom nil)]
+      (derived s
+               (fn [_] (prn (reset! given (f))))
+               {}
+               (fn [_] (receipts s (dispatching/answered-tickets @given)))))
+    (catch clojure.lang.ExceptionInfo e
+      (let [reason (:reason (ex-data e))]
+        (cond
+          (= :dispatch/not-a-member reason) (refusal 403 "dispatch/not-a-member" (ex-message e))
+          (dispatching/refusals reason) (refusal 400 "read/refused" (ex-message e))
+          :else (throw e))))))
+
+(defn- dispatched
+  "POST dispatch {\"role\" \"readings\" \"ticket\"}: what the dispatcher of
+  the role does now (tik.dispatching/plan-answer), or what that says about
+  one ticket. Readings are taken only from a member of the role and kept
+  as their last report. A question without any is answered over the
+  freshest report. Starts nothing and stores no event."
+  [s actor msg]
+  (let [{:strs [role readings ticket]} msg
+        now (core/now)]
+    (if-not (and (string? role) (or (nil? readings) (string? readings))
+                 (or (nil? ticket) (and (string? ticket) (= 36 (count ticket)) (parse-uuid ticket))))
+      (refusal 400 "read/malformed" "dispatch takes {\"role\" EDN, \"readings\" EDN or none, \"ticket\" a full id or none}")
+      (let [role (try (canonical/parse role) (catch clojure.lang.ExceptionInfo _ nil))
+            store-key (str (root))]
+        (dispatch-request
+           s (fn []
+               (when (and readings (keyword? role) (not (dispatching/member? role actor)))
+                 (throw (ex-info (str actor " is no member of " (rank/abridged role) " and reports nothing for it")
+                                 {:reason :dispatch/not-a-member})))
+               (let [own (when readings (dispatching/read-readings readings))
+                     report (when-not own (dispatch-reports/latest store-key role now))
+                     answer (dispatching/plan-answer
+                             s now {:role role :ticket (some-> ticket parse-uuid)
+                                    :readings (or own (:readings report))
+                                    :from (when report (assoc (select-keys report [:actor :at :others]) :kind :report))})]
+                 (when own (dispatch-reports/remember! store-key role actor own now))
+                 answer)))))))
+
+(defn- dispatch-checked
+  "POST dispatch/check {\"role\" \"record\" \"value\"}, each EDN text: the
+  policy tickets of the role and what stands against signing the value as
+  that record (tik.dispatching/check-answer). Stores nothing."
+  [s msg]
+  (let [{:strs [role record value]} msg]
+    (if-not (and (string? role) (every? #(or (nil? %) (string? %)) [record value]))
+      (refusal 400 "read/malformed" "dispatch/check takes {\"role\" \"record\" \"value\"}, each EDN text")
+      (dispatch-request
+       s #(dispatching/check-answer s (core/now) {:role (canonical/parse role)
+                                                  :record (some-> record canonical/parse)
+                                                  :value (some-> value canonical/parse)})))))
+
 (defn- derived-read
   "The derived read `path` names for `actor`, or nil when it names none."
   [s actor path request]
@@ -723,7 +783,7 @@
       (let [[_ t h] (re-matches #"blob/([^/]+)/([^/]+)" path)]
         (blob s request-method t h request actor l))
 
-      (or (and (= :post request-method) (#{"want" "submit" "prepare" "review" "rank"} path))
+      (or (and (= :post request-method) (#{"want" "submit" "prepare" "review" "rank" "dispatch" "dispatch/check"} path))
           (and (= :put request-method) (re-matches #"definitions/[^/]+" path)))
       (let [bs (read-body request)]
         (if (nil? bs)
@@ -736,8 +796,11 @@
                   (= path "prepare") (prepare-intent s actor msg)
                   (= path "review") (review-list s actor msg)
                   (= path "rank") (ranked s msg)
+                  (= path "dispatch") (dispatched s actor msg)
+                  (= path "dispatch/check") (dispatch-checked s msg)
                   (= :put request-method) (put-definition s (subs path (count "definitions/")) msg)
-                  :else (submit s actor msg l))))))
+                  (= path "submit") (submit s actor msg l)
+                  :else (refusal 404 "sync/not-found"))))))
 
       :else (refusal 404 "sync/not-found")))))
 

@@ -1,6 +1,6 @@
 ---
 title: "Processes"
-description: "A library of 17 tik process definitions, each derived from the definition itself."
+description: "A library of 18 tik process definitions, each derived from the definition itself."
 tags: [process, library]
 ---
 
@@ -148,6 +148,7 @@ its stage is always a pure function of the signed evidence you record.
 | Process | Stages | Roles |
 | --- | --- | --- |
 | [`automated-release`](/processes/automated-release/) | `built`, `attested`, `scanned` | `ci` |
+| [`dispatch-policy`](/processes/dispatch-policy/) | `adopted`, `retired` | `supervisor` |
 | [`employee-onboarding`](/processes/employee-onboarding/) | `hired`, `equipped`, `accounts-live`, `ready` | `hr`, `it` |
 | [`employee-onboarding`](/processes/employee-onboarding-template/) *(template)* | `hired`, `equipped`, `accounts-live`, `ready` | `hr`, `it` |
 | [`expense-approval`](/processes/expense-approval-template/) *(template)* |  | `approver`, `legal` |

@@ -17,7 +17,9 @@ tik dispatch status --role worker                         # what it last saw
 tik dispatch retry <ticket> --role worker                 # forget a ticket's stalled ends
 ```
 
-It starts and wakes no session, and it signs no event. `status` and `retry`
+These four start and wake no session and sign no event. What a role should
+start next is a question to the store, see
+[Dispatch policy](/integrations/dispatch-policy/). `status` and `retry`
 need no server and no running dispatcher. They find its state by the store
 and the role; when the configuration names a `:state-dir`, pass them
 `--config` too.
