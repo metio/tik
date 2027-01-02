@@ -87,6 +87,13 @@
                                     :until (.plusSeconds (Instant/ofEpochMilli now) 3600) :expired? false}))}
                  (dispatching/read-readings text) :worker at)))
 
+(defn- leave!
+  "The session of `ticket` stops; some stay on the list."
+  [w ticket]
+  (if (contains? (:leaves @w) ticket)
+    (swap! w assoc-in [:sessions ticket] {"state" "stopped"})
+    (swap! w update :sessions dissoc ticket)))
+
 (defn- runner [w]
   (letfn [(answer [k f] (fn [argv opts] (let [r (get-in @w [:answer k])]
                                           (cond (fn? r) (r argv opts) r r :else (f argv opts)))))]
@@ -107,11 +114,8 @@
       [#(= "end" (first %))
        (fn [[_ t] _]
          (swap! w update :acts conj [:end t])
-         (or (get-in @w [:answer :end])
-             (do (if (contains? (:leaves @w) t)
-                   (swap! w assoc-in [:sessions t] {"state" "stopped"})
-                   (swap! w update :sessions dissoc t))
-                 {})))]])))
+         (let [r (get-in @w [:answer :end])]
+           (cond (fn? r) (r t) r r :else (do (leave! w t) {}))))]])))
 
 (def ^:private config
   {:mode :run :list ["sessions"] :end ["end" "{ticket}"] :start ["start" "{ticket}"] :readings ["account"]
@@ -372,6 +376,52 @@
         (looks! c w 1 from)
         (is (= [[:start a]] (acts w)))))))
 
+(defn- asking
+  "[world ctx memory-and-state] of an account whose one session asks."
+  []
+  (let [w (world {a :worker}) c (ctx w)
+        from (looks! c w 1)]
+    (acts w)
+    (set-session! w a :state "blocked" :status nil :waitingFor "input needed")
+    [w c from]))
+
+(deftest an_answer_signed_while_the_question_is_ended_is_not_lost
+  (let [[w c from] (asking)]
+    (swap! w assoc-in [:answer :end] (fn [t] (sign! w t [:needs :what]) (leave! w t) {}))
+    (looks! c w 3 from)
+    (is (= [[:end a] [:start a]] (acts w)))))
+
+(deftest a_dispatcher_killed_in_the_end_command_ends_the_session_soon
+  (let [killed (fn [f]
+                 (let [[w c from] (asking)]
+                   (swap! w assoc-in [:answer :end] (fn [t] (f w t) (throw (ex-info "killed" {}))))
+                   (is (thrown-with-msg? Exception #"killed" (looks! c w 3 from)))
+                   (swap! w assoc :answer {})
+                   (is (= [[:end a]] (acts w)))
+                   [w c]))]
+    (testing "before the command did its work"
+      (let [[w c] (killed (fn [_ _]))
+            from (looks! c w 25 (again c))]
+        (is (= [] (acts w)) "the command may still run")
+        (looks! c w 10 from)
+        (is (= [[:end a]] (acts w)))
+        (is (= {a "asked"} (marks c)))))
+    (testing "after it"
+      (let [[w c] (killed leave!)]
+        (looks! c w 120 (again c))
+        (is (= [] (acts w)))
+        (is (= {a "asked"} (marks c)))))))
+
+(deftest retry_lifts_the_wait_after_an_end
+  (let [w (world {a :verifier} :leaves #{a}) c (ctx w)]
+    (begin! w a)
+    (set-session! w a :status "idle")
+    (let [from (looks! c w 5)]
+      (is (= [[:end a]] (acts w)))
+      (let [f (io/file (:dir c) "retry" a)] (io/make-parents f) (spit f ""))
+      (looks! c w 2 from)
+      (is (= [[:end a]] (acts w))))))
+
 (deftest a_failed_end_is_named_and_tried_again_after_half_an_hour
   (let [w (world {a :worker}) c (ctx w)
         from (looks! c w 1)]
@@ -438,6 +488,46 @@
       (swap! w assoc-in [:sessions a] session)
       (looks! c w 3)
       (is (= [] (acts w)) (pr-str session)))))
+
+(deftest problems_that_stand_together_are_each_printed_once
+  (let [w (world {a :worker b :worker}) c (ctx w)
+        from (looks! c w 1)]
+    (swap! w assoc :sessions {} :log "")
+    (run! #(sign! w % [:note]) [a b])
+    (swap! w assoc-in [:answer :log] (fn [_ _] {:exit 69 :err "no server\n"}))
+    (let [from (looks! c w 10 from)]
+      (is (= 2 (count (:problems (status c)))))
+      (is (= 2 (count (said w "PROBLEM"))))
+      (swap! w assoc-in [:answer :log] nil)
+      (let [from (looks! c w 1 from)]
+        (swap! w assoc :sessions {})
+        (run! #(sign! w % [:note]) [a b])
+        (swap! w assoc-in [:answer :log] (fn [_ _] {:exit 69 :err "no server\n"}))
+        (looks! c w 2 from)
+        (is (= 4 (count (said w "PROBLEM"))) "one that went away and came back is printed again")))))
+
+(deftest what_others_write_stays_on_its_line
+  (let [bad "x\n\u001b[2J\u009by" one "x [2J y"
+        w (world {a :worker b :worker} :account {"cap" 1}) c (ctx w)]
+    (swap! w assoc-in [:logs b 0 :body :ticket/title] bad)
+    (begin! w a)
+    (set-session! w a :state "blocked" :status nil :waitingFor bad)
+    (swap! w assoc-in [:answer :plan]
+           (fn [argv _] {:out (canonical/emit (update (server @w (slurp (nth argv 5))) :next (partial mapv #(assoc % :title bad))))}))
+    (looks! c w 1)
+    (is (= [one] (map :title (:next (status c)))))
+    (looks! c w 3 (again c))
+    (is (= [(str "waits for " one)] (map #(subs % (str/index-of % "waits")) (said w "END"))))
+    (is (not (re-find #"[\u001b\u009b]" (str (:log @w) (pr-str (status c))))))))
+
+(deftest one_look_acts_fifty_times
+  (let [ids (mapv #(format "%08d-7c1a-4000-8000-000000000000" %) (range 60))
+        w (world (zipmap ids (repeat :worker)) :account {"cap" 100 "open" {}})
+        c (ctx w)
+        from (looks! c w 1)]
+    (is (= 50 (count (acts w))))
+    (looks! c w 1 from)
+    (is (= 10 (count (acts w))))))
 
 (deftest one_look_reads_ten_logs_for_its_marks
   (let [ids (mapv #(format "%08d-7c1a-4000-8000-000000000000" %) (range 14))
@@ -526,19 +616,20 @@
     (gen/frequency
      [[6 (gen/tuple (gen/return :event) t)] [4 (gen/tuple (gen/return :echo) t)] [2 (gen/tuple (gen/return :request) t)]
       [3 (gen/tuple (gen/return :turn) t)] [8 (gen/tuple (gen/return :idle) t)] [2 (gen/tuple (gen/return :gone) t)]
-      [2 (gen/tuple (gen/return :ask) t)] [1 (gen/tuple (gen/return :retry) t)] [2 (gen/tuple (gen/return :wait) t)]
+      [6 (gen/tuple (gen/return :ask) t)] [1 (gen/tuple (gen/return :retry) t)] [2 (gen/tuple (gen/return :wait) t)]
       [1 (gen/tuple (gen/return :repair) t)]
+      [6 (gen/tuple (gen/return :next-end) (gen/elements [:moves :moves :dies-before :dies-after]))]
       [5 (gen/tuple (gen/return :next-start) (gen/elements [:ok :full :fails :dies-before :dies-after :hangs :hangs-started]))]])))
 
 (defn- simulate
   "An account that lives through `ops`, a look after each, then through 60
   looks in which only echoes arrive and every session ends its turn.
   Answers the starts in order, each with what had happened on its ticket by
-  then, and the world."
+  then, the same for the last end of each ticket, and the world."
   [ops]
   (let [script (io/file (h/temp-dir! "tik-dispatch-world") "start.sh")
         _ (spit script "0")
-        w (world (zipmap (vals id-of) (repeat :worker)) :starts [] :counts {} :next-start :ok :leaves (set (take 2 (vals id-of))))
+        w (world (zipmap (vals id-of) (repeat :worker)) :starts [] :ends {} :counts {} :next-start :ok :next-end :ok :leaves (set (take 2 (vals id-of))))
         c (ctx w :start ["start" "{ticket}" (str script)])
         note! (fn [k t] (swap! w update-in [:counts t k] (fnil inc 0)))
         working? #(= ["working" "busy"] (map (get-in @w [:sessions %] {}) ["state" "status"]))
@@ -553,6 +644,13 @@
               :ok {} :full {:exit 75} :fails {:exit 1}
               (:hangs :hangs-started) (fake/timed-out)
               (throw (ex-info "killed" {})))))
+        end-command
+        (fn [t]
+          (let [how (:next-end @w)]
+            (swap! w #(-> % (assoc :next-end :ok) (assoc-in [:ends t] (get-in % [:counts t]))))
+            (when (= :moves how) (sign! w t [:note]) (note! :counted t))
+            (when-not (= :dies-before how) (leave! w t))
+            (if (#{:dies-before :dies-after} how) (throw (ex-info "killed" {})) {})))
         act! (fn [[op t]]
                (let [session (get-in @w [:sessions t])]
                  (case op
@@ -573,11 +671,12 @@
                    :retry (let [f (io/file (:dir c) "retry" t)] (io/make-parents f) (spit f "") (note! :counted t))
                    :repair (spit script (str (inc (parse-long (slurp script)))))
                    :wait (swap! w update :now + (* 6 minute))
-                   :next-start (swap! w assoc :next-start t))))
+                   :next-start (swap! w assoc :next-start t)
+                   :next-end (swap! w assoc :next-end t))))
         look! (fn [from] (try (looks! c w 1 from) (catch clojure.lang.ExceptionInfo _ (swap! w update :now + minute) (again c))))]
-    (swap! w assoc-in [:answer :start] start-command)
+    (swap! w assoc :answer {:start start-command :end end-command})
     (let [from (reduce (fn [from op] (act! op) (look! from)) fresh ops)]
-      (swap! w assoc :next-start :ok)
+      (swap! w assoc :next-start :ok :next-end :ok)
       (reduce (fn [from i]
                 (act! [:echo (nth (vals id-of) (mod (long i) 4))])
                 (doseq [t (vals id-of)]
@@ -591,7 +690,7 @@
 
 (defspec ^{:ci-full "simulates 120 accounts of over 60 looks each"} starts_have_a_cause_and_none_is_lost 120
   (prop/for-all [ops (gen/vector gen-op 5 45)]
-    (let [{:keys [starts counts turns now marks]} (simulate ops)
+    (let [{:keys [starts ends counts turns now marks]} (simulate ops)
           per-ticket (group-by :ticket starts)
           repeated (for [[_ ss] per-ticket, [before after] (partition 2 1 ss)
                          :when (not (or (never-ran (:how before))
@@ -601,12 +700,13 @@
           beside-work (filter :busy? starts)
           late (filter #(< (- (long now) (* 30 (long minute))) (long (:now %))) starts)
           stranded (for [[t role] turns
-                         :let [latest (last (remove (comp never-ran :how) (get per-ticket t)))]
-                         :when (and (= :worker role) (not= "asked" (get marks t)) (or (nil? latest) (not= (:counts latest) (get counts t))))]
+                         :let [latest (last (remove (comp never-ran :how) (get per-ticket t)))
+                               ;; an event that arrives while a session asks is part of what it asked about
+                               known (if (= "asked" (get marks t)) (get ends t) (:counts latest))]
+                         :when (and (= :worker role) (or (nil? latest) (not= known (get counts t))))]
                      t)]
       (is (empty? repeated) "a second start without a cause")
       (is (empty? beside-work) "a start beside a working session")
       (is (empty? late) "the dispatcher does not come to rest on echoes")
-      ;; an event that arrives while a session asks is part of what it asked about
       (is (empty? stranded) "a ticket of the role that moved and was not started")
       (every? empty? [repeated beside-work late stranded]))))

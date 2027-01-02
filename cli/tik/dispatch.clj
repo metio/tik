@@ -167,6 +167,12 @@
   [x]
   (boolean (and (string? x) (re-matches uuid-pattern x))))
 
+(defn one-line
+  "`text` as one line of a log or a status: every run of control characters
+  and line breaks is a space."
+  [text]
+  (str/trim (str/replace (str text) #"[\p{Cc}\u2028\u2029]+" " ")))
+
 (defn- text? [x] (and (string? x) (not (str/blank? x))))
 (defn- pid? [x] (and (int? x) (< 1 (long x))))
 
@@ -198,7 +204,8 @@
   (let [s (into {} (for [[k [json-key valid?]] list-keys
                          :let [v (get m json-key)] :when (valid? v)]
                      [k v]))]
-    (assoc s :missing (vec (for [k (needed-keys (:state s) (:status s)) :when (not (contains? s k))]
+    (assoc (cond-> s (:waiting-for s) (update :waiting-for one-line))
+           :missing (vec (for [k (needed-keys (:state s) (:status s)) :when (not (contains? s k))]
                              (first (list-keys k)))))))
 
 (defn- parse-json
@@ -668,7 +675,7 @@
   control characters and at most 600 characters."
   [text]
   (some-> (last (remove str/blank? (str/split-lines (str text))))
-          (str/replace #"\p{Cntrl}+" " ") str/trim (shortened 600)))
+          one-line (shortened 600)))
 
 ;; ------------------------------------------------------------ status
 
@@ -702,8 +709,8 @@
 
 (defn retried
   "`state` after `tik dispatch retry` named the ids: the count, the give-up
-  mark and the mark of the last start are gone, and each is offered for a
-  restart. A start that is not settled keeps its mark, so that no second one
+  mark, the mark of the last start and the time of the last end are gone,
+  and each is offered for a restart. A start that is not settled keeps its mark, so that no second one
   runs beside it. `sessions` are those listed now: only a session in another
   process ends the offer. An id the state does not know is left out."
   [state ids sessions]
@@ -717,6 +724,7 @@
                   (cond-> (update state :tickets
                                   #(forget (update % id (fn [e] (or e {:stalls 0 :seen #{}}))) [id]))
                     (and mark (not (marks/open? mark))) (update :marks dissoc id)
+                    (get-in state [:ends id]) (update :ends dissoc id)
                     pid (assoc-in [:tickets id :pid] pid)))))
             state ids)))
 

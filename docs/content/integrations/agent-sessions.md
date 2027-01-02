@@ -124,8 +124,8 @@ cancels the end. After the end command it stops the processes of the
 session's tool calls that still run, with TERM and ten seconds later KILL.
 
 When the end command fails or runs into `:end-timeout`, the dispatcher reads
-the list again. A session that still runs was not ended, and nothing is
-counted. A session that no longer runs was ended, and the ticket is offered
+the list for up to half a minute. A session that still runs after that was
+not ended, and nothing is counted. A session that no longer runs was ended, and the ticket is offered
 for a restart. `problems` names the failure for 30 minutes in both cases.
 
 `status --format json` carries two lists for whatever starts the sessions. In
@@ -219,7 +219,9 @@ retry` continues it.
 A blocked session is ended after two looks when it waits for an answer, and
 never when it waits for a permission. Record a question on the ticket, or the
 answer finds no session. A session that stays on the list after its end is
-ended again for the same reason only after a day.
+ended again for the same reason only after a day, or after half an hour when
+the end command failed or the dispatcher died while it ran. `tik dispatch
+retry` lifts that wait.
 
 ### What stops a look
 
@@ -244,9 +246,18 @@ the other's starts first, as a JSON array on standard input:
 
 `outcome` is `started`, `asked`, or `parked` for a stopped session that is still
 listed. Each list replaces the marks, so it can be handed over before every
-comparison. Then stop the old starter, hand over the last list and set
-`:mode :run`. A dispatcher in `:mode :run` that has marks of its own takes none
-over.
+comparison.
+
+To switch:
+
+1. Stop the old starter.
+2. Hand over the last list while the dispatcher still runs in `:mode :report`.
+3. Wait until `tik dispatch status` shows the marks of that list.
+4. Set `:mode :run` and restart the dispatcher.
+
+The third step matters: a dispatcher in `:mode :run` that has marks takes none
+over, so it drops a list that no look in `:report` took, and starts again what
+the old starter had started since the list before.
 
 ## Running it
 

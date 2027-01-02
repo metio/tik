@@ -81,7 +81,7 @@
   "Print the `parts` to stderr as one tik dispatch line."
   [& parts]
   (binding [*out* *err*]
-    (println (str/join " " (cons "tik dispatch:" parts)))
+    (println (d/one-line (str/join " " (cons "tik dispatch:" parts))))
     (flush)))
 
 ;; ------------------------------------------------------------ commands
@@ -94,7 +94,7 @@
     (if (zero? (long exit))
       out
       {:problem (str what " failed (exit " exit "): "
-                     (or (last (remove str/blank? (str/split-lines (str err)))) "no message"))})))
+                     (or (d/last-line err) "no message"))})))
 
 (defn- reading
   "What `parse` makes of the output of `argv`, as {:value v}, or
@@ -381,17 +381,18 @@
 
 (defn- say
   "Print a decision that stands, unless it was printed before and stood
-  since."
-  [ctx run tag ticket why]
-  (let [k [tag ticket]]
-    (when-not (or (= why (get-in run [:said k])) (= why (get-in run [:mem :said k])))
-      (decision ctx tag ticket why))
-    (assoc-in run [:said k] why)))
+  since. One per `tag` and `about` stands at a time."
+  ([ctx run tag ticket why] (say ctx run tag ticket why ticket))
+  ([ctx run tag ticket why about]
+   (let [k [tag about]]
+     (when-not (or (= why (get-in run [:said k])) (= why (get-in run [:mem :said k])))
+       (decision ctx tag ticket why))
+     (assoc-in run [:said k] why))))
 
 (defn- problem
   "`run` with the problem `why`, which is printed once while it lasts."
   [ctx run why]
-  (-> (say ctx run "PROBLEM" "-" why)
+  (-> (say ctx run "PROBLEM" "-" why why)
       (update-in [:state :problems] #(vec (distinct (conj (vec %) why))))))
 
 (defn- hold [ctx run ticket why]
@@ -561,7 +562,10 @@
 (defn- end-for!
   "End the session of `ticket` for `cause`. What the end leaves is on disk
   before the command runs and is taken back when the session outlives a
-  command that failed."
+  command that failed. Until the command returned, the end is noted as one
+  that may have failed, so that a dispatcher that dies in between ends the
+  session soon after. The digest of the log is dropped afterwards: what is
+  signed while the command runs is news to the session."
   [{:keys [cfg now] :as ctx} run {:keys [ticket cause text]}]
   (let [session ((d/by-ticket (:sessions run)) ticket)
         [run digest] (if (= :question cause) (digest-log ctx (update run :seen dissoc ticket) ticket) [run nil])]
@@ -571,12 +575,12 @@
             event {:event :ended :cause cause :listed? true :seen digest :why text :at (now)}
             noted (fn [state ms & {:as more}]
                     (assoc-in state [:ends ticket] (merge {:cause cause :until (+ (long (now)) (long ms))} more)))
-            ended (-> before (advance ticket event) (noted end-repeat-ms)
-                      (cond-> (= :settled cause) (update :tickets dissoc ticket)))
-            _ (write-state! ctx ended)
+            ended (-> before (advance ticket event) (cond-> (= :settled cause) (update :tickets dissoc ticket)))
+            _ (write-state! ctx (noted ended leave-alone-ms))
             _ (decision ctx "END" ticket text)
             r (captured ctx "the end command" (d/end-argv cfg ticket) (:end-timeout-ms cfg) {})
-            failure (when (map? r) (:problem r))]
+            failure (when (map? r) (:problem r))
+            run (update run :seen dissoc ticket)]
         (if (and failure (still-runs? ctx (:id session) (:pid session)))
           (let [why (str "the session of " ticket " was not ended: " failure)]
             (decision ctx "FAILED" ticket why)
@@ -586,7 +590,7 @@
                 listed? (or (= :unread value) (contains? (d/by-ticket value) ticket))
                 run (assoc run :state (if (and (= :other-role cause) (not listed?))
                                         (-> ended (advance ticket (assoc event :listed? false)) (update :ends dissoc ticket))
-                                        ended))]
+                                        (noted ended end-repeat-ms)))]
             (save! ctx (if failure (problem ctx run (str "the session of " ticket " ended, but " failure)) run))))))))
 
 (defn- standing-questions
@@ -606,7 +610,8 @@
   "What the state file keeps of the last `answer` for the status. `left` are
   the actions it asks for that were not carried out."
   [answer left]
-  (let [row (fn [slot? {:keys [ticket title text] what :do}] {:ticket ticket :title title :do (name what) :why text :slot slot?})]
+  (let [row (fn [slot? {:keys [ticket title text] what :do}]
+              {:ticket ticket :title (some-> title d/one-line) :do (name what) :why (some-> text d/one-line) :slot slot?})]
     {:slots (select-keys (:slots answer) [:cap :policy :held :free])
      :policy {:state (some-> (:state (:policy answer)) name)
               :broken (mapv pr-str (:broken (:policy answer)))}
