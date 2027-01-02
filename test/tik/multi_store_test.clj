@@ -212,6 +212,7 @@
            ["on-change quiet no duration" (on-change {:quiet 10}) "from PT1S to PT1M"]
            ["on-change timeout" (on-change {:timeout "PT0S"}) "is not a positive"]
            ["quiet on a schedule" (assoc good :pipelines [{:id :x :store :alpha :every "PT1M" :quiet "PT5S" :run ["probe"]}]) ":quiet is for an :on-change pipeline"]
+           ["bad probe cap" (assoc-in good [:stores :alpha :limits] {:probe/waiting 0}) ":probe/waiting must be a positive integer"]
            ["pipeline twice" (assoc good :pipelines [{:id :x :store :alpha :every "PT1M" :run ["probe"]}
                                                      {:id :x :store :beta :every "PT1M" :run ["probe"]}]) "is named twice"]
            ["non-string run" (assoc good :pipelines [{:id :x :store :alpha :every "PT1M" :run ["probe" 1]}]) "vector of strings"]

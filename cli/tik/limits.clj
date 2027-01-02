@@ -12,12 +12,14 @@
     :submit/events      the most events, and the most sidecars, one submit
                         may carry
     :store/blob-bytes   the most bytes of blobs one store may hold
+    :probe/waiting      the most tickets one actor may wait for a probe of
 
   A rate is {:per-minute n :burst m}: m requests (or bytes) at once, and
   n more per minute. A request the bucket cannot pay for now is refused
   with 429 and a Retry-After in seconds; one it could never pay for (a
   body larger than the burst), and a submit or blob over its limit, with
-  413. Every refusal is logged on stderr and counted per limit.
+  413. An actor that waits for too many probes is refused with 429, since
+  each one that ends makes room. Every refusal is logged on stderr and counted per limit.
 
   Limits are data, resolved per store through the Policy protocol, so a
   policy other than the server config (one the cloud-portal keeps per
@@ -43,10 +45,11 @@
    ;; refused for good
    :actor/bytes {:per-minute (* 64 1024 1024) :burst (* 128 1024 1024)}
    :submit/events 2000
-   :store/blob-bytes (* 1024 1024 1024)})
+   :store/blob-bytes (* 1024 1024 1024)
+   :probe/waiting 20})
 
 (def ^:private rate-keys #{:address/requests :actor/requests :actor/bytes})
-(def ^:private count-keys #{:submit/events :store/blob-bytes})
+(def ^:private count-keys #{:submit/events :store/blob-bytes :probe/waiting})
 
 (defprotocol Policy
   (limits-for [policy store]
@@ -206,7 +209,8 @@
    :actor/requests "limit/actor-requests"
    :actor/bytes "limit/actor-bytes"
    :submit/events "limit/submit-events"
-   :store/blob-bytes "limit/blob-quota"})
+   :store/blob-bytes "limit/blob-quota"
+   :probe/waiting "limit/probe-waiting"})
 
 (defn refusal
   "The answer refusing a request for `limit` (a key of `defaults`) of the
@@ -285,6 +289,14 @@
   "The refusal of `n` more body bytes by `actor`, or nil."
   [l actor n]
   (bucket-refusal (:bytes l) actor :actor/bytes (who l actor) (:actor/bytes (limits l)) n))
+
+(defn probe-waiting-refusal
+  "The refusal of one more probe request by `actor`, who waits for
+  `waiting` tickets already."
+  [l actor waiting]
+  (refusal :probe/waiting (who l actor)
+           (str "already waiting for the probes of " waiting " tickets")
+           10))
 
 (defn reserve-blob!
   "Reserve `n` bytes of the store's blob quota: nil when reserved (give
