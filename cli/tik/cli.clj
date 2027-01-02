@@ -492,6 +492,7 @@
               [--expect-definition sha256-…]    the rules it pinned. verify.sh proves
               [--expect-bindings oidc.edn]      the bytes; this says what they add up
               [--expect-anchor <sha256>]
+              [--expect-register-root <fpr,…>]
                                                 to, at the instant you ask. The
                                                 expectations make it a gate for a
                                                 consumer's CI. Stage and definition

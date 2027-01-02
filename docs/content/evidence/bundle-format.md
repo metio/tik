@@ -1,10 +1,10 @@
 ---
 title: Bundle format
-description: tik-evidence-bundle version 3 — the on-disk contract, the checks a reader runs, and the rules that govern change.
+description: tik-evidence-bundle version 4 — the on-disk contract, the checks a reader runs, and the rules that govern change.
 tags: [evidence, bundle, format, specification, verification]
 ---
 
-`tik-evidence-bundle`, version 3. A gzipped tar holding one ticket and
+`tik-evidence-bundle`, version 4. A gzipped tar holding one ticket and
 everything its derivation needs.
 
 ```sh
@@ -18,7 +18,10 @@ anchors/<instant>.edn               the migration anchor, where the store has on
 anchors/<instant>.csig.<fpr>        its witness signatures
 pq-signers                          the ML-DSA-65 key registry, where the store keeps one
 signatures.edn                      the signature policy, where the store sets one
-roles.edn                           role membership, where the store keeps a register
+roles.edn                           unsigned role membership, where the store keeps that file
+register/tickets/<uuid>/events/<id>.edn         the signed role register, where the store keeps one
+register/tickets/<uuid>/events/<id>.csig.<fpr>  its authorities' composite signatures
+register/tickets/<uuid>/events/<id>.sig.<fpr>   their security keys' touches
 delegation.edn                      the store's delegation policy, where it sets one
 identity/<event-id>.edn             key bindings and delegations, as signed registry events
 identity/<event-id>.csig.<fpr>      their composite authorship signatures
@@ -117,11 +120,30 @@ delegation covering one of its events, and `delegation.edn`
 policy. A bundle without `delegation.edn` credits delegations without a
 touch requirement, as a store without a policy does.
 
-**The role register travels where the store keeps one.** `roles.edn`
+**The signed role register travels where the store keeps one.**
+`register/` holds its one ticket (ADR 0039): every event with its
+signatures, so a reader folds the same membership the store does. The
+first `[:register :authorities]` assertion is the genesis. It names each
+authority's composite key as `:key` and, where the authority has one, the
+security key whose touch its edits need as `:touch-key`, and it counts
+only when every key it names signed it. The ticket's id follows from those
+keys: it is the UUID of version 8 made from the SHA-256 of
+`tik/role-register`, a space, and their fingerprints, sorted and joined by
+commas. Every later edit counts only when an authority the register then
+names signed it. The keys come from the register alone, never from
+`actors`. A `register/` with no such genesis, with more than one ticket, or
+beside a `roles.edn` makes the bundle unreadable.
+
+A role that the store's definitions open to agents (`:admits :agents` or
+`:anyone`) counts members the register does not declare human. Where the
+pinned definition does not say so itself, the bundle carries a definition
+of the store that does, beside the pinned one in `processes/by-hash/`.
+
+**A store without a signed register sends its `roles.edn`.** It
 maps each role to its members in the shape a definition declares,
 `{:role {:members ["actor" …]} …}`, and replaces the definition's
-members role by role. A bundle without `roles.edn` re-derives under the
-definition's members, as a store without a register does. A `roles.edn`
+members role by role. A bundle with neither `register/` nor `roles.edn`
+re-derives under the definition's members, as a store without either does. A `roles.edn`
 that is present and does not parse, does not have that shape, or is not
 a regular file makes the bundle unreadable: a reader refuses it rather
 than fall back to the definition's members, because the register is how
@@ -143,7 +165,8 @@ coreutils, OpenSSL 3.5 or later and — for SSHSIG signatures — `ssh-keygen`;
 script travels inside the archive it checks, so read it before you run
 it, or run this list yourself.
 
-1. **Integrity.** Every `tickets/*/events/*.edn`, `identity/*.edn`,
+1. **Integrity.** Every `tickets/*/events/*.edn`,
+   `register/tickets/*/events/*.edn`, `identity/*.edn`,
    `processes/by-hash/*.edn` and `tickets/*/blobs/*` hashes to its own
    name.
 2. **Shape.** Exactly one ticket directory.
@@ -250,6 +273,27 @@ it, or run this list yourself.
    covers; with one, only the pinned anchor. Both verifiers report how
    many events are covered each way, and how many are not, which ADR 0055
    credits with nothing.
+11. **Role register.** Where `register/` travels, every parent its events
+   name is present, its genesis is signed by every key it names, touched
+   where an entry asks for it, and its ticket id is the one its roots
+   give. Every other event under an authority's actor carries that
+   authority's composite signature under `tik-event`, by a key an
+   authorities assertion the authorities signed names, and the touch its
+   entry asks for. An event by anybody else is a note and counts for
+   nothing. A reader may pin the roots
+   (`--expect-register-root <fpr,…>` on both verifiers): the bundle then
+   fails unless its register has exactly them. Without a pin both print
+   the roots, which prove nothing until somebody compares them with the
+   authorities' keys. `tik rederive` also applies the threshold of an
+   authority change and the revocation of removed keys, and fails an edit
+   that puts an agent into a role reserved for humans.
+12. **Facts only a human may assert.** Where the pinned definition
+   declares a role `:admits :humans`, a fact counts for it only when a
+   composite key the register pins for its author stands behind it: the
+   key that signed the event, or the key that signed a delegation covering
+   it, by throwaway key or by digest. The bundle fails when the last fact
+   on a path such a role must sign is an assertion by a member without
+   one.
 
 ### The result of verify.sh
 
@@ -259,7 +303,7 @@ The last line and the exit status of `verify.sh` give its result:
 | --- | --- | --- |
 | 0 | `bundle: PASS` | every check ran and held |
 | 1 | `bundle: FAIL` | at least one check failed |
-| 2 | the usage, or what `--expect-anchor` takes | wrong arguments |
+| 2 | the usage, or what `--expect-anchor` or `--expect-register-root` takes | wrong arguments |
 | 3 | `bundle: UNCHECKED` | nothing failed, and at least one signature could not be checked on this host |
 
 A host without ML-DSA in its `openssl` still runs every other check, so a
@@ -297,7 +341,9 @@ Deriving the ticket's stages needs the definition as well, which is where
 
 ## Compatibility
 
-Version 3 is the layout above. It adds delegations that name events by
+Version 4 is the layout above. It adds the signed role register to version
+3, whose reader would pass over `register/` and derive under the
+definition's own members. Version 3 added delegations that name events by
 digest to version 2, whose reader would credit nothing to those events.
 Version 2 added composite signatures, composite keys in `actors` and the
 migration anchor to version 1, which a version-1 reader would pass over.

@@ -44,8 +44,9 @@ data.
 
 A bundle whose `roles.edn` is present but does not read as a role
 register is refused with exit 1 and nothing derived from it; the service
-answers such a bundle with status 400. Without `roles.edn`, the
-definition's members stand (see [Bundle format](/evidence/bundle-format/)).
+answers such a bundle with status 400. The same goes for a signed role
+register in `register/` whose genesis not every root it names signed.
+Without either, the definition's members stand (see [Bundle format](/evidence/bundle-format/)).
 
 ## Derivation names its instant
 
@@ -121,6 +122,20 @@ The bundle then fails unless that anchor travels and verifies, and no
 other anchor covers an event. An SSHSIG signature of an event the anchor
 lists as verified is not read, so a bundle passes although its `actors`
 no longer names the key that made it.
+
+**Pin the role register.** A store with a signed role register (ADR 0039)
+sends it along, and the register names its own authorities, so a supplier
+can root one in keys of their own. `--expect-register-root` takes the
+fingerprints of the root keys you trust, separated by commas:
+
+```sh
+tik rederive evidence.tgz --expect-register-root <64 hex>,<64 hex>
+./verify.sh --expect-register-root <64 hex>,<64 hex>
+```
+
+The bundle then fails unless its register has exactly those roots. The
+fingerprint of a composite key is the SHA-256 of its raw bytes, which
+`base64 -d | sha256sum` prints for the base64 in its `actors` line.
 
 ## In GitHub Actions
 

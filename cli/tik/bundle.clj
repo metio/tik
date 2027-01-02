@@ -42,6 +42,9 @@
             [tik.pqsig :as pqsig]
             [tik.sigpolicy :as sigpolicy]
             [tik.reduce :as red]
+            [tik.register :as register]
+            [tik.register-audit :as register-audit]
+            [tik.role-source :as membership]
             [tik.sign :as sign]
             [tik.stage :as stage]
             [tik.store.file :as fstore]
@@ -61,14 +64,17 @@
   composite signatures and the migration anchor of ADR 0055, which a
   version-1 reader would pass over and so credit nothing to. Version 3
   carries delegations that name events by digest (ADR 0068), and a
-  version-2 reader would credit nothing to those events."
-  3)
+  version-2 reader would credit nothing to those events. Version 4
+  carries the signed role register (ADR 0039) in place of roles.edn, which
+  a version-3 reader would pass over and so derive under the definition's
+  own members."
+  4)
 
 (def readable-versions
   "The format versions this reader knows. A bundle that declares another
   is declined rather than read by the rules of a version it does not
   follow."
-  #{1 2 3})
+  #{1 2 3 4})
 
 (def manifest-name "bundle.edn")
 
@@ -216,6 +222,7 @@
        :signature-policy (io/file dir "signatures.edn")
        :delegation-policy (io/file dir "delegation.edn")
        :roles (io/file dir "roles.edn")
+       :register-dir (io/file dir "register")
        :anchors-dir (io/file dir anchor/directory)
        :identity-dir (io/file dir "identity")
        :definitions-dir (io/file dir "processes" "by-hash")})))
@@ -293,8 +300,11 @@
 (defn integrity-checks
   "L0: every stored file's name is the sha256 of its bytes, its bytes are
   exactly the canonical hashed region, and it parses as an event."
-  [{:keys [events-dir blobs-dir definitions-dir identity-dir]}]
+  [{:keys [events-dir blobs-dir definitions-dir identity-dir register-dir]}]
   (let [event-files (concat (files-under events-dir edn?)
+                            (mapcat #(files-under (io/file % "events") edn?)
+                                    (files-under (io/file register-dir "tickets")
+                                                 (fn [^File f] (.isDirectory f))))
                             (files-under identity-dir edn?))]
     (vec
      (concat
@@ -582,6 +592,17 @@
       (refuse! (str "--expect-anchor takes the full SHA-256 of the anchor file"
                     " (64 hex characters, optionally after sha256-), not " (pr-str s))))
     hex))
+
+(defn parse-expected-register-root
+  "The role register's root fingerprints a reader expects, sorted, from
+  their comma-separated list `s`. A value that is no fingerprint is
+  refused, never ignored."
+  [s]
+  (let [roots (vec (sort (distinct (str/split (str s) #"," -1))))]
+    (when-not (every? register/fingerprint? roots)
+      (refuse! (str "--expect-register-root takes root fingerprints of 64 lower-case hex characters,"
+                    " separated by commas")))
+    roots))
 
 (defn anchor-report
   "Every migration anchor under `anchors/`, judged:
@@ -956,6 +977,119 @@
                       " (expected {:role {:members [\"actor\" ...]} ...})")))
       r)))
 
+(defn kind-definitions
+  "The definitions among `definitions` a bundle carries beside the pinned
+  definition `proc` so that its reader sees the same role kinds the store
+  does (tik.process/role-kinds): {hash definition}. For each role of `proc`
+  whose kind it does not declare itself, the one of lowest hash that
+  declares the kind."
+  [proc definitions]
+  (let [own (process/role-kinds [proc])
+        kinds (process/role-kinds definitions)
+        by-hash (into (sorted-map) (map (juxt process/process-hash identity)) definitions)]
+    (into (sorted-map)
+          (for [role (keys (:process/roles proc))
+                :let [kind (get kinds role)]
+                :when (and kind (not= kind (get own role)))]
+            (first (filter (fn [[_ d]] (= kind (get (process/role-kinds [d]) role))) by-hash))))))
+
+(defn- bundled-definitions
+  "Every definition under processes/by-hash/ whose bytes hash to its name:
+  the pinned one and those that only declare role kinds."
+  [{:keys [definitions-dir]}]
+  (into []
+        (comp (filter #(hashes-as-named? % true))
+              (keep #(try (canonical/parse (slurp %)) (catch Exception _ nil))))
+        (files-under definitions-dir edn?)))
+
+(defn- signed-register
+  "The bundle's signed role register (ADR 0039), or nil when it carries
+  none: {:whole :fold}, both tik.role-source/fold-ticket's answer, over
+  every event and at `now`. A `register/` that does not hold exactly one
+  register ticket, lacks a genesis every root signed, or stands beside a
+  roles.edn is refused: reading it as absent would let the definition's
+  members stand where the register says otherwise."
+  [{:keys [^File register-dir ^File roles]} version now]
+  (when (.exists register-dir)
+    (when (< (long version) 4)
+      (refuse! (str "a bundle of version " version " carries no register/")))
+    (when (.exists roles)
+      (refuse! "the bundle carries both a signed role register and a roles.edn"))
+    (let [tickets (files-under (io/file register-dir "tickets") (fn [^File f] (.isDirectory f)))
+          _ (when-not (= 1 (count tickets))
+              (refuse! (str "the bundle's register/ carries " (count tickets)
+                            " register tickets, not one")))
+          id (or (parse-uuid (.getName ^File (first tickets)))
+                 (refuse! "the bundle's register ticket directory is not a uuid"))
+          s (fstore/file-store (str register-dir))
+          whole (membership/fold-ticket s id nil)]
+      (when-not (:genesis whole)
+        (refuse! (str (or (some #(:msg (register-audit/problem-row id %)) (:problems whole))
+                          (str "role register " id " has no genesis whose roots name it"))
+                      ", so nothing can say who is in a role")))
+      {:whole whole :fold (membership/fold-ticket s id now)})))
+
+(defn- authenticated
+  "The ids of the `events` a composite key pinned in `humans` ({actor
+  [fingerprint]}) for their author stands behind, as
+  tik.credit/authenticated answers for a store: the key that signed the
+  event, or one that signed a trusted delegation covering it."
+  [{:keys [events-dir] :as layout*} events humans]
+  (let [trusted (delay (filterv :trusted? (judged-delegations layout*)))
+        manifests (delay (delegation-trust/manifest-index @trusted))
+        verdicts (group-by (comp :event/id :event) (composite-verdicts layout* events))]
+    (set (for [{id :event/id :as e} events
+                :let [pins (set (get humans (:event/actor e)))
+                      pinned? (fn [d] (some pins (:fingerprints d)))]
+                :when (and (seq pins)
+                           (= :fact/assert (:event/type e))
+                           (let [bytes (event-bytes events-dir id)]
+                             (or (some (fn [{:keys [^File file verdict]}]
+                                         (case verdict
+                                           :verified (pins (event-signature/sidecar-fingerprint id (.getName file)))
+                                           :delegated (delegation-trust/credit-composite
+                                                       (filter pinned? @trusted) e bytes
+                                                       (java.nio.file.Files/readAllBytes (.toPath file)))
+                                           nil))
+                                       (get verdicts id))
+                                 (some pinned? (delegation-trust/naming @manifests e bytes)))))]
+            id))))
+
+(defn- register-checks
+  "The rows of the signed register `register` (`signed-register`; nil for
+  none), for the pinned definition `proc` under the role `kinds` the bundle
+  declares and the roots `pin` the reader expects: what
+  tik.register-audit reports of a store's register, as far as it concerns
+  this ticket's roles."
+  [{:keys [whole]} proc kinds pin]
+  (cond
+    (and (nil? whole) pin)
+    [(bad (str "this bundle carries no signed role register, and you expect the roots "
+               (str/join ", " pin)))]
+    (nil? whole) []
+    :else
+    (let [{:keys [ticket events roots]} whole
+          missing (dag/missing-parents events)]
+      (concat
+       [(ok (str "the role register " ticket " has a genesis every root signed"))
+        (cond
+          (nil? pin) (note (str "the role register's roots are " (str/join ", " roots)
+                                ": compare them with the authorities' keys, or pin them with"
+                                " --expect-register-root"))
+          (= pin (vec (sort roots))) (ok "the role register has the roots you expect")
+          :else (bad (str "the role register's roots are " (str/join ", " roots)
+                          ", not the expected " (str/join ", " pin))))]
+       (when (seq missing)
+         [(bad (str "the role register lacks " (count missing) " referenced parent(s): "
+                    (str/join ", " (sort missing))))])
+       (for [{:keys [level msg]} (register-audit/edit-rows whole)]
+         (if (= :fail level) (bad msg) (note msg)))
+       (for [{:keys [event role actors]} (register/kind-violations whole events kinds)
+             :when (contains? (:process/roles proc) role)]
+         (bad (str "role register edit " event " puts " (str/join ", " actors)
+                   ", whom the register does not declare human, into " (name role)
+                   ", which admits humans only")))))))
+
 (defn stage-report
   "Each reached stage with the guards that judged it, and whether they
   still hold at `now`. A sticky stage is carried by the fold, so it stays
@@ -1114,7 +1248,9 @@
 
   `opts` may carry the :anchor digest the reader pins
   (`parse-expected-anchor`); then only that migration anchor credits
-  events, and the bundle fails unless it carries it."
+  events, and the bundle fails unless it carries it. Its :register-root
+  (`parse-expected-register-root`) names the roots the bundle's role
+  register must have."
   ([dir now] (re-derive dir now {}))
   ([dir now opts]
    (let [m (manifest dir)
@@ -1131,10 +1267,19 @@
          _ (when (empty? events) (refuse! "the bundle carries no events"))
          state (red/ticket-state events)
          proc (definition layout* state)
-         roles (process/resolve-roles (:process/roles proc {})
-                                      (role-register layout*))
+         register (signed-register layout* (:version m) now)
+         kinds (process/role-kinds (if register (bundled-definitions layout*) [proc]))
+         source (if register
+                  {:source :register :register (:fold register) :kinds kinds
+                   :humans (:humans (:fold register))}
+                  {:source :file :file (role-register layout*)})
+         roles (membership/roles-for source (:process/roles proc {})
+                                     #(authenticated layout* events %))
          reached (stage/effective-reached proc events now roles)
-         cs (checks layout* events opts)]
+         cs (vec (concat (checks layout* events opts)
+                         (register-checks register proc kinds (:register-root opts))
+                         (map (comp bad register-audit/unpinned-text)
+                              (register-audit/unpinned-facts proc roles events))))]
      {:format m
       :ticket id
       :title (:title state)
@@ -1148,6 +1293,7 @@
       :stages (stage-report proc events reached roles now)
       :missing (explain/explain proc events now roles reached)
       :signers (signers layout*)
+      :register-roots (get-in register [:whole :roots])
       :verified? (every? #(or (:ok? %) (:note? %)) cs)
       :checks cs})))
 

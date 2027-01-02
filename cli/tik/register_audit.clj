@@ -34,7 +34,7 @@
   authority's name without what makes the edit the authority's."
   #{:register/bad-signature :register/untouched})
 
-(defn- edit-rows
+(defn edit-rows
   "The rows for the edits of a register that do not count."
   [{:keys [uncredited]}]
   (for [{:keys [event actor path reason]} uncredited]
@@ -46,7 +46,7 @@
       (note "role register edit " event " by " actor " for " (pr-str path)
             " counts for nothing (" (name reason) ")"))))
 
-(defn- problem-row
+(defn problem-row
   "The row for one problem of the register ticket `id`'s fold."
   [id {:keys [reason events]}]
   (fail "role register " id ": "

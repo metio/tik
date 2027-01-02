@@ -769,15 +769,24 @@
 
 ;; ------------------------------------------------------------ reading a batch
 
+(defn register-events?
+  "Whether the directory `dir` holds the events of an evidence bundle's
+  role register (register/tickets/<uuid>/events). They say who was in
+  which role in the store the bundle came from, and another store's
+  register is none of an importing store's tickets."
+  [^File dir]
+  (= "register" (some-> dir .getParentFile .getParentFile .getParentFile .getName)))
+
 (defn read-batch
   "The batch under directory `dir`, laid out as a file store or an
   evidence bundle: every `events/` directory below it, each event file
   `<id>.edn` with the bytes it holds and every other file there as a
   sidecar. An entry's ticket is the uuid its `events/` directory sits in,
-  or nil when that directory is not named by one. Nothing is believed
-  here; `admit` judges it."
+  or nil when that directory is not named by one. A bundle's role register
+  is left out. Nothing is believed here; `admit` judges it."
   [^File dir]
-  (let [evdirs (filter #(and (.isDirectory ^File %) (= "events" (.getName ^File %)))
+  (let [evdirs (filter #(and (.isDirectory ^File %) (= "events" (.getName ^File %))
+                             (not (register-events? %)))
                        (file-seq dir))
         files (for [^File d evdirs
                     ^File f (sort-by #(.getName ^File %) (.listFiles d))
