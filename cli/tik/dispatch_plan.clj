@@ -19,6 +19,7 @@
     :unstartable {ticket note}: tickets the caller will not start
     :restart     tickets whose session starts again though nothing moved"
   (:require [clojure.string :as str]
+            [tik.dispatch-policy :as policy]
             [tik.rank :as rank]
             [tik.select :as select]))
 
@@ -52,7 +53,7 @@
    :started [#(or (nil? %)
                   (and (map? %) (every? #{:heads :request} (keys %))
                        (vector? (:heads %)) (every? text? (:heads %))
-                       (or (nil? (:request %)) (inst? (:request %)))))
+                       (or (nil? (:request %)) (policy/instant? (:request %)))))
              "{:heads [id] :request instant}"]
    :waiting-for [#(or (nil? %) (text? %)) "what a blocked session waits for"]})
 

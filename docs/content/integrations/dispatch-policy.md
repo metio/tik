@@ -62,8 +62,9 @@ tik dispatch policy first <ticket> --role worker --drop
 
 Before anything is signed, the store checks the selectors against the stages,
 processes and roles its definitions name, the order, and every bound, and counts
-the tickets the record would select. A record that selects none needs
-`--allow-empty`. If somebody else changed the ticket in between, nothing is
+the tickets the policy selects once the record is signed, and for a standing
+record under an override also once that ends. A count of none needs
+`--allow-empty`. An actor outside the steering role is refused. If somebody else changed the ticket in between, nothing is
 signed.
 
 ## Fields
@@ -93,7 +94,8 @@ An override lasts at most 31 days. When it ends, the standing values show again,
 one signed meanwhile included.
 
 A selector bounds new starts and resumed sessions. A narrower policy or fewer
-slots ends no session.
+slots ends no session. A stopped session is resumed before any new ticket
+starts, also when its ticket matches `:last`.
 
 ## Readings
 
@@ -148,6 +150,9 @@ on, and the answer names the cause, its author and the command that repairs it:
 tik dispatch policy repair --role worker        # sign the last readable values again
 tik dispatch policy retire --ticket <id>        # take a second or broken ticket out of use
 ```
+
+`repair` prints every value it signed. Read them: a restored value may allow more
+than one a former member signed after it.
 
 Any registered actor can stop a role this way by writing on its ticket, unless a
 [write policy](/cli/administration/) gates them. Nobody outside the steering role

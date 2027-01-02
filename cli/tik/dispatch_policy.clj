@@ -66,6 +66,17 @@
 (def ^:private most-requests 20)
 (def ^:private longest-note 500)
 
+(def ^:private latest-second (.getEpochSecond (Instant/parse "9999-12-31T23:59:59Z")))
+
+(defn instant?
+  "Is `x` an instant from 1970 to 9999? One outside them cannot be counted in
+  milliseconds or moved by a duration."
+  [x]
+  (and (inst? x)
+       (<= 0
+           (if (instance? Instant x) (.getEpochSecond ^Instant x) (quot (inst-ms x) 1000))
+           (long latest-second))))
+
 (defn- between? [lo hi x] (and (int? x) (<= (long lo) (long x) (long hi))))
 (defn- some-of? [hi ok? x] (and (vector? x) (<= 1 (count x) (long hi)) (every? ok? x)))
 (defn- selector? [x]
@@ -134,15 +145,17 @@
   for `role`, signed at `at`: a vector of {:field :problem}, empty when it
   is readable."
   [role kind value ^Instant at]
-  (if-not (map? value)
-    [{:field nil :problem (str "is " (rank/abridged value) ", expected a map of fields")}]
+  (cond
+    (not (map? value)) [{:field nil :problem (str "is " (rank/abridged value) ", expected a map of fields")}]
+    (not (instant? at)) [{:field nil :problem (str "was signed at " (rank/abridged at) ", expected an instant from 1970 to 9999")}]
+    :else
     (let [fields (cond-> every-layer-fields (= :every-role role) (merge every-role-fields))]
       (into
        (if (= :override kind)
          (let [until (:until value)]
            (cond
              (nil? until) [{:field :until :problem "is missing: an override names when it ends"}]
-             (not (inst? until)) [{:field :until :problem (str "is " (rank/abridged until) ", expected an instant")}]
+             (not (instant? until)) [{:field :until :problem (str "is " (rank/abridged until) ", expected an instant from 1970 to 9999")}]
              (.isAfter (Instant/ofEpochMilli (inst-ms until)) (.plus at ^Duration longest-override))
              [{:field :until :problem "is more than 31 days after the signature"}]
              :else []))
@@ -168,6 +181,7 @@
   [value ^Instant at]
   (letfn [(after? [a b] (pos? (compare (inst-ms a) (inst-ms b))))]
     (cond
+      (not (instant? at)) (str "was signed at " (rank/abridged at) ", expected an instant from 1970 to 9999")
       (not (vector? value)) (str "is " (rank/abridged value) ", expected a vector of requests")
       (< (long most-requests) (count value)) (str "holds more than " most-requests " requests")
       (not-every? #(and (map? %) (= #{:ticket :note :at :until} (set (keys %)))) value)
@@ -175,7 +189,8 @@
       (not-every? (comp ticket-uuid :ticket) value) "holds an entry without a full ticket id"
       (not-every? #(and (string? (:note %)) (not (str/blank? (:note %))) (<= (count (:note %)) (long longest-note))) value)
       (str "holds a note that is blank or longer than " longest-note " characters")
-      (not-every? #(and (inst? (:at %)) (inst? (:until %))) value) "holds an entry whose :at or :until is no instant"
+      (not-every? #(and (instant? (:at %)) (instant? (:until %))) value)
+      "holds an entry whose :at or :until is no instant from 1970 to 9999"
       (some #(after? (:at %) at) value) "holds a request made after the list was signed"
       (some #(after? (:until %) (.plus (Instant/ofEpochMilli (inst-ms (:at %))) ^Duration longest-request)) value)
       "holds a request of more than 7 days"
@@ -392,6 +407,34 @@
           (update-vals defaults #(hash-map :value % :from nil))
           layers))
 
+(defn- by-precedence
+  "`layers`, lowest first."
+  [layers]
+  (sort-by (fn [{:keys [kind] [role] :layer}] [(if (= :standing kind) 0 1) (if (= :every-role role) 0 1)]) layers))
+
+(defn- ended?
+  "Is `layer` an override that has ended at `now`?"
+  [now {:keys [kind value]}]
+  (and (= :override kind) (passed? (:until value) now)))
+
+(defn fields-with
+  "{field value} of the policy of `role` at `now` once `value` is the record
+  `kind` of its own ticket, out of the layers whose kind is in `kinds`. A
+  field `value` lacks is decided by the other layers that are readable and
+  signed by a member."
+  [{:keys [tickets steering]} role kind value now kinds]
+  (let [members (or (:members steering) #{})
+        others (for [r (distinct [:every-role role])
+                     t (take 1 (claimed members r tickets))
+                     {[_ k :as layer] :layer :as l} (layers-of r t)
+                     :when (and (not= [role kind] layer)
+                                (nil? (record-damage members r [:dispatch k] (:dispatch t)))
+                                (not (ended? now l)))]
+                 l)]
+    (update-vals (decide-fields (by-precedence (filter (comp kinds :kind)
+                                                       (conj others {:layer [role kind] :kind kind :value value}))))
+                 :value)))
+
 (defn- requests-of
   "{:requests :note} of the sound policy ticket `t`: the requests its list
   holds that have not expired at `now`, each with its signer, or a note
@@ -445,7 +488,7 @@
                  {:note :unread-ticket :ticket ticket :error error})
         every (source members :every-role tickets)
         common (when-let [t (:ticket every)]
-                 (remove #(and (= :override (:kind %)) (passed? (:until (:value %)) now)) (layers-of :every-role t)))
+                 (remove (partial ended? now) (layers-of :every-role t)))
         listed (let [v (get-in (decide-fields common) [:own-policies :value])]
                  (if (vector? v) (set v) #{}))
         own (when-not (= :every-role role) (source members role tickets))
@@ -460,10 +503,8 @@
                 :else :in-force)
         all-layers (concat (when-let [t (:ticket every)] (layers-of :every-role t))
                            (when-let [t (:ticket own)] (layers-of role t)))
-        expired? #(and (= :override (:kind %)) (passed? (:until (:value %)) now))
-        {dropped true layers false} (group-by expired? all-layers)
-        ;; standing below override, every role below the role; the sort is stable
-        fields (decide-fields (sort-by #(if (= :standing (:kind %)) 0 1) layers))
+        {dropped true layers false} (group-by (partial ended? now) all-layers)
+        fields (decide-fields (by-precedence layers))
         value #(get-in fields [% :value])
         {:keys [requests note]} (when (:ticket own) (requests-of members role (:ticket own) now))]
     {:state state

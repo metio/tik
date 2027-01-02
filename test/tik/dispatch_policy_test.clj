@@ -174,6 +174,13 @@
     (is (= [:repairing {:slots 1 :where ["process=feature"]}] (map :value (writes-of logs worker-id :worker))))
     (is (= :in-force (:state (policy (repaired logs 2) :worker (days 1)))))))
 
+(deftest a_repair_of_the_role_fact_that_stops_is_still_broken
+  (let [logs (play start [[worker-id ["outsider" :dispute dp/role-path]]])
+        state (fn [n] (let [p (policy (repaired logs n) :worker (days 1))] [(:state p) (mapv (juxt :layer :cause) (:broken p))]))]
+    (is (= [:none :worker] (map :value (writes-of logs worker-id :worker))))
+    (is (= [:broken [[[:worker :role] :repairing]]] (state 1)))
+    (is (= [:in-force []] (state 2)))))
+
 (defspec a_repair_that_stops_widens_nothing_and_can_be_repeated 50
   (prop/for-all [ops gen-damage
                  n (gen/choose 0 6)]
@@ -304,6 +311,31 @@
 
 ;; ------------------------------------------------------------ the bounds
 
+(def ^:private far-future (Instant/parse "+999999999-12-31T23:59:59Z"))
+(def ^:private far-past Instant/MIN)
+
+(deftest an_instant_out_of_range_breaks_the_policy_and_is_ended
+  (let [logs (play start [[every-id ["steers" :set dp/override-path {:slots 1 :until far-future}]]])
+        p (policy logs :worker (days 1))]
+    (is (= [:broken [[:every-role :override] :unreadable "tik dispatch policy end --role every-role"]]
+           [(:state p) ((juxt :layer :cause :repair) (first (:broken p)))]))
+    (is (= :in-force (:state (policy (repaired logs 100) :worker (days 1)))))))
+
+(deftest the_fields_after_a_write
+  (let [with (fn [logs kind value kinds]
+               (select-keys (dp/fields-with {:tickets (mapv view logs) :steering (dp/steering definition roles)}
+                                            :worker kind value (days 1) kinds)
+                            [:slots :where :limit]))
+        both #{:standing :override}]
+    (is (= {:slots 2 :where :all :limit 5} (with start :standing {} both)) "a field the record lacks is gone")
+    (is (= {:slots 2 :where ["process=x"] :limit 5} (with start :standing {:where ["process=x"] :slots 9} both)) "the override stands above it")
+    (is (= {:slots 9 :where :all :limit 5} (with start :standing {:slots 9} #{:standing})))
+    (is (= {:slots 1 :where ["process=feature"] :limit 5} (with start :override {} both)))
+    (testing "the sound layers of a damaged ticket count, and no other"
+      (let [damaged (play start [[worker-id ["outsider" :set dp/override-path {:slots 50 :until (days 5)}]]])]
+        (is (= {:slots 3 :where :all :limit 5} (with damaged :standing {:slots 3} both)))
+        (is (= {:slots 1 :where ["process=feature"] :limit 5} (with damaged :override {} both)))))))
+
 (deftest every_bound_refuses
   (let [bad (fn [role kind value] (mapv :field (dp/record-problems role kind value base)))
         standing #(bad :every-role :standing %)]
@@ -325,7 +357,10 @@
       (is (= [:until] (bad :worker :override {:until "2027-01-01T00:00:00Z"})))
       (is (= [:until] (bad :worker :override {:until (.plusMillis (days 31) 1)})))
       (is (= [] (bad :worker :override {:until (days 31)})))
-      (is (= [:until] (bad :worker :standing {:until (days 3)}))))
+      (doseq [far [far-future far-past]]
+        (is (= [:until] (bad :worker :override {:until far})))
+        (is (= [nil] (mapv :field (dp/record-problems :worker :standing {} far))))))
+    (is (= [:until] (bad :worker :standing {:until (days 3)})))
     (is (= [nil] (bad :worker :standing [])))))
 
 (deftest every_bound_of_a_request_refuses
@@ -334,8 +369,13 @@
   (doseq [v [{} [1] [(dissoc (request) :note)] [(request :extra 1)] [(request :ticket "3333")] [(request :note " ")]
              [(request :note (str/join (repeat 501 "a")))] [(request :until "soon")] [(request :at (days 1) :until (days 2))]
              [(request :until (.plusMillis (days 7) 1))] [(request) (request :note "twice")]
-             (vec (repeat 21 (request)))]]
-    (is (string? (dp/request-problem v base)) (pr-str v))))
+             [(request :until far-future)] [(request :at far-past)]]]
+    (is (string? (dp/request-problem v base)) (pr-str v)))
+  (is (string? (dp/request-problem [] far-future)))
+  (testing "20 requests are a list, 21 are not"
+    (let [n-requests (fn [n] (mapv #(request :ticket (UUID. 0 %)) (range n)))]
+      (is (nil? (dp/request-problem (n-requests 20) base)))
+      (is (= "holds more than 20 requests" (dp/request-problem (n-requests 21) base))))))
 
 (deftest names_the_store_does_not_have
   (let [names (fn [record] (mapv (juxt :field :name) (dp/name-problems record known)))]

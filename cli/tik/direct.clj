@@ -1214,7 +1214,8 @@
                  (let [[status _ :as r] (request c :post path msg)]
                    (when (= 404 status)
                      (fail! refused (:url c) " is too old to answer a dispatcher: it has no route " path))
-                   (let [data (try (canonical/parse (str (get (answer! c path r) "edn")))
+                   (let [text (str (get (answer! c path r) "edn"))
+                         data (try (canonical/parse text)
                                    (catch clojure.lang.ExceptionInfo _ nil))]
                      (if (map? data) data (unavailable! c (str "it answered " path " with a malformed message"))))))]
     (dispatching/run
@@ -1225,6 +1226,7 @@
       :check (fn [{:keys [role record value]}]
                (edn-of "dispatch/check" (cond-> {"role" (pr-str role)}
                                           record (assoc "record" (pr-str record) "value" (canonical/emit value)))))
+      :actor (:actor c)
       :ticket #(ticket-id c %)
       :write! (fn [ticket path value heads]
                 (write! c {:verb :set :ticket ticket :path path :raw (canonical/emit value)} heads))}

@@ -299,6 +299,16 @@
         answering (fn [status x] (apply (direct srv "alice" #(when (= "dispatch" %) (wire-answer status x))) argv))
         old (answering 404 {"error" "sync/not-found"})
         newer (answering 200 {"edn" "{:format 7}" "receipts" [] "trust" "t"})]
+    (is (= 3 (:exit (answering 400 {"error" "read/refused" "detail" "no"}))))
+    (testing "a refusal ends the command once, also for a caller that catches the exit"
+      (let [codes (atom [])]
+        (binding [core/*exit-fn* (fn [code] (swap! codes conj code) (throw (ex-info "exit" {:reason :tik/exit :code code})))
+                  *err* (java.io.StringWriter.)]
+          (is (thrown? clojure.lang.ExceptionInfo
+                       (direct/run {:name "t" :url url :actor "alice" :key (get-in srv [:keys "alice"])} "dispatch"
+                                   {:pos ["plan"] :opts {:role "worker"}
+                                    :transport (network srv #(when (= "dispatch" %) (wire-answer 400 {"error" "read/refused"})))}))))
+        (is (= [3] @codes))))
     (is (= [3 ""] ((juxt :exit :out) old)))
     (is (str/includes? (:err old) "too old"))
     (is (= [69 ""] ((juxt :exit :out) newer)))
@@ -352,7 +362,7 @@
       (let [[broken] (:broken (:policy (plan srv "worker" idle)))]
         (is (= [:foreign "eve" "tik dispatch policy repair --role worker"] ((juxt :cause :by :repair) broken))))
       (is (str/includes? (ok (on-store srv "dispatch" "plan" "--role" "worker")) "nothing starts"))
-      (ok (via "repair" "--role" "worker"))
+      (is (str/includes? (ok (via "repair" "--role" "worker")) "[:dispatch :standing] {:slots 2}") "each value is shown")
       (is (= sound (state)))
       (is (str/includes? (ok (via "repair" "--role" "worker")) "needs no repair")))
     (testing "the policy for every role damaged stops the verifier as well"
@@ -396,6 +406,67 @@
         (is (= 1 (:exit r)))
         (is (str/includes? (:err r) "changed since it was read")))
       (is (zero? (get-in (plan srv "worker") [:policy :fields :slots :value]))))))
+
+(deftest only-a-member-of-the-steering-role-signs
+  (let [srv (server)
+        spare (minted srv "dispatch-policy" "spare")
+        before (events-of srv)]
+    (doseq [argv [["set" "standing" "{:slots 1}" "--role" "worker"]
+                  ["set" "standing" "{:slots 1}" "--role" "verifier" "--ticket" spare]
+                  ["set" "override" "{:slots 1}" "--role" "worker" "--for" "PT1H"]
+                  ["first" (get-in srv [:ids :new]) "--role" "worker" "--for" "PT1H" "--note" "mine"]
+                  ["end" "--role" "worker"]
+                  ["repair" "--role" "worker"]
+                  ["retire" "--ticket" (:worker srv) "--yes"]]
+            tik [(partial as srv "alice") (direct srv "alice")]
+            :let [r (apply tik "dispatch" "policy" argv)]]
+      (is (= 1 (:exit r)) (pr-str argv))
+      (is (str/includes? (:err r) "alice is no member of :supervisor, whose members sign policies: steers") (pr-str argv (:err r))))
+    (is (= before (events-of srv)))))
+
+(deftest the-count-is-that-of-the-policy-after-the-write
+  (let [srv (server)
+        change (fn [& argv] (apply policy srv "set" argv))
+        counted #(re-seq #"selects \d+" (ok %))]
+    (ok (change "standing" "{:where [\"fact:repo=docs\"]}" "--role" "worker"))
+    (is (= ["selects 3"] (counted (change "standing" "{:where nil}" "--role" "worker"))))
+    (ok (change "standing" "{:where [\"fact:repo=nowhere\"]}" "--role" "worker" "--allow-empty"))
+    (is (= ["selects 3"] (counted (change "standing" "{:where nil}" "--role" "worker"))) "no --allow-empty to leave an empty one")
+    (testing "under an override, and once it has ended"
+      (ok (change "override" "{:where [\"fact:repo=docs\"]}" "--role" "worker" "--for" "PT1H"))
+      (is (= ["selects 1" "selects 2"] (counted (change "standing" "{:where [\"fact:repo=tik\"]}" "--role" "worker"))))
+      (is (str/includes? (:err (change "standing" "{:where [\"fact:repo=nowhere\"]}" "--role" "worker")) "--allow-empty")))))
+
+(deftest an-instant-out-of-range-is-refused-and-repaired
+  (let [srv (server)
+        far "#inst \"+999999999-12-31T23:59:59Z\""
+        new (get-in srv [:ids :new])
+        record (str "{:slots 1 :until " far "}")]
+    (doseq [argv [["set" "override" "{:slots 1}" "--role" "worker"] ["first" new "--role" "worker" "--note" "n"]]]
+      (is (str/includes? (:err (apply policy srv (conj argv "--for" "P400000000000D"))) "of at most a year")))
+    (let [[status msg] (ask srv "alice" "dispatch/check" {"role" ":worker" "record" ":override" "value" record})]
+      (is (= [200 [:until]] [status (map :field (:problems (canonical/parse (get msg "edn"))))])))
+    (ok (policy srv "first" new "--role" "worker" "--for" "PT8H" "--note" "n"))
+    (is (= [400 "read/refused"]
+           (let [[status msg] (ask srv "alice" "dispatch"
+                                   {"role" ":worker"
+                                    "readings" (str "{:cap 1 :sessions [{:ticket \"" new "\" :id \"s\" :state \"done\" :started {:heads [] :request " far "}}]}")})]
+             [status (get msg "error")])))
+    (doseq [actor ["steers" "eve"]]
+      (ok (as srv actor "set" (:every srv) (str "dispatch.override=" record)))
+      (is (= [:broken []] ((juxt (comp :state :policy) :start) (plan srv "worker"))))
+      (ok (if (= "steers" actor)
+            (policy srv "end" "--role" "every-role")
+            (policy srv "set" "override" "{:slots 2}" "--role" "every-role" "--for" "PT1H" "--yes")))
+      (is (= :in-force (:state (:policy (plan srv "worker"))))))))
+
+(deftest a-malformed-register-is-refused-with-and-without-readings
+  (let [srv (server)]
+    (spit (io/file (:root srv) "roles.edn") "{:worker")
+    (doseq [readings [{} {"readings" "{:cap 1}"}]
+            :let [[status msg] (ask srv "alice" "dispatch" (merge {"role" ":worker"} readings))]]
+      (is (= [400 "read/refused"] [status (get msg "error")]))
+      (is (str/includes? (get msg "detail") "malformed role register")))))
 
 ;; ------------------------------------------------------------ the definition in a store
 

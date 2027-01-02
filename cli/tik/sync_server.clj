@@ -683,9 +683,11 @@
                {}
                (fn [_] (receipts s (dispatching/answered-tickets @given)))))
     (catch clojure.lang.ExceptionInfo e
-      (if (dispatching/refusals (:reason (ex-data e)))
-        (refusal 400 "read/refused" (ex-message e))
-        (throw e)))))
+      (let [reason (:reason (ex-data e))]
+        (cond
+          (= :dispatch/not-a-member reason) (refusal 403 "dispatch/not-a-member" (ex-message e))
+          (dispatching/refusals reason) (refusal 400 "read/refused" (ex-message e))
+          :else (throw e))))))
 
 (defn- dispatched
   "POST dispatch {\"role\" \"readings\" \"ticket\"}: what the dispatcher of
@@ -701,10 +703,11 @@
       (refusal 400 "read/malformed" "dispatch takes {\"role\" EDN, \"readings\" EDN or none, \"ticket\" a full id or none}")
       (let [role (try (canonical/parse role) (catch clojure.lang.ExceptionInfo _ nil))
             store-key (str (root))]
-        (if (and readings (keyword? role) (not (dispatching/member? role actor)))
-          (refusal 403 "dispatch/not-a-member" (str actor " is no member of " (rank/abridged role) " and reports nothing for it"))
-          (dispatch-request
+        (dispatch-request
            s (fn []
+               (when (and readings (keyword? role) (not (dispatching/member? role actor)))
+                 (throw (ex-info (str actor " is no member of " (rank/abridged role) " and reports nothing for it")
+                                 {:reason :dispatch/not-a-member})))
                (let [own (when readings (dispatching/read-readings readings))
                      report (when-not own (dispatch-reports/latest store-key role now))
                      answer (dispatching/plan-answer
@@ -712,7 +715,7 @@
                                     :readings (or own (:readings report))
                                     :from (when report (assoc (select-keys report [:actor :at :others]) :kind :report))})]
                  (when own (dispatch-reports/remember! store-key role actor own now))
-                 answer))))))))
+                 answer)))))))
 
 (defn- dispatch-checked
   "POST dispatch/check {\"role\" \"record\" \"value\"}, each EDN text: the

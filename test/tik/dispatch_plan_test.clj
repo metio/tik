@@ -316,6 +316,43 @@
     (is (= [(id-of 0)] (tickets-in a :start)))
     (is (= [:held :limit] (place-of a 1)))))
 
+(deftest what_starts_beside_a_ticket_takes_its_place_in_the_repository
+  (let [b (board {:group "a"} {:group "a"})
+        fields {:limit 1 :holds-new [:worker]}]
+    (testing "a continued session"
+      (doseq [state [:done :stopped]
+              :let [a (decide b (policy fields) {:cap 3 :open {} :sessions [(session 0 state)]})]]
+        (is (= [:continue :moved] (place-of a 0)))
+        (is (= [:held :limit] (place-of a 1)))))
+    (testing "a requested ticket, before the ranked ones"
+      (let [a (decide b (policy fields :in-force :requests [(request 1)]) {:cap 3 :open {}})]
+        (is (= [(id-of 1)] (tickets-in a :start)))
+        (is (= [:held :limit] (place-of a 0)))))))
+
+(deftest requested_sessions_continue_in_the_order_of_the_list
+  (let [b (board {} {} {})
+        readings {:cap 1 :sessions [(session 0 :done) (session 1 :stopped) (session 2 :stopped)]}
+        a (decide b (policy {} :in-force :requests [(request 2) (request 1)]) readings)]
+    (is (= [(id-of 2)] (tickets-in a :continue)))
+    (is (= [(id-of 1) (id-of 0)] (tickets-in a :next)))))
+
+(deftest a_request_takes_the_last_free_slot
+  (let [b (board {:hours 90} {:hours 1})
+        a (decide b (policy {} :in-force :requests [(request 1)]) {:cap 2 :sessions [(session 7 :busy)]})]
+    (is (= [(id-of 1)] (tickets-in a :start)))
+    (is (= [(id-of 0)] (tickets-in a :next)))))
+
+(deftest a_missing_count_holds_new_tickets_only
+  (let [a (decide (board {:group "a"} {:group "a" :begun? true}) (policy {:limit 5 :holds-new [:worker]}) {:cap 3})]
+    (is (= [:held :count-missing] (place-of a 0)))
+    (is (= [(id-of 1)] (tickets-in a :start)))))
+
+(deftest a_busy_session_on_a_settled_ticket_is_kept
+  (let [b (assoc (board {}) :settled [(id-of 5)])
+        go (fn [state] (place-of (decide b (policy {}) {:cap 3 :sessions [(session 5 state)]}) 5))]
+    (is (= [:keep :busy] (go :busy)))
+    (is (= [:end :settled] (go :done)))))
+
 (deftest what_an_answer_says_beside_the_lists
   (let [b (board {} {:process :b})]
     (is (= [2 []] ((juxt :selects :notes) (:policy (decide b (policy {}) {:cap 1})))))
@@ -336,7 +373,8 @@
     (is (= {:restart [(id-of 0)]} (plan/check-readings {:restart [(str (id-of 0))]})))
     (doseq [[field values] {:cap [-1 "3" 1.5] :speed [1] :restart [#{} ["3"]] :open [{"a" -1} {:a 1}] :unstartable [{"x" "y"} {(id-of 0) " "}]
                             :sessions [{} [1] [(dissoc s :id)] [(assoc s :state "asleep")] [(assoc s :status "calm")] [(assoc s :extra 1)]
-                                       [(assoc s :started {})] [(assoc s :started {:heads ["a"] :request "now"})] [s s]
+                                       [(assoc s :started {})]
+                                       [(assoc s :started {:heads ["a"] :request (Instant/ofEpochSecond 31556889864403199)})] [(assoc s :started {:heads ["a"] :request "now"})] [s s]
                                        (vec (for [n (range 101)] (session n :busy)))]}
             v values]
       (is (= field (refused {field v})) (pr-str field v)))

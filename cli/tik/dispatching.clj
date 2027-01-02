@@ -12,6 +12,7 @@
 
     :plan    request -> what `plan-answer` answers
     :check   request -> what `check-answer` answers
+    :actor   who signs what :write! writes
     :ticket  an id or prefix -> the full id
     :write!  ticket path value heads -> the id of the signed event, which
              is refused when the ticket's heads are no longer `heads`"
@@ -163,11 +164,9 @@
 
 (defn- selected
   "How many open tickets of `board` that wait on `role`, or on any role
-  for :every-role, the `value` of a record would select. What the record
-  does not name is read off `current`, the policy it goes into."
-  [board current role value]
-  (let [fields (merge (update-vals (:fields current) :value) value)
-        turns (rank/turns (:tickets board) (policy/compose fields))
+  for :every-role, a policy with the values `fields` selects."
+  [board role fields]
+  (let [turns (rank/turns (:tickets board) (policy/compose fields))
         where (:where fields)
         inside? (if (vector? where) (apply some-fn (map select/compile where)) (constantly true))]
     (count (filter #(let [roles (:stages-of (turns (:ticket %)))]
@@ -178,7 +177,10 @@
   "The policy tickets of `role`, every one with its records and heads, and
   what stands against signing `value` as its `record`, :standing,
   :override or :first: {:format :role :at :policy :steering :tickets
-  :problems :warnings :selects}. Without a record it describes only."
+  :problems :warnings :selects :selects-later}. :selects counts the
+  tickets the policy selects once the record is signed, :selects-later
+  those of a standing record once the overrides in force have ended, when
+  that is another policy. Without a record it describes only."
   [s t {:keys [role record value]}]
   (in-request
    (fn []
@@ -195,8 +197,9 @@
                           (conj {:field :until :problem "has passed; tik dispatch policy end ends an override"})))
                       :first (if-let [p (policy/request-problem value t)] [{:field :first :problem p}] [])
                       (refuse :dispatch/bad-request "a policy has no record " (rank/abridged record)))
-           fields (when (and (#{:standing :override} record) (empty? problems))
-                    (merge (update-vals (:fields current) :value) value))]
+           with (fn [kinds] (policy/fields-with g role record value t kinds))
+           fields (when (and (#{:standing :override} record) (empty? problems)) (with #{:standing :override}))
+           later (when (and fields (= :standing record)) (with #{:standing}))]
        {:format plan/answer-format
         :role role
         :at t
@@ -207,7 +210,8 @@
         :warnings (if (and fields (not= :none (:limit fields)) (= :none (:holds-new fields)))
                     [{:note :limit-holds-nothing}]
                     [])
-        :selects (when fields (selected board current role value))}))))
+        :selects (when fields (selected board role fields))
+        :selects-later (when (and later (not= later fields)) (selected board role later))}))))
 
 ;; ------------------------------------------------------------ requests
 
@@ -346,11 +350,14 @@
     (when-not role (die "which role? name it with --role worker"))
     role))
 
+(def ^:private ^Duration longest-wait (Duration/ofDays 366))
+
 (defn- duration-of [opts]
   (let [x (:for opts)
         d (when x (try (Duration/parse (str x)) (catch Exception _ nil)))]
-    (when (and x (or (nil? d) (not (pos? (.toMillis ^Duration d)))))
-      (die (str "--for takes an ISO 8601 duration such as PT4H or P2D, not " x)))
+    (when (and x (or (nil? d) (not (pos? (.compareTo ^Duration d Duration/ZERO)))
+                     (pos? (.compareTo ^Duration d longest-wait))))
+      (die (str "--for takes an ISO 8601 duration such as PT4H or P2D, of at most a year, not " x)))
     d))
 
 (defn- check-format! [{:keys [format] :as answer}]
@@ -362,6 +369,18 @@
   answer)
 
 (defn- members [view] (or (get-in view [:steering :members]) #{}))
+
+(defn- steered
+  "What the check says of the policy of `role`, for a command that signs.
+  Refused when the actor is no member of the steering role: a record of
+  theirs would only take the policy out of force."
+  [{:keys [check actor]} role]
+  (let [{{:keys [problem] steering-role :role} :steering :as view} (check {:role role})]
+    (when problem (die (note-text {:note problem})))
+    (when-not (contains? (members view) actor)
+      (die (str actor " is no member of " steering-role ", whose members sign policies: "
+                (str/join ", " (sort (members view))))))
+    view))
 
 (defn- ticket-of
   "The policy ticket the command works on: the one --ticket names, or the
@@ -444,7 +463,7 @@
         wait (duration-of opts)
         _ (when (and wait (not override?)) (die "--for belongs to an override; a standing record has no end"))
         _ (when (and override? (:ticket opts)) (die "--ticket puts a new ticket in force, which starts with its standing record"))
-        view ((:check port) {:role role})
+        view (steered port role)
         t (ticket-of port view opts)
         _ (when (:ticket opts) (put-in-force! view t))
         dispatch (:dispatch t)
@@ -453,7 +472,7 @@
         old (in-effect view t path)
         value (cond-> (merged old change)
                 wait (assoc :until (.plus ^Instant (:at view) ^Duration wait)))
-        {:keys [problems warnings selects]} ((:check port) {:role role :record (keyword kind) :value value})]
+        {:keys [problems warnings selects selects-later]} ((:check port) {:role role :record (keyword kind) :value value})]
     (when (seq problems)
       (die (str/join "\n" (for [{:keys [field problem]} problems] (str (when field (str field " ")) problem)))))
     (doseq [k (distinct (concat policy/field-names [:until]))
@@ -462,7 +481,8 @@
       (println (str "  " k " " (if (nil? a) "unset" (pr-str a)) " -> " (if (nil? b) "unset" (pr-str b)))))
     (doseq [w warnings] (println (str "warning: " (note-text w))))
     (println (str "selects " selects " open ticket(s)" (if (= :every-role role) "" (str " that wait on " (name role)))))
-    (when (and (zero? (long selects)) (not (:allow-empty opts)))
+    (when selects-later (println (str "selects " selects-later " once the overrides in force have ended")))
+    (when (and (some #{0} [selects selects-later]) (not (:allow-empty opts)))
       (die "the policy would select no ticket; say --allow-empty to sign it"))
     (let [former (former-record view t path)
           lost (remove #(contains? value %) (keys (dissoc former :until)))
@@ -485,7 +505,7 @@
         _ (when (= :every-role role) (die "a request belongs to one role"))
         _ (when (str/blank? (str ref)) (die "usage: tik dispatch policy first <ticket> --role R --for D --note T | --drop"))
         id ((:ticket port) ref)
-        view ((:check port) {:role role})
+        view (steered port role)
         {:keys [dispatch] :as t} (ticket-of port view opts)
         at (:at view)
         old (or (:value (last (filter #(and (= policy/first-path (:path %))
@@ -508,7 +528,7 @@
 
 (defn- cmd-end [port opts]
   (let [role (role-of opts)
-        view ((:check port) {:role role})
+        view (steered port role)
         t (ticket-of port view opts)]
     (if (and (nil? (in-effect view t policy/override-path))
              (not-any? #(= [role :override] (:layer %)) (policy/ticket-damage (members view) role t)))
@@ -517,14 +537,15 @@
 
 (defn- cmd-repair [port opts]
   (let [role (role-of opts)
-        view ((:check port) {:role role})
+        view (steered port role)
         t (ticket-of port view opts)
         damage (policy/ticket-damage (members view) role t)
         by-hand (remove #(str/includes? (str (:repair %)) "policy repair") damage)
         whole? (some #{:two-roles :half-retired :underivable} (map :cause damage))
         writes (when-not whole? (policy/repair (members view) role (:dispatch t)))]
     (if (seq writes)
-      (sign! port t writes)
+      (do (sign! port t writes)
+          (doseq [{:keys [path value]} writes] (println (str "  " path " " (pr-str value)))))
       (when (empty? damage) (println (str "the policy ticket of " (name role) " needs no repair"))))
     (when (seq by-hand)
       (doseq [d by-hand] (println (str "still broken: " (damage-text d))))
@@ -533,7 +554,7 @@
 (defn- cmd-retire [port opts]
   (let [named? (boolean (:ticket opts))
         role (if (and named? (nil? (:role opts))) :every-role (role-of opts))
-        view ((:check port) {:role role})
+        view (steered port role)
         t (ticket-of port view opts)
         ours (members view)
         roles (filter #(seq (policy/claimed ours % [t]))
@@ -582,6 +603,7 @@
   (let [s (core/the-store)]
     {:plan (fn [request] (plan-answer s (core/now) (cond-> request (:readings request) (update :readings read-readings))))
      :check (fn [request] (check-answer s (core/now) request))
+     :actor (args/actor opts)
      :ticket (fn [ref] (core/resolve-id s (str ref)))
      :write! (fn [ticket path value heads]
                (let [{:keys [process]} (core/load-ticket s (str ticket))
