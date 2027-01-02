@@ -277,7 +277,7 @@ tik work week --actor alice
 
 `plan` derives the dependency-link roadmap — ready, blocked, done, cyclic,
 the critical path, and each item's unlock impact. `roles` shows who gates
-what: every role on the open board, its effective members, and the stages
+what: where roles come from, every role on the open board, its effective members, and the stages
 waiting on its signature.
 
 ## Sharing what you see

@@ -16,7 +16,10 @@
   `:mcp-token-file` and `:board` are read only by `tik-server backend`, which
   serves the stores its config names from here. `:anchor`, the hex SHA-256
   of the store's migration anchor (ADR 0055 point 9), pins that anchor for
-  `tik verify` as `--expect-anchor` does.
+  `tik verify` as `--expect-anchor` does. `:register-root`, a vector of
+  the composite key fingerprints that root the store's role register
+  (ADR 0039), pins that register for every reader of this host; `tik
+  register pin` writes it.
 
   A store named by `:url` is opened through its replica, the same
   directory a URL in TIK_ROOT stands for (tik.replica-store
@@ -39,7 +42,9 @@
   host without one, or a command run without a name, behaves as if the
   registry did not exist. A malformed registry refuses every lookup by
   name rather than resolving a name it may have misread."
-  (:require [briko.net :as net]
+  (:require [briko.edn :as bedn]
+            [briko.fs :as bfs]
+            [briko.net :as net]
             [briko.paths :as paths]
             [briko.secret :as secret]
             [clojure.java.io :as io]
@@ -47,6 +52,7 @@
             [tik.canonical :as canonical]
             [tik.context :as context]
             [tik.identity :as identity]
+            [tik.register :as register]
             [tik.replica-store :as replica])
   (:import (java.net URI)))
 
@@ -54,7 +60,7 @@
   "A store name: it becomes the URL path /s/<name>/ of a backend."
   #"[a-z0-9][a-z0-9._-]{0,62}")
 
-(def ^:private entry-keys #{:root :url :mode :org :actor :key :mcp-token-file :board :anchor})
+(def ^:private entry-keys #{:root :url :mode :org :actor :key :mcp-token-file :board :anchor :register-root})
 
 (defn path
   "Where this host's registry lies."
@@ -129,7 +135,12 @@
                    " SPIFFE ID spiffe://<trust domain>/<path>, at most 1022 bytes"))
 
         (and (contains? e :anchor) (not (and (string? (:anchor e)) (re-matches #"[0-9a-f]{64}" (:anchor e)))))
-        (conj (str p ": :anchor must be the migration anchor's SHA-256, 64 lower-case hex characters"))))))
+        (conj (str p ": :anchor must be the migration anchor's SHA-256, 64 lower-case hex characters"))
+
+        (and (contains? e :register-root)
+             (not (let [r (:register-root e)]
+                    (and (vector? r) (seq r) (every? register/fingerprint? r) (apply distinct? r)))))
+        (conj (str p ": :register-root must be a vector of distinct root fingerprints, each 64 lower-case hex characters"))))))
 
 (defn canonical-root
   "The canonical path of a store root as written, with a leading ~ expanded."
@@ -266,6 +277,27 @@
       (first (for [[n e] (sort-by (comp name key) (:stores reg))
                    :when (and (map? e) (text? (root-of e)) (= r (canonical-root (root-of e))))]
                (assoc e :name (name n) :root r))))))
+
+(defn pin-register!
+  "Write `roots`, the root fingerprints of a role register, as the
+  :register-root of the entry that names the store at `root`. Answers the
+  entry's name, or nil, with nothing written, when the registry names no
+  such store. The file is written anew from what it holds, so a comment in
+  it is lost; the former text is kept beside it as stores.edn.bak."
+  [root roots]
+  (let [f (io/file (path))
+        reg (read-registry)]
+    (when-let [{n :name} (entry-for-root reg root)]
+      (let [changed (assoc-in reg [:stores (keyword n) :register-root] (vec (sort (distinct roots))))]
+        (when-let [problems (seq (check changed))]
+          (throw (ex-info (str "refusing to write " f ":\n  " (str/join "\n  " problems))
+                          {:reason :registry/malformed :path (str f) :problems (vec problems)})))
+        (when (not= reg changed)
+          (bfs/atomic-write! (str f ".bak") (java.nio.file.Files/readAllBytes (.toPath f)))
+          (bfs/atomic-write! (str f) (.getBytes ^String (bedn/write-pretty changed {:width 72 :sort-keys? true})
+                                                "UTF-8"))
+          (reset! cache nil))
+        n))))
 
 (def ^:private remote-keys
   "The key file each :key spec of a remote entry resolved to in this

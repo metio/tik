@@ -100,8 +100,7 @@
   (when-let [roles (seq (:process/roles proc))]
     (str "## Roles to fill\n\n"
          "Every role ships empty, so adopting a process never inherits\n"
-         "somebody else's org chart. Name yours with `tik roles add"
-         " <role> <actor>`.\n\n"
+         "somebody else's org chart. Name yours in the store's role register.\n\n"
          (str/join "\n" (for [[role spec] (sort-by (comp str key) roles)]
                           (str "- `" (safe-name role) "`"
                                (if (seq (:members spec))

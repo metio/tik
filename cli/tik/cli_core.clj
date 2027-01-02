@@ -33,7 +33,9 @@
             [tik.process :as process]
             [tik.reduce :as red]
             [tik.render :refer [paint-stage shash sid]]
+            [tik.register :as register]
             [tik.replica-store :as replica]
+            [tik.role-source :as membership]
             [tik.pqsig :as pqsig]
             [tik.sigpolicy :as sigpolicy]
             [tik.sign :as sign]
@@ -337,31 +339,6 @@
                 "no processes yet — `tik author` writes your first one"))))
   (or-die-missing read-named-process name))
 
-(defn roles-file
-  "The store's role register, roles.edn."
-  ^File [] (io/file (root) "roles.edn"))
-
-(defn role-register
-  "The store's role register (`roles.edn`), or nil when the store keeps
-  none and every process's declared members stand as written.
-
-  A malformed register is refused rather than ignored: it decides who
-  may sign, so silently falling back to the pinned members would widen
-  authority exactly where a typo is most expensive. A file that does not
-  parse is refused the same way as one that parses to the wrong shape."
-  []
-  (let [f (roles-file)
-        refuse #(die (str "malformed role register " f "\n"
-                          (when % (str "  " % "\n"))
-                          "  expected {:role {:members [\"actor\" ...]} ...}"))]
-    (when (.exists f)
-      (let [register (try (read-edn-file f)
-                          (catch clojure.lang.ExceptionInfo e
-                            (refuse (ex-message e))))]
-        (when-not (process/valid-role-bindings? register)
-          (refuse nil))
-        register))))
-
 (defn process-name
   "The process name a ticket's state references, as a string. The event
   body is an unconstrained map (:map-of :any :any), so a hash-valid
@@ -381,12 +358,15 @@
   "The definition a ticket derives under: its pinned hash from the
   archive when present, else the named file (with a warning when that
   file no longer matches the pin — an unmigrated ticket after the
-  named definition moved on)."
+  named definition moved on). The role register's definition is tik's own
+  and no file of the store stands for it."
   [state]
   (let [hash (:process-hash state)
         archived (some-> hash by-hash-file)]
-    (if (and archived (.exists ^File archived))
-      (read-edn-file archived)
+    (cond
+      (= register/definition-hash hash) register/definition
+      (and archived (.exists ^File archived)) (read-edn-file archived)
+      :else
       (let [proc (read-named-process (process-name state))]
         (when (and hash (not= hash (process/process-hash proc)))
           (binding [*out* *err*]
@@ -582,7 +562,8 @@
   (let [t (:event/ticket event)
         r (admit/admit {:root (root) :store s
                         :trust (admission-trust s)
-                        :store-only true :policy-signatures false}
+                        :store-only true :policy-signatures false
+                        :own-write? true}
                        {:events [{:ticket t :id (:event/id event) :bytes bytes}]
                         :sidecars (mapv (fn [{n :name b :signature}] {:ticket t :name n :bytes b})
                                         sidecars)})]
@@ -623,17 +604,22 @@
   event it does not hold, so the event is stored first and its
   signatures right after it. An event the store already holds is left as
   it is: a composite signature is randomized, so signing it again would
-  only make a second signature under the name the first one holds."
-  [s event opts]
+  only make a second signature under the name the first one holds.
+
+  `signatures` ([{:name :signature}]) are the ones the caller already made
+  over the stored bytes, the composite one by the event's actor first, for
+  an event several keys sign; they replace the one made here."
+  ([s event opts] (append!* s event opts nil))
+  ([s event opts signatures]
   (check-signature-policy! event opts)
   (check-pin-policy! event opts)
   (when-not (store/has-event? s (:event/ticket event) (:event/id event))
     (let [t (:event/ticket event)
           bytes (.getBytes (canonical/emit (dissoc event :event/id)) "UTF-8")
-          {:keys [name signature]} (event-signature event bytes opts)
+          signatures (or (seq signatures) [(event-signature event bytes opts)])
           pq (when-let [k (pq-signing-key opts)]
                (pq-sidecar k (:event/actor event) (:event/id event) bytes))
-          sidecars (filterv some? [{:name name :signature signature} pq])]
+          sidecars (filterv some? (concat (map #(select-keys % [:name :signature]) signatures) [pq]))]
       (admit-write! s event bytes sidecars)
       ;; a replica's outbox names the signatures before the event, so a
       ;; push from another process holds the event back until they are stored
@@ -641,8 +627,9 @@
         (replica/expect-sidecar! s t n))
       (store/append! s event)
       (doseq [{n :name b :signature} sidecars]
-        (store/put-sidecar! s t n b))))
-  event)
+        (store/put-sidecar! s t n b))
+      (membership/forget! t)))
+  event))
 
 (defn check-covered!
   "Dies when `event`, a write that will carry no signature of its own
@@ -714,12 +701,77 @@
     (try (some-> (registry/entry-for-root (registry/read-registry) (root)) :anchor)
          (catch clojure.lang.ExceptionInfo e (die (ex-message e))))))
 
+(def ^:dynamic *register-pin*
+  "The role register's roots a caller pins for a root no stores.edn entry
+  names, such as direct mode's private check store, or nil for no pin;
+  ::from-registry reads the entry of the bound root."
+  ::from-registry)
+
+(defn register-pin
+  "The root fingerprints of the role register this reader pins (ADR 0039):
+  `*register-pin*` when a caller bound it, else :register-root in the
+  entry of the host's stores.edn that names this store, or nil."
+  []
+  (if (not= ::from-registry *register-pin*)
+    *register-pin*
+    (try (some-> (registry/entry-for-root (registry/read-registry) (root)) :register-root)
+         (catch clojure.lang.ExceptionInfo e (die (ex-message e))))))
+
+(defn- source-opts
+  "What tik.role-source/resolve takes for the bound store."
+  []
+  {:root (root) :pin (register-pin) :now now})
+
+(defn role-source
+  "Where role membership comes from in this store (tik.role-source/resolve),
+  now or at the instant `:at` of `opts`, which may also carry :cache?.
+  Dies on a source that is refused."
+  ([] (role-source nil))
+  ([opts]
+   (try (membership/resolve (the-store) (merge (source-opts) opts))
+        (catch clojure.lang.ExceptionInfo e
+          (if (membership/refusal? e) (die (ex-message e)) (throw e))))))
+
+(defn role-token
+  "The identity of the store's role source, for the key of a cache."
+  []
+  (membership/token (the-store) (source-opts)))
+
+(defn- ticket-roles
+  "`roles-for` as {:roles :registry?}, where :registry? says that the
+  answer rests on the identity registry."
+  [proc source {s :store :keys [id events credit]}]
+  (let [registry? (volatile! false)
+        vouched (fn [humans]
+                  ;; a fact no guard asks about would only tie the answer
+                  ;; to the identity registry, and with it out of the cache
+                  (let [asked (membership/human-paths proc)
+                        facts (filterv #(contains? asked (get-in % [:event/body :fact/path])) events)
+                        a (credit/authenticated (or credit (credit-context s)) s id facts humans)]
+                    (when (:registry? a) (vreset! registry? true))
+                    (:events a)))
+        roles (membership/roles-for source (:process/roles proc {}) (if s vouched (constantly #{})))]
+    {:roles roles :registry? @registry?}))
+
+(defn roles-for
+  "The roles a derivation of the definition `proc` runs with under the role
+  source `source`, this store's now by default. `ticket` is the ticket
+  being derived, {:store :id :events} with its credited events and, under
+  :credit, the credit context to judge with when it is not the store's:
+  under a role register only what a pinned key of a human vouches for
+  counts in a role the definition reserves for humans, so a derivation
+  that names no ticket counts nothing there."
+  ([proc] (roles-for proc (role-source)))
+  ([proc source] (roles-for proc source nil))
+  ([proc source ticket] (:roles (ticket-roles proc source ticket))))
+
 (declare registry-events)
 
 (defn credit-context
   "What derivation in store `s` credits, as tik.credit/context."
   [s]
-  (credit/context s (root) {:pin (anchor-pin) :registry-events #(registry-events s)}))
+  (credit/context s (root) {:pin (anchor-pin) :registry-events #(registry-events s)
+                            :register #(membership/resolve s (source-opts))}))
 
 (defn credit-ticket
   "The events `evs` of ticket `id` split by what the store credits
@@ -766,9 +818,10 @@
 
   `shared` lets a long-running caller share work across tickets:
   :load-process replaces load-pinned-process (a memo over immutable
-  archived definitions), and :register, when the key is present, is the
-  role register already read for this request instead of re-reading
-  roles.edn per ticket. :credit? false derives over every event of the
+  archived definitions), and :role-source, when the key is present, is
+  the role source already resolved for this request instead of resolving
+  it per ticket. :at names the instant the caller evaluates at when it is
+  not now, which decides the role register's answer. :credit? false derives over every event of the
   log, for the one lens that shows what a store derived before
   derivation credited only signed events (tik migrate composite)."
   ([s id] (ticket-ctx s id {}))
@@ -780,12 +833,23 @@
         _ (when-let [u (and (seq log)
                             (not-any? #(= :ticket/create (:event/type %)) credited)
                             (first (filter #(= :ticket/create (:type %)) uncredited)))]
+            ;; the refusal of the role source is the reason, so it is what
+            ;; the command reports
+            (when (= :register/refused (:reason u)) (role-source))
             (throw (ex-info (str "ticket " id " derives nothing: its create event "
                                  (credit/describe #(str (shash %) "…") u))
                             {:reason :credit/create-uncredited :ticket id :uncredited uncredited})))
         evs credited
         state (red/ticket-state evs)
         proc ((:load-process shared load-pinned-process) state)
+        ;; who is in a role is store state, not a rule of the pinned
+        ;; definition (tik.role-source)
+        {roles :roles vouched-by-registry? :registry?}
+        (ticket-roles proc
+                      (if (contains? shared :role-source)
+                        (:role-source shared)
+                        (role-source (select-keys shared [:at])))
+                      {:store s :id id :events evs})
         absent (dag/missing-parents log)]
     (when (seq absent)
       (binding [*out* *err*]
@@ -794,16 +858,11 @@
                       " Facts may read :conflicted that a complete log"
                       " resolves; sync before trusting this view."))))
     (cond-> {:events evs :state state :process proc
-             ;; who is in a role is store state, not a rule of the
-             ;; pinned definition (tik.process/resolve-roles)
-             :roles (process/resolve-roles (:process/roles proc {})
-                                           (if (contains? shared :register)
-                                             (:register shared)
-                                             (role-register)))
+             :roles roles
              :heads (dag/heads log)
              :log log}
       (seq uncredited) (assoc :uncredited uncredited)
-      registry? (assoc :credit-registry? true)
+      (or registry? vouched-by-registry?) (assoc :credit-registry? true)
       (seq absent) (assoc :missing-parents (vec (sort absent)))))))
 
 (def ^:dynamic *registry-events*
@@ -871,7 +930,8 @@
      :anchors (delay (credit/anchors (credit-context s)))
      :actor (:as opts)
      :load-process load-pinned-process
-     :role-register role-register
+     :roles-for #(roles-for %1 (role-source) (assoc %2 :store s))
+     :register-used #(:ticket (role-source))
      :credit (fn [st tid evs]
                (:credited (credit/judge (credit/with-registry (credit-context st)
                                                               #(verify/registry-view @trust))
@@ -888,10 +948,11 @@
 (defn load-ticket
   "Resolve a user-supplied ticket reference and derive its context in
   one step — the opener nearly every single-ticket command shares.
-  Returns ticket-ctx plus :id."
-  [s ref]
-  (let [id (resolve-id s ref)]
-    (assoc (ticket-ctx s id) :id id)))
+  Returns ticket-ctx, which takes `shared`, plus :id."
+  ([s ref] (load-ticket s ref {}))
+  ([s ref shared]
+   (let [id (resolve-id s ref)]
+     (assoc (ticket-ctx s id shared) :id id))))
 
 (def ^:dynamic *skipped*
   "An atom a listing binds to collect the tickets it leaves out, as
@@ -918,12 +979,13 @@
   With `ids`, only those tickets, in that order."
   ([s] (all-ticket-ctx s (store/ticket-ids s)))
   ([s ids]
-   (keep (fn [id]
-           (try (assoc (ticket-ctx s id) :id id :store s)
-                (catch clojure.lang.ExceptionInfo e
-                  (skipping! id (ex-message e))
-                  nil)))
-         ids)))
+   (let [source (delay (role-source))]
+     (keep (fn [id]
+             (try (assoc (ticket-ctx s id {:role-source @source}) :id id :store s)
+                  (catch clojure.lang.ExceptionInfo e
+                    (skipping! id (ex-message e))
+                    nil)))
+           ids))))
 
 (def cache-state
   "The derived-row cache of every store this process has read, by store
@@ -1108,14 +1170,15 @@
 
 (defn event-ids-fingerprint
   "sha256 over the ticket's sorted file names, signature sidecars
-  included, its pack files, the store's role register and the token of
+  included, its pack files, the token of the store's role source
+  (tik.role-source) and the token of
   what the store credits (tik.credit: `actors`, the anchors and the
   reader's pin) — the input identity of one ticket's
   derivation as far as one listing and one small file can tell. The
   pack files count by name, size and time (`pack-token`), so a warm
-  read opens no pack index. The register decides who counts in a
+  read opens no pack index. The role source decides who counts in a
   :signed-by guard for every ticket at once, so a row derived under
-  another register is stale. The kernel digest of this build names the
+  another is stale. The kernel digest of this build names the
   derivation itself, so a row another build of tik derived, such as the
   one a running server started from before an update replaced it on
   disk, is a miss (ADR 0048); the row's keys (`cache-row-keys`) say the
@@ -1126,18 +1189,14 @@
   stamps. nil when the store
   is not file-backed (cache bypassed)."
   [id]
-  (let [d (io/file (root) "tickets" (str id) "events")
-        roles (roles-file)]
+  (let [d (io/file (root) "tickets" (str id) "events")]
     (when (and (nil? (db-path)) (.isDirectory d))
       (let [files (.listFiles d)]
         (canonical/sha256-hex
          (str (:kernel (build-info/build-identity)) "\n"
               (pr-str cache-row-keys) "\n"
               (pack-token d files) "\n"
-              (if (.isFile roles)
-                (canonical/sha256-hex-bytes (java.nio.file.Files/readAllBytes (.toPath roles)))
-                "no-register")
-              "\n"
+              (role-token) "\n"
               (:token (credit-context (the-store))) "\n"
               (str/join "\n" (sort (map #(.getName ^File %) files)))))))))
 

@@ -26,7 +26,8 @@
   [r]
   (case (:reason r)
     (:fact/missing :fact/mismatch :fact/invalid :fact/retracted
-                   :fact/disputed :fact/conflicted :role/unsatisfied)
+                   :fact/disputed :fact/conflicted :role/unsatisfied
+                   :role/unauthenticated)
     [:set (:path r)]
     ;; four-eyes: anyone but `:by` re-asserts one of the two paths, so the
     ;; two facts end up with different assertors and the guard is satisfied.
@@ -66,7 +67,7 @@
   "The roles an action is restricted to, one action each, or [nil] for
   anyone's work."
   [r restrictions]
-  (or (when (= :role/unsatisfied (:reason r)) [(:role r)])
+  (or (when (#{:role/unsatisfied :role/unauthenticated} (:reason r)) [(:role r)])
       (restrictions (:path r))
       [nil]))
 

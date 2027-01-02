@@ -34,6 +34,14 @@
                   event for that actor, and its definitions.edn admits
                   the definition a create or migrate pins (ADR 0054).
 
+  Events of a role register (ADR 0039) pass a check of their own between
+  steps 3 and 4, in a write only: an event the register would not count is
+  refused, since the log would keep it and nobody would read it. A submit
+  creates a register only together with its genesis, and never beside the
+  register the store uses. Which register a store uses is decided by a pin
+  or a pointer and never here, so a register somebody else creates first
+  is admitted and changes nothing.
+
   A sidecar is admitted only when its event is in the store or admitted,
   its name is `<event id>.<kind>.<fingerprint>`, it verifies over the
   event's bytes for a key the event's actor holds (a witness mark over
@@ -65,8 +73,10 @@
             [tik.next :as next-lens]
             [tik.pin-policy :as pin]
             [tik.pqsig :as pqsig]
-            [tik.process :as process]
             [tik.reduce :as red]
+            [tik.register :as register]
+            [tik.register-trust :as register-trust]
+            [tik.role-source :as membership]
             [tik.sigpolicy :as sigpolicy]
             [tik.sign :as sign]
             [tik.stage :as stage]
@@ -110,14 +120,17 @@
 (defn pin-refusal
   "Why `actor` may not write an event pinning the definition `hash` in
   the store at `root`, with the store's requirement raised to `floor` (nil
-  or a tik.pin-policy requirement), as {:reason :message}, or nil."
+  or a tik.pin-policy requirement), as {:reason :message}, or nil. The
+  role register's definition is tik's own rules, which nobody in the store
+  authored or could publish, so every actor may pin it."
   [root hash actor floor]
-  (pin/refusal {:policy (pin-policy root)
+  (when-not (= register/definition-hash hash)
+   (pin/refusal {:policy (pin-policy root)
                 :actors? (registers-actors? root)
                 :floor floor
                 :hash hash
                 :actor actor
-                :publishers (if (string? hash) (definition-publishers root hash) #{})}))
+                :publishers (if (string? hash) (definition-publishers root hash) #{})})))
 
 (defn- pin-of
   "The definition hash event `e` pins: its process hash for a create, its
@@ -252,11 +265,13 @@
 (defn- frontier-admits?
   "Whether the frontier derived from `events` admits event `e` for its
   actor: the same contributions and `next-lens/admissible?` the inbox and
-  `tik agent` read."
-  [{:keys [load-process role-register now]} events e]
+  `tik agent` read. `batch` are those of `events` this batch admitted: no
+  signature of theirs is stored yet, so a role reserved for humans takes
+  them as its members'."
+  [{:keys [load-process roles-for now]} events batch e]
   (when-let [action (gated-action e)]
     (let [proc (load-process (red/ticket-state events))
-          roles (process/resolve-roles (:process/roles proc {}) (role-register))
+          roles (membership/assume-authenticated (roles-for proc {:id (:event/ticket e) :events events}) batch [])
           reached (stage/effective-reached proc events (now) roles)
           {:keys [actions]} (next-lens/contributions
                              (:event/ticket e) proc events (now) roles reached
@@ -412,6 +427,37 @@
   ^bytes [e]
   (.getBytes ^String (canonical/emit (dissoc e :event/id)) "UTF-8"))
 
+(defn- register-refusals
+  "What of a batch's events on the register ticket `tid` the gate refuses,
+  by event id. `stored` are the events the store holds, `submitted` the
+  batch's and `sidecars` its signatures. The register is folded over both,
+  so an edit may build on another one of its batch."
+  [{:keys [store own-write? register-used]} tid stored submitted sidecars]
+  (let [events (into (vec stored) submitted)
+        sigs (register-trust/signatures
+              store tid events nil
+              {:bytes (into {} (map (juxt :event/id event-bytes-of)) submitted)
+               :sidecars (into {} (for [{:keys [name bytes]} sidecars :when (bytes? bytes)] [(str name) bytes]))})
+        fold (register/fold (merge sigs {:ticket tid :events events}))
+        {:keys [credited reasons]} (register-trust/credits events fold (:verified sigs))]
+    (into {}
+          (keep (fn [{id :event/id :as e}]
+                  (let [create? (register/register-create? e)
+                        used (when (and create? register-used) (register-used))]
+                    (cond
+                      (and used (not= used tid))
+                      [id (refusal 3 :register/in-use
+                                   (str "the store uses the role register " used " and takes no other"))]
+                      ;; a local write stores one event at a time, so its
+                      ;; create event stands alone until the genesis follows
+                      (and create? own-write?) nil
+                      (not (contains? credited id))
+                      [id (refusal 3 :register/uncredited
+                                   (str "the role register would not count this event ("
+                                        (name (get reasons id)) ")"
+                                        (when create? "; send its genesis, signed by every root, with it")))]))))
+          submitted)))
+
 (defn admit
   "The verdict on every event and sidecar of `batch`:
 
@@ -456,6 +502,11 @@
                    own actor counts as :ssh-ed25519 signed for
                    signatures.edn: the anchor says so, whatever sidecars
                    the batch carries
+    :own-write?    true for a write of this process into its own store,
+                   which judges register events like a submit does, one
+                   event at a time
+    :register-used thunk -> the ticket of the role register the store uses,
+                   or nil; asked only for the create event of another one
     :covered-classical?
                    true for a caller that copies what another store
                    already holds (a replica's pull, a check store, an
@@ -464,13 +515,14 @@
                    composite signature stands for without verifying it;
                    false by default, for a connection and a local write
     :load-process  state -> the definition a ticket derives under
-    :role-register thunk -> the store's role register, or nil
+    :roles-for     definition, {:id :events} of the ticket -> the roles a
+                   derivation under it runs with
     :now           thunk -> the gate's Instant
     :credit        (store ticket-id events) -> the events the store credits
                    (tik.credit), which the frontier of step 5 derives
                    over; every event when absent. Asked only for a write
                    the frontier decides, a gated actor's"
-  [{:keys [root store actor write? store-only policy-signatures] :as ctx} {:keys [events sidecars]}]
+  [{:keys [root store actor write? own-write? store-only policy-signatures] :as ctx} {:keys [events sidecars]}]
   (let [sig-policy (verify/store-policy root)
         write-policy (read-write-policy root)
         ;; a pin is judged once, when it is written: judging stored history
@@ -560,6 +612,19 @@
                                        (update :create? #(or % (= :ticket/create (:event/type e)))))))
                     :refused (swap! refused conj (:event/id e))
                     nil))
+        register-refused
+        (if-not (or write? own-write?)
+          (constantly nil)
+          (let [by-ticket (group-by :event/ticket (keep :event first-pass))
+                refusals (memoize
+                          (fn [tid]
+                            (let [stored (:events (known-of tid))
+                                  ids (into #{} (map :event/id) stored)
+                                  submitted (into [] (comp (remove (comp ids :event/id)) (distinct)) (get by-ticket tid))]
+                              (when (some register/register-create? (concat stored submitted))
+                                (register-refusals ctx tid stored submitted
+                                                   (mapcat #(get batch-sidecars (:event/id %)) submitted))))))]
+            (fn [e] (get (refusals (:event/ticket e)) (:event/id e)))))
         judge-rest
         (fn [e]
           (let [k (known-of (:event/ticket e))
@@ -597,6 +662,8 @@
               (refusal 3 :signature/missing
                        (str "signatures.edn requires a " (str/join " and " (map name (sort policy-missing)))
                             " signature by " (:event/actor e) " that verifies"))
+              (register-refused e)
+              (register-refused e)
               (and actor (not= actor (:event/actor e)))
               (refusal 4 :actor/not-authenticated
                        (str "the event is by " (:event/actor e) ", the connection proved " actor))
@@ -611,7 +678,7 @@
                 (refusal 5 reason message))
               (or (= :open class)
                   (and (map? class) (some #(writes? % e) (:writes class)))
-                  (frontier-admits? ctx (into (force (:credited k)) (:admitted k)) e))
+                  (frontier-admits? ctx (into (force (:credited k)) (:admitted k)) (:admitted k) e))
               {:verdict :admitted}
               :else
               (refusal 5 :policy/not-admitted
@@ -702,15 +769,24 @@
 
 ;; ------------------------------------------------------------ reading a batch
 
+(defn register-events?
+  "Whether the directory `dir` holds the events of an evidence bundle's
+  role register (register/tickets/<uuid>/events). They say who was in
+  which role in the store the bundle came from, and another store's
+  register is none of an importing store's tickets."
+  [^File dir]
+  (= "register" (some-> dir .getParentFile .getParentFile .getParentFile .getName)))
+
 (defn read-batch
   "The batch under directory `dir`, laid out as a file store or an
   evidence bundle: every `events/` directory below it, each event file
   `<id>.edn` with the bytes it holds and every other file there as a
   sidecar. An entry's ticket is the uuid its `events/` directory sits in,
-  or nil when that directory is not named by one. Nothing is believed
-  here; `admit` judges it."
+  or nil when that directory is not named by one. A bundle's role register
+  is left out. Nothing is believed here; `admit` judges it."
   [^File dir]
-  (let [evdirs (filter #(and (.isDirectory ^File %) (= "events" (.getName ^File %)))
+  (let [evdirs (filter #(and (.isDirectory ^File %) (= "events" (.getName ^File %))
+                             (not (register-events? %)))
                        (file-seq dir))
         files (for [^File d evdirs
                     ^File f (sort-by #(.getName ^File %) (.listFiles d))

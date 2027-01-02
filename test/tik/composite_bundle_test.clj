@@ -177,8 +177,8 @@
 (deftest a_bundle_carries_composite_signatures_and_the_anchor
   (let [store (store!)
         dir (unpacked store)]
-    (testing "the manifest declares version 3"
-      (is (= 3 (:version (bundle/manifest dir)))))
+    (testing "the manifest declares version 4"
+      (is (= 4 (:version (bundle/manifest dir)))))
     (testing "the anchor and its witness signature travel"
       (let [names (set (.list (io/file dir anchor/directory)))]
         (is (contains? names (anchor/file-name anchored-at)))
@@ -284,8 +284,8 @@
 
 (deftest a_reader_declines_a_version_it_does_not_know
   (let [dir (unpacked (store!))]
-    (spit (io/file dir bundle/manifest-name) "{:bundle/format \"tik-evidence-bundle\" :bundle/version 4}\n")
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"declares \"tik-evidence-bundle\" version 4"
+    (spit (io/file dir bundle/manifest-name) "{:bundle/format \"tik-evidence-bundle\" :bundle/version 5}\n")
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"declares \"tik-evidence-bundle\" version 5"
                           (rederive dir)))))
 
 (deftest verify_sh_checks_composite_signatures_with_openssl

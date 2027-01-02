@@ -16,7 +16,7 @@
 (defn- all-guards [stage]
   (vec (:guards stage [])))
 
-(defn- guard-nodes
+(defn guard-nodes
   "`guard` and every guard inside it, found by descending only into
   combinator argument positions: each argument of :and and :or, the
   first of :not. A fact path, a :fact= value or a :malli schema is an

@@ -190,7 +190,7 @@
 (deftest a-bundle-carries-the-delegation-that-names-its-events
   (let [{:keys [delegation named] :as fx} (named-store! ssh-signed!)
         dest (bundle! fx)]
-    (is (= "3" (second (re-find #":bundle/version (\d+)" (slurp (io/file dest "bundle.edn"))))))
+    (is (= "4" (second (re-find #":bundle/version (\d+)" (slurp (io/file dest "bundle.edn"))))))
     (is (.isFile (io/file dest "identity" (str (:event/id delegation) ".edn"))))
     (doseq [[verifier out] {"tik rederive" (rederive fx dest) "verify.sh" (verify-sh dest)}]
       (testing verifier

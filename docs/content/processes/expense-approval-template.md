@@ -26,7 +26,7 @@ answers — so there is a shape to see only once you have chosen:
 ## Roles to fill
 
 Every role ships empty, so adopting a process never inherits
-somebody else's org chart. Name yours with `tik roles add <role> <actor>`.
+somebody else's org chart. Name yours in the store's role register.
 
 - `approver` — declared members: `:tik/param`, `:approvers`
 - `legal` — empty

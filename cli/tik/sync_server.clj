@@ -100,6 +100,7 @@
             [tik.rank :as rank]
             [tik.ranking :as ranking]
             [tik.registry-memory :as registry-memory]
+            [tik.role-source :as membership]
             [tik.store.protocol :as store]
             [tik.sync-wire :as wire]
             [tik.trust-memory :as trust-memory]
@@ -433,6 +434,7 @@
           (store/append! s e))
         (doseq [{:keys [ticket name bytes]} (admit/admitted-sidecars b result)]
           (store/put-sidecar! s ticket name bytes))
+        (run! membership/forget! (into #{} (keep :ticket) (concat (:events b) (:sidecars b))))
         (cache-flush!)
         (answer 200 {"events" (mapv verdict-row (:events result))
                      "sidecars" (mapv verdict-row (:sidecars result))})))))

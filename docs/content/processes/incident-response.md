@@ -29,7 +29,7 @@ sha256-79744dfcb0177c97ecb00d676f64a8e7cc9f8e630f9e76988e805a5258e4f533
 ## Roles to fill
 
 Every role ships empty, so adopting a process never inherits
-somebody else's org chart. Name yours with `tik roles add <role> <actor>`.
+somebody else's org chart. Name yours in the store's role register.
 
 - `commander` — empty
 - `responder` — empty

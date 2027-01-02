@@ -12,13 +12,14 @@
             [tik.args :refer [actor parse-key parse-value read-edn-file]]
             [tik.cli-core :refer [die exit! load-process-arg load-ticket now
                                   resolve-file resolve-id-soft
-                                  role-register stage-delta the-store]]
+                                  role-source roles-for stage-delta the-store]]
             [tik.event :as event]
             [tik.explain :as explain]
             [tik.lint :as lint]
             [tik.process :as process]
             [tik.reduce :as red]
             [tik.render :refer [emit-data print-problems shash tint]]
+            [tik.role-source :as membership]
             [tik.stage :as stage]
             [tik.step :as step])
   (:import (java.io File)
@@ -233,8 +234,8 @@
         pinned-hash (:process-hash pinned-state)
         hash (process/process-hash proc)
         state (or pinned-state red/empty-state)
-        ;; who is in a role comes from the store's register, as for status
-        roles (process/resolve-roles (:process/roles proc {}) (role-register))
+        ;; who is in a role comes from the store's role source, as for status
+        roles (roles-for proc (role-source) (when tid {:store s :id tid :events events}))
         t (now)
         ;; status seeds the fixpoint with every sticky stage the fold ever
         ;; reached; without that carry this lens shows a different answer
@@ -293,7 +294,8 @@
                    {:events (vec (red/ordered events)) :now t
                     :actor (actor opts)}
                    steps)
-        after (stage/effective-reached process (:events st) (:now st) roles)
+        after (stage/effective-reached process (:events st) (:now st)
+                                       (membership/assume-authenticated roles (:events st) events))
         {:keys [gained lost]} (stage-delta before after)
         data {:steps (vec (rest pos)) :gained (vec gained) :lost (vec lost)}]
     (when-not (emit-data opts data)

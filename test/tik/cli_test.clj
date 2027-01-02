@@ -197,9 +197,9 @@
           (is (not (re-find #"needs a value" (str (:out r) (:err r)))) (pr-str argv)))))))
 
 (deftest no-command-reads-a-flag-check-flags-refuses
-  ;; identity_trust's binding-status takes an internal options map whose
-  ;; keys are not CLI flags
-  (let [internal #{"leeway" "policy" "key-commitment"}
+  ;; identity_trust's binding-status and bundle's re-derive take internal
+  ;; options maps whose keys are not all CLI flags
+  (let [internal #{"leeway" "policy" "key-commitment" "register-root"}
         read (into #{}
                    (comp (filter #(str/ends-with? (.getName ^java.io.File %) ".clj"))
                          (mapcat #(re-seq #"\(:([a-z][a-z-]*) opts\)" (slurp %)))

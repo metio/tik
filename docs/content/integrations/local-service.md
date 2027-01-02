@@ -206,7 +206,7 @@ WantedBy=default.target
 pipeline runs as the actor its `:as` names, passed as `--actor`, which
 takes precedence over a bridge config's `:actor`. `TIK_KEY` is that
 actor's key, so one backend process signs as one actor, and the bridge
-role of each process (`roles.edn`) has to include it. Put
+role of each process has to include it. Put
 `pipelines.edn` at the store root:
 
 ```clojure
@@ -377,7 +377,7 @@ remote's new commits hold:
   store's.
 - Below `tickets/` and `processes/by-hash/` they may only add files. A
   remote that changes or removes an event file is refused.
-- Every other change, such as a commit to `actors`, `roles.edn`, a named
+- Every other change, such as a commit to `actors`, `role-register`, a named
   definition or a runbook, joins the branch as the remote has it and is
   never written into the served store. Trust inputs change through the
   server, never through git; the branch keeps the maintainer's commit, and

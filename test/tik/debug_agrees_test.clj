@@ -33,7 +33,7 @@
                       (:out (run root "new" "lock" "--title" "debug subject" "--actor" "seb")))]
       (run root "set" id "lock=true" "--actor" "seb")
       (run root "retract" id "lock" "--actor" "seb")
-      (run root "roles" "add" "reviewers" "seb" "--actor" "seb")
+      (spit (io/file root "roles.edn") (pr-str {:reviewers {:members ["seb"]}}))
       (run root "set" id "ok=true" "--actor" "seb")
       (let [status (edn/read-string (:out (run root "status" id "--edn")))
             debug (edn/read-string (:out (run root "debug" id "--edn")))]

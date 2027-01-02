@@ -26,6 +26,7 @@
             [tik.delegation :as delegation]
             [tik.event-signature :as event-signature]
             [tik.identity :as identity]
+            [tik.key-source :as key-source]
             [tik.sign :as sign]
             [briko.sshsig :as sshsig]
             [tik.store.protocol :as store]))
@@ -72,7 +73,8 @@
   `composite-sigs` ([{:name :signature}]), the rung-1 allowed-signers
   `signers` text, the composite keys `composite` that `actors` registers
   (tik.event-signature/registry) and the policy: {:trusted? bool :why
-  reason-or-nil}. Rung 1 alone counts, so a caller passes only the lines
+  reason-or-nil :fingerprints #{…}}, the last the composite keys whose
+  signature verifies, empty for a delegation an SSHSIG alone trusts. Rung 1 alone counts, so a caller passes only the lines
   a human curated, never a key a binding or another delegation grants.
   The touch the policy may require comes from a security key's SSHSIG
   over the same attestation, beside the signature that trusts it."
@@ -80,22 +82,24 @@
   (let [rung-1 (filterv #(and % bytes (string? signers)
                               (true? (sign/verify-text signers bytes % (:actor d) sign/namespace-event)))
                         sigs)
-        composite-ok (some #(and bytes (:signature %)
-                                 (= :verified
-                                    (:verdict (event-signature/judge
-                                               (or composite {})
-                                               {:actor (:actor d) :event-id (:event d)
-                                                :event-bytes bytes :name (:name %)
-                                                :signature (:signature %)}))))
+        fingerprints (into #{}
+                           (comp (filter #(and bytes (:signature %)
+                                               (= :verified
+                                                  (:verdict (event-signature/judge
+                                                             (or composite {})
+                                                             {:actor (:actor d) :event-id (:event d)
+                                                              :event-bytes bytes :name (:name %)
+                                                              :signature (:signature %)})))))
+                                 (keep #(event-signature/sidecar-fingerprint (:event d) (:name %))))
                            composite-sigs)
         why (cond
               (seq (:problems d)) (str "malformed: " (str/join ", " (map name (:problems d))))
               (= ::malformed policy) "the delegation policy does not parse, so no delegation is trusted"
-              (and (empty? rung-1) (not composite-ok))
+              (and (empty? rung-1) (empty? fingerprints))
               (str "not signed by a key actors grants " (:actor d))
               (and (:require-touch policy) (not-any? security-key? rung-1))
               "the store requires a security key, and a plain key signed it")]
-    {:trusted? (nil? why) :why why}))
+    {:trusted? (nil? why) :why why :fingerprints fingerprints}))
 
 (defn assess
   "Every delegation on `registry-events`, each with `:trusted?` and, when
@@ -104,7 +108,7 @@
   (let [pol (policy root)
         actors (io/file root "actors")
         signers (when (.isFile actors) (slurp actors))
-        composite (when signers (event-signature/registry signers))]
+        composite (key-source/composite-keys root nil)]
     (mapv
      (fn [d]
        (let [bytes (when (:ticket d) (store/event-bytes s (:ticket d) (:event d)))
@@ -151,6 +155,15 @@
               index))
           {}
           assessed))
+
+(defn naming
+  "Every trusted manifest delegation in `index` (`manifest-index`) that
+  names `event`, whose stored bytes are `event-bytes`. Only a fact
+  assertion can be named."
+  [index event ^bytes event-bytes]
+  (when (and (seq index) event-bytes (= :fact/assert (:event/type event)))
+    (let [digest (delegation/digest event-bytes)]
+      (filterv #(delegation/names? % event digest) (get index digest)))))
 
 (defn credit-digest
   "The trusted manifest delegation in `index` (`manifest-index`) that names

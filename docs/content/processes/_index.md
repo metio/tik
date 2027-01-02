@@ -104,7 +104,7 @@ questions rather than editing EDN:
 | `expense-approval` | who approves, and whether legal must sign off |
 
 **What is deliberately not a knob.** Role MEMBERS belong in the store's
-register (`tik roles add triager alice`), where a hire or a departure takes
+role register, where a hire or a departure takes
 effect on in-flight tickets with no new definition and no re-pin — baking
 people into a template would put every staffing change into the hash a ticket
 pinned. And the enums stay fixed, because the two markers cannot build one

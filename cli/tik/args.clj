@@ -29,22 +29,31 @@
     "hidden" "list" "long" "no-repo" "pick" "published-only" "retire" "serve" "sign" "sqlite" "verbose" "verify" "watch" "webhook"
     "withdraw" "witness" "yes"})
 
+(defn- parsed
+  "What `parse-args` answers for the positionals `pos` and the flags
+  `given`, [[flag value] …] in the order of argv."
+  [pos given]
+  (let [repeated (into {} (for [[k vs] (group-by first given) :when (next vs)] [k (mapv second vs)]))]
+    (cond-> {:pos pos :opts (into {} given)}
+      (seq repeated) (assoc :repeated repeated))))
+
 (defn parse-args
   "argv -> {:pos [positional ...] :opts {flag value}}. A lone `--` ends
   the flags: every token after it is positional, however it starts —
   how an embedder passes text it did not write (a title, a ticket
-  argument) without it ever being read as a flag."
+  argument) without it ever being read as a flag. A flag given more than
+  once keeps its last value in :opts and every value in :repeated."
   [args]
-  (loop [args args pos [] opts {}]
+  (loop [args args pos [] given []]
     (if (empty? args)
-      {:pos pos :opts opts}
+      (parsed pos given)
       (let [[a & more] args]
         (cond
           (= "--" a)
-          {:pos (into pos more) :opts opts}
+          (parsed (into pos more) given)
 
           (not (str/starts-with? a "--"))
-          (recur more (conj pos a) opts)
+          (recur more (conj pos a) given)
           ;; --flag=value: the value rides in the same token (the near-
           ;; universal CLI convention). Split on the first =, so
           ;; --actor=alice binds :actor, not the junk key :actor=alice —
@@ -53,13 +62,13 @@
           (str/includes? a "=")
           (let [i (str/index-of a "=")]
             (recur more pos
-                   (assoc opts (keyword (subs a 2 i)) (subs a (inc i)))))
+                   (conj given [(keyword (subs a 2 i)) (subs a (inc i))])))
           ;; a switch, or a flag with no value (end of args, or another
           ;; option next), is boolean true — e.g. --apply
           (or (contains? switch-flags (subs a 2)) (empty? more) (str/starts-with? (first more) "--"))
-          (recur more pos (assoc opts (keyword (subs a 2)) true))
+          (recur more pos (conj given [(keyword (subs a 2)) true]))
           :else
-          (recur (rest more) pos (assoc opts (keyword (subs a 2)) (first more))))))))
+          (recur (rest more) pos (conj given [(keyword (subs a 2)) (first more)])))))))
 
 (defn actor
   "Who acts: --actor, else TIK_ACTOR, else the actor the registry names

@@ -125,7 +125,7 @@
       (testing "otherwise the definitions of the selected tickets do"
         (is (nil? (reclaim/refusal :bridge "github" register [other named])))
         (is (= no-member (reclaim/refusal :bridge "sup" register [other named])))
-        (is (= "neither roles.edn nor the definition of a selected ticket names the role :bridge"
+        (is (= "neither the store's role source nor the definition of a selected ticket names the role :bridge"
                (reclaim/refusal :bridge "github" register [other]))))
       (testing "and nothing is refused without a ticket"
         (is (nil? (reclaim/refusal :bridge "sup" register [])))))))

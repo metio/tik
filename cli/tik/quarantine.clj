@@ -15,8 +15,9 @@
   from then on, so no import, export or sync brings it back.
 
   It is the maintainer's command: the signing actor must be a member of
-  the :maintainer role of the store's role register (roles.edn), a key
-  must sign, and the command runs on the store itself, never on a
+  the :maintainer role as the store's role source decides it
+  (tik.role-source), a key must sign, which under a role register is one
+  the register pins for that human, and the command runs on the store itself, never on a
   replica. It dry-runs unless --apply, and it refuses a quarantine that
   would leave the ticket without its root or still holding an event a
   replica would refuse."
@@ -24,11 +25,13 @@
             [tik.admit :as admit]
             [tik.credit :as credit]
             [tik.args :refer [actor]]
-            [tik.cli-core :as core :refer [append!* die exit! now resolve-id role-register
+            [tik.cli-core :as core :refer [append!* die exit! now resolve-id role-source
                                             signing-key the-store]]
             [tik.dag :as dag]
             [tik.event :as event]
+            [tik.composite-key :as ck]
             [tik.render :refer [emit-data shash]]
+            [tik.role-source :as membership]
             [tik.store.protocol :as store]
             [tik.verify :as verify]))
 
@@ -77,15 +80,24 @@
     {:ids ids :remaining remaining :refusals (admit/refused r) :named? (boolean (seq refs))}))
 
 (defn- maintainer!
-  "Dies unless `who` is a member of the :maintainer role of the store's
-  role register."
-  [who]
-  (let [members (set (get-in (role-register) [maintainer-role :members]))]
+  "Dies unless `who` is a member of the :maintainer role the store's role
+  source decides and, under a role register, the key file `key` is one the
+  register pins for `who`."
+  [who key]
+  (let [source (role-source)
+        members (set (get-in (membership/bindings source) [maintainer-role :members]))]
     (when-not (contains? members who)
       (die (str "tik quarantine is the maintainer's: " who " is no member of "
-                maintainer-role " in the store's roles.edn"
-                (when (empty? members) " (the register names no maintainer)")
-                " - nothing was quarantined")))))
+                maintainer-role " in " (membership/describe source)
+                (when (empty? members) " (it names no maintainer)")
+                " - nothing was quarantined")))
+    (when (= :register (:source source))
+      (let [pinned (set (get-in source [:humans who]))
+            fpr (try (ck/fingerprint (ck/public-key-of key))
+                     (catch clojure.lang.ExceptionInfo e (die (ex-message e))))]
+        (when-not (contains? pinned fpr)
+          (die (str "tik quarantine is the maintainer's: the role register pins no key " fpr
+                    " for " who " - nothing was quarantined")))))))
 
 (defn- describe [e]
   (str "  " (shash (:event/id e)) "… " (:event/type e) " by " (:event/actor e) " at " (:event/at e)))
@@ -141,9 +153,8 @@
       (do
         (when (or (str/blank? (str reason)) (true? reason) (< (count (str reason)) 10))
           (die "--reason needs at least 10 characters saying why; nothing was quarantined"))
-        (maintainer! who)
-        (when-not (signing-key opts)
-          (die "tik quarantine signs its record: pass --key or set TIK_KEY; nothing was quarantined"))
+        (maintainer! who (or (signing-key opts)
+                             (die "tik quarantine signs its record: pass --key or set TIK_KEY; nothing was quarantined")))
         ;; the record first: who, when and why are on the log before
         ;; anything leaves the event set
         (append!* s (event/add-attestation

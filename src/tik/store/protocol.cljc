@@ -262,7 +262,7 @@
 
 (def trust-input-files
   "The trust inputs that live as single files at the store root."
-  #{"actors" "pq-signers" "signatures.edn" "oidc.edn" "roles.edn" "definitions.edn"})
+  #{"actors" "pq-signers" "signatures.edn" "oidc.edn" "roles.edn" "role-register" "definitions.edn"})
 
 (def anchor-name-re
   "A migration anchor or its composite signature under anchors/: the

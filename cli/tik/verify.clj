@@ -19,11 +19,13 @@
             [tik.delegation-trust :as delegation-trust]
             [tik.event :as event]
             [tik.event-signature :as event-signature]
+            [tik.key-source :as key-source]
             [tik.object-signature :as object-signature]
             [tik.identity-trust :as identity-trust]
             [tik.pqsig :as pqsig]
             [tik.process :as process]
             [tik.reduce :as red]
+            [tik.register-audit :as register-audit]
             [tik.render :refer [shash]]
             [tik.sigpolicy :as sigpolicy]
             [tik.sign :as sign]
@@ -115,8 +117,7 @@
   "The composite keys the `actors` file of the store at `root` registers,
   by fingerprint (tik.event-signature/registry), or nil without the file."
   [root]
-  (let [f (io/file root "actors")]
-    (when (.isFile f) (event-signature/registry (slurp f)))))
+  (key-source/composite-keys root nil))
 
 (defn trust
   "The part of the ladder that is the same for every ticket of a store:
@@ -620,7 +621,7 @@
                     (select-keys u [:reason :signatures]))))
     credited))
 
-(defn- l2-reproducibility [{:keys [load-process role-register now]} evs check]
+(defn- l2-reproducibility [{:keys [id load-process roles-for now]} evs check]
   (let [state (red/ticket-state evs)
         proc (load-process state)]
     (check (or (nil? (:process-hash state))
@@ -630,10 +631,10 @@
     ;; an audit reports and continues — a derivation that raises is a
     ;; FAIL line for THIS ticket, never an aborted audit
     (try
-      (let [reached (stage/effective-reached proc evs (now)
-                                             (process/resolve-roles
-                                              (:process/roles proc {})
-                                              (role-register)))]
+      (let [roles (roles-for proc {:id id :events evs})
+            reached (stage/effective-reached proc evs (now) roles)]
+        (doseq [{:keys [event] :as fact} (register-audit/unpinned-facts proc roles evs)]
+          (check false :pinned-key event (register-audit/unpinned-text fact)))
         (check true :derivation nil
                (str "derived: " (str/join ", " (map str (sort-by str reached))))
                {:reached (vec (sort-by str reached))}))
@@ -657,7 +658,8 @@
     :trust           the result of `trust` for this store, used instead of
                      :registry-events when given
     :load-process    state -> the definition the ticket derives under
-    :role-register   thunk -> the store's role register, or nil
+    :roles-for       definition, {:id :events} of the ticket -> the roles a
+                     derivation under it runs with
     :now             thunk -> the verifier's Instant
     :credit          the credit context (tik.credit/context, built with
                      :cache? false so no verdict cache is read), or nil;

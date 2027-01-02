@@ -24,12 +24,13 @@
 
 (defn- store-salt
   "What every ticket's verification and derivation reads besides its own
-  log: the role register and the trust files. A change to one of them
+  log: the role source and the trust files. A change to one of them
   makes every ticket worth judging again."
   []
   (canonical/sha256-hex
-   (str/join "\n" (map #(str % " " (file-digest (io/file (core/root) %)))
-                       ["roles.edn" "actors" "signatures.edn" "pq-signers"]))))
+   (str (str/join "\n" (map #(str % " " (file-digest (io/file (core/root) %)))
+                            ["actors" "signatures.edn" "pq-signers"]))
+        "\nroles " (core/role-token))))
 
 (defn fingerprints
   "{ticket-id fp} for the bound store: a digest of every name in a ticket's
@@ -53,14 +54,16 @@
   "The verify ladder of ticket `id` in the store `s` (tik.verify), as
   `tik verify <id>` runs it."
   [s id]
-  (verify/ticket-ladder {:root (core/root) :store s :db (core/db-path) :id id
-                         :registry-events (core/registry-events s)
-                         :credit (credit/context s (core/root) {:pin (core/anchor-pin)
-                                                                :registry-events #(core/registry-events s)
-                                                                :cache? false})
-                         :load-process core/load-pinned-process
-                         :role-register core/role-register
-                         :now core/now}))
+  (let [cctx (credit/context s (core/root) {:pin (core/anchor-pin)
+                                            :registry-events #(core/registry-events s)
+                                            :register #(core/role-source {:cache? false})
+                                            :cache? false})]
+    (verify/ticket-ladder {:root (core/root) :store s :db (core/db-path) :id id
+                           :registry-events (core/registry-events s)
+                           :credit cctx
+                           :load-process core/load-pinned-process
+                           :roles-for #(core/roles-for %1 (core/role-source) (assoc %2 :store s :credit cctx))
+                           :now core/now})))
 
 (defn verify
   "{:ok? true} when ticket `id` of store `s` may yield a hint, else

@@ -334,8 +334,8 @@ hold:
 
 - The process the ticket pins trusts the fact from that role, through a
   `[:signed-by …]` that is not negated.
-- You are a member of the role on that ticket. `roles.edn` decides, and the
-  process where the register does not name the role.
+- You are a member of the role on that ticket. The role register or
+  `roles.edn` decides, and the process where neither names the role.
 - Whoever signed the current value holds none of the roles the process
   trusts for the fact. What a maintainer signed stays the maintainer's when
   the process accepts the fact from the maintainer too.
@@ -346,10 +346,10 @@ A reclaimed fact is printed with `(reclaimed for :bridge)` and counted like
 every other derived fact, and a second run writes nothing.
 
 An actor who is not a member of the role is refused before any probe runs,
-and so is a role that neither `roles.edn` nor the process of a selected
+and so is a role that neither the store nor the process of a selected
 ticket names. In a sweep over tickets of several processes it is enough to
 be a member on one; the others are probed and reclaim nothing. A sweep that
-selects no ticket is refused only when `roles.edn` names the role without
+selects no ticket is refused only when the store names the role without
 you.
 
 Name only the role whose facts the probe reports. A member of `verifier` who

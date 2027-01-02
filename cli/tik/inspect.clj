@@ -151,6 +151,12 @@
    :row-of (warm-row s t)
    :with-rows (fn [_ids f] (f))})
 
+(defn- at-instant
+  "What ticket-ctx takes for a command evaluating at `t`: the instant, when
+  --at chose one, since the role register answers as it stood then."
+  [opts t]
+  (when (:at opts) {:at t}))
+
 (defn- status-view
   "[view t]: what tik status shows about the ticket `ref` names, before
   any of it is printed, and the instant it holds at. The view has one
@@ -170,8 +176,8 @@
         warm-t (warm-instant opts)]
     (if-let [record (warm-record s warm-t id)]
       [(warm-status-view s warm-t record) warm-t]
-      (let [ctx (assoc (ticket-ctx s id) :id id)
-            t (eval-instant opts)]
+      (let [t (eval-instant opts)
+            ctx (assoc (ticket-ctx s id (at-instant opts t)) :id id)]
         [(cold-status-view s t ctx) t]))))
 
 (defn- status*
@@ -314,8 +320,8 @@
        :roles roles
        :uncredited (:uncredited lens)
        :no-frontier (delay (no-frontier (dc/definition-of record) reached))}
-      (let [{:keys [events process roles state uncredited]} (ticket-ctx s id)
-            t (eval-instant opts)
+      (let [t (eval-instant opts)
+            {:keys [events process roles state uncredited]} (ticket-ctx s id (at-instant opts t))
             reached (stage/effective-reached process events t roles)]
         {:blocks (explain/explain process events t roles reached state)
          :roles roles
@@ -343,9 +349,10 @@
   auditor's 'prove it' rendered from the same fold as everything else."
   [{:keys [pos opts]}]
   (let [s (the-store)
-        {:keys [events process roles]} (load-ticket s (first pos))
+        t (eval-instant opts)
+        {:keys [events process roles]} (load-ticket s (first pos) (at-instant opts t))
         by-id (into {} (map (juxt :event/id identity)) events)
-        blocks (causal/causal process events (eval-instant opts) roles)]
+        blocks (causal/causal process events t roles)]
     (when-not (emit-data opts blocks)
       (doseq [{:keys [stage support]} blocks]
         (println (str (tint "32" (str stage)) " is supported by:"))

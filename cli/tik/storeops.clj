@@ -20,7 +20,7 @@
                                   cache-flush! credited-events
                                   db-path die display-title exit! git-tracked? link-lines
                                   load-process load-ticket now parse-instant process-file
-                                  process-name repo-key resolve-file resolve-id role-register
+                                  process-name repo-key resolve-file resolve-id role-source roles-for
                                   root store-holder the-store ticket-ctx]]
             [tik.dag :as dag]
             [tik.event :as event]
@@ -33,6 +33,7 @@
             [tik.reduce :as red]
             [tik.render :refer [shash sid tint]]
             [tik.verify :as verify]
+            [tik.role-source :as membership]
             [tik.stage :as stage]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
@@ -1126,7 +1127,9 @@
                                      :when (contains? (:trusted rule) path)
                                      :when (reclaim/reclaims? rule (current) path value)]
                                  (write! line)))
-                after (stage/effective-reached process (credited-events s id) (now) roles)]
+                after (let [events (credited-events s id)]
+                        (stage/effective-reached process events (now)
+                                                 (roles-for process (role-source) {:store s :id id :events events})))]
             (assoc answer :outcome :ran :facts (mapv :fact asserted)
                    :reclaimed (mapv :fact reclaimed)
                    :appended (mapv :event (into asserted reclaimed))
@@ -1295,7 +1298,7 @@
         probed? (fn [{:keys [events process roles]}]
                   (or named (not (next-lens/settled? process events t roles))))
         _ (when-let [why (when role
-                           (reclaim/refusal role (actor opts) (role-register) (filter probed? ctxs)))]
+                           (reclaim/refusal role (actor opts) (membership/bindings (role-source)) (filter probed? ctxs)))]
             (die (str "probe --reclaim refused, nothing probed: " why)))
         changed (atom 0)
         ran (atom 0)

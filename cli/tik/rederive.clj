@@ -141,7 +141,11 @@
 
   `--expect-anchor <sha256>` pins the migration anchor (ADR 0055 point
   9): the bundle fails unless it carries a verifying anchor with that
-  digest, and no other anchor credits an event."
+  digest, and no other anchor credits an event.
+
+  `--expect-register-root <fpr,…>` pins the signed role register (ADR
+  0039) by its roots: the bundle fails unless its register has exactly
+  them."
   [{:keys [pos opts]}]
   (if (:serve opts)
     ;; the listener is tik-server's; the tik binary hands this form to it
@@ -156,12 +160,15 @@
           anchor (when-let [a (:expect-anchor opts)]
                    (try (bundle/parse-expected-anchor a)
                         (catch clojure.lang.ExceptionInfo e (die (ex-message e)))))
+          roots (when-let [r (:expect-register-root opts)]
+                  (try (bundle/parse-expected-register-root r)
+                       (catch clojure.lang.ExceptionInfo e (die (ex-message e)))))
           fetched (when (str/starts-with? src "https://")
                     (try (fetch! src)
                          (catch clojure.lang.ExceptionInfo e
                            (die (ex-message e)))))
           result (try (bundle/read-bundle (or fetched src) (now) bundle/default-limits
-                                          {:anchor anchor})
+                                          {:anchor anchor :register-root roots})
                       (catch clojure.lang.ExceptionInfo e
                         (die (str "not a readable evidence bundle: "
                                   (ex-message e))))

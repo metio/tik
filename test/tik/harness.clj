@@ -213,7 +213,7 @@
 (def ^:private store-files
   "What `credited-copy!` copies of a store root: its tickets and the
   files a derivation or a verification reads."
-  ["tickets" "processes" "templates" "roles.edn" "actors" "definitions.edn"
+  ["tickets" "processes" "templates" "roles.edn" "role-register" "actors" "definitions.edn"
    "oidc.edn" "jwks" "write-policy.edn"])
 
 (defn copy-tree!
@@ -310,6 +310,7 @@
     tik.derivation-cache/state {}
     tik.dispatching/named-in {}
     tik.remote/assertions {}
+    tik.role-source/answers {}
     tik.store-registry/cache nil
     tik.store-registry/remote-keys {}
     tik.store.sqlite/ensured {}})

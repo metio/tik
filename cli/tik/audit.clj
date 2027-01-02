@@ -18,7 +18,7 @@
             [tik.cli-core :refer [admission-ctx anchor-pin blob-dir call-with-temp-dir credit-context db-path die exit! load-pinned-process load-ticket
                                   cache-flush! now pq-signing-key registry-events
                                   registry-tickets resolve-id
-                                  role-register root root-dir-roots
+                                  register-pin role-source roles-for root root-dir-roots
                                   with-registry-events
                                   signing-key sidecar-names-for store-root-doc
                                   the-store]]
@@ -31,7 +31,10 @@
             [tik.jwks :as jwks]
             [tik.migration-anchor :as anchor]
             [tik.pqsig :as pqsig]
+            [tik.process :as process]
+            [tik.register-audit :as register-audit]
             [tik.render :refer [emit-data shash sid tint]]
+            [tik.role-source :as membership]
             [tik.sign :as sign]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store]
@@ -46,10 +49,11 @@
   is believed. An import reads material somebody else produced, so the
   content address is verified HERE rather than trusted — a file whose
   bytes do not hash to its filename is not an event, it is a claim about
-  one."
+  one. The events of its role register are left out."
   [^File dir]
   (let [evdirs (filter #(and (.isDirectory ^File %)
-                             (= "events" (.getName ^File %)))
+                             (= "events" (.getName ^File %))
+                             (not (admit/register-events? %)))
                        (file-seq dir))]
     (for [^File d evdirs
           ^File f (.listFiles d)
@@ -549,17 +553,24 @@
   ssh-keygen for SSHSIG signatures — no tik required. The bundle is evidence
   precisely because the recipient needs nothing of ours to check it,
   and that is why a rung-2 key is re-earned here from the issuer's own
-  signature rather than taken from a list we wrote."
-  "#!/bin/sh
+  signature rather than taken from a list we wrote.
+
+  Joined from two literals, because a class file holds a string constant of
+  at most 65535 bytes."
+  (str "#!/bin/sh
 # Verifies this tik evidence bundle. Requires coreutils and OpenSSL 3.5 or
 # later, which checks composite signatures (ML-DSA-87 with ECDSA P-384,
 # RFC 10073), the migration anchor and identity bindings, plus ssh-keygen
 # (OpenSSH 8.2+) if the bundle carries SSHSIG signatures.
-# Run from anywhere: ./verify.sh [--expect-anchor <sha256>]
+# Run from anywhere:
+#   ./verify.sh [--expect-anchor <sha256>] [--expect-register-root <fpr,...>]
 #
 # --expect-anchor pins the migration anchor by the SHA-256 of its file:
 # the bundle fails unless it carries that anchor with a verifying witness
 # signature, and no other anchor covers an event.
+#
+# --expect-register-root pins the role register by its roots' fingerprints,
+# separated by commas: the bundle fails unless its register has exactly them.
 #
 # The last line and the exit status say what came of it:
 #   0  bundle: PASS       every check ran and held
@@ -574,14 +585,19 @@
 # checks. Read it before running it, or run the published checklist
 # yourself — https://tik.projects.metio.wtf/evidence/bundle-format/
 set -u
-usage='usage: ./verify.sh [--expect-anchor <sha256>]'
+usage='usage: ./verify.sh [--expect-anchor <sha256>] [--expect-register-root <fpr,...>]'
 expect_anchor=
+expect_root=
 while [ $# -gt 0 ]; do
   case $1 in
     --expect-anchor)
       [ $# -ge 2 ] || { echo \"$usage\"; exit 2; }
       expect_anchor=$2; shift 2 ;;
     --expect-anchor=*) expect_anchor=${1#--expect-anchor=}; shift ;;
+    --expect-register-root)
+      [ $# -ge 2 ] && [ -n \"$2\" ] || { echo \"$usage\"; exit 2; }
+      expect_root=$2; shift 2 ;;
+    --expect-register-root=?*) expect_root=${1#--expect-register-root=}; shift ;;
     *) echo \"$usage\"; exit 2 ;;
   esac
 done
@@ -592,6 +608,12 @@ case $expect_anchor in
 esac
 if [ -n \"$expect_anchor\" ] && [ ${#expect_anchor} -ne 64 ]; then
   echo '--expect-anchor takes the full SHA-256 of the anchor file (64 hex characters)'; exit 2
+fi
+if [ -n \"$expect_root\" ]; then
+  if printf '%s\\n' \"$expect_root\" | tr ',' '\\n' | grep -qv '^[0-9a-f]\\{64\\}$'; then
+    echo '--expect-register-root takes root fingerprints of 64 lower-case hex characters, separated by commas'; exit 2
+  fi
+  expect_root=$(printf '%s\\n' \"$expect_root\" | tr ',' '\\n' | LC_ALL=C sort -u | paste -s -d, -)
 fi
 cd \"$(dirname \"$0\")\"
 fail=0
@@ -608,8 +630,9 @@ unchecked() { # $1 the kind of signature left unchecked
 }
 # what the checks below established: the ids whose signatures verified, the
 # anchors that credit events, and beside each set, as <set>.unchecked, what
-# would join it if the signatures left unchecked verify
-for set in classical pq anchors composite anchors_ok manifest; do
+# would join it if the signatures left unchecked verify. behind holds
+# `<event id> <fingerprint>` for each composite key that signed an event.
+for set in classical pq anchors composite anchors_ok manifest behind; do
   : > \"$vdir/$set\"
   : > \"$vdir/$set.unchecked\"
 done
@@ -620,11 +643,13 @@ openssl_has() { # $1 a signature algorithm: whether the openssl on PATH knows it
 
 # The packaging version. Everything else about this bundle is derived
 # from its files; the manifest declares only which contract they follow.
+version=1
 if [ -f bundle.edn ]; then
   echo \"note  $(cat bundle.edn)\"
-  case $(sed -n 's/.*:bundle\\/version \\([0-9]*\\).*/\\1/p' bundle.edn) in
-    1|2|3) ;;
-    *) echo 'FAIL  bundle.edn declares a version this script does not know (1, 2 or 3)'; fail=1 ;;
+  version=$(sed -n 's/.*:bundle\\/version \\([0-9]*\\).*/\\1/p' bundle.edn)
+  case $version in
+    1|2|3|4) ;;
+    *) echo 'FAIL  bundle.edn declares a version this script does not know (1, 2, 3 or 4)'; fail=1; version=4 ;;
   esac
 else
   echo 'note  no bundle.edn — reading this as tik-evidence-bundle version 1'
@@ -638,7 +663,7 @@ else
 fi
 
 # L0 integrity: every stored file's name IS the sha256 of its bytes.
-for f in tickets/*/events/*.edn identity/*.edn processes/by-hash/*.edn; do
+for f in tickets/*/events/*.edn register/tickets/*/events/*.edn identity/*.edn processes/by-hash/*.edn; do
   [ -e \"$f\" ] || continue
   base=$(basename \"$f\" .edn)
   sum=$(sha256sum \"$f\" | cut -d' ' -f1)
@@ -893,7 +918,9 @@ key_form() { # $1 a delegation .edn
   return 1
 }
 # 0 when a delegation covers the event and everything verifies, 1 when none
-# does, 2 when one would if the signatures left unchecked verify
+# does, 2 when one would if the signatures left unchecked verify. With
+# dlg_only set, only the delegations whose ids that file lists are asked.
+dlg_only=
 delegated() { # $1 sidecar, $2 event .edn, $3 actor, $4 ssh or composite: the kind of $1
   dlg=
   dlg_status=1
@@ -909,6 +936,7 @@ delegated() { # $1 sidecar, $2 event .edn, $3 actor, $4 ssh or composite: the ki
     [ -e \"$d\" ] || continue
     grep -q ':event/body {:claim :delegation ' \"$d\" || continue
     key_form \"$d\" || continue
+    [ -z \"$dlg_only\" ] || grep -qxF \"$(basename \"$d\" .edn)\" \"$dlg_only\" || continue
     [ \"$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$d\")\" = \"$3\" ] || continue
     delegation_trusted \"$d\" \"$3\"
     case $? in
@@ -1068,9 +1096,11 @@ check_csig() { # $1 sidecar, $2 event .edn
   composite_verify \"$(printf %s \"$reg\" | cut -d' ' -f4)\" tik-event \"$2\" \"$1\"
   case $? in
     0) echo \"ok    $(basename \"$1\") verifies as $actor (composite)\"
-       basename \"$2\" .edn >> \"$vdir/composite\" ;;
+       basename \"$2\" .edn >> \"$vdir/composite\"
+       echo \"$(basename \"$2\" .edn) $fpr\" >> \"$vdir/behind\" ;;
     2) unchecked 'event signature'
-       basename \"$2\" .edn >> \"$vdir/composite.unchecked\" ;;
+       basename \"$2\" .edn >> \"$vdir/composite.unchecked\"
+       echo \"$(basename \"$2\" .edn) $fpr\" >> \"$vdir/behind.unchecked\" ;;
     *) echo \"FAIL  $1 does not verify as its event's actor ($actor) under the key it names\"; fail=1 ;;
   esac
 }
@@ -1242,7 +1272,8 @@ if [ -n \"$expect_anchor\" ]; then
   fi
 fi
 
-# L1, events a delegation names (ADR 0068): a delegation whose body is
+"
+       "# L1, events a delegation names (ADR 0068): a delegation whose body is
 #   {:claim :delegation :delegation/events #{\"sha512-<128 hex>\" ...}}
 # and nothing else, 1 to 4096 digests, vouches for each :fact/assert event
 # of its own actor whose stored bytes have one of these SHA-512 digests.
@@ -1662,6 +1693,325 @@ if [ -f signatures.edn ]; then
   fi
 fi
 
+# The role register (ADR 0039), where the store keeps one: one ticket's
+# events and signatures under register/tickets/<uuid>/events/. Its genesis
+# is the [:register :authorities] assertion with no such assertion among its
+# ancestors. It counts when every key it names signed it, and the ticket's id
+# is the name UUID of those keys' fingerprints. Every other event under an
+# authority's actor must carry that authority's composite signature under
+# tik-event and, where its entry names a :touch-key, that security key's
+# SSHSIG with a touch; the keys come from the register and never from actors.
+# An event by anybody else counts for nothing. Thresholds and causal
+# revocation are left to tik rederive, which folds the register as tik does.
+if [ -e register ] && [ \"$version\" -lt 4 ]; then
+  echo \"FAIL  a bundle of version $version carries no register/\"; fail=1
+fi
+if [ -e register ] && [ -e roles.edn ]; then
+  echo 'FAIL  a bundle carries a signed role register or a roles.edn, not both'; fail=1
+fi
+reg_parents() { # $1 a register event id: its parents, one per line
+  sed -n 's/.*:event\\/parents #{\\([^}]*\\)}.*/\\1/p' \"$rt/events/$1.edn\" | tr -d '\"' | tr ' ' '\\n' | grep -v '^$'
+}
+reg_ancestors() { # $1 a register event id: names the file of its strict ancestors in reg_forebears
+  reg_forebears=$rdir/forebears.$1
+  [ ! -f \"$reg_forebears\" ] || return 0
+  : > \"$reg_forebears\"
+  reg_parents \"$1\" > \"$rdir/frontier\"
+  while [ -s \"$rdir/frontier\" ]; do
+    : > \"$rdir/next\"
+    while read -r ra; do
+      grep -qxF \"$ra\" \"$reg_forebears\" && continue
+      echo \"$ra\" >> \"$reg_forebears\"
+      [ ! -f \"$rt/events/$ra.edn\" ] || reg_parents \"$ra\" >> \"$rdir/next\"
+    done < \"$rdir/frontier\"
+    mv \"$rdir/next\" \"$rdir/frontier\"
+  done
+}
+reg_actor() { # $1 a register event id
+  sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$rt/events/$1.edn\"
+}
+# The authority entries an event names, one line each: actor, fingerprint,
+# composite key, type and blob of the touch key or two dashes. Nothing when
+# an entry does not read, so a half-understood event names no authority.
+reg_entries() { # $1 a register event id
+  grep -o '{:actor \"[^\" ]*\" :key \"mldsa87-p384 [A-Za-z0-9+/=]*\"}' \"$rt/events/$1.edn\" > \"$rdir/plain\"
+  grep -o '{:actor \"[^\" ]*\" :key \"mldsa87-p384 [A-Za-z0-9+/=]*\" :touch-key \"sk-[^\" ]* [A-Za-z0-9+/=]*\"}' \"$rt/events/$1.edn\" > \"$rdir/touched\"
+  [ \"$(cat \"$rdir/plain\" \"$rdir/touched\" | wc -l | tr -d ' ')\" = \"$(grep -o '{:actor ' \"$rt/events/$1.edn\" | wc -l | tr -d ' ')\" ] || return 0
+  { sed 's/^{:actor \"\\([^\"]*\\)\" :key \"mldsa87-p384 \\([^\"]*\\)\"}$/\\1 \\2 - -/' \"$rdir/plain\"
+    sed 's/^{:actor \"\\([^\"]*\\)\" :key \"mldsa87-p384 \\([^\"]*\\)\" :touch-key \"\\([^\"]*\\)\"}$/\\1 \\2 \\3/' \"$rdir/touched\"
+  } | while read -r en_actor en_key en_type en_blob; do
+    printf '%s %s %s %s %s\\n' \"$en_actor\" \"$(printf %s \"$en_key\" | base64 -d 2>/dev/null | sha256sum | cut -d' ' -f1)\" \\
+      \"$en_key\" \"$en_type\" \"$en_blob\"
+  done
+}
+reg_signed() { # $1 a register event id, then one line of reg_entries: 0 that authority signed it, 1 it did not, 2 cannot be checked here
+  [ -f \"$rt/events/$1.csig.$3\" ] || return 1
+  composite_verify \"$4\" tik-event \"$rt/events/$1.edn\" \"$rt/events/$1.csig.$3\"
+  rs=$?
+  [ \"$rs\" != 1 ] || return 1
+  [ \"$5\" != - ] || return $rs
+  printf 'register namespaces=\"tik-event\" %s %s\\n' \"$5\" \"$6\" > \"$rdir/touch-key\"
+  for ts in \"$rt/events/$1\".sig.*; do
+    [ -e \"$ts\" ] || continue
+    sk_untouched \"$ts\" && continue
+    ssh-keygen -Y verify -f \"$rdir/touch-key\" -I register -n tik-event -s \"$ts\" < \"$rt/events/$1.edn\" >/dev/null 2>&1 \\
+      && return $rs
+  done
+  return 1
+}
+reg_accepted() { # $1 a register event id: whether an authority in $rdir/trusted signed it as its own actor, answered as reg_signed does
+  ra_actor=$(reg_actor \"$1\")
+  ra_best=1
+  while read -r ra_who ra_fpr ra_key ra_type ra_blob; do
+    [ \"$ra_who\" = \"$ra_actor\" ] || continue
+    reg_signed \"$1\" \"$ra_who\" \"$ra_fpr\" \"$ra_key\" \"$ra_type\" \"$ra_blob\"
+    case $? in
+      0) return 0 ;;
+      2) ra_best=2 ;;
+    esac
+  done < \"$rdir/trusted\"
+  return $ra_best
+}
+register_id() { # $1 sorted root fingerprints joined by commas: the name UUID they give the register
+  ri=$(printf 'tik/role-register %s' \"$1\" | sha256sum | cut -c1-32)
+  rv=$(printf '%x' $(( (0x$(printf %s \"$ri\" | cut -c17) & 3) | 8 )))
+  printf %s \"$ri\" | sed \"s/^\\(.\\{8\\}\\)\\(.\\{4\\}\\).\\(.\\{3\\}\\).\\(.\\{3\\}\\)\\(.\\{12\\}\\)$/\\1-\\2-8\\3-$rv\\4-\\5/\"
+}
+reg_latest() { # $1 a fact path: the accepted edits of it that no other accepted edit of it follows
+  : > \"$rdir/edits\"
+  while read -r re; do
+    ! grep -qF \":event/body {:fact/path $1 :fact/value \" \"$rt/events/$re.edn\" || echo \"$re\" >> \"$rdir/edits\"
+  done < \"$rdir/accepted\"
+  while read -r re; do
+    followed=no
+    while read -r ro; do
+      reg_ancestors \"$ro\"
+      ! grep -qxF \"$re\" \"$reg_forebears\" || { followed=yes; break; }
+    done < \"$rdir/edits\"
+    [ \"$followed\" = yes ] || echo \"$re\"
+  done < \"$rdir/edits\"
+}
+register_ok=no
+if [ ! -d register ]; then
+  if [ -n \"$expect_root\" ]; then
+    echo \"FAIL  this bundle carries no signed role register, and you expect the roots $expect_root\"; fail=1
+  elif grep -qsF '{:admits :humans' processes/by-hash/*.edn; then
+    echo 'note  a definition here reserves a role for humans, and no signed role register travels: nothing checks whose key stands behind its facts, and only --expect-register-root tells a store without one from a bundle it was removed from'
+  fi
+else
+  rdir=$vdir/register
+  mkdir \"$rdir\"
+  rcount=$(find register/tickets -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
+  if [ \"$rcount\" != 1 ]; then
+    echo \"FAIL  register/ carries $rcount register tickets, not one\"; fail=1
+  else
+    rt=$(find register/tickets -mindepth 1 -maxdepth 1 -type d)
+    rid=$(basename \"$rt\")
+    : > \"$rdir/authorities\"
+    for f in \"$rt\"/events/*.edn; do
+      [ -e \"$f\" ] || continue
+      id=$(basename \"$f\" .edn)
+      for p in $(reg_parents \"$id\"); do
+        [ -f \"$rt/events/$p.edn\" ] || { echo \"FAIL  register event $id references missing parent $p\"; fail=1; }
+      done
+      ! grep -q ':event/body {:fact/path \\[:register :authorities\\] :fact/value .*:event/type :fact/assert}$' \"$f\" \\
+        || echo \"$id\" >> \"$rdir/authorities\"
+    done
+    genesis=
+    why='is signed by every key it names'
+    while read -r g; do
+      reg_ancestors \"$g\"
+      grep -qxF -f \"$rdir/authorities\" \"$reg_forebears\" && continue
+      reg_entries \"$g\" > \"$rdir/entries\"
+      [ -s \"$rdir/entries\" ] || continue
+      signed=yes
+      while read -r en; do
+        # shellcheck disable=SC2086 # the five fields of an entry hold no blank
+        reg_signed \"$g\" $en
+        case $? in
+          1) signed=no; break ;;
+          2) signed=unchecked ;;
+        esac
+      done < \"$rdir/entries\"
+      [ \"$signed\" != no ] || continue
+      groots=$(cut -d' ' -f2 \"$rdir/entries\" | LC_ALL=C sort -u | paste -s -d, -)
+      if [ \"$(register_id \"$groots\")\" != \"$rid\" ]; then
+        why=\"carries the id of its roots ($groots)\"; continue
+      fi
+      gvalue=$(sed -n 's/.*:fact\\/value \\({.*}\\)} :event\\/parents .*/\\1/p' \"$rt/events/$g.edn\")
+      if [ -n \"$genesis\" ] && [ \"$gvalue\" != \"$value\" ]; then
+        genesis=; why='names the same authorities as another one'; break
+      fi
+      genesis=$g; roots=$groots; value=$gvalue; gsigned=$signed
+      cp \"$rdir/entries\" \"$rdir/trusted\"
+    done < \"$rdir/authorities\"
+    if [ -z \"$genesis\" ]; then
+      echo \"FAIL  the role register $rid has no genesis that $why\"; fail=1
+    else
+      register_ok=yes
+      if [ \"$gsigned\" = yes ]; then
+        echo \"ok    the role register's genesis is signed by every root ($roots)\"
+      else
+        unchecked 'role register signature'
+      fi
+      if [ -z \"$expect_root\" ]; then
+        echo \"note  the role register's roots are $roots: compare them with the authorities' keys, or pin them with --expect-register-root\"
+      elif [ \"$expect_root\" = \"$roots\" ]; then
+        echo \"ok    the role register has the roots you expect\"
+      else
+        echo \"FAIL  the role register's roots are $roots, not the expected $expect_root\"; fail=1
+      fi
+      # the authorities later edits add, as far as authorities signed them
+      echo \"$genesis\" > \"$rdir/accepted\"
+      grown=yes
+      while [ \"$grown\" = yes ]; do
+        grown=no
+        while read -r g; do
+          grep -qxF \"$g\" \"$rdir/accepted\" && continue
+          reg_accepted \"$g\"
+          [ $? != 1 ] || continue
+          echo \"$g\" >> \"$rdir/accepted\"
+          reg_entries \"$g\" >> \"$rdir/trusted\"
+          grown=yes
+        done < \"$rdir/authorities\"
+      done
+      echo \"$genesis\" > \"$rdir/accepted\"
+      for f in \"$rt\"/events/*.edn; do
+        id=$(basename \"$f\" .edn)
+        [ \"$id\" != \"$genesis\" ] || continue
+        actor=$(reg_actor \"$id\")
+        if ! cut -d' ' -f1 \"$rdir/trusted\" | grep -qxF \"$actor\"; then
+          echo \"note  register event $id by $actor counts for nothing: $actor is no authority\"; continue
+        fi
+        reg_accepted \"$id\"
+        case $? in
+          0) echo \"ok    register event $id is signed by the authority $actor\"
+             echo \"$id\" >> \"$rdir/accepted\" ;;
+          2) unchecked 'role register signature'
+             echo \"$id\" >> \"$rdir/accepted\" ;;
+          *) echo \"FAIL  register event $id claims the authority $actor without its signature, or without the touch its entry asks for\"; fail=1 ;;
+        esac
+      done
+    fi
+  fi
+fi
+
+# Facts in a role the pinned definition reserves for humans (ADR 0039 point
+# 6): `:admits :humans` counts a fact only when a composite key the register
+# pins for its author stands behind it, the key that signed the event or the
+# key that signed a delegation covering it. The last fact on a path such a
+# role must sign fails without one, when its author is a member: whoever
+# wrote it held another key that passes for that human's.
+reg_in_all() { # $1 a file of register edits, $2 a pattern for grep: whether each of them, and at least one, matches
+  [ -s \"$1\" ] || return 1
+  while read -r ria; do
+    grep -q -e \"$2\" \"$rt/events/$ria.edn\" || return 1
+  done < \"$1\"
+}
+behind_pinned() { # $1 an event .edn, $2 its actor; $rdir/pins holds the actor's fingerprints: 0 a pinned key stands behind it, 1 none, 2 cannot be checked here
+  bp=1
+  bid=$(basename \"$1\" .edn)
+  : > \"$rdir/delegations.0\"
+  : > \"$rdir/delegations.2\"
+  while read -r pf; do
+    ! grep -qxF \"$bid $pf\" \"$vdir/behind\" || return 0
+    ! grep -qxF \"$bid $pf\" \"$vdir/behind.unchecked\" || bp=2
+    for d in identity/*.edn; do
+      [ -f \"${d%.edn}.csig.$pf\" ] || continue
+      grep -q ':event/body {:claim :delegation ' \"$d\" || continue
+      [ \"$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$d\")\" = \"$2\" ] || continue
+      delegation_trusted \"$d\" \"$2\"
+      dtrust=$?
+      [ \"$dtrust\" != 1 ] || continue
+      pk=$(composite_key_for \"$pf\" \"$vdir/rung1.ckeys\")
+      [ \"$(printf %s \"$pk\" | cut -d' ' -f2)\" = \"$2\" ] || continue
+      case \",$(printf %s \"$pk\" | cut -d' ' -f3),\" in *,tik-event,*) ;; *) continue ;; esac
+      composite_verify \"$(printf %s \"$pk\" | cut -d' ' -f4)\" tik-event \"$d\" \"${d%.edn}.csig.$pf\"
+      case $?,$dtrust in
+        0,0) basename \"$d\" .edn >> \"$rdir/delegations.0\" ;;
+        1,*) ;;
+        *) basename \"$d\" .edn >> \"$rdir/delegations.2\" ;;
+      esac
+    done
+  done < \"$rdir/pins\"
+  for bs in 0 2; do
+    [ -s \"$rdir/delegations.$bs\" ] || continue
+    if [ -f \"$vdir/digests\" ]; then
+      bdigest=$(awk -v f=\"$1\" '$2 == f { print $1; exit }' \"$vdir/digests\")
+      if [ -n \"$bdigest\" ] && awk -v g=\"$bdigest\" -v a=\"$2\" '$1 == g && $3 == a { print $2 }' \"$vdir/listed\" \\
+           | grep -qxF -f \"$rdir/delegations.$bs\"; then
+        [ \"$bs\" != 0 ] || return 0
+        bp=2
+      fi
+    fi
+    for s in \"${1%.edn}\".csig.*; do
+      [ -e \"$s\" ] || continue
+      dlg_only=$rdir/delegations.$bs
+      delegated \"$s\" \"$1\" \"$2\" composite
+      bd=$?
+      dlg_only=
+      [ \"$bd\" != 1 ] || continue
+      [ \"$bs,$bd\" != 0,0 ] || return 0
+      bp=2
+    done
+  done
+  return $bp
+}
+pin_in_force() { # the definition hash the ticket pins: the one its last create or migrate event names, by instant and then id
+  for f in tickets/*/events/*.edn; do
+    [ -e \"$f\" ] || continue
+    pf=$(tr '\\n' ' ' < \"$f\" | sed -n \\
+      -e 's/.*:event\\/body {.*:ticket\\/process-hash \"\\(sha256-[0-9a-f]\\{64\\}\\)\".*:event\\/type :ticket\\/create} *$/\\1/p' \\
+      -e 's/.*:event\\/body {.*:process\\/hash \"\\(sha256-[0-9a-f]\\{64\\}\\)\".*:event\\/type :process\\/migrate} *$/\\1/p')
+    [ -n \"$pf\" ] || continue
+    echo \"$(epoch_ms \"$(sed -n 's/.*:event\\/at #inst \"\\([^\"]*\\)\".*/\\1/p' \"$f\" | head -n 1)\") $(basename \"$f\" .edn) $pf\"
+  done | LC_ALL=C sort -k1,1n -k2,2 | tail -n 1 | cut -d' ' -f3
+}
+if [ \"$register_ok\" = yes ]; then
+  phash=$(pin_in_force)
+  def=processes/by-hash/$phash.edn
+  : > \"$rdir/guards\"
+  if [ -f \"$def\" ]; then
+    grep -o '\\[:signed-by :[^] ]* \\[[^]]*\\]\\]' \"$def\" | LC_ALL=C sort -u > \"$rdir/guards\"
+  else
+    echo \"FAIL  the definition the ticket pins (${phash:-none}) does not travel, so nothing says which facts only a human may assert\"; fail=1
+  fi
+  reg_latest '[:register :humans]' > \"$rdir/humans\"
+  while read -r g; do
+    role=$(printf %s \"$g\" | sed 's/^\\[:signed-by \\(:[^ ]*\\) .*/\\1/')
+    path=$(printf %s \"$g\" | sed 's/^\\[:signed-by :[^ ]* \\(.*\\)\\]$/\\1/')
+    grep -qF \"$role {:admits :humans\" \"$def\" || continue
+    f=$(for f in tickets/*/events/*.edn; do
+          grep -qF \":event/body {:fact/path $path\" \"$f\" || continue
+          echo \"$(epoch_ms \"$(sed -n 's/.*:event\\/at #inst \"\\([^\"]*\\)\".*/\\1/p' \"$f\")\") $f\"
+        done | LC_ALL=C sort -k1,1n -k2,2 | tail -n 1 | cut -d' ' -f2)
+    [ -n \"$f\" ] || continue
+    grep -q ':event/type :fact/assert}$' \"$f\" || continue
+    id=$(basename \"$f\" .edn)
+    actor=$(sed -n 's/^{:event\\/actor \"\\([^\"]*\\)\".*/\\1/p' \"$f\")
+    principal_ok \"$actor\" || continue
+    quoted=$(printf %s \"$actor\" | sed 's/[.]/\\\\./g')
+    reg_latest \"[:role $role :members]\" > \"$rdir/members\"
+    if [ -s \"$rdir/members\" ]; then
+      reg_in_all \"$rdir/members\" \":fact/value \\[[^]]*\\\"$quoted\\\"[^]]*\\]} :event/parents \" || continue
+    else
+      grep -F \"$role {:admits :humans\" \"$def\" | grep -q \"$role {:admits :humans :members \\[[^]]*\\\"$quoted\\\"\" || continue
+    fi
+    reg_in_all \"$rdir/humans\" \"\\\"$quoted\\\" \\[\" || continue
+    # the fingerprints every one of the edits pins for the actor
+    while read -r h; do
+      grep -o \"\\\"$quoted\\\" \\[[^]]*\\]\" \"$rt/events/$h.edn\" | grep -o '[0-9a-f]\\{64\\}' | LC_ALL=C sort -u
+    done < \"$rdir/humans\" | LC_ALL=C sort | uniq -c \\
+      | awk -v n=\"$(wc -l < \"$rdir/humans\" | tr -d ' ')\" '$1 == n { print $2 }' > \"$rdir/pins\"
+    behind_pinned \"$f\" \"$actor\"
+    case $? in
+      0) echo \"ok    $id asserts $path in the humans-only role $role with a key the register pins for $actor\" ;;
+      2) unchecked \"pinned human's signature\" ;;
+      *) echo \"FAIL  $id asserts $path as $actor in the role $role, which counts humans only, and no key the role register pins for $actor stands behind it\"; fail=1 ;;
+    esac
+  done < \"$rdir/guards\"
+fi
+
 # Coverage (ADR 0055 point 6): an event counts when a composite signature
 # by its own actor covers it, a crediting anchor lists it as verified for
 # that actor, or a delegation of that actor names its digest. Every other
@@ -1713,7 +2063,7 @@ rm -rf \"$vdir\"
 if [ \"$fail\" != 0 ]; then echo 'bundle: FAIL'; exit 1; fi
 if [ \"$unchecked\" != 0 ]; then echo 'bundle: UNCHECKED'; exit 3; fi
 echo 'bundle: PASS'
-")
+"))
 
 
 (defn bundle-readme
@@ -1758,12 +2108,15 @@ echo 'bundle: PASS'
        "- `anchors/` — the migration anchor: the verdict each event's\n"
        "  classical signature earned when the store moved to composite\n"
        "  signatures, signed by a witness key. Pin it by its SHA-256.\n"
-       "- `roles.edn` — who was in which role when this was bundled,\n"
-       "  where the store keeps a register. Absent means the definition's\n"
-       "  own declared members stand.\n"
+       "- `register/` — the store's signed role register, who is in which\n"
+       "  role and by whose signature, where the store keeps one. Compare\n"
+       "  its roots with the keys of the people who govern the store.\n"
+       "- `roles.edn` — the unsigned membership file of a store without a\n"
+       "  signed register. Without either, the definition's own declared\n"
+       "  members stand.\n"
        "- `bundle.edn` — the packaging version, and nothing else.\n\n"
        "## Verify\n\n"
-       "```sh\n./verify.sh [--expect-anchor <sha256>]\n```\n\n"
+       "```sh\n./verify.sh [--expect-anchor <sha256>] [--expect-register-root <fpr,…>]\n```\n\n"
        "coreutils and OpenSSL 3.5 or later, plus ssh-keygen when this\n"
        "bundle carries SSHSIG signatures. The last line and the exit\n"
        "status give the result:\n\n"
@@ -1925,8 +2278,30 @@ echo 'bundle: PASS'
     ;; resolves a role to its members, and a store that keeps a register
     ;; overrides what the definition declares. A bundle without it would
     ;; re-derive under different membership than the store it came from,
-    ;; which is precisely the drift evidence exists to rule out.
-    (copy! (io/file (root) "roles.edn") (io/file bdir "roles.edn"))
+    ;; which is precisely the drift evidence exists to rule out. A signed
+    ;; register travels whole, with the definitions that say which of the
+    ;; ticket's roles admit agents where the pinned one does not.
+    (let [{:keys [source ticket]} (role-source)]
+      (case source
+        :register
+        (let [rdir (io/file bdir "register" "tickets" (str ticket) "events")
+              archive (io/file (root) "processes" "by-hash")]
+          (.mkdirs rdir)
+          (doseq [{eid :event/id} (store/events s ticket)]
+            (io/copy (store/event-bytes s ticket eid) (io/file rdir (str eid ".edn"))))
+          (doseq [name (store/sidecar-names s ticket)]
+            (io/copy (store/read-sidecar s ticket name) (io/file rdir name)))
+          (doseq [[hash definition] (bundle/kind-definitions (load-pinned-process state)
+                                                             (membership/definitions (root)))
+                  :let [dst (io/file bdir "processes" "by-hash" (str hash ".edn"))]]
+            (io/make-parents dst)
+            (spit dst (canonical/emit definition))
+            (doseq [^File f (or (.listFiles archive) [])
+                    :when (and (str/starts-with? (.getName f) (str hash "."))
+                               (not (str/ends-with? (.getName f) ".edn")))]
+              (copy! f (io/file (.getParentFile dst) (.getName f))))))
+        :file (copy! (io/file (root) "roles.edn") (io/file bdir "roles.edn"))
+        :none nil))
     ;; the migration anchors travel whole with their witness signatures
     ;; (ADR 0055 point 8): an anchor lists the events of every ticket, and
     ;; a reader pins it by the digest of exactly these bytes
@@ -1992,6 +2367,30 @@ echo 'bundle: PASS'
           ok? (do (println (str "  ok    " msg)) (check true msg))
           :else (check false msg))))))
 
+(defn expected-register-root
+  "The role register's root fingerprints this reader expects, sorted:
+  --expect-register-root, comma-separated, else the pin of the store's
+  entry in stores.edn; nil when neither names any. A value that is no
+  fingerprint is refused, never ignored."
+  [opts]
+  (if-some [given (:expect-register-root opts)]
+    (try (bundle/parse-expected-register-root given)
+         (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
+    (register-pin)))
+
+(defn verify-register
+  "Audit the role register of store `s` (ADR 0039 point 7) against the
+  roots `pin`. Prints each note; `check` receives every failure."
+  [s pin check]
+  (doseq [{:keys [level msg]}
+          (register-audit/rows (root) s {:tickets (register-audit/register-tickets s)
+                                         :kinds (process/role-kinds (membership/definitions (root)))
+                                         :pin pin
+                                         :at (now)})]
+    (case level
+      :note (println (str "  note  " msg))
+      :fail (check false msg))))
+
 (defn verify-definitions
   "Audit processes/by-hash/: every archived definition's bytes hash to
   its filename (the ADR 0007 property applied to governance), and every
@@ -2048,6 +2447,9 @@ echo 'bundle: PASS'
                   {})
           skipped (atom 0)
           verified (atom {})]
+      ;; before the tickets: a source of roles that is refused ends the
+      ;; audit at the first of them
+      (verify-register s (expected-register-root (:opts parsed)) check)
       (doseq [id ids
               ;; even LISTING a ticket's events can raise on a hostile
               ;; store; the audit reports that ticket and continues
@@ -2167,13 +2569,14 @@ echo 'bundle: PASS'
         ;; the verdict cache is never read by an audit (ADR 0013)
         cctx (credit/context s (root) {:pin (expected-anchor opts)
                                        :registry-events #(registry-events s)
+                                       :register #(role-source {:cache? false})
                                        :cache? false})
         ladder (verify/ticket-ladder
                 {:root (root) :store s :db (db-path) :id id
                  :trust @trust
                  :credit cctx
                  :load-process load-pinned-process
-                 :role-register role-register
+                 :roles-for #(roles-for %1 (role-source) (assoc %2 :store s :credit cctx))
                  :now now})
         items (into (vec ladder)
                     (admit/ladder-items {:root (root) :store s :trust trust

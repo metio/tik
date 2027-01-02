@@ -7,7 +7,8 @@
   Contract, version 1 (`version`):
 
   - `(open-store root)` or `(open-store root {:limits {...} :anchor
-    sha256})` returns a read-only handle on the store whose root is `root`: a directory
+    sha256 :register-root [fingerprint ...]})` returns a read-only handle
+    on the store whose root is `root`: a directory
     holding `tickets/` (file store) or `tik.db` (SQLite store). The
     handle is a map; :tik.api/version, :tik.api/root and
     :tik.api/backend (:file or :sqlite) are part of the contract, every
@@ -70,6 +71,8 @@
             [tik.dag :as dag]
             [tik.process :as process]
             [tik.reduce :as red]
+            [tik.register :as register]
+            [tik.role-source :as membership]
             [tik.sign :as sign]
             [tik.stage :as stage]
             [tik.store.file :as fstore]
@@ -239,18 +242,25 @@
   entries of `default-limits`, and :anchor, the hex SHA-256 of the
   migration anchor the caller pins (ADR 0055 point 9): only that anchor
   then credits events, where without it every anchor whose witness
-  signatures verify does."
+  signatures verify does. :register-root is the vector of root
+  fingerprints the caller pins for the store's role register (ADR 0039):
+  a store whose register has other roots, or that lost it, is refused
+  with :tik.api/malformed-roles."
   ([root] (open-store root {}))
-  ([root {:keys [limits anchor] :as opts}]
+  ([root {:keys [limits anchor register-root] :as opts}]
    (when-not (or (string? root) (instance? File root))
      (refuse ::invalid-argument "the store root is a path string or a File" {:root root}))
    (when-not (or (nil? opts) (map? opts))
      (refuse ::invalid-argument "options are a map" {:opts opts}))
-   (when-let [unknown (seq (remove #{:limits :anchor} (keys opts)))]
+   (when-let [unknown (seq (remove #{:limits :anchor :register-root} (keys opts)))]
      (refuse ::invalid-argument (str "unknown options " (vec unknown)) {:unknown (vec unknown)}))
    (when-not (or (nil? anchor) (and (string? anchor) (re-matches #"[0-9a-f]{64}" anchor)))
      (refuse ::invalid-argument ":anchor is the anchor's SHA-256, 64 lower-case hex characters"
              {:anchor anchor}))
+   (when-not (or (nil? register-root)
+                 (and (vector? register-root) (seq register-root) (every? register/fingerprint? register-root)))
+     (refuse ::invalid-argument ":register-root is a vector of root fingerprints, each 64 lower-case hex characters"
+             {:register-root register-root}))
    (let [limits (check-limits limits)
          dir (io/file (str root))
          _ (when-not (.isDirectory dir)
@@ -278,7 +288,8 @@
             ::limits limits
             ::db (when (= :sqlite backend) (sqlite/read-only-db db))
             ::trust (atom nil)
-            ::anchor anchor}
+            ::anchor anchor
+            ::register-root register-root}
          inner (if (= :sqlite backend)
                  (sqlite/read-only-store db)
                  (fstore/file-store (str dir)))]
@@ -368,8 +379,8 @@
 
 (defn- load-definition
   "The definition a ticket derives under, found as `tik status` finds it:
-  the archived bytes of its pin, else processes/<name>.edn, else the
-  built-in track process. Reads only; the CLI materializes the built-in
+  the built-in of a role register's pin, the archived bytes of any other,
+  else processes/<name>.edn, else the built-in track process. Reads only; the CLI materializes the built-in
   into the store, this never does."
   [h state]
   (let [root (::root h)
@@ -380,22 +391,26 @@
         named (when (re-matches #"[A-Za-z0-9][A-Za-z0-9._-]*" pname)
                 (io/file root "processes" (str pname ".edn")))]
     (cond
+      (= register/definition-hash pin) {:process register/definition :source :builtin}
       (and archived (.exists archived)) {:process (read-edn h archived) :source :archive}
       (and named (.exists named)) {:process (read-edn h named) :source :named}
       (= "track" pname) {:process templates/track-process :source :builtin}
       :else (refuse ::definition-missing (str "no definition for process " pname)
                     {:process pname :pinned pin}))))
 
-(defn- role-register [h]
-  (let [f (io/file (::root h) "roles.edn")]
-    (when (.exists f)
-      (let [r (try (read-edn h f)
-                   (catch clojure.lang.ExceptionInfo e
-                     (refuse ::malformed-roles (str "malformed role register " f)
-                             {:file (str f)} e)))]
-        (when-not (process/valid-role-bindings? r)
-          (refuse ::malformed-roles (str "malformed role register " f) {:file (str f)}))
-        r))))
+(defn- role-source
+  "Where the roles of the store come from at `t` (tik.role-source/resolve),
+  read within the handle's limits and without the verdict cache."
+  [h t]
+  (let [root (::root h)
+        limit (:max-file-bytes (::limits h))]
+    (doseq [n membership/source-files] (bounded-file (io/file root n) limit))
+    (try (membership/resolve (::store h) {:root root :at t :pin (::register-root h) :cache? false
+                                       :processes #(membership/definitions root (fn [f] (bounded-file f limit)))})
+         (catch clojure.lang.ExceptionInfo e
+           (if (membership/refusal? e)
+             (refuse ::malformed-roles (ex-message e) (select-keys (ex-data e) [:reason :file :ticket]) e)
+             (throw e))))))
 
 (defn- instant! [at]
   (cond
@@ -415,12 +430,14 @@
         s (::store h)
         log (store/events s id)
         ;; a read-only handle writes no verdict cache
-        {evs :credited :keys [uncredited]}
-        (credit/judge (credit/context s (::root h) {:pin (::anchor h)
-                                                    :registry-events #(verify/registry-events s)
-                                                    :cache? false})
-                      s id log)
+        role-from (delay (role-source h t))
+        cctx (credit/context s (::root h) {:pin (::anchor h)
+                                           :register #(deref role-from)
+                                           :registry-events #(verify/registry-events s)
+                                           :cache? false})
+        {evs :credited :keys [uncredited]} (credit/judge cctx s id log)
         _ (when (and (seq log) (not-any? #(= :ticket/create (:event/type %)) evs))
+            (when (some #(= :register/refused (:reason %)) uncredited) @role-from)
             (refuse ::underivable
                     (str "ticket " id " derives nothing: no create event of its log is credited")
                     {:ticket id :reason :credit/create-uncredited :uncredited uncredited}))
@@ -433,7 +450,8 @@
                     (str "the definition found for ticket " id " hashes to " actual
                          ", not to the pinned " (pr-str pin))
                     {:ticket id :pinned pin :actual actual :source source}))
-        roles (process/resolve-roles (:process/roles proc {}) (role-register h))
+        roles (membership/roles-for @role-from (:process/roles proc {})
+                                    #(:events (credit/authenticated cctx s id evs %)))
         reached (stage/effective-reached proc evs t roles)
         current (stage/current-stages proc reached)
         absent (dag/missing-parents log)]
@@ -468,7 +486,7 @@
 
 (def ^:private config-files
   "Files below the root the ladder reads whole."
-  ["actors" "pq-signers" "signatures.edn" "oidc.edn" "roles.edn"])
+  (into ["actors" "pq-signers" "signatures.edn" "oidc.edn"] membership/source-files))
 
 (defn- check-config! [h]
   (let [limit (:max-file-bytes (::limits h))
@@ -577,7 +595,9 @@
         s (::store h)
         _ (check-config! h)
         _ (check-ticket! h id)
+        role-from (delay (role-source h t))
         cctx (credit/context s (::root h) {:pin (::anchor h)
+                                           :register #(deref role-from)
                                            :registry-events #(verify/registry-events s)
                                            :cache? false})
         items (verify/ticket-ladder
@@ -585,7 +605,9 @@
                 :trust trust
                 :credit cctx
                 :load-process #(:process (load-definition h %))
-                :role-register #(role-register h)
+                :roles-for (fn [proc {:keys [events]}]
+                             (membership/roles-for @role-from (:process/roles proc {})
+                                                   #(:events (credit/authenticated cctx s id events %))))
                 :now (constantly t)})
         items (into (vec items) (admit/ladder-items {:root (::root h) :store s :trust trust
                                                      :anchors (delay (credit/anchors cctx))}

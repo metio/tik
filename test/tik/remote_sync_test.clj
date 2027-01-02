@@ -27,9 +27,11 @@
             [tik.event-signature :as es]
             [tik.harness :as h]
             [tik.mcp-auth :as auth]
+            [tik.register-fixture :as rf]
             [tik.remote :as remote]
             [tik.replica-store :as replica]
             [tik.review :as review]
+            [tik.role-source :as membership]
             [tik.serve :as serve]
             [tik.sign :as sign]
             [tik.store-registry :as registry]
@@ -990,3 +992,55 @@
       (is (= (sidecar-set root) (sidecar-set (:root a))))
       (doseq [t [t1 t2]]
         (is (some #(str/includes? % ".sig.") (get (sidecar-set (:root a)) t)))))))
+
+;; ------------------------------------------------------------ the role register
+
+(deftest a-register-created-in-a-replica-reaches-the-server-and-is-taken-into-use
+  (let [{:keys [root keys claude] :as fx} (rf/store!)
+        srv {:root root :keys {"seb" (first keys) "claude" claude}
+             :router (serve/store-router {:host "127.0.0.1" :port 7777
+                                          :stores {"t" {:ctx {:name "t" :root root :actor "seb"}
+                                                        :origin url :board? false}}})}
+        seb (clone! (replica srv "seb"))
+        agent (clone! (replica srv "claude"))
+        stores (io/file (h/temp-dir! "tik-register-stores") "stores.edn")
+        entry {:stores {:t {:root (:root seb) :org "metio" :actor "seb"}}}
+        as-seb (fn [& argv]
+                 (with-redefs [registry/path (constantly (str stores))]
+                   (rf/with-touch
+                     #(binding [core/*root* (:root seb)]
+                        (cli/run-argv (into (mapv str argv) ["--actor" "seb"])
+                                      {:transport (network srv (:up seb))})))))
+        roles-from #(:out (apply run % ["roles"]))
+        ok (fn [r] (is (zero? (:exit r)) (str (:out r) (:err r))) r)]
+    (spit stores (pr-str entry))
+    (let [out (:out (ok (apply as-seb (rf/init-args fx))))
+          id (second (re-find #"writes ([0-9a-f-]{36}) into the file role-register" out))
+          server-store (fstore/file-store root)]
+      (is (some? id) out)
+      (ok (as-seb "sync" "--key" (first keys)))
+      (testing "the server holds every event and signature of the register"
+        (is (= (get (event-ids (:root seb)) (parse-uuid id)) (get (event-ids root) (parse-uuid id))))
+        (is (= (get (sidecar-set (:root seb)) (parse-uuid id)) (get (sidecar-set root) (parse-uuid id)))))
+      (testing "roles.edn governs until the operator takes the register into use"
+        (is (not (.exists (membership/pointer-file root))))
+        (is (str/includes? (roles-from agent) "roles.edn")))
+      (testing "the operator's three steps"
+        (spit (membership/pointer-file root) (str id "\n"))
+        (io/delete-file (io/file root "roles.edn"))
+        (reset! membership/answers {})
+        (is (= :register (:source (membership/resolve server-store {:root root :cache? false})))))
+      (testing "a replica stops at the changed trust inputs until it accepts them"
+        (is (not (zero? (:exit (run agent "sync")))))
+        (ok (run agent "remote" "trust" "--accept"))
+        (ok (run agent "sync"))
+        (is (str/includes? (roles-from agent) (str "the role register " id))))
+      (testing "an edit in a replica takes effect on the server"
+        (ok (as-seb "remote" "trust" "--accept" "--key" (first keys)))
+        (ok (as-seb "sync" "--key" (first keys)))
+        (ok (as-seb "register" "pin"))
+        (ok (as-seb "roles" "remove" "worker" "claude" "--key" (first keys) "--touch-key" (first (:touch fx))))
+        (ok (as-seb "sync" "--key" (first keys)))
+        (reset! membership/answers {})
+        (is (= [] (get-in (membership/resolve server-store {:root root :cache? false})
+                          [:register :roles :worker :members])))))))

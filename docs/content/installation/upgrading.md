@@ -105,13 +105,9 @@ TIK_ROOT=/path/to/store tik verify
 `tik verify` names each under "admission", and `tik-server` logs them
 under `[<store>/admission]` when it starts. The maintainer repairs each
 ticket with `tik quarantine <id>`, which needs the maintainer in the
-`:maintainer` role of the store's `roles.edn`:
+`:maintainer` role of the store.
 
-```clojure
-{:maintainer {:members ["seb"]}}
-```
-
-Change `roles.edn` through the server that serves the store, not through
+Change trust files through the server that serves the store, not through
 the git remote the store is exported to: the export joins a commit to a
 trust file into the branch's history and never writes it into the store.
 Until a ticket is repaired, every replica isolates it and keeps syncing
@@ -183,3 +179,22 @@ A server bound to 127.0.0.1 now answers only to `127.0.0.1` and
 `localhost` as its Host, so a client that reached it as `[::1]` gets 421;
 use `127.0.0.1`. A request whose `Origin` names another site is refused
 with 403 on the board as well as on `/mcp`.
+
+## A signed role register
+
+A store that keeps its roles in `roles.edn` derives as before, and `tik
+roles` says that nobody signed the file. `tik roles add` and `remove` no
+longer edit it: they sign edits of a role register, and refuse while the
+store has none. Edit `roles.edn` as a file until you create the register:
+
+1. Publish definition versions that declare `:admits` for every role an
+   agent holds, and move open tickets to them with `tik reprocess`.
+2. Register the maintainer's composite keys and security keys in `actors`.
+3. Run `tik register init --dry-run` with those keys until it reports
+   nothing refused, then without `--dry-run`. See
+   [The role register](/cli/administration/#the-role-register).
+4. Upgrade every reader of the store before the register is taken into
+   use. An earlier `tik` does not know the file `role-register` and would
+   derive roles from the definitions alone.
+5. On every host that reads the store, run `tik remote trust --accept` in
+   a replica and `tik register pin`.

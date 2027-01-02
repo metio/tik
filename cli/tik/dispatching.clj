@@ -25,11 +25,11 @@
             [tik.derivation-cache :as dc]
             [tik.dispatch-plan :as plan]
             [tik.dispatch-policy :as policy]
-            [tik.process :as process]
             [tik.rank :as rank]
             [tik.ranking :as ranking]
             [tik.reduce :as red]
             [tik.render :refer [emit-data sid tint]]
+            [tik.role-source :as membership]
             [tik.select :as select]
             [tik.store.file :as fstore]
             [tik.store.protocol :as store])
@@ -67,7 +67,7 @@
 
 (defn- known-names
   "Every stage, process and role the store's named and archived
-  definitions name, and the roles of its register."
+  definitions name, and the roles its bindings `register` name."
   [register]
   (let [dir (io/file (core/root) "processes")
         definitions (for [d [dir (io/file dir "by-hash")]
@@ -102,7 +102,8 @@
   [s t]
   (let [rows (:rows (dc/warm-records s t))
         {:keys [tickets records settled unread]} (ranking/open-tickets s t)
-        register (core/role-register)
+        source (core/role-source)
+        register (membership/bindings source)
         definition (try (core/named-process policy/definition-name)
                         (catch clojure.lang.ExceptionInfo e
                           (when-not (= :process/missing (:reason (ex-data e))) (throw e))))]
@@ -110,24 +111,27 @@
      :tickets (into (vec (for [r rows :when (:dispatch r)] {:ticket (:id r) :dispatch (:dispatch r) :heads (:heads r)}))
                     (keep #(policy-of-log s %))
                     (filter :error rows))
-     :steering (policy/steering definition (process/resolve-roles (:process/roles definition {}) register))
+     :steering (policy/steering definition (core/roles-for definition source))
      :known (known-names register)
      :register register}))
 
 (defn- members-of
-  "Who may report for `role`: its members in the `register`, or in the
-  named definitions for a role the register does not name."
-  [register role]
-  (if (contains? register role)
-    (set (get-in register [role :members]))
-    (into #{} (mapcat (fn [nm]
-                        (get-in (try (core/named-process nm) (catch Exception _ nil)) [:process/roles role :members])))
-          (core/available-processes))))
+  "Who may report for `role` under the role `source`: its members in the
+  bindings the source decides for every ticket, or those it gives the named
+  definitions for a role it does not name."
+  [source role]
+  (let [bindings (membership/bindings source)]
+    (if (contains? bindings role)
+      (set (get-in bindings [role :members]))
+      (into #{} (mapcat (fn [nm]
+                          (when-let [proc (try (core/named-process nm) (catch Exception _ nil))]
+                            (get-in (core/roles-for proc source) [role :members]))))
+            (core/available-processes)))))
 
 (defn member?
   "Is `actor` a member of `role` in the bound store?"
   [role actor]
-  (contains? (members-of (core/role-register) role) actor))
+  (contains? (members-of (core/role-source) role) actor))
 
 (defn- known-role!
   [known role & [every?]]

@@ -24,7 +24,7 @@
             [tik.bridge-cursor :as cursor]
             [tik.bridge-pulls :as bp]
             [tik.cli-core :refer [all-ticket-ctx append!* archive-process! cache-flush! claimed-at
-                                  db-path die exit! load-process now repo-key role-register root
+                                  db-path die exit! load-process now repo-key role-source root
                                   store-holder the-store]]
             [tik.commit-plan :as commit-plan]
             [tik.forge :as forge]
@@ -37,6 +37,7 @@
             [tik.redmine :as rm]
             [tik.render :as render :refer [sid]]
             [briko.secret :as secret]
+            [tik.role-source :as membership]
             [tik.store.protocol :as store]
             [tik.storeops :as storeops]
             [tik.text :refer [safe-name]])
@@ -344,7 +345,7 @@
             ctxs (all-ticket-ctx s)
             role (:reclaim pcfg)]
         (when-let [why (when role
-                         (reclaim/refusal role (:actor popts) (role-register)
+                         (reclaim/refusal role (:actor popts) (membership/bindings (role-source))
                                           (lazy-seq (map :ctx (bp/candidates ctxs (now))))))]
           (die (str ":pulls :reclaim refused, nothing probed: " why)))
         (bp/sweep! ctxs

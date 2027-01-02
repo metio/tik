@@ -23,8 +23,9 @@
     modification time of the archived file, so an archive edited in place
     is noticed; a ticket whose pin is not archived derives under the
     mutable named file and is never cached;
-  - the store salt: the digests of roles.edn, actors, signatures.edn and
-    pq-signers, and the token of what the store credits (the anchors and
+  - the store salt: the digests of actors, signatures.edn and
+    pq-signers, the token of the role source (tik.role-source), and the
+    token of what the store credits (the anchors and
     the reader's pin, tik.credit), which change who counts without
     touching any ticket;
   - now: a record is valid from the instant it was derived until the next
@@ -58,6 +59,7 @@
             [tik.next :as next-lens]
             [tik.process :as process]
             [tik.reduce :as red]
+            [tik.role-source :as membership]
             [tik.stage :as stage]
             [tik.store.protocol :as store]
             [tik.verify :as verify])
@@ -104,16 +106,18 @@
 
 (def salt-files
   "The store files every ticket's derivation or verification reads
-  besides its own log: the role register and the trust files."
-  ["roles.edn" "actors" "signatures.edn" "pq-signers"])
+  besides its own log and the store's role source."
+  ["actors" "signatures.edn" "pq-signers"])
 
 (defn store-salt
-  "A digest of the files in `salt-files` and the token of what the store
-  credits (tik.credit: `actors`, the anchors and the reader's pin). A
+  "A digest of the files in `salt-files`, the token of the role source
+  (tik.role-source) and the token of what the store credits (tik.credit:
+  `actors`, the anchors and the reader's pin). A
   change to any of them makes every warm record of the store stale."
   []
   (canonical/sha256-hex
    (str (str/join "\n" (map #(str % " " (file-digest (io/file (core/root) %))) salt-files))
+        "\nroles " (core/role-token)
         "\ncredit " (:token (core/credit-context (core/the-store))))))
 
 (defn- stat
@@ -401,7 +405,7 @@
                         :repo (red/fact-value state [:repo])
                         :describe (some facts [[:description] [:summary] [:statement]])
                         :blocks blocks
-                        :roles roles
+                        :roles (membership/without-authenticated roles)
                         :acts-next (if (:blocks-error explained)
                                      (core/acts-next-or-unknown process events t roles reached state)
                                      (core/acts-next-or-unknown process events t roles reached state blocks))
@@ -498,8 +502,8 @@
   "What the probes and derivations of one pass over a store's tickets
   share: the store's key in `state`, its tickets directory (nil when it
   keeps none), its salt, a delay of the ticket-ctx options (the
-  definition memo and the role register, read only when a record has to
-  be derived; a register that refuses to read is left for each ticket to
+  definition memo and the role source, read only when a record has to
+  be derived; a source that is refused is left for each ticket to
   report, as ticket-ctx would), and the definition stamps, read once per
   definition. It answers for warm entries as it stands; a derivation
   needs the delegations read afresh first (`pass`). A pass over every
@@ -514,7 +518,7 @@
      :salt (store-salt)
      :ctx-opts (delay
                  (merge {:load-process #(load-definition rk %)}
-                        (try {:register (core/role-register)}
+                        (try {:role-source (core/role-source)}
                              (catch clojure.lang.ExceptionInfo _ {}))))
      :stamp-of (fn [hash]
                  (if (contains? @stamps hash)

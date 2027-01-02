@@ -287,7 +287,8 @@ because everything evaluable is local.
 Guard failures are **structured EDN reasons**, never English:
 `:fact/missing`, `:fact/invalid`, `:fact/retracted` (+who/why),
 `:fact/disputed` (+who/why), `:fact/conflicted`, `:artifact/missing`,
-`:role/unsatisfied` (+role, +actual actor), `:stage/not-reached`,
+`:role/unsatisfied` (+role, +actual actor), `:role/unauthenticated`
+(+role, +actual actor, +event), `:stage/not-reached`,
 `:time/not-elapsed` (+due), `:schema/unsatisfied`, `:alternatives`,
 `:must-not-hold`. The
 kernel speaks data; rendering to CLI text, web forms, or MCP task specs is
@@ -509,8 +510,8 @@ A ladder, each rung sufficient, each next rung strengthening:
 
 **Role membership is store state, not a rule in the pinned definition.**
 A definition declares which roles a process has and who starts in them;
-the store's role register (`roles.edn`, `tik roles add/remove`)
-decides who is in one today, and `tik.process/resolve-roles` overrides
+the store's role register (ADR 0039, a ticket whose edits an authority
+signs; `roles.edn` in a store without one) decides who is in one today, and `tik.process/resolve-roles` overrides
 the definition role by role at derivation time. Membership inside the
 hashed region would make every hire and departure a definition version
 bump — versions would stop meaning the rules changed — and would leave

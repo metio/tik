@@ -168,7 +168,7 @@ is blocked or keeps failing does not hold up the others.
 The cursor also holds the role each ticket's last probe reclaimed facts for.
 Setting `:reclaim`, or naming another role, therefore probes every watched
 ticket once, over several sweeps when they exceed `:max-probes`, and takes
-back what was signed before the setting. A change of `roles.edn` makes no
+back what was signed before the setting. A change of membership makes no
 ticket due: after a member leaves the role, the facts it signed are taken
 back at the ticket's next event or pull request change, or by
 `tik probe --reclaim`.
@@ -194,7 +194,7 @@ deliveries and nothing else. Run the sweep from a timer or a `tik-server backend
 ## Failures
 
 - With a `:reclaim` role the bridge's actor is no member of, the bridge
-  refuses to run its probes and exits 1. So it does when neither `roles.edn`
+  refuses to run its probes and exits 1. So it does when neither the store
   nor the process of a watched ticket names the role, when `:reclaim` is not
   a keyword, and when it stands beside `:pulls` instead of in it.
 - A repository whose query fails (a 403, a 5xx past the retries, a body
