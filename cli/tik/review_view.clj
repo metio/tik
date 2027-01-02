@@ -137,6 +137,16 @@
   "The fact path `path` written with dots."
   [path] (str/join "." (map name path)))
 
+(defn- schema-reads
+  "The fact paths a :malli guard's `schema` over the fact map names: the
+  keys of its :map, also inside :and, :or and :not."
+  [schema]
+  (let [[op & args] (when (vector? schema) schema)]
+    (case op
+      :map (into [] (comp (filter vector?) (map first) (filter fact-path?)) args)
+      (:and :or :not) (into [] (mapcat schema-reads) args)
+      [])))
+
 (defn- guard-reads
   "{:facts [path …] :stages [id …]} that the `guard` reads."
   [guard]
@@ -146,6 +156,7 @@
       :signed-by {:facts (when b [b])}
       :different-person {:facts [a b]}
       :stage-reached {:stages [a]}
+      :malli {:facts (schema-reads a)}
       (:and :or :not) (apply merge-with into {:facts [] :stages []} (map guard-reads (rest guard)))
       nil)))
 

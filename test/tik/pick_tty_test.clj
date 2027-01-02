@@ -190,7 +190,6 @@
       (wait "sign these 3 item(s)?")
       (press "ffffffff")
       (wait "y sign")
-      ;; a yes typed before the end was shown is discarded, this one counts
       (Thread/sleep 300)
       (press "y")
       (wait "exit=0")
@@ -201,6 +200,29 @@
           (is (re-find (re-pattern (str "approved \\w+ " (subs (fixture k) 0 8) " → " stage)) shown))
           (is (re-find (re-pattern (str "stage: .*" stage)) (status k))))
         (is (= (merge-with + before {:plan 1 :end 1 :verdict 2}) (written-by-seb fixture)))))))
+
+(deftest a_yes_typed_ahead_of_what_it_answers_signs_nothing
+  (when (driven?)
+    (let [fixture (fixture!)
+          before (written-by-seb fixture)
+          {:keys [press wait end] :as session} (pick! fixture)]
+      (wait "4 waiting, 0 marked")
+      (mark! session fixture :plan :verdict)
+      (wait "2 marked")
+      ;; typed before the confirmation opens
+      (press "sffffffffy")
+      (wait "sign these 2 item(s)?")
+      (Thread/sleep 500)
+      ;; typed before its end was shown
+      (press "ffffffffy")
+      (wait "y sign")
+      (Thread/sleep 500)
+      ;; Ctrl-Y suspends a reader on macOS
+      (press "\u0019")
+      (press "q")
+      (wait "exit=0")
+      (is (restored? (end)))
+      (is (= before (written-by-seb fixture))))))
 
 (deftest a_change_while_the_confirmation_is_open_stops_every_signature
   (when (driven?)

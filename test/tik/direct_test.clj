@@ -17,7 +17,9 @@
             [tik.cli-core :as core]
             [tik.context :as context]
             [tik.derivation-cache :as dc]
+            [tik.dag :as dag]
             [tik.direct :as direct]
+            [tik.event :as event]
             [tik.harness :as h]
             [tik.process :as process]
             [tik.remote :as remote]
@@ -1355,8 +1357,41 @@
         (is (= ["want" "submit"] (take-last 2 paths)))
         (is (= #{ready} (wanted (take-last 2 @hops))))
         (is (not (str/includes? (:out r) (str "approved depends " (subs recorded 0 8)))))))
-    (testing "nothing is left behind"
-      (is (empty? (filter #(str/includes? (str %) "private") (files-under (:state (host srv "alice")))))))))
+    (testing "what every ticket is judged by is fetched once for all views"
+      (let [r (pick "1\n2\n3\nq\n")
+            asked (frequencies (map :path @hops))]
+        (is (= 3 (count (re-seq #"Your signature sets" (:out r)))) (:err r))
+        (is (= {"trust" 1 "registries" 1 "definitions" 1} (select-keys asked ["trust" "registries" "definitions"])))
+        (is (= 1 (count (filter #(contains? (wanted [%]) (:registry srv)) @hops))))
+        (is (= 3 (asked "want")) "the registry and the two tickets beside a definition")))
+    (testing "no private directory is left behind"
+      (let [private-dir @#'direct/private-dir
+            made (atom [])]
+        (with-redefs [direct/private-dir (fn [] (let [d (private-dir)] (swap! made conj d) d))]
+          (pick (str n "\nq\n"))
+          (is (= 1 (count @made)))
+          (pick (str "sign " (number-of (:out (pick "q\n")) recorded) "\ny\n")))
+        (is (< 2 (count @made)))
+        (is (not-any? #(.exists ^java.io.File %) @made))))))
+
+(deftest an-uncredited-event-is-not-shown-and-does-not-stop-the-signing
+  (let [srv (review-server)
+        s (fstore/file-store (:root srv))
+        {:keys [tik hops]} (recording-host srv (constantly nil))]
+    (doseq [[k argv answer] [[:ready ["--pick"] "1\nsign 1\ny\n"] [:recorded ["--yes"] ""]]
+            :let [id (get-in srv [:ids k])
+                  t (parse-uuid id)]]
+      ;; no signature: one the actor's key did not make is not admitted
+      (store/append! s (event/assert-fact {:ticket t :actor "bob" :at (java.time.Instant/now)
+                                           :parents (dag/heads (store/events s t))
+                                           :path [:other] :value "planted"}))
+      (is (str/includes? (on-server! srv "status" id) "uncredited: 1 event(s)"))
+      (let [r (by-number answer #(apply tik "review" "ok=true" id argv))]
+        (is (zero? (:exit r)) (:err r))
+        (is (str/includes? (:out r) (str "approved depends " (subs id 0 8))) (:err r))
+        (is (not (str/includes? (:out r) "planted")))
+        (is (= ["want" "submit"] (take-last 2 (map :path @hops))))
+        (is (str/includes? (on-server! srv "status" id) "(by alice)"))))))
 
 (deftest a-ticket-that-moves-before-the-submit-stops-the-whole-review
   (let [srv (review-server)
@@ -1364,15 +1399,18 @@
         move! #(on-server! srv "set" ready "other=moved")
         wants (atom 0)
         ;; the last want before the submit is the one that compares heads
-        run (fn [argv answer moves-at]
+        run (fn [route argv answer moves-at]
               (reset! wants 0)
               (let [{:keys [tik hops]} (recording-host srv (fn [path]
                                                              (when (and (= "want" path) (= moves-at (swap! wants inc)))
                                                                (move!))
-                                                             nil))]
+                                                             (route path)))]
                 [(by-number answer #(apply tik "review" "ok=true" ready recorded argv)) @hops]))]
-    (doseq [[argv answer] [[["--yes"] ""] [["--pick"] "sign 1 2\ny\n"]]
-            :let [[r hops] (run argv answer (if (= ["--yes"] argv) 2 4))]]
+    (doseq [[route argv answer moves-at] [[(constantly nil) ["--yes"] "" 2]
+                                          [(constantly nil) ["--pick"] "sign 1 2\ny\n" 4]
+                                          [without-review ["--yes"] "" 2]
+                                          [without-review ["--pick"] "sign 1 2\ny\n" 2]]
+            :let [[r hops] (run route argv answer moves-at)]]
       (is (= 1 (:exit r)) (str argv (:out r) (:err r)))
       (is (str/includes? (:err r) (str "sent nothing: " (subs ready 0 8) " changed on the server")) (:err r))
       (is (= "want" (:path (last hops))))

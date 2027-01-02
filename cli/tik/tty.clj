@@ -118,8 +118,8 @@
 
 (defn call-with-screen
   "(f screen) with the terminal in its alternate screen, unbuffered and
-  without echo. Ctrl-C still ends the command; Ctrl-Z and Ctrl-\\ do
-  nothing, since a stopped or dumping process would leave the screen
+  without echo. Ctrl-C still ends the command; Ctrl-Z, Ctrl-Y and Ctrl-\\
+  do nothing, since a stopped or dumping process would leave the screen
   open."
   [f]
   (let [saved (or (stty "-g") (throw (ex-info "there is no terminal to open" {:reason :tty/none})))]
@@ -131,5 +131,7 @@
          (stty saved))
        (fn []
          (stty "-icanon" "-echo" "min" "1" "time" "0" "susp" "undef" "quit" "undef")
+         ;; only BSD terminals suspend on Ctrl-Y, and GNU stty refuses the name
+         (stty "dsusp" "undef")
          (write! out "\u001b[?1049h\u001b[?25l\u001b[2J")
          (f {:in in :out out}))))))

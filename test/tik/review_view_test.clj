@@ -89,6 +89,31 @@
            (under lines "What the decision rests on")))
     (is (= ["  note = \"by the way\"  (by claude)"] (under lines "Other facts")))))
 
+(deftest the_generic_view_follows_every_guard_that_reads_a_fact
+  (let [note "  note = \"by the way\"  (by claude)"
+        basis (fn [guard & stages]
+                (let [process (-> fx/feature
+                                  (update-in [:process/stages 3 :guards] conj guard)
+                                  (update :process/stages into stages))
+                      ctx (assoc (ctx-of ["claude" [:note] "by the way"]) :process process)]
+                  (set (under (shown ctx) "What the decision rests on"))))
+        named [:map [[:note] :string]]]
+    (is (not (contains? (basis [:fact [:intent]]) note)))
+    (doseq [guard [[:different-person [:note] [:plan :base]]
+                   [:different-person [:plan :base] [:note]]
+                   [:and [:fact [:intent]] [:fact [:note]]]
+                   [:or [:fact [:needs :what]] [:fact [:note]]]
+                   [:not [:fact= [:note] "stop"]]
+                   [:malli named]
+                   [:malli [:map {:closed false} [[:intent] :string] [[:note] {:optional true} :string]]]
+                   [:malli [:and [:map [[:intent] :string]] [:or named [:not named]]]]
+                   [:not [:malli [:map [[:note] [:= "stop"]]]]]]]
+      (is (contains? (basis guard) note) (pr-str guard)))
+    (testing "a stage a guard names is followed, one no guard names is not"
+      (let [noted {:stage/id :noted :guards [[:fact [:note]]]}]
+        (is (contains? (basis [:stage-reached :noted] noted) note))
+        (is (not (contains? (basis [:stage-reached :reviewed] noted) note)))))))
+
 (deftest a_declaration_orders_and_hides_nothing
   (let [process (declaring {:facts [[:plan :base] [:intent]] :text [[:intent]]})
         ctx (assoc (ctx-of) :process process)

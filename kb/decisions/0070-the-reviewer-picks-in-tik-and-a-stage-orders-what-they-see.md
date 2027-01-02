@@ -23,8 +23,9 @@ with `:review` and can hide nothing.**
    published one with the same `:process/id`.
 2. **`:review` is presentation data.** `{:facts [path …] :text [path …]}`
    stands on the stage a signature reaches. `tik lint` checks its shape
-   and paths. The kernel does not read it, no guard depends on it, and a
-   malformed one leaves the derived order. A fact it does not name still
+   and paths. The kernel does not read it, no guard depends on it, and of a
+   malformed one only the valid paths count; without a valid path under
+   `:facts` the derived order stands. A fact it does not name still
    appears, so an author cannot hide the one that would change the
    reviewer's mind.
 3. **A yes covers what was on the screen.** It counts once every line of

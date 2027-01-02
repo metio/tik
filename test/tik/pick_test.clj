@@ -84,6 +84,13 @@
     (is (= :confirm (:phase (press s "f" "f" "f" "y"))) (pr-str size))
     (is (= #{} (:read s)) (pr-str size))))
 
+(deftest a_hostile_title_never_reaches_the_screen_raw
+  (let [title "a\u001b[2Jb\u009bc\u202ed\u200be"
+        frame (pick/frame (-> (pick/start [(assoc (row 1) :title title)] "seb" nil)
+                              (pick/resized [20 120])))]
+    (is (not-any? #(re-find text/hidden-pattern (:text %)) frame))
+    (is (some #(str/includes? (:text %) "a\\u001B[2Jb\\u009Bc\\u202Ed\\u200Be") frame))))
+
 (deftest a_changed_item_cannot_be_marked_and_stops_a_confirmation
   (let [s (-> (pick/start (map row [1 2]) "seb" nil) (pick/resized [30 80]))]
     (is (= [0] (pick/unchecked s)))
