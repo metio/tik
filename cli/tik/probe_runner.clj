@@ -20,7 +20,8 @@
   replicas that probe equal logs within one minute write the same events
   (ADR 0021). The queue is this process's own and is lost with it. The
   records are kept, so the next start finds what is still due."
-  (:require [clojure.string :as str]
+  (:require [briko.backoff :as backoff]
+            [clojure.string :as str]
             [tik.args :as args]
             [tik.canonical :as canonical]
             [tik.cli-core :as core]
@@ -123,7 +124,7 @@
   without one is a :failed one that says how it ended."
   [{:keys [out out-truncated?] :as r} timeout-ms]
   (let [m (when-not (or out-truncated? (:timed-out? r))
-            (try (canonical/parse (str out)) (catch Exception _ nil)))]
+            (try (canonical/parse (str out)) (catch Throwable _ nil)))]
     (if (and (map? m) (outcomes (:outcome m)))
       m
       {:outcome :failed
@@ -132,7 +133,8 @@
 
 (defn- run-probe!
   "Probe ticket `id` for the pipeline `p` in a child process, its facts
-  claiming the slot that holds `now`; the answer."
+  claiming the slot that holds `now`; the answer. Nothing it throws gets
+  out: the queue runs one probe at a time and waits for this one to end."
   [{:keys [self props tick-argv run-child] :or {run-child run/run-child!}} p id now]
   (let [at (Instant/ofEpochMilli (slot/slot-start now slot-ms))
         timeout-ms (or (:timeout-ms p) default-timeout-ms)
@@ -140,8 +142,8 @@
                           (:role-text p) (conj "--reclaim" (:role-text p))))
         r (try (run-child (run/label p) (run/run-argv self props at tick-argv p)
                           (run/child-env p) timeout-ms {:capture-out answer-max-bytes})
-               (catch Exception e
-                 (run/emit! :err (run/label p) (str "run threw: " (ex-message e)))
+               (catch Throwable e
+                 (run/emit! :err (run/label p) (str "run threw: " (or (ex-message e) (class e))))
                  {:exit 1 :ms 0}))]
     (parse-answer r timeout-ms)))
 
@@ -224,7 +226,7 @@
 (defn- run-next!
   "Run the next ready probe of the store, if any: [ran? outcomes'], the
   outcomes being the last one of each pipeline by its :id."
-  [env {:keys [queue quiet-ms] :as probes} s outcomes]
+  [env {:keys [queue] :as probes} s outcomes]
   (loop []
     (let [now (clock env)
           q @queue
@@ -251,8 +253,6 @@
                            failures (finish! env probes id a)
                            t (clock env)]
                        (log-run! p id a)
-                       (when (and (= :ran (:outcome a)) (due? s p id))
-                         (swap! queue queue/changed id t quiet-ms))
                        [true (assoc outcomes (:id p)
                                     (judged env p id a failures (get outcomes (:id p)) t))]))))))))
 
@@ -297,7 +297,11 @@
 (defn pass!
   "One look at the store: queue the tickets whose token is another one
   than in `state`, then run at most one probe. The next state, with :ran?
-  saying whether a probe ran."
+  saying whether a probe ran. Its tokens are those from before the run, so
+  the next look queues the ticket again for whatever was stored meanwhile,
+  and the record then tells the probe's own facts from an event it did not
+  read. A ticket nobody writes to keeps its token, so a record that cannot
+  be written costs one more probe and no endless repetition."
   [env {:keys [queue quiet-ms] :as probes} {:keys [outcomes] seen :tokens}]
   (let [s (core/the-store)
         current (tokens s)
@@ -311,7 +315,9 @@
 (defn start!
   "Serve the queue of `probes` on a daemon thread inside the store's
   context; a function that ends it after the pass under way. A pass that
-  throws is logged and tried again. `env` is what
+  throws is logged and tried again, and a thread that stopped for anything
+  worse starts over after a growing delay, since requests are accepted
+  whether or not it lives. `env` is what
   tik.pipeline-run/run-scheduled! takes."
   [env {:keys [ctx] :as probes}]
   (let [going? (atom true)
@@ -321,16 +327,22 @@
                     (catch Exception e
                       (run/emit! :err lbl (str "pass failed: " (ex-message e)))
                       (dissoc state :ran?))))
+        serve (fn []
+                (try
+                  (loop [state nil]
+                    (when @going?
+                      (let [state (step #(if (:tokens %) (pass! env probes %) (begin! env probes)) state)]
+                        (when-not (:ran? state) (Thread/sleep (long poll-ms)))
+                        (recur state))))
+                  (catch InterruptedException e (throw e))
+                  (catch Throwable e
+                    (run/emit! :err lbl (str "stopped: " (or (ex-message e) (class e)))))))
         work (bound-fn []
                (context/with-store ctx
                  (binding [core/*exit-fn* (fn [code]
                                             (throw (ex-info (str "tik exit " code)
                                                             {:reason :tik/exit :code code})))]
-                   (loop [state nil]
-                     (when @going?
-                       (let [state (step #(if (:tokens %) (pass! env probes %) (begin! env probes)) state)]
-                         (when-not (:ran? state) (Thread/sleep (long poll-ms)))
-                         (recur state)))))))]
+                   (backoff/supervise! serve (assoc run/restart-policy :stop? (fn [_] (not @going?)))))))]
     (doto (Thread. ^Runnable work (str "tik-probes-" (:name ctx)))
       (.setDaemon true)
       (.start))

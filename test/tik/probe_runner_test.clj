@@ -251,3 +251,45 @@
     (request! h "ann" id)
     (is (= [id] (look! h)))
     (is (contains? (reached) :seen))))
+
+(deftest a-record-that-cannot-be-written-costs-one-more-probe
+  (let [e (estate!)
+        id (mint! e "light")
+        h (host e (pipeline :p "process=light"))]
+    (look! h)
+    (fact! h "ann" id "note=x")
+    (with-redefs [record/record! (fn [& _] (throw (java.io.IOException. "read-only")))]
+      (is (= [id id] (look! h :n 20 :ms 11000))
+          "the second probe follows the facts of the first and adds none"))))
+
+(deftest a-run-that-dies-of-an-error-leaves-the-queue-working
+  (let [e (estate!)
+        id (mint! e "light")
+        h (host e (pipeline :p "process=light"))
+        broken (assoc-in h [:env :run-child] (fn [& _] (throw (StackOverflowError.))))]
+    (look! h)
+    (let [r (request! h "ann" id)]
+      (look! broken)
+      (is (= ["ended" "failed"] ((juxt #(get % "state") #(get % "outcome")) (status h id r)))))
+    (fact! h "ann" id "note=x")
+    (is (= [id] (look! h :n 3 :ms 61000)) "the next event is served")))
+
+(deftest the-thread-of-a-store-outlives-an-error
+  (let [e (estate!)
+        id (mint! e "light")
+        {:keys [ctx state] :as h} (host e (pipeline :p "process=light"))
+        errors (atom 1)
+        ran (promise)
+        env (assoc (:env h)
+                   :now-ms (fn []
+                             (when (<= 0 (swap! errors dec)) (throw (StackOverflowError.)))
+                             (System/currentTimeMillis))
+                   :run-child (fn [& _] (deliver ran true) {:exit 0 :ms 1 :out (pr-str {:ticket id :outcome :ran})}))]
+    (is (some? ctx))
+    (with-redefs [paths/state-home (constantly (str state))]
+      (let [stop! (probes/start! env (:probes h))]
+        (try
+          (is (:request (request! h "ann" id)))
+          (is (deref ran 20000 false) "the request is served after the thread started over")
+          (is (neg? @errors))
+          (finally (stop!)))))))
