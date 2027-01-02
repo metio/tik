@@ -18,6 +18,7 @@
             [tik.dispatch-reports :as reports]
             [tik.dispatching :as dispatching]
             [tik.harness :as h]
+            [tik.register-fixture :as rf]
             [tik.remote :as remote]
             [tik.serve :as serve]
             [tik.store-registry :as registry]
@@ -571,3 +572,25 @@
                                 (binding [*err* (java.io.StringWriter.)]
                                   (remote/before-command! "dispatch" {:pos ["plan"] :opts {}}))))
           (is (nil? (remote/before-command! "dispatch" {:pos ["status"] :opts {}}))))))))
+
+(deftest the-signed-role-register-says-who-steers-and-who-reports
+  (let [{:keys [root keys claude] :as fx} (rf/registered!)
+        srv {:root root :keys {"seb" (first keys) "claude" claude}}
+        plan #(on-store srv "dispatch" "plan" "--role" "worker")]
+    (io/copy (io/file "processes/dispatch-policy.edn") (io/file root "processes" "dispatch-policy.edn"))
+    (with-redefs [registry/path (constantly (str (:registry fx)))]
+      (let [every (first (str/split-lines (ok (as srv "claude" "new" "dispatch-policy" "--no-repo" "--title" "every role"))))
+            state #(binding [core/*root* root]
+                     (get-in (dispatching/plan-answer (core/the-store) (core/now) {:role :worker}) [:policy :state]))
+            member? #(binding [core/*root* root] (dispatching/member? %1 %2))]
+        (testing "the definition names no supervisor, so the register's member steers"
+          (ok (as srv "claude" "dispatch" "policy" "set" "standing" "{:order :oldest-first}" "--role" "every-role" "--ticket" every))
+          (is (= :in-force (state)))
+          (ok (plan)))
+        (testing "only the register's members of a role report for it"
+          (is (member? :worker "claude"))
+          (is (not (member? :worker "seb"))))
+        (testing "a member the register removed steers no more"
+          (ok (rf/tik fx "roles" "remove" "supervisor" "claude" "--key" (first keys) "--touch-key" (first (:touch fx))))
+          (is (= :missing (state)))
+          (is (not (zero? (:exit (as srv "claude" "dispatch" "policy" "set" "standing" "{:slots 1}" "--role" "every-role"))))))))))
