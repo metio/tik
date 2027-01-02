@@ -64,6 +64,7 @@
   [{:keys [from subject body ar msgid]
     :or {subject "help" body "the body" ar "mx.support.example; dkim=pass header.d=customer.example"}}]
   (str (when ar (str "Authentication-Results: " ar "\n"))
+       (h/received-header) "\n"
        "From: " from "\n"
        (when msgid (str "Message-ID: " msgid "\n"))
        "Subject: " subject "\n\n" body))

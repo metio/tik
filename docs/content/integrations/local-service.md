@@ -572,18 +572,31 @@ mailbox a backend watches, must:
 
 #### The time of a mail's events
 
-Every event of an ingested mail carries the sender's `Date:`, within
-bounds, because the sender chooses the header and a guard such as
-`[:elapsed-since :ticket/create "PT48H"]` measures from it:
+Every event of an ingested mail carries the time the mail states, so that
+two bridges that read one mailbox write the same events. That time is the sender's `Date:`, read leniently: comments,
+folded spaces, a wrong weekday and the obsolete years and zones of RFC
+5322 are understood. It is used within bounds, because the sender chooses
+the header and a guard such as `[:elapsed-since :ticket/create "PT48H"]`
+measures from it:
 
-- A mail that opens a ticket has a date older than `:max-date-age`
+- Without a usable `Date:`, which includes a mail that carries two, the
+  oldest `Received:` takes its place.
+- A `Date:` more than five minutes after the oldest `Received:` is
+  replaced by that `Received:`, with a warning.
+- A mail with neither header is refused and nothing is written.
+- A mail whose time is more than five minutes ahead of the bridge's clock
+  is deferred and nothing is written. `bridge pop3` and `bridge imap`
+  without `--watch` read it again on their next run. `bridge email` exits
+  75, so the mail server tries again later. `bridge imap --watch` reads it
+  again when it restarts, and `bridge pimdir` on its next full sweep.
+- A mail that opens a ticket has a time older than `:max-date-age`
   replaced by the bridge's clock minus that age, rounded down to the
   hour, with a warning. The ticket's age then counts from up to
-  `:max-date-age` plus one hour before tik read the mail.
-- A reply keeps its date, however old, since replies take effect in the
+  `:max-date-age` plus one hour before tik read the mail. Two bridges
+  write the same events for such a mail only when they read it within one
+  clock hour.
+- A reply keeps its time, however old, since replies take effect in the
   order they were written.
-- A date more than five minutes ahead, or a missing one, is replaced by
-  the bridge's clock for both.
 
 `:max-date-age` is an ISO-8601 duration string, `"PT1H"` by default, set
 on a mailbox or at the top level as a default for all of them;

@@ -11,8 +11,7 @@
   (:require [clojure.string :as str]
             [tik.authserv :as authserv]
             [tik.mime :as mime])
-  (:import (java.time Duration Instant)
-           (java.time.format DateTimeFormatter)
+  (:import (java.time DateTimeException Duration Instant OffsetDateTime ZoneOffset)
            (java.time.temporal ChronoUnit)))
 
 (defn strip-phrases
@@ -108,7 +107,13 @@
      :message-id (some->> (header "Message-ID")
                           (re-find #"<([^>]+)>")
                           second)
-     :date (header "Date")
+     ;; RFC 5322 permits exactly one Date too; of two, neither is the
+     ;; message's time
+     :date (let [dates (header-vals "Date")]
+             (when (= 1 (count dates)) (first dates)))
+     ;; every Received header in message order: each relay prepends its
+     ;; own, so the oldest stamp is the last
+     :received (vec (header-vals "Received"))
      :in-reply-to (header "In-Reply-To")
      :references (header "References")
      :x-tik-ticket (header "X-Tik-Ticket")
@@ -127,38 +132,122 @@
      ;; quoted-printable, HTML→text). A plain message passes through.
      :body (mime/best-text text)}))
 
+(def ^:private months
+  (zipmap ["jan" "feb" "mar" "apr" "may" "jun" "jul" "aug" "sep" "oct" "nov" "dec"]
+          (range 1 13)))
+
+(def ^:private obs-zone-hours
+  "The named zones of RFC 5322 §4.3, as hours from UTC."
+  {"UT" 0 "GMT" 0 "EST" -5 "EDT" -4 "CST" -6 "CDT" -5 "MST" -7 "MDT" -6 "PST" -8 "PDT" -7})
+
+(def ^:private date-time-pattern
+  (re-pattern (str "(?i)(?:[a-z]+ ?, ?)?"
+                   "(\\d{1,2}) (" (str/join "|" (keys months)) ") (\\d{2,4})"
+                   " (\\d{1,2}) ?: ?(\\d{2})(?: ?: ?(\\d{2}))?"
+                   " ?(?:([+-])(\\d{2})(\\d{2})|(" (str/join "|" (keys obs-zone-hours)) "|[a-ik-z]))")))
+
+(defn- full-year
+  "The year its digits mean under RFC 5322 §4.3."
+  [digits]
+  (let [y (parse-long digits)]
+    (case (count digits)
+      2 (+ y (if (< y 50) 2000 1900))
+      3 (+ y 1900)
+      y)))
+
+(defn- zone-offset
+  "The offset of a numeric zone, or of a named one when `sign` is nil. A
+  military letter reads as UTC, as RFC 5322 §4.3 directs."
+  ^ZoneOffset [sign hours minutes zone-name]
+  (if sign
+    (let [n (if (= "-" sign) - +)]
+      (ZoneOffset/ofHoursMinutes (int (n (parse-long hours))) (int (n (parse-long minutes)))))
+    (ZoneOffset/ofHours (int (get obs-zone-hours (str/upper-case zone-name) 0)))))
+
 (defn parse-date
-  "The message's Date header as an Instant (RFC 1123 / 2822), or nil when
-  absent or unparsable — a deterministic `:at` for content-addressed
-  ingest, so re-polling the same message re-mints the same event."
+  "The instant an RFC 5322 date-time names, or nil when `date-header` is
+  nil or names none. A pure function of the text, so every replica that
+  reads one message signs one time.
+
+  Lenient where real mail is: comments and folding white space may stand
+  between the parts, the day name is optional and never checked against
+  the date, seconds are optional and a leap second reads as 59, and the
+  obsolete years and zones of §4.3 are understood. A date without a zone
+  names no instant."
   [date-header]
   (when date-header
-    (try
-      (Instant/from (.parse DateTimeFormatter/RFC_1123_DATE_TIME (str/trim date-header)))
-      (catch Exception _ nil))))
+    (let [text (str/trim (str/replace (strip-phrases date-header) #"\s+" " "))]
+      (when-let [[_ day month year hour minute sec sign zh zm zone-name]
+                 (re-matches date-time-pattern text)]
+        (try
+          (.toInstant (OffsetDateTime/of (int (full-year year))
+                                         (int (months (str/lower-case month)))
+                                         (int (parse-long day))
+                                         (int (parse-long hour))
+                                         (int (parse-long minute))
+                                         (int (case sec nil 0 "60" 59 (parse-long sec)))
+                                         (int 0)
+                                         (zone-offset sign zh zm zone-name)))
+          (catch DateTimeException _ nil))))))
+
+(defn received-date
+  "The time of the oldest Received header of the parsed message `msg` that
+  carries a readable one, or nil.
+
+  Each relay prepends its stamp, so the oldest is the bottom one. It is
+  the one that every delivery of a message shares; the topmost differs
+  between two mailboxes that received the same mail. The sender can write
+  it as freely as the Date header, so the same bounds apply to it."
+  [{:keys [received]}]
+  (some (fn [value]
+          (let [text (strip-phrases value)]
+            (when-let [i (str/last-index-of text ";")]
+              (parse-date (subs text (inc (long i)))))))
+        (rseq (vec received))))
+
+(defn message-date
+  "The time the parsed message `msg` states, as {:at :source}, or nil when
+  it states none. `:source` says where it comes from:
+
+  - :date           — its Date header;
+  - :received       — its oldest Received header, for want of a usable Date;
+  - :received-clamp — its oldest Received header, because Date lies more
+                      than the Duration `tol` after it. Mail is written
+                      before a relay receives it, so that sender's clock
+                      runs ahead.
+
+  A pure function of the message."
+  [msg ^Duration tol]
+  (let [^Instant date (parse-date (:date msg))
+        ^Instant received (received-date msg)]
+    (cond
+      (and date received (.isAfter date (.plus received tol))) {:at received :source :received-clamp}
+      date {:at date :source :date}
+      received {:at received :source :received})))
 
 (def ^Duration default-max-date-age
-  "How old a Date: header may be before the bridge declines to repeat it,
+  "How old the time a mail states may be before the bridge declines to repeat it,
   unless a config's `:max-date-age` says otherwise. One hour is above a
   poll interval plus ordinary queueing and greylisting delay, and below
   every `:elapsed-since` window of the shipped processes."
   (Duration/ofHours 1))
 
 (defn floor-date
-  "The Instant `date` of a Date: header, or the floor when it is older:
-  `now` minus `max-age`, truncated to the hour. nil stays nil, so the
-  caller's fallback for a missing date applies.
+  "The Instant `date` a mail states, or the floor when it is older:
+  `now` minus `max-age`, truncated to the hour. nil stays nil.
 
-  The sender chooses the header, and `:elapsed-since` measures from a
+  The sender chooses the headers it comes from, and `:elapsed-since` measures from a
   create event's `:at`, so an unbounded past date would reach a timed
   stage the moment the mail lands. With the floor a sender backdates by
   at most `max-age` plus one hour.
 
   A date at or after the floor passes unchanged, so the event minted from
-  it is a pure function of the message. The floor itself depends on the
-  clock: replicas that ingest the same stale mail within one clock hour
-  mint identical events, and replicas on two sides of an hour boundary
-  mint two creates under one ticket id, as they do for undated mail."
+  it is a pure function of the message. The floor's dependence on the
+  clock is the one remaining non-determinism of the mail path: replicas
+  that ingest the same stale mail within one clock hour mint identical
+  events, and replicas on two sides of an hour boundary mint two creates
+  under one ticket id. A floor derived from the message's Received stamps
+  instead of from `now` would be its deterministic successor."
   [date ^Instant now ^Duration max-age]
   (when date
     (let [floor (.truncatedTo (.minus now max-age) ChronoUnit/HOURS)]

@@ -87,7 +87,7 @@
   (spit (io/file root "bridge.edn") cfg)
   (h/with-cli-root root
     (fn []
-      (binding [*in* (java.io.StringReader. email)]
+      (binding [*in* (java.io.StringReader. (str (h/received-header) "\n" email))]
         (tik.cli/run-argv ["bridge" "email"
                            "--config" (str (io/file root "bridge.edn"))])))))
 

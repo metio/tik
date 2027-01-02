@@ -161,7 +161,7 @@
 
 (defn claimed-at
   "The :at we are willing to SIGN for a timestamp that arrived from
-  outside — an email Date: header, an imported record. A forward-dated
+  outside — an imported record, an issue a forge reports. A forward-dated
   claim is clamped to our own clock; anything else passes through.
 
   Forward-dating is not merely a lie about when something happened.
