@@ -18,7 +18,7 @@
             [tik.canonical :as canonical]
             [tik.args :refer [actor parse-key read-edn-file typed-value]]
             [tik.cli-core :as cli-core :refer [all-ticket-ctx append!* archive-process! available-processes blob-dir
-                                  cache-flush! credited-events
+                                  cache-flush! credited-events current-definition
                                   db-path die display-title exit! git-tracked? link-lines
                                   load-process load-ticket now parse-instant process-file
                                   process-name repo-key resolve-file resolve-id role-source roles-for
@@ -27,6 +27,7 @@
             [tik.event :as event]
             [tik.lint :as lint]
             [tik.next :as next-lens]
+            [tik.probe-record :as record]
             [tik.sync-wire :as wire]
             [tik.process :as process]
             [tik.query :as query]
@@ -860,14 +861,6 @@
      :unset #{"TIK_ROOT"}}
     (cli-core/store-variables-of-probe)))
 
-(defn current-definition
-  "The process definition named by the ticket `state`, as it stands in
-  processes/ now (the definition a probe is looked up in, not the one the
-  ticket pins), or nil when the file is gone."
-  [state]
-  (let [f (process-file (process-name state))]
-    (when (.exists f) (read-edn-file f))))
-
 (defn- scratch-parent!
   "The directory below tik's state home that holds the scratch
   directories, made private to this account; throws an ex-info when that
@@ -1179,6 +1172,26 @@
                    :appended (mapv :event (into asserted reclaimed))
                    :gained (vec (sort-by str (remove before after))))))))))
 
+(defn probe-recorded!
+  "`probe-ticket!` with the same arguments and answer, keeping what the
+  probe read (tik.probe-record) once it ran: the log of `ctx`, as it was
+  before the run, and the events the probe appended. An event somebody
+  else stored meanwhile is in neither, so it leaves the ticket due, and so
+  does a probe that was blocked or failed. Nothing is kept for a --command,
+  which is not the ticket's own probe, or in direct mode, whose root is a
+  private copy that goes away. A record that cannot be written costs one
+  more probe, so it is a warning and the facts stand."
+  [s holder ctx opts runner base & [{role :reclaim :as more}]]
+  (let [{:keys [id outcome appended] :as result} (probe-ticket! s holder ctx opts runner base more)]
+    (when (and (= :ran outcome) (nil? (:command opts)) (nil? *acting-entry*))
+      (try (record/record! (root) (actor opts) role id
+                           (record/events-digest (concat (map :event/id (:log ctx)) appended)))
+           (catch Exception e
+             (binding [*out* *err*]
+               (println (str "warning: what the probe of " (sid id) " read was not recorded: "
+                             (ex-message e)))))))
+    result))
+
 (defn left-behind-line
   "The warning about the scratch directory the probe-ticket! result
   `result` left, or nil."
@@ -1374,7 +1387,7 @@
             :when (probed? ctx)
             :let [{:keys [id label outcome reason need problem facts reclaimed gained collisions]
                    :as result}
-                  (probe-ticket! s holder ctx opts runner (or given-base t) {:reclaim role})]]
+                  (probe-recorded! s holder ctx opts runner (or given-base t) {:reclaim role})]]
       (when-let [line (left-behind-line result)]
         (binding [*out* *err*] (println line)))
       (doseq [[n paths] collisions]

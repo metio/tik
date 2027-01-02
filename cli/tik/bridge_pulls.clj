@@ -18,8 +18,10 @@
   a network, a process or a clock."
   (:require [clojure.string :as str]
             [tik.bridge-cursor :as cursor]
+            [tik.cli-core :as core]
             [tik.github-pulls :as pulls]
             [tik.next :as next-lens]
+            [tik.probe-record :as record]
             [tik.reduce :as red]
             [tik.render :refer [sid]]
             [tik.slot :as slot]
@@ -153,7 +155,7 @@
              :when (not (next-lens/settled? process events t roles))]
          {:id (:id ctx)
           :url url
-          :probe? (some? (:probe (storeops/current-definition state)))
+          :probe? (some? (:probe (core/current-definition state)))
           :ctx ctx})))
 
 (def ^:private skip-lines
@@ -226,7 +228,7 @@
   events the probe appended. The probe's own facts therefore do not make
   the ticket due again, while an event that somebody else stored in the
   meantime does; reading the log again after the probe would hide it."
-  [{:keys [post-for probe! stranded now cursor-file bump report] :as env} pcfg
+  [{:keys [post-for probe! probed-digest stranded now cursor-file bump report] :as env} pcfg
    {:keys [batches watch cursor attempted by-id ^Instant t0]}]
   (let [deadline (.plus t0 ^Duration (:budget pcfg))
         base (Instant/ofEpochMilli
@@ -246,8 +248,13 @@
         (pulls/plan {:watch watch
                      :snapshots snapshots
                      :events (into {} (for [{:keys [id]} watch]
-                                        [(str id) (pulls/events-digest (log-ids (by-id id)))]))
+                                        [(str id) (record/events-digest (log-ids (by-id id)))]))
                      :cursor cursor
+                     :probed (when probed-digest
+                               (into {} (for [{:keys [id]} watch
+                                              :let [d (probed-digest id)]
+                                              :when d]
+                                          [(str id) d])))
                      :attempted attempted
                      :max-probes (:max-probes pcfg)
                      :reclaim (:reclaim pcfg)})
@@ -269,7 +276,7 @@
             :ran (do (bump :probed)
                      (swap! probed assoc id
                             (pulls/cursor-key fingerprint
-                                              (pulls/events-digest (concat (log-ids ctx) appended))
+                                              (record/events-digest (concat (log-ids ctx) appended))
                                               (pulls/settled-mergeable mergeable facts)
                                               (:reclaim pcfg)))
                      (println (str "probed " (sid id) " " label " for " url
@@ -305,7 +312,9 @@
   than its last probe ran with. `env` holds :post-for (owner -> post-json),
   :probe! (ticket context and base instant -> a tik.storeops/probe-ticket!
   result), :stranded (the needs that blocked a ticket -> a message per
-  need this host meets for no open ticket, tik.storeops/stranded), :now
+  need this host meets for no open ticket, tik.storeops/stranded),
+  :probed-digest (ticket id -> what its last probe read, or nil,
+  tik.probe-record/probed-digest), which may be absent, :now
   (-> Instant), :cursor-file and
   the tally functions :bump and :report. Prints one line per skipped,
   unresolved, probed or deferred ticket and per unreadable repository, and
