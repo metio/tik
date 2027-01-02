@@ -22,7 +22,7 @@
             [tik.next :as next-lens]
             [tik.reduce :as red]
             [tik.render :refer [sid]]
-            [tik.schedule :as schedule]
+            [tik.slot :as slot]
             [tik.storeops :as storeops])
   (:import (java.io File)
            (java.time Duration Instant)))
@@ -230,7 +230,7 @@
    {:keys [batches watch cursor attempted by-id ^Instant t0]}]
   (let [deadline (.plus t0 ^Duration (:budget pcfg))
         base (Instant/ofEpochMilli
-              (schedule/slot-start (.toEpochMilli t0) (.toMillis ^Duration (:min-interval pcfg))))
+              (slot/slot-start (.toEpochMilli t0) (.toMillis ^Duration (:min-interval pcfg))))
         replies (vec (keep (fn [b] (when-let [a (read-repo! post-for b report)] [b a]))
                            batches))
         _ (report-unreadable! env watch batches replies)

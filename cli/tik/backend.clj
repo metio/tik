@@ -39,8 +39,8 @@
             [tik.context :as context]
             [tik.pipeline-run :as run]
             [tik.quarantine :as quarantine]
-            [tik.schedule :as schedule]
             [tik.self :as self]
+            [tik.slot :as slot]
             [tik.store-export :as export]
             [tik.store-registry :as registry])
   (:import (java.io File)
@@ -77,7 +77,7 @@
         every-ms (when every (.toMillis (Duration/parse every)))]
     (when (and (= "probe" (first pos)) every-ms (pos? (long every-ms))
                (not period) (not (contains? opts :at)) (not (contains? opts :period)))
-      (Instant/ofEpochMilli (schedule/slot-start (.toEpochMilli at) every-ms)))))
+      (Instant/ofEpochMilli (slot/slot-start (.toEpochMilli at) every-ms)))))
 
 (defn tick-argv
   "The CLI argv a pipeline fires: its `:run` verb, attributed to the
@@ -85,11 +85,11 @@
   a pipeline with a `:period`, and `--at <slot start>` for a scheduled
   probe without one. The fire instant `at` is passed in so this is pure."
   [^Instant at {:keys [run as period] :as p}]
-  (let [slot (probe-slot at p)]
+  (let [start (probe-slot at p)]
     (cond-> (mapv str run)
       as (into ["--actor" (str as)])
       period (into ["--period" (period-label (LocalDate/ofInstant at ZoneOffset/UTC) period)])
-      slot (into ["--at" (str slot)]))))
+      start (into ["--at" (str start)]))))
 
 (def ^:dynamic *run-verb*
   "nil in production, where every verb runs as a child process (see

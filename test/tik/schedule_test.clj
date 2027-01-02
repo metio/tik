@@ -85,21 +85,6 @@
           (= a :finish) (recur more false)
           :else (recur more running?))))))
 
-(deftest a_slot_starts_at_a_whole_number_of_intervals_since_the_epoch
-  (let [hour (* 60 minute)
-        ten (* 495500 hour)]
-    (is (= ten (s/slot-start ten hour)) "a boundary starts its own slot")
-    (is (= ten (s/slot-start (inc ten) hour) (s/slot-start (+ ten hour -1) hour)))
-    (is (= (+ ten hour) (s/slot-start (+ ten hour) hour)))))
-
-(defspec a_slot_holds_the_instant_it_was_computed_from 200
-  (prop/for-all [now (gen/choose 0 2000000000000)
-                 every (gen/choose 1 (* 1440 minute))]
-    (let [start (s/slot-start now every)]
-      (and (zero? (rem start every))
-           (<= start now)
-           (< now (+ start every))))))
-
 (deftest a_due_pipeline_that_still_runs_is_skipped_and_moves_on
   (let [p (pipeline (* 10 minute) 0)
         sched {:base (* 10 minute) :next (* 10 minute) :running? true :started 0}
