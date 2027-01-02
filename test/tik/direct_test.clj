@@ -392,8 +392,10 @@
                                                           "--actor" "alice" "--key" (get-in srv [:keys "alice"])]))))))]
         (ok "review" "ok=true" "--yes")
         (is (true? (fact id [:ok])))))
-    (testing "nothing of the store lies under the state home afterwards"
-      (is (empty? (files-under (io/file state "tik")))))))
+    (testing "nothing of the store lies under the state home afterwards, only the empty lock of the checkout"
+      (is (= [["clone-locks" 0]]
+             (map (juxt #(.getName (.getParentFile (io/file %))) #(.length (io/file %)))
+                  (files-under (io/file state "tik"))))))))
 
 ;; ------------------------------------------------------------ reprocess
 

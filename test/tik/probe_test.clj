@@ -22,7 +22,7 @@
             [tik.reduce :as red]
             [tik.store.protocol :as store]
             [tik.store-registry :as registry]
-            [tik.storeops])
+            [tik.storeops :as storeops])
   (:import (java.io File)
            (java.nio.file Files LinkOption)
            (java.nio.file.attribute FileAttribute PosixFilePermissions)
@@ -987,6 +987,48 @@
     (is (re-find (re-pattern (str "cannot probe 1 ticket\\(s\\): no scratch directory: .*: " (subs id 0 8))) (:out r))
         (:out r))
     (is (str/includes? (:err r) "a scratch directory for none of the 1 open ticket(s)") (:err r))))
+
+;; ------------------------------------------------- one probe per clone
+
+(defn- held-clone-probe
+  "Probe `id` in the store at `root` while another thread runs a probe of
+  `busy`, which ends once `release` is delivered; the probe waits `wait-s`
+  seconds for its clone. {:result :other}, both as the CLI answers."
+  [root busy id wait-s release & argv]
+  (let [state (str (h/temp-dir! "tik-probe-state"))
+        entered (promise)
+        slow (fake/runner [[(constantly true) (fn [_ _] (deliver entered true) (deref release 20000 nil) {:out "seen=slow\n"})]])
+        fast (fake/runner [[(constantly true) (fn [_ _] {:out "seen=fast\n"})]])]
+    ;; both threads run below one redefinition of the root: two would undo each other
+    (with-redefs [paths/state-home (constantly state)]
+      (h/with-cli-root root
+        #(let [other (future (cli/run-argv ["probe" busy "--command" "x"] {:runner slow}))]
+           (is (deref entered 20000 false))
+           (let [result (binding [storeops/*clone-wait-s* wait-s]
+                          (cli/run-argv (into ["probe" id "--command" "x"] argv) {:runner fast}))]
+             (deliver release true)
+             {:result result :other (deref other 30000 nil)}))))))
+
+(deftest a_probe_waits_for_another_one_in_its_clone_and_for_no_other_clone
+  (let [{:keys [root id]} (store-with-ticket! "tik-probe-lock" "repo=widget")
+        same (mint! root "track" "repo=widget")
+        apart (mint! root "track" "repo=gadget")]
+    (doseq [d ["widget" "gadget"]] (.mkdirs (io/file root d)))
+    (testing "another clone is free"
+      (let [{:keys [result other]} (held-clone-probe root id apart 1 (promise))]
+        (is (zero? (:exit result)) (str (:out result) (:err result)))
+        (is (zero? (:exit other)))))
+    (testing "the same clone is taken for longer than the probe waits"
+      (let [{:keys [result]} (held-clone-probe root id same 1 (promise) "--edn")
+            answer (edn/read-string (:out result))]
+        (is (= 1 (:exit result)))
+        (is (= [:blocked true nil] ((juxt :outcome :busy? :need) answer)) (pr-str answer))))
+    (testing "it runs once the other one ends"
+      (let [release (promise)
+            _ (future (Thread/sleep 1500) (deliver release true))
+            {:keys [result]} (held-clone-probe root id same 20 release)]
+        (is (zero? (:exit result)) (str (:out result) (:err result)))
+        (is (str/includes? (:out result) "seen = :fast"))))))
 
 ;; ------------------------------------------------- the answer as data
 

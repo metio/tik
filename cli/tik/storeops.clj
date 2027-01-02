@@ -13,6 +13,7 @@
             [briko.process :as proc]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [tik.bridge-commit :as bridge-commit]
             [tik.context :as context]
             [tik.canonical :as canonical]
             [tik.args :refer [actor parse-key read-edn-file typed-value]]
@@ -909,6 +910,44 @@
           @result {:result @result :left-behind @dir}
           :else (throw e))))))
 
+(def ^:dynamic *clone-wait-s*
+  "How many seconds a probe waits for another one that runs in the same
+  clone. A change-family probe takes a few seconds, so a minute is a queue
+  of several; a longer wait would hold up every other ticket of a sweep."
+  60)
+
+(defn- clone-lock-file
+  "The lock file of the clone `dir`: below tik's state home, never in the
+  clone, where it would show as an untracked file, and named by a hash of
+  the canonical path, so every way to spell the clone takes one lock."
+  ^File [dir]
+  (io/file (paths/state-home) "tik" "clone-locks"
+           (str (subs (canonical/sha256-hex (.getCanonicalPath (io/file (str dir)))) 0 32) ".lock")))
+
+(defn- in-clone
+  "Call `f` while no other probe of this account runs in the clone `dir`:
+  {:result r}, or {:busy why} when the clone stayed taken and f was not
+  called. Probes fetch a pull request into the clone of their repository
+  and read FETCH_HEAD, which every ticket of the repository shares, so two
+  at once could sign a fact about the other's commit. The lock guards a
+  working tree of one host. No event depends on it, and a replica
+  elsewhere has its own clone (ADR 0021). A host whose state home takes no
+  lock files still probes, with a warning."
+  [dir f]
+  (let [lock (clone-lock-file dir)
+        parent (.getParentFile lock)]
+    (.mkdirs parent)
+    (if-not (.isDirectory parent)
+      (do (binding [*out* *err*]
+            (println (str "warning: " parent " cannot be created, so nothing keeps another"
+                          " probe out of " dir)))
+          {:result (f)})
+      (try {:result ((bridge-commit/file-lock lock *clone-wait-s*) f)}
+           (catch clojure.lang.ExceptionInfo e
+             (if-let [why (::bridge-commit/unavailable (ex-data e))]
+               {:busy (str "another probe holds the clone " dir ": " why)}
+               (throw e)))))))
+
 (def ^:private needs-in-order
   "What a probe can need of this host or its configuration, in the order
   an unmet need is reported in."
@@ -1040,7 +1079,8 @@
   local one when nil) with cwd in the ticket's repository below
   `holder`, in `holder` itself for a ticket whose subject has no
   repository, or in a scratch directory with TMPDIR set to it when the
-  definition says :probe-cwd :scratch (`in-scratch`). Its environment
+  definition says :probe-cwd :scratch (`in-scratch`). In a repository it
+  runs alone among the probes of this account (`in-clone`). Its environment
   names the store (`store-variables`) and lacks tik.context/bridge-secret-variables and the names in :withhold of
   the last argument, so a probe never sees the token of the bridge that
   started it. That hides variables and is no sandbox: the probe runs as
@@ -1051,7 +1091,9 @@
     :unprobeable  there is nothing to probe; :reason says why
     :blocked      the probe did not run; :reason says why, and :need names
                   the unmet need of `probe-plan` when the cause is this
-                  host's or its configuration's and not the ticket's
+                  host's or its configuration's and not the ticket's.
+                  :busy? says that another probe held the ticket's clone
+                  for longer than *clone-wait-s*, which passes by itself
     :failed       the probe ran and answered nothing usable; :problem
     :ran          the probe ran; :facts [[key value] ...] it asserted
                   because they changed, :reclaimed those it took back for
@@ -1088,14 +1130,16 @@
                                     :max-out-bytes probe-max-bytes
                                     :err-keep :tail
                                     :runner runner})))
-            {r :result :keys [problem left-behind]}
-            (if (= :scratch cwd)
-              (in-scratch id (fn [d] (run d {"TMPDIR" d})))
-              {:result (run cwd nil)})
+            {r :result :keys [problem busy left-behind]}
+            (cond
+              (= :scratch cwd) (in-scratch id (fn [d] (run d {"TMPDIR" d})))
+              (contains? (:needs plan) :checkout) (in-clone cwd #(run cwd nil))
+              :else {:result (run cwd nil)})
             answer (cond-> (assoc answer :collisions collisions)
                    left-behind (assoc :left-behind left-behind))]
         (cond
           problem (assoc answer :outcome :blocked :reason problem :need :scratch)
+          busy (assoc answer :outcome :blocked :reason busy :busy? true)
           (script-problem r) (assoc answer :outcome :failed :problem (script-problem r))
           :else
           (let [lines (for [line (str/split-lines (:out r))

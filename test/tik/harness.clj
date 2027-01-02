@@ -278,9 +278,11 @@
 (defn subprocess-env
   "This process's environment with TMPDIR pointing at the run's temp root,
   so `mktemp`, ssh-keygen and the shell scripts a test starts leave their
-  temp files where the run removes them."
+  temp files where the run removes them, and XDG_STATE_HOME below it."
   []
-  (assoc (into {} (System/getenv)) "TMPDIR" (str (temp-root!))))
+  (assoc (into {} (System/getenv))
+         "TMPDIR" (str (temp-root!))
+         "XDG_STATE_HOME" (str (io/file (temp-root!) "state"))))
 
 ;; ---- running a command in this JVM: what a process would not share ----
 ;;
@@ -388,6 +390,15 @@
     (wrap-once! 'tik.context/child-env context-child-env)
     (wrap-once! 'tik.render/tint plain-tint)))
 
+(defn- state-below-temp-root!
+  "Keep tik's state home below the run's temp root, so no test reads or
+  leaves a cursor, a record or a lock in the account's own."
+  []
+  (let [v (requiring-resolve 'briko.paths/state-home)]
+    (when-not (::test-state (meta @v))
+      (alter-var-root v (constantly (with-meta (fn [] (str (io/file (temp-root!) "state")))
+                                      {::test-state true}))))))
+
 (defn pre-load
   "kaocha pre-load hook: an in-process write that names no key signs as
   if the test JVM ran with TIK_KEY set (every write needs one, ADR 0055).
@@ -401,6 +412,7 @@
   [config]
   (own-files-by-uid!)
   (install-seams!)
+  (state-below-temp-root!)
   (let [v (requiring-resolve 'tik.cli-core/signing-key)
         sig (requiring-resolve 'tik.cli-core/event-signature)
         root (requiring-resolve 'tik.cli-core/root)
